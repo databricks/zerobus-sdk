@@ -7708,6 +7708,29 @@ mod log_callback {
     }
 
     #[test]
+    fn log_callback_reregistering_same_user_data_keeps_it() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        register_with_free(&a, LEVEL_DEBUG);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        emit_debug("l20-m1");
+        a.wait_for(|r| r.message == "l20-m1");
+        let failed = set_log(Some(record_log), 0, a.ptr(), Some(free_log_user_data));
+        assert_eq!(failed.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        emit_debug("l20-m2");
+        a.wait_for(|r| r.message == "l20-m2");
+        assert_ok(&set_log(
+            None,
+            LEVEL_WARN,
+            a.ptr(),
+            Some(free_log_user_data),
+        ));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn log_callback_replacement_frees_after_last_delivery() {
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let gate = Arc::new(Gate::default());

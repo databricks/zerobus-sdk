@@ -69,13 +69,30 @@ pub type CLogCallback = Option<extern "C" fn(*const CLogRecord, *mut c_void)>;
 struct Registration {
     callback: extern "C" fn(*const CLogRecord, *mut c_void),
     level: u8,
-    user_data: OwnedUserData,
+    user_data: Arc<OwnedUserData>,
 }
 
 struct OwnedUserData {
     // An integer keeps the opaque pointer Send without dereferencing it here.
     pointer: usize,
     free: Option<extern "C" fn(*mut c_void)>,
+}
+
+/// Shares the registered data when the same pointer and hook come again, so the
+/// hook runs once, after the last registration that uses the data ends.
+fn owned_user_data(pointer: usize, free: Option<extern "C" fn(*mut c_void)>) -> Arc<OwnedUserData> {
+    let hook = free.map(|free| free as usize);
+    if hook.is_some() {
+        let registration = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(current) = registration.as_ref() {
+            if current.user_data.pointer == pointer
+                && current.user_data.free.map(|free| free as usize) == hook
+            {
+                return Arc::clone(&current.user_data);
+            }
+        }
+    }
+    Arc::new(OwnedUserData { pointer, free })
 }
 
 impl Drop for OwnedUserData {
@@ -477,7 +494,9 @@ fn ensure_forwarder() -> Result<(), String> {
 /// registration is replaced or cleared and the last delivery ends. A set from the
 /// callback calls the hook after that callback returns. On failure, the hook runs
 /// for the passed `user_data` before this function returns. A clear also calls the
-/// hook for its passed `user_data` before returning. Hooks run on the replacing or
+/// hook for its passed `user_data` before returning. Passing the registered
+/// `user_data` and hook again, in a set, clear or failed call, keeps the data: the
+/// hook runs once, after the last registration that uses it ends. Hooks run on the replacing or
 /// clearing thread, on the forwarder thread after a callback set or while a
 /// delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
 /// The hook must not unwind or let an exception escape.
@@ -497,10 +516,7 @@ pub extern "C" fn zerobus_set_log_callback(
     free_user_data: Option<extern "C" fn(*mut c_void)>,
     result: *mut CResult,
 ) -> bool {
-    let mut incoming_user_data = Some(OwnedUserData {
-        pointer: user_data as usize,
-        free: free_user_data,
-    });
+    let mut incoming_user_data = Some(owned_user_data(user_data as usize, free_user_data));
     if !result_size_valid(result) {
         drop(incoming_user_data);
         return false;

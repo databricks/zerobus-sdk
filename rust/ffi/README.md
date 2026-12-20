@@ -57,7 +57,9 @@ With a hook, the FFI owns the data and calls the hook once after its registratio
 is replaced or cleared and the last delivery ends. A set from the callback calls
 the hook after that callback returns. On failure, the hook runs for the passed
 `user_data` before this function returns. A clear also calls the hook for its
-passed `user_data` before returning. Hooks run on the replacing or clearing
+passed `user_data` before returning. Passing the registered `user_data` and hook
+again, in a set, clear or failed call, keeps the data: the hook runs once, after
+the last registration that uses it ends. Hooks run on the replacing or clearing
 thread, on the forwarder thread after a callback set or while a delivery still
 holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
 The hook must not unwind or let an exception escape. Queued events
