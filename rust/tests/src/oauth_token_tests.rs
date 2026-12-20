@@ -1859,9 +1859,11 @@ mod ffi_stream_auth_tests {
         CStreamAuthKind as Kind, CZerobusStream,
     };
     use zerobus_ffi::{
-        zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
-        zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_free,
-        zerobus_stream_close, zerobus_stream_free, CResult, ZEROBUS_RECORD_TYPE_JSON,
+        zerobus_persistent_stream_close, zerobus_persistent_stream_free, zerobus_sdk_builder_build,
+        zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_persistent_stream_with_auth,
+        zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free, CResult,
+        ZEROBUS_RECORD_TYPE_JSON,
     };
     use zerobus_test_support::grpc::MockZerobusServer;
 
@@ -2211,6 +2213,132 @@ mod ffi_stream_auth_tests {
                     "{what}: completion count"
                 );
             }
+        }
+    }
+
+    /// The auth-based persistent create reaches each supported kind: the
+    /// server sees the right `authorization` header on every open.
+    #[test]
+    fn create_persistent_stream_with_auth_reaches_each_auth_kind() {
+        setup_tracing();
+        for (kind, bearer, token_response) in [
+            (Kind::HEADERS_PROVIDER, "Bearer from-callback", None),
+            (Kind::OAUTH, "Bearer minted-token", Some(MINTED_TOKEN)),
+            (Kind::PAT, "Bearer dapi-test-token", None),
+        ] {
+            let what = format!("kind {}", kind.0);
+            // Each row has its own FfiEnv, so the mock captures only this open.
+            let table = CString::new(TABLE_NAME).unwrap();
+            let env = FfiEnv::new();
+            if let Some(token) = token_response {
+                env.set_token_responses(vec![MockTokenResponse::ok(token)]);
+            }
+            let owned: &'static OwnedCredentials = Box::leak(Box::new(OwnedCredentials {
+                client_id: CString::new(CLIENT_ID).unwrap().into_raw(),
+                client_secret: CString::new(CLIENT_SECRET).unwrap().into_raw(),
+                token: CString::new(PAT_TOKEN).unwrap().into_raw(),
+                spoil: false,
+                frees: AtomicUsize::new(0),
+            }));
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = kind;
+            auth.user_data = owned as *const OwnedCredentials as *mut c_void;
+            auth.free_user_data = Some(free_credentials);
+            match kind {
+                Kind::HEADERS_PROVIDER => auth.headers_callback = Some(headers_callback),
+                Kind::OAUTH => {
+                    auth.client_id = owned.client_id;
+                    auth.client_secret = owned.client_secret;
+                }
+                Kind::PAT => auth.token = owned.token,
+                _ => unreachable!(),
+            }
+
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.recovery = false;
+
+            let mut result = new_result();
+            result.success = false;
+            let stream = zerobus_sdk_create_persistent_stream_with_auth(
+                env.sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                &auth,
+                ptr::null(),
+                &options,
+                &mut result,
+            );
+            assert!(
+                !stream.is_null(),
+                "{what}: create failed: {:?}",
+                take_error(&mut result)
+            );
+            assert!(result.success, "{what}");
+
+            let auth_headers = env.rt.block_on(env.grpc.get_auth_headers());
+            assert_eq!(auth_headers.len(), 1, "{what}: one open captured");
+            assert_eq!(
+                auth_headers[0].authorization.as_deref(),
+                Some(bearer),
+                "{what}"
+            );
+
+            match kind {
+                Kind::HEADERS_PROVIDER => {
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        0,
+                        "{what}: free before close"
+                    );
+                }
+                Kind::OAUTH => {
+                    assert_eq!(env.oauth.mint_count(), 1, "{what}");
+                    let requests = env.rt.block_on(env.oauth.requests());
+                    assert_eq!(
+                        requests[0].header("authorization"),
+                        Some(MINT_BASIC_AUTH),
+                        "{what}: the mint must carry the original credentials"
+                    );
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        1,
+                        "{what}: free after create"
+                    );
+                }
+                Kind::PAT => {
+                    assert_eq!(env.oauth.mint_count(), 0, "{what}");
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        1,
+                        "{what}: free after create"
+                    );
+                }
+                _ => unreachable!(),
+            }
+
+            let mut close_result = new_result();
+            assert!(
+                zerobus_persistent_stream_close(stream, &mut close_result),
+                "{what}: close failed: {:?}",
+                take_error(&mut close_result)
+            );
+            zerobus_persistent_stream_free(stream);
+            // HEADERS_PROVIDER frees when the closed stream drops the provider,
+            // possibly just after free returns; OAUTH and PAT freed at create.
+            // Every kind ends with one free.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while owned.frees.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                owned.frees.load(Ordering::SeqCst),
+                1,
+                "{what}: free after close"
+            );
+            zerobus_sdk_free(env.sdk);
         }
     }
 }

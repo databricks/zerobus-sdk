@@ -1677,6 +1677,25 @@ void zerobus_free_error_message(char *message);
 bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
+ * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
+ * an IPC stream with only a schema. PAT is not supported for Arrow streams.
+ * A PAT auth fails with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its
+ * `user_data` follows the `CStreamAuth` ownership rules. The SDK handle
+ * must be valid during this call; free must not race it. Non-null input pointers
+ * must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_arrow_stream_free`.
+ */
+struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSdk *sdk,
+                                                               const char *table_name,
+                                                               const uint8_t *schema_ipc_bytes,
+                                                               uintptr_t schema_ipc_len,
+                                                               const struct CStreamAuth *auth,
+                                                               const struct CArrowStreamConfigurationOptions *options,
+                                                               struct CResult *result);
+
+/**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
  * Returns NULL on error; free with `zerobus_proto_schema_free`.
  */
@@ -1753,6 +1772,29 @@ bool zerobus_get_token(const char *workspace_url,
  * Free a token and zero it. Accepts null and an already-freed token.
  */
 void zerobus_free_token(struct CZerobusToken *token);
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Creates or resumes a persistent stream using `auth`.
+ *
+ * Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` follows the `CStreamAuth`
+ * ownership rules. See `zerobus_sdk_create_persistent_stream` for
+ * the other arguments. The SDK handle must be valid during this call; free
+ * must not race it. Non-null input pointers must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_persistent_stream_free`.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(struct CZerobusSdk *sdk,
+                                                                                const char *table_name,
+                                                                                const uint8_t *descriptor_proto_bytes,
+                                                                                uintptr_t descriptor_proto_len,
+                                                                                const struct CStreamAuth *auth,
+                                                                                const char *resume_stream_id,
+                                                                                const struct CStreamConfigurationOptions *options,
+                                                                                struct CResult *result);
+#endif
 
 #if defined(ZEROBUS_EOS)
 /**

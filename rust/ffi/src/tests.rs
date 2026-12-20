@@ -211,6 +211,19 @@ pub(crate) fn default_config() -> CStreamConfigurationOptions {
     config
 }
 
+/// IPC stream bytes for a one-field (`id: Int64`) schema, so an Arrow create
+/// gets past schema parsing.
+pub(crate) fn one_field_schema_ipc_bytes() -> Vec<u8> {
+    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+    let schema = arrow_schema::Schema::new(vec![field]);
+    let mut bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    bytes
+}
+
 fn invalid_argument_message(result: ZerobusResult<impl Sized>) -> String {
     match result {
         Err(ZerobusError::InvalidArgument(message)) => message,
@@ -1007,16 +1020,7 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let credential = CString::new("credential").unwrap();
-    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
-        "id",
-        arrow_schema::DataType::Int64,
-        false,
-    )]);
-    let mut schema_bytes = Vec::new();
-    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
-        .unwrap()
-        .finish()
-        .unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut options = default_arrow_config();
     options.recovery = false;
     options.dictionary_handling = 3;
@@ -1603,53 +1607,74 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
 #[test]
 fn test_create_arrow_stream_failure_preserves_typed_error() {
-    // The token endpoint answers 500 at once, so the fetch fails with
-    // TokenFetchError well before the attempt deadline. A closed port is not
-    // enough: Windows takes about 2 s to refuse a loopback connect.
-    let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
-    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-    let uc_c = CString::new(token_url).unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-    let mut build_result = unwritten_result();
-    let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
-    assert!(
-        build_result.success && !sdk.is_null(),
-        "SDK build should succeed"
-    );
     let table = CString::new("main.default.events").unwrap();
     let credential = CString::new("credential").unwrap();
-    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
-    let schema = arrow_schema::Schema::new(vec![field]);
-    let mut schema_bytes = Vec::new();
-    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
-        .unwrap()
-        .finish()
-        .unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut options = default_arrow_config();
     options.recovery = false;
     options.recovery_timeout_ms = 2_000;
-    let mut result = presumed_success_result();
-    let stream = zerobus_sdk_create_arrow_stream(
-        sdk,
-        table.as_ptr(),
-        schema_bytes.as_ptr(),
-        schema_bytes.len(),
-        credential.as_ptr(),
-        credential.as_ptr(),
-        &options,
-        &mut result,
-    );
-    assert!(stream.is_null());
-    assert!(!result.success);
-    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
-    let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
-    assert_eq!(result.is_retryable, fetch_is_retryable);
-    assert_eq!(result.grpc_code, -1);
-    zerobus_free_error_message(result.error_message);
-    zerobus_sdk_free(sdk);
+    let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+    auth.kind = crate::CStreamAuthKind::OAUTH;
+    auth.client_id = credential.as_ptr();
+    auth.client_secret = credential.as_ptr();
+
+    // The plain create and the auth-based OAuth create keep the same typed error.
+    for with_auth in [false, true] {
+        // The token endpoint answers 500 at once, so the fetch fails with
+        // TokenFetchError well before the attempt deadline. A closed port is not
+        // enough: Windows takes about 2 s to refuse a loopback connect. It
+        // answers once, so each create gets its own endpoint and SDK.
+        let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
+        let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+        let uc_c = CString::new(token_url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+        zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut build_result = unwritten_result();
+        let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+        assert!(
+            build_result.success && !sdk.is_null(),
+            "SDK build should succeed"
+        );
+        let mut result = presumed_success_result();
+        let stream = if with_auth {
+            crate::zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                &options,
+                &mut result,
+            )
+        } else {
+            zerobus_sdk_create_arrow_stream(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                credential.as_ptr(),
+                credential.as_ptr(),
+                &options,
+                &mut result,
+            )
+        };
+        let what = format!("with_auth: {with_auth}");
+        assert!(stream.is_null(), "{what}");
+        assert!(!result.success, "{what}");
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_TOKEN_FETCH,
+            "{what}"
+        );
+        let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
+        assert_eq!(result.is_retryable, fetch_is_retryable, "{what}");
+        assert_eq!(result.grpc_code, -1, "{what}");
+        zerobus_free_error_message(result.error_message);
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
@@ -5231,6 +5256,9 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("proto_schema.rs", include_str!("proto_schema.rs")),
         ("arrow.rs", include_str!("arrow.rs")),
         ("common.rs", include_str!("common.rs")),
+        ("token.rs", include_str!("token.rs")),
+        #[cfg(feature = "eos")]
+        ("persistent_stream.rs", include_str!("persistent_stream.rs")),
         ("version.rs", include_str!("version.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
@@ -5707,8 +5735,11 @@ fn bad_result_size_still_resets_out_params() {
 #[test]
 fn bad_result_size_still_releases_callback_user_data() {
     #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_auth as persistent_with_auth;
+    #[cfg(feature = "eos")]
     use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
     use crate::{
+        zerobus_sdk_create_arrow_stream_with_auth as arrow_with_auth,
         zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
         zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
         zerobus_sdk_create_stream_with_auth as with_auth,
@@ -5737,7 +5768,7 @@ fn bad_result_size_still_releases_callback_user_data() {
     stream_auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
     stream_auth.headers_callback = Some(empty_headers);
     stream_auth.free_user_data = Some(free);
-    for entry in 0..8 {
+    for entry in 0..10 {
         let mut result = unwritten_result();
         result.struct_size = 0;
         let r = &mut result;
@@ -5751,7 +5782,14 @@ fn bad_result_size_still_releases_callback_user_data() {
             5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
             6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
             7 => !with_auth_async(s, t, d, 0, &stream_auth, o, no_stream, u, r),
-            _ => continue,
+            8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
+            #[cfg(feature = "eos")]
+            9 => persistent_with_auth(s, t, d, 0, &stream_auth, t, o, r).is_null(),
+            // The eos-only entries; every listed entry must have an arm, so a
+            // missed one panics here instead of silently continuing.
+            #[cfg(not(feature = "eos"))]
+            5 | 9 => continue,
+            _ => unreachable!("entry {entry} has no arm"),
         };
         assert!(failed, "entry {entry}");
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
@@ -5765,6 +5803,8 @@ mod stream_auth {
         read_stream_auth, C_STREAM_AUTH_MIN_SIZE, MAX_STRUCT_SIZE, NULL_STREAM_AUTH,
         STREAM_AUTH_TOO_LARGE, STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
     };
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_auth;
     use crate::{
         zerobus_sdk_create_stream_with_auth, zerobus_sdk_create_stream_with_auth_async,
         CStreamAuth, CStreamAuthKind as Kind, CStreamConfigurationOptions, CZerobusSdk,
@@ -5925,6 +5965,26 @@ mod stream_auth {
 
     const BAD_DESCRIPTOR: [u8; 3] = [0xff; 3];
 
+    /// Which create entry point a case drives.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Entry {
+        Sync,
+        Async,
+        /// The persistent create exists only with the `eos` feature.
+        #[cfg(feature = "eos")]
+        Persistent,
+    }
+
+    /// Every create entry point in this build, with a name for messages.
+    fn all_entries() -> Vec<(Entry, &'static str)> {
+        vec![
+            (Entry::Sync, "sync"),
+            (Entry::Async, "async"),
+            #[cfg(feature = "eos")]
+            (Entry::Persistent, "persistent"),
+        ]
+    }
+
     #[derive(Clone, Copy)]
     struct Args {
         sdk: *mut CZerobusSdk,
@@ -5985,39 +6045,56 @@ mod stream_auth {
     fn create_fails(
         args: Args,
         auth: *const CStreamAuth,
-        asynchronous: bool,
+        entry: Entry,
         result: *mut CResult,
         what: &str,
     ) {
         let (descriptor, descriptor_len) = (args.descriptor.as_ptr(), args.descriptor.len());
-        if !asynchronous {
-            let stream = zerobus_sdk_create_stream_with_auth(
-                args.sdk,
-                args.table,
-                descriptor,
-                descriptor_len,
-                auth,
-                args.options,
-                result,
-            );
-            assert!(stream.is_null(), "{what}: must not create a stream");
-            return;
+        match entry {
+            Entry::Sync => {
+                let stream = zerobus_sdk_create_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    args.options,
+                    result,
+                );
+                assert!(stream.is_null(), "{what}: must not create a stream");
+            }
+            Entry::Async => {
+                let (completions, counter) = counted_user_data();
+                let started = zerobus_sdk_create_stream_with_auth_async(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    args.options,
+                    count_completions,
+                    completions,
+                    result,
+                );
+                assert!(!started, "{what}: must not schedule the callback");
+                assert_eq!(counter.load(Ordering::SeqCst), 0, "{what}: no completion");
+                drop(unsafe { Arc::from_raw(completions as *const AtomicUsize) });
+            }
+            #[cfg(feature = "eos")]
+            Entry::Persistent => {
+                let stream = zerobus_sdk_create_persistent_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    ptr::null(),
+                    args.options,
+                    result,
+                );
+                assert!(stream.is_null(), "{what}: must not create a stream");
+            }
         }
-        let (completions, counter) = counted_user_data();
-        let started = zerobus_sdk_create_stream_with_auth_async(
-            args.sdk,
-            args.table,
-            descriptor,
-            descriptor_len,
-            auth,
-            args.options,
-            count_completions,
-            completions,
-            result,
-        );
-        assert!(!started, "{what}: must not schedule the callback");
-        assert_eq!(counter.load(Ordering::SeqCst), 0, "{what}: no completion");
-        drop(unsafe { Arc::from_raw(completions as *const AtomicUsize) });
     }
 
     fn base_auth(kind: Kind, user_data: *mut c_void) -> CStreamAuth {
@@ -6100,7 +6177,7 @@ mod stream_auth {
         let fixture = Fixture::new();
         for &(kind, code, edits) in rows {
             for (index, edit) in edits.iter().enumerate() {
-                for asynchronous in [false, true] {
+                for (entry, asynchronous) in [(Entry::Sync, false), (Entry::Async, true)] {
                     let what = format!(
                         "kind {}, code {code}, edit {index}, async: {asynchronous}",
                         kind.0
@@ -6112,7 +6189,7 @@ mod stream_auth {
                     create_fails(
                         fixture.args(BadArg::Valid),
                         &auth,
-                        asynchronous,
+                        entry,
                         &mut result,
                         &what,
                     );
@@ -6167,8 +6244,8 @@ mod stream_auth {
                 ),
                 AuthArg::KindZero => (crate::ZEROBUS_ERROR_INVALID_ARGUMENT, None, Some(1)),
             };
-            for asynchronous in [false, true] {
-                let what = format!("{auth_arg:?} auth, {bad:?}, async: {asynchronous}");
+            for (entry, entry_name) in all_entries() {
+                let what = format!("{auth_arg:?} auth, {bad:?}, entry: {entry_name}");
                 let (user_data, frees) = counted_user_data();
                 let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
                 auth.struct_size = std::mem::size_of::<CStreamAuth>();
@@ -6186,13 +6263,7 @@ mod stream_auth {
                     }
                 };
                 let mut result = presumed_success_result();
-                create_fails(
-                    fixture.args(bad),
-                    auth_ptr,
-                    asynchronous,
-                    &mut result,
-                    &what,
-                );
+                create_fails(fixture.args(bad), auth_ptr, entry, &mut result, &what);
                 assert_eq!(result.error_code, code, "{what}");
                 let (success, retryable, actual_message) = drain_result(&mut result);
                 assert_eq!((success, retryable), (false, false), "{what}");
@@ -6221,22 +6292,16 @@ mod stream_auth {
         let mut zero_auth: CStreamAuth = unsafe { std::mem::zeroed() };
         zero_auth.struct_size = 0;
         for auth_ptr in [ptr::null(), &zero_auth as *const CStreamAuth] {
-            for asynchronous in [false, true] {
+            for (entry, entry_name) in all_entries() {
                 let what = format!(
-                    "too-small CResult, auth null: {}, async: {asynchronous}",
+                    "too-small CResult, auth null: {}, entry: {entry_name}",
                     auth_ptr.is_null()
                 );
                 let mut words = [usize::MAX; 16];
                 let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
                 bytes[..std::mem::size_of::<usize>()].copy_from_slice(&0usize.to_ne_bytes());
                 let before = bytes.to_vec();
-                create_fails(
-                    all_null,
-                    auth_ptr,
-                    asynchronous,
-                    bytes.as_mut_ptr().cast(),
-                    &what,
-                );
+                create_fails(all_null, auth_ptr, entry, bytes.as_mut_ptr().cast(), &what);
                 assert_eq!(bytes, before, "{what}: the result must be untouched");
             }
         }
@@ -6280,8 +6345,8 @@ mod stream_auth {
             (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
         ];
         for (struct_size, poke, expected_frees, name) in rows {
-            for asynchronous in [false, true] {
-                let what = format!("{name}, async: {asynchronous}");
+            for (entry, entry_name) in all_entries() {
+                let what = format!("{name}, entry: {entry_name}");
                 let (user_data, frees) = counted_user_data();
                 let auth = base_auth(Kind::OAUTH, user_data);
                 let mut bytes = auth_bytes(auth, struct_size, 0);
@@ -6292,7 +6357,7 @@ mod stream_auth {
                 create_fails(
                     fixture.args(BadArg::Valid),
                     bytes.as_ptr().cast(),
-                    asynchronous,
+                    entry,
                     &mut result,
                     &what,
                 );
@@ -6394,6 +6459,55 @@ mod stream_auth {
 
             assert_eq!(table_name[..poison.len], vec![0xff; poison.len]);
         }
+
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let mut arrow_options = default_arrow_stream_configuration_options();
+        arrow_options.recovery = false;
+        for entry in ["arrow", "persistent"] {
+            #[cfg(not(feature = "eos"))]
+            if entry == "persistent" {
+                continue;
+            }
+            let mut table_name = b"main.default.events\0".to_vec();
+            let table_ptr = table_name.as_mut_ptr();
+            let poison = PoisonTableName {
+                bytes: table_ptr,
+                len: table_name.len() - 1,
+            };
+            let mut auth = base_auth(
+                Kind::OAUTH,
+                (&poison as *const PoisonTableName).cast_mut().cast(),
+            );
+            auth.free_user_data = Some(poison_table_name);
+            let mut result = presumed_success_result();
+            if entry == "arrow" {
+                let stream = crate::zerobus_sdk_create_arrow_stream_with_auth(
+                    fixture.sdk,
+                    table_ptr.cast_const().cast(),
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    &auth,
+                    &arrow_options,
+                    &mut result,
+                );
+                assert!(stream.is_null(), "{entry}");
+            } else {
+                #[cfg(feature = "eos")]
+                {
+                    let mut args = fixture.args(BadArg::Valid);
+                    args.table = table_ptr.cast_const().cast();
+                    create_fails(args, &auth, Entry::Persistent, &mut result, entry);
+                }
+            }
+            assert!(!result.success, "{entry}");
+            assert!(
+                result.error_code != crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    && result.error_code != crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "{entry}: the copied table name should reach stream creation"
+            );
+            drain_result(&mut result);
+            assert_eq!(table_name[..poison.len], vec![0xff; poison.len], "{entry}");
+        }
         zerobus_sdk_free(fixture.sdk);
     }
 
@@ -6412,13 +6526,19 @@ mod stream_auth {
             BadArg::ZeroOptions,
             BadArg::Valid,
         ];
+        let modes = all_entries();
         for (kind, kind_name) in kinds {
             for bad in bad_args {
-                if kind == Kind::FEDERATED && bad == BadArg::Valid {
-                    continue;
-                }
-                for asynchronous in [false, true] {
-                    let what = format!("{kind_name}, {bad:?}, async: {asynchronous}");
+                for (entry, entry_name) in &modes {
+                    // Persistent rejects FEDERATED before the inputs; its own
+                    // test covers that.
+                    if kind == Kind::FEDERATED
+                        && (bad == BadArg::Valid || entry_name == &"persistent")
+                    {
+                        continue;
+                    }
+                    let asynchronous = *entry == Entry::Async;
+                    let what = format!("{kind_name}, {bad:?}, entry: {entry_name}");
                     let (user_data, frees) = counted_user_data();
                     let auth = base_auth(kind, user_data);
                     let args = fixture.args(bad);
@@ -6450,7 +6570,7 @@ mod stream_auth {
                         assert!(!success, "{what}");
                         assert!(retryable, "{what}: a connection failure is retryable");
                     } else {
-                        create_fails(args, &auth, asynchronous, &mut result, &what);
+                        create_fails(args, &auth, *entry, &mut result, &what);
                         let code = match bad {
                             BadArg::NullSdk | BadArg::NullTable => {
                                 Some(crate::ZEROBUS_ERROR_INVALID_POINTER)
@@ -6466,12 +6586,277 @@ mod stream_auth {
                         let (_, retryable, _) = drain_result(&mut result);
                         if code.is_some() {
                             assert!(!retryable, "{what}");
+                        } else {
+                            // Valid arguments reach the connect, which fails.
+                            assert!(retryable, "{what}: a connection failure is retryable");
                         }
                     }
                     // Runtime tasks can release the provider just after the call.
                     wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
                 }
             }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn arrow_create_with_auth_rejects_pat_as_invalid_argument() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth;
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        for valid in [true, false] {
+            let (user_data, frees) = counted_user_data();
+            let mut auth = base_auth(Kind::PAT, user_data);
+            if !valid {
+                auth.token = ptr::null();
+            }
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                if valid { sdk } else { ptr::null_mut() },
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                ptr::null(),
+                &mut result,
+            );
+            assert!(stream.is_null(), "a PAT must not create an Arrow stream");
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false));
+            assert_eq!(
+                message,
+                "CStreamAuthKind_PAT is not supported for Arrow streams"
+            );
+            assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        }
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn arrow_create_with_auth_checks_auth_first_and_frees_user_data_on_failure() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth;
+
+        // Per-test counts: `frees` from the free hook, `callbacks` from the
+        // headers callback, both behind one `user_data`.
+        struct ArrowCounts {
+            frees: AtomicUsize,
+            callbacks: AtomicUsize,
+        }
+
+        extern "C" fn free_counts(user_data: *mut c_void) {
+            let counts = unsafe { &*(user_data as *const ArrowCounts) };
+            counts.frees.fetch_add(1, Ordering::SeqCst);
+        }
+
+        extern "C" fn counting_empty_headers(user_data: *mut c_void, out: *mut CHeaders) {
+            let counts = unsafe { &*(user_data as *const ArrowCounts) };
+            counts.callbacks.fetch_add(1, Ordering::SeqCst);
+            empty_headers(user_data, out);
+        }
+
+        fn accepted_headers_auth(counts: &'static ArrowCounts) -> CStreamAuth {
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = Kind::HEADERS_PROVIDER;
+            auth.user_data = counts as *const ArrowCounts as *mut c_void;
+            auth.free_user_data = Some(free_counts);
+            auth.headers_callback = Some(counting_empty_headers);
+            auth
+        }
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+
+        // A rejected auth is checked first: even with a null SDK, a null table,
+        // a zero-size options struct and an empty schema, its error wins.
+        let mut zero_arrow_options = default_arrow_stream_configuration_options();
+        zero_arrow_options.struct_size = 0;
+        for (auth_arg, code, message, expected_frees) in [
+            (
+                AuthArg::Null,
+                crate::ZEROBUS_ERROR_INVALID_POINTER,
+                Some(NULL_STREAM_AUTH),
+                0,
+            ),
+            (
+                AuthArg::SizeZero,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                Some(STREAM_AUTH_TOO_SMALL),
+                0,
+            ),
+            // A known size takes ownership even when the auth kind is invalid.
+            (
+                AuthArg::KindZero,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                None,
+                1,
+            ),
+        ] {
+            let what = format!("{auth_arg:?} auth");
+            let (user_data, frees) = counted_user_data();
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.user_data = user_data;
+            auth.free_user_data = Some(free_counter_hook);
+            let auth_ptr: *const CStreamAuth = match auth_arg {
+                AuthArg::Null => ptr::null(),
+                AuthArg::SizeZero => {
+                    auth.struct_size = 0;
+                    &auth
+                }
+                AuthArg::KindZero => {
+                    auth.kind = Kind(0);
+                    &auth
+                }
+            };
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                auth_ptr,
+                &zero_arrow_options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "{what}");
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, actual_message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            if let Some(expected) = message {
+                assert_eq!(actual_message, expected, "{what}");
+            }
+            if expected_frees == 1 {
+                wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
+            } else {
+                // Not taken: release the counter Arc here.
+                assert_eq!(frees.load(Ordering::SeqCst), 0, "{what}: no free");
+                drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+            }
+        }
+
+        // An accepted auth frees its user_data once on every later failure,
+        // and none of these failures reaches the headers callback.
+        let mut bad_compression_options = default_arrow_stream_configuration_options();
+        bad_compression_options.ipc_compression = 999;
+        #[derive(Debug)]
+        enum ArrowBad {
+            NullSdk,
+            NullTable,
+            NullSchema,
+            EmptySchema,
+            BadIpcBytes,
+            ZeroOptions,
+            BadCompression,
+        }
+        let rows = [
+            (ArrowBad::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (ArrowBad::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (ArrowBad::ZeroOptions, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (
+                ArrowBad::BadCompression,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+        ];
+        for (bad, code) in rows {
+            let what = format!("{bad:?}");
+            // Leaked, so a late or extra free hook never writes freed memory.
+            let counts: &'static ArrowCounts = Box::leak(Box::new(ArrowCounts {
+                frees: AtomicUsize::new(0),
+                callbacks: AtomicUsize::new(0),
+            }));
+            let auth = accepted_headers_auth(counts);
+            let mut zero_arrow_options = default_arrow_stream_configuration_options();
+            zero_arrow_options.struct_size = 0;
+            let (options, schema_ptr, schema_len) = match bad {
+                ArrowBad::ZeroOptions => (
+                    &zero_arrow_options as *const crate::CArrowStreamConfigurationOptions,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                ),
+                ArrowBad::BadCompression => (
+                    &bad_compression_options as *const crate::CArrowStreamConfigurationOptions,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                ),
+                ArrowBad::NullSchema => (ptr::null(), ptr::null(), schema_bytes.len()),
+                ArrowBad::EmptySchema => (ptr::null(), schema_bytes.as_ptr(), 0),
+                ArrowBad::BadIpcBytes => (ptr::null(), BAD_DESCRIPTOR.as_ptr(), 3),
+                ArrowBad::NullSdk | ArrowBad::NullTable => {
+                    (ptr::null(), schema_bytes.as_ptr(), schema_bytes.len())
+                }
+            };
+            let (sdk, table) = match bad {
+                ArrowBad::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
+                ArrowBad::NullTable => (fixture.sdk, ptr::null()),
+                _ => (fixture.sdk, fixture.table.as_ptr()),
+            };
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table,
+                schema_ptr,
+                schema_len,
+                &auth,
+                options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "{what}");
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, _) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            assert_eq!(
+                counts.callbacks.load(Ordering::SeqCst),
+                0,
+                "{what}: the headers callback must not run"
+            );
+            wait_for_count(&counts.frees, 1, format!("{what}: free_user_data once"));
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[cfg(feature = "eos")]
+    #[test]
+    fn create_persistent_stream_with_auth_rejects_federated_auth() {
+        let fixture = Fixture::new();
+        // The last row has no IdP callback: the kind is rejected before the fields.
+        for (bad, null_callback) in [
+            (BadArg::Valid, false),
+            (BadArg::NullSdk, false),
+            (BadArg::Valid, true),
+        ] {
+            let what = format!("{bad:?}, null idp_token_callback: {null_callback}");
+            let (user_data, frees) = counted_user_data();
+            let mut auth = base_auth(Kind::FEDERATED, user_data);
+            if null_callback {
+                auth.idp_token_callback = None;
+            }
+            let mut result = presumed_success_result();
+            create_fails(
+                fixture.args(bad),
+                &auth,
+                Entry::Persistent,
+                &mut result,
+                &what,
+            );
+            assert_eq!(
+                result.error_code,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                "{what}"
+            );
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            assert_eq!(
+                message, "federated auth is not supported for persistent streams",
+                "{what}"
+            );
+            assert_eq!(frees.load(Ordering::SeqCst), 1, "{what}: free_user_data");
         }
         zerobus_sdk_free(fixture.sdk);
     }

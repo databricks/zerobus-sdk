@@ -15,6 +15,12 @@
   `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
   including asynchronous federated authentication.
 
+- Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams. PAT is
+  not supported for Arrow streams.
+- Added `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
+  (`eos`, in development). PAT requires the `pat-auth` feature; federated
+  authentication is not supported.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -253,6 +259,10 @@
   `zerobus_sdk_create_stream_with_auth` and
   `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
   The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+- Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams, and
+  `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
+  (`eos`, under `ZEROBUS_EOS`). Persistent PAT authentication requires the
+  `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

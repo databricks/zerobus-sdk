@@ -18,10 +18,10 @@ use zerobus_ffi::{
     zerobus_persistent_stream_is_closed, zerobus_persistent_stream_resume_watermark,
     zerobus_persistent_stream_wait_for_offset, zerobus_sdk_builder_build,
     zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-    zerobus_sdk_create_persistent_stream,
+    zerobus_sdk_create_persistent_stream, zerobus_sdk_create_persistent_stream_with_auth,
     zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CHeaders,
-    CResult, CStreamConfigurationOptions, CZerobusPersistentStream, CZerobusSdk,
-    ZEROBUS_ERROR_INVALID_ARGUMENT,
+    CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusPersistentStream,
+    CZerobusSdk, ZEROBUS_ERROR_INVALID_ARGUMENT,
 };
 use zerobus_test_support::grpc::{start_mock_server, MockZerobusServer};
 
@@ -223,47 +223,70 @@ fn create_ingest_single_and_batch_then_flush_and_close() {
 
 #[test]
 fn resume_keeps_id_and_continues_at_watermark_plus_one() {
-    let env = Env::new();
-    let opts = options(RECORD_TYPE_JSON);
-    let mut result = new_result();
-    let stream = env.create(&opts, None, ptr::null(), &mut result);
-    assert!(!stream.is_null());
-    let stream_id = env.stream_id(stream);
+    for with_auth in [false, true] {
+        let env = Env::new();
+        let opts = options(RECORD_TYPE_JSON);
+        let table = CString::new(TABLE_NAME).unwrap();
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+        auth.headers_callback = Some(empty_headers);
+        let create = |resume, result: &mut CResult| {
+            if with_auth {
+                zerobus_sdk_create_persistent_stream_with_auth(
+                    env.sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &auth,
+                    resume,
+                    &opts,
+                    result,
+                )
+            } else {
+                env.create(&opts, None, resume, result)
+            }
+        };
+        let mut result = new_result();
+        let stream = create(ptr::null(), &mut result);
+        assert!(!stream.is_null());
+        let stream_id = env.stream_id(stream);
 
-    assert_eq!(ingest_json(stream, r#"{"id":1}"#), 0);
-    flush(stream);
-    close_and_free(stream);
-    assert_eq!(env.committed_offset(&stream_id), Some(0));
+        assert_eq!(ingest_json(stream, r#"{"id":1}"#), 0);
+        flush(stream);
+        close_and_free(stream);
+        assert_eq!(env.committed_offset(&stream_id), Some(0));
 
-    let resume_id = CString::new(stream_id.clone()).unwrap();
-    let mut resume_result = new_result();
-    let resumed = env.create(&opts, None, resume_id.as_ptr(), &mut resume_result);
-    assert!(
-        !resumed.is_null(),
-        "resume: {:?}",
-        take_error(&mut resume_result)
-    );
-    assert_eq!(
-        env.stream_id(resumed),
-        stream_id,
-        "resume keeps the stream id"
-    );
+        let resume_id = CString::new(stream_id.clone()).unwrap();
+        let mut resume_result = new_result();
+        let resumed = create(resume_id.as_ptr(), &mut resume_result);
+        assert!(
+            !resumed.is_null(),
+            "resume: {:?}",
+            take_error(&mut resume_result)
+        );
+        assert_eq!(
+            env.stream_id(resumed),
+            stream_id,
+            "resume keeps the stream id"
+        );
 
-    let mut watermark = -1i64;
-    assert!(zerobus_persistent_stream_resume_watermark(
-        resumed,
-        &mut watermark
-    ));
-    assert_eq!(watermark, 0);
+        let mut watermark = -1i64;
+        assert!(zerobus_persistent_stream_resume_watermark(
+            resumed,
+            &mut watermark
+        ));
+        assert_eq!(watermark, 0);
 
-    assert_eq!(
-        ingest_json(resumed, r#"{"id":2}"#),
-        1,
-        "offsets start at watermark + 1"
-    );
-    flush(resumed);
-    close_and_free(resumed);
-    assert_eq!(env.committed_offset(&stream_id), Some(1));
+        assert_eq!(
+            ingest_json(resumed, r#"{"id":2}"#),
+            1,
+            "offsets start at watermark + 1"
+        );
+        flush(resumed);
+        close_and_free(resumed);
+        assert_eq!(env.committed_offset(&stream_id), Some(1));
+    }
 }
 
 #[test]

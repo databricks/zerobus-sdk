@@ -141,7 +141,7 @@ FFI release libraries do not include them.
 
 | Operation | Entry points |
 |-----------|--------------|
-| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider`, `zerobus_sdk_create_persistent_stream_with_auth` |
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
@@ -164,6 +164,89 @@ when fields are appended.
 | `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
 | `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
+
+`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+and federated auth. PAT is not supported for Arrow streams. With `eos`,
+`zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
+OAuth, and PAT (with `pat-auth`), but not federated auth.
+
+For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
+streams with one record batch each. The schema must match the target table.
+This function reads the connection and credential environment variables, ingests
+all supplied batches, then flushes and closes the stream:
+
+```c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "zerobus.h"
+
+int ingest_arrow_batches(const uint8_t *schema_ipc, uintptr_t schema_len,
+                         const uint8_t *const *batches,
+                         const uintptr_t *batch_lens, uintptr_t batch_count) {
+    const char *endpoint = getenv("ZEROBUS_SERVER_ENDPOINT");
+    const char *workspace_url = getenv("DATABRICKS_WORKSPACE_URL");
+    const char *table_name = getenv("ZEROBUS_TABLE_NAME");
+    const char *client_id = getenv("DATABRICKS_CLIENT_ID");
+    const char *client_secret = getenv("DATABRICKS_CLIENT_SECRET");
+    if (!endpoint || !workspace_url || !table_name || !client_id || !client_secret) {
+        fprintf(stderr, "Set the Zerobus connection and credential environment variables.\n");
+        return 1;
+    }
+
+    CResult r = { .struct_size = sizeof(CResult) };
+    CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint);
+    zerobus_sdk_builder_unity_catalog_url(builder, workspace_url);
+    CZerobusSdk *sdk = zerobus_sdk_builder_build(builder, &r);
+    if (!sdk) {
+        fprintf(stderr, "SDK creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        return 1;
+    }
+
+    CStreamAuth auth = {0};
+    auth.struct_size = sizeof(auth);
+    auth.kind = CStreamAuthKind_OAUTH;
+    auth.client_id = client_id;
+    auth.client_secret = client_secret;
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    CArrowStream *stream = zerobus_sdk_create_arrow_stream_with_auth(
+        sdk, table_name, schema_ipc, schema_len, &auth, NULL, &r);
+    if (!stream) {
+        fprintf(stderr, "Stream creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        zerobus_sdk_free(sdk);
+        return 1;
+    }
+
+    int failed = 0;
+    for (uintptr_t i = 0; i < batch_count; i++) {
+        r = (CResult){ .struct_size = sizeof(CResult) };
+        if (zerobus_arrow_stream_ingest_batch(stream, batches[i], batch_lens[i], &r) < 0) {
+            fprintf(stderr, "Ingest failed: %s\n", r.error_message ? r.error_message : "unknown error");
+            zerobus_free_error_message(r.error_message);
+            failed = 1;
+            break;
+        }
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_flush(stream, &r)) {
+        fprintf(stderr, "Flush failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_close(stream, &r)) {
+        fprintf(stderr, "Close failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    zerobus_arrow_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    return failed;
+}
+```
 
 A null federated `client_id` selects account federation. `cache_identity` is a
 stable, non-empty id for one logical federated identity. For account-level
@@ -233,8 +316,9 @@ the SDK retries it when recovery is enabled. A message from
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
-`zerobus_sdk_create_stream_with_auth` or its `_async` variant. Its token callback
-fills a zeroed `CIdpToken` output
+`zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
+`zerobus_sdk_create_arrow_stream_with_auth`. Its token callback fills a zeroed
+`CIdpToken` output
 buffer. The SDK sets `struct_size` to the buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
@@ -262,8 +346,9 @@ one-shot credential-refresh retry that OAuth streams get at creation is
 skipped, because a PAT cannot be refreshed. The workspace URL is not used for
 PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
-Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
-`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth),
+`zerobus_sdk_create_arrow_stream_with_headers_provider`, or
+`zerobus_sdk_create_arrow_stream_with_auth` with another kind for those.
 
 Token caching applies to the built-in OAuth and federated authentication paths
 only; a PAT is sent as-is and is never cached. Configure it on the SDK builder
