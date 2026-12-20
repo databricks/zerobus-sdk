@@ -10,6 +10,7 @@ package zerobus
 
 #include <stdlib.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -46,12 +47,13 @@ typedef struct CHeader {
 } CHeader;
 
 typedef struct CHeaders {
+    uintptr_t struct_size;
     struct CHeader *headers;
     uintptr_t count;
     char *error_message;
 } CHeaders;
 
-typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, CHeaders *out);
 
 // Ack callback function pointers, mirroring the C FFI struct. The Go SDK has no
 // ack-callback API yet and leaves these null; they exist only to keep the struct
@@ -77,6 +79,8 @@ typedef struct CStreamConfigurationOptions {
     AckOnAckCallback ack_on_ack;
     AckOnErrorCallback ack_on_error;
     void *ack_user_data;
+    bool has_max_ingest_payload_bytes;
+    uint64_t max_ingest_payload_bytes;
 } CStreamConfigurationOptions;
 
 // Forward declare functions we need
@@ -117,12 +121,14 @@ extern CZerobusStream* zerobus_sdk_create_stream_with_headers_provider(
 // an error, each allocated with zerobus_alloc_cstring; the FFI takes ownership of
 // both strings and frees them.
 typedef struct CIdpToken {
+    uintptr_t struct_size;
     char* token;
     char* error_message;
     bool is_retryable;
+    uint8_t reserved0[7];
 } CIdpToken;
 
-typedef CIdpToken (*IdpTokenSupplierCallback)(void* user_data);
+typedef void (*IdpTokenSupplierCallback)(void* user_data, CIdpToken *out);
 
 extern CZerobusStream* zerobus_sdk_create_stream_with_federated_token(
     CZerobusSdk* sdk,
@@ -181,7 +187,7 @@ extern bool zerobus_get_default_config(CStreamConfigurationOptions* out);
 
 extern char* zerobus_alloc_cstring(const uint8_t* data, uintptr_t len);
 extern CHeader* zerobus_alloc_header_array(uintptr_t count);
-extern void zerobus_free_headers(CHeaders headers);
+extern void zerobus_free_headers(CHeaders *headers);
 
 // Go functions exported to C. Each takes the cgo.Handle as an integer: Go must
 // never hold a handle in a pointer-typed variable (see the runtime/cgo docs), so
@@ -190,19 +196,26 @@ extern void goGetHeaders(uintptr_t handle, CHeader** headers, uintptr_t* count, 
 extern void goFreeHeadersProvider(uintptr_t handle);
 
 // C callback that matches the HeadersProviderCallback signature
-static CHeaders cHeadersCallback(void* userData) {
-    CHeader* headers = NULL;
+static void cHeadersCallback(void *userData, CHeaders *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CHeaders)) size = sizeof(CHeaders);
+    out->struct_size = size;
+    // The original fields are required; later fields may be absent.
+    if (size < offsetof(CHeaders, error_message) + sizeof(out->error_message)) return;
+    CHeader *headers = NULL;
     uintptr_t count = 0;
-    char* error = NULL;
-
-    // Call Go function
+    char *error = NULL;
     goGetHeaders((uintptr_t)userData, &headers, &count, &error);
+    out->headers = headers;
+    out->count = count;
+    out->error_message = error;
+}
 
-    CHeaders result;
-    result.headers = headers;
-    result.count = count;
-    result.error_message = error;
-    return result;
+// Invoke the bridge with an integer handle for package tests.
+static void testHeadersCallback(uintptr_t handle, CHeaders *out) {
+    cHeadersCallback((void *)handle, out);
 }
 
 // C callback matching HeadersProviderFreeCallback; deletes the cgo.Handle so the
@@ -229,13 +242,24 @@ extern void goGetIdpToken(uintptr_t handle, char** token, char** error, bool* is
 extern void goFreeIdpTokenSupplier(uintptr_t handle);
 
 // C callback matching IdpTokenSupplierCallback.
-static CIdpToken cIdpTokenCallback(void* userData) {
-    CIdpToken result;
-    result.token = NULL;
-    result.error_message = NULL;
-    result.is_retryable = false;
-    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
-    return result;
+static void cIdpTokenCallback(void *userData, CIdpToken *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CIdpToken)) size = sizeof(CIdpToken);
+    out->struct_size = size;
+    if (size < offsetof(CIdpToken, is_retryable) + sizeof(out->is_retryable)) return;
+    char *token = NULL, *error = NULL;
+    bool retryable = false;
+    goGetIdpToken((uintptr_t)userData, &token, &error, &retryable);
+    out->token = token;
+    out->error_message = error;
+    out->is_retryable = retryable;
+}
+
+// Invoke the IdP token bridge with an integer handle for package tests.
+static void testIdpTokenCallback(uintptr_t handle, CIdpToken *out) {
+    cIdpTokenCallback((void *)handle, out);
 }
 
 // Deletes the cgo.Handle once the Rust core is done with the supplier.
@@ -351,6 +375,7 @@ extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 #define ZEROBUS_STRUCT_HEADER 5
 #define ZEROBUS_STRUCT_HEADERS 6
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
+#define ZEROBUS_STRUCT_STREAM_AUTH 11
 
 */
 import "C"
@@ -365,7 +390,7 @@ import (
 
 // expectedFfiAbiVersion is the ABI version this SDK is built against; it must
 // match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
-const expectedFfiAbiVersion = uint32(4)
+const expectedFfiAbiVersion = uint32(5)
 
 var (
 	ffiAbiCheckOnce sync.Once
@@ -400,6 +425,31 @@ func checkFfiAbiVersion(actual uint32) error {
 // public struct selected by a ZEROBUS_STRUCT_* kind, or 0 for an unknown kind.
 func ffiStructSize(kind int32) uintptr {
 	return uintptr(C.zerobus_ffi_struct_size(C.int32_t(kind)))
+}
+
+// These package-test helpers call the actual C bridges.
+func ffiTestHeadersCallback(handle uintptr, out unsafe.Pointer) {
+	C.testHeadersCallback(C.uintptr_t(handle), (*C.CHeaders)(out))
+}
+
+func ffiTestIdpTokenCallback(handle uintptr, out unsafe.Pointer) {
+	C.testIdpTokenCallback(C.uintptr_t(handle), (*C.CIdpToken)(out))
+}
+
+func ffiTestTakeIdpToken(out unsafe.Pointer) (string, string, bool) {
+	value := (*C.CIdpToken)(out)
+	token, message := "", ""
+	if value.token != nil {
+		token = C.GoString(value.token)
+		C.zerobus_free_error_message(value.token)
+		value.token = nil
+	}
+	if value.error_message != nil {
+		message = C.GoString(value.error_message)
+		C.zerobus_free_error_message(value.error_message)
+		value.error_message = nil
+	}
+	return token, message, bool(value.is_retryable)
 }
 
 // ffiMirrorStructSizes returns the compile-time sizes of the C structs this
@@ -529,6 +579,9 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		ack_on_ack:    nil,
 		ack_on_error:  nil,
 		ack_user_data: nil,
+		// No payload-limit option in the Go SDK yet; the core default applies.
+		has_max_ingest_payload_bytes: C.bool(false),
+		max_ingest_payload_bytes:     0,
 	}
 }
 
@@ -694,7 +747,8 @@ func goGetHeaders(handle C.uintptr_t, headers **C.CHeader, count *C.uintptr_t, e
 			// that were set. C.CString would have cut the string at the NUL and
 			// sent the rest, so reject it. The message names only the key: the
 			// value may be a credential.
-			C.zerobus_free_headers(C.CHeaders{headers: cHeaders, count: C.uintptr_t(idx)})
+			partial := C.CHeaders{struct_size: C.sizeof_CHeaders, headers: cHeaders, count: C.uintptr_t(idx)}
+			C.zerobus_free_headers(&partial)
 			*errorMsg = ffiErrorCString(fmt.Sprintf("HeadersProvider returned header %q with a NUL byte in its name or value", key))
 			return
 		}

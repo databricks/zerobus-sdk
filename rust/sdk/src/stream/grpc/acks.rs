@@ -41,17 +41,19 @@ impl ZerobusStream {
             .map(Self::normalize_wait_error)
     }
 
-    /// The terminal cause the supervisor published once this stream has failed, or `None`
-    /// while it is still open. `recreate_stream` prefers this over a replay enqueue's own
-    /// error, as a guard so the caller sees the replacement's true (possibly terminal)
-    /// verdict when the enqueue races the replacement's failure.
+    /// Internal: the terminal cause the stream published once it failed on its own, or `None`
+    /// while it is still open. Not part of the supported public API. `recreate_stream` prefers
+    /// it over a replay enqueue's own error, so the caller sees the replacement's true (possibly
+    /// terminal) verdict when the enqueue races the failure; the language bindings use it to
+    /// report a failed stream's real cause.
     ///
-    /// `is_closed` becomes visible before the cause is published, so this waits for
-    /// `terminal_token` (which every path cancels immediately after setting `is_closed`, with
-    /// no await in between) before reading — the same hand-off `mux_lane::terminal_cause` uses.
-    /// It cannot hang: a set `is_closed` guarantees the token is already cancelled or about to
-    /// be, and a still-open stream returns `None` without awaiting.
-    pub(crate) async fn published_error(&self) -> Option<ZerobusError> {
+    /// Waits for `terminal_token` before reading, so the cause is visible (every path cancels
+    /// the token right after setting `is_closed`, so this returns promptly and never hangs; a
+    /// still-open stream returns `None` without awaiting). It may return a lingering transient
+    /// error if called after a clean `close()` during recovery, so callers use it only on a
+    /// stream already known to have failed.
+    #[doc(hidden)]
+    pub async fn published_error(&self) -> Option<ZerobusError> {
         if !self.is_closed.load(Ordering::Relaxed) {
             return None;
         }

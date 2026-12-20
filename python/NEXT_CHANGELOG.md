@@ -41,6 +41,17 @@
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
+- Added a `producer_id` keyword argument to `ZerobusSdk` (sync and async). It sets
+  a producer id: the name of the application or component that writes the data. The
+  SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK
+  prefix and before the application name. A blank value means no producer id. The
+  constructor trims the id, then raises `NonRetriableException` if it is longer
+  than 128 bytes or holds a byte outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``. It also raises it if a producer id is set and the
+  application name is not ASCII. A `user-agent` from a headers provider must be
+  ASCII: the SDK does not check it, and the server drops a non-ASCII
+  `user-agent`. The default `user-agent` is unchanged.
+
 ### Bug Fixes
 
 - Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
@@ -117,3 +128,4 @@
   to `zerobus` and `zerobus.sdk.sync`, its async counterpart `zerobus.sdk.aio.get_token`,
   and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
   the access token.
+- Added the `producer_id` keyword argument to `ZerobusSdk` (sync and async).

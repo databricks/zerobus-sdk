@@ -69,9 +69,10 @@ check: fmt lint
 
 test: test-rust test-dotnet
 
+# CI prebuilds with TEST_ARGS=--no-run so linker retries never rerun tests.
 test-rust:
 	@echo "Running Rust tests..."
-	cd ../rust/ffi && cargo test --features $(FFI_FEATURES) -- --test-threads=1
+	cd ../rust/ffi && cargo test $(TEST_ARGS) --features $(FFI_FEATURES) -- --test-threads=1
 
 test-dotnet: build-rust
 	@echo "Running .NET unit tests..."

@@ -78,7 +78,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
    *
    * @param payload the encoded record bytes
    * @return the offset ID assigned to this record
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
    * @throws ZerobusException if an error occurs
    */
   protected final long ingestEncoded(byte[] payload) throws ZerobusException {
@@ -92,7 +92,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
    *
    * @param payloads the encoded record byte arrays
    * @return the batch offset ID, or empty if {@code payloads} is empty
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
    * @throws ZerobusException if an error occurs
    */
   protected final java.util.Optional<Long> ingestEncoded(List<byte[]> payloads)
@@ -114,11 +114,16 @@ abstract class BaseZerobusStream implements AutoCloseable {
    * record in a tight loop limits throughput to one record per round-trip.)
    *
    * @param offset the offset to wait for (typically the last offset returned by an ingest loop)
-   * @throws NonRetriableException if the stream is closed
-   * @throws ZerobusException if an error occurs or the wait times out
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
+   * @throws ZerobusException if the stream failed with a transient cause, or another error occurs
+   *     (e.g. a timeout)
    */
   public void waitForOffset(long offset) throws ZerobusException {
-    ensureOpen();
+    // Don't surface the terminal cause here: if everything is already acked, the native call
+    // returns normally. Let it decide; it returns the real cause only when records are pending.
+    if (nativeHandle == 0) {
+      throw new NonRetriableException("Stream is closed");
+    }
     nativeWaitForOffset(nativeHandle, offset);
   }
 
@@ -129,11 +134,16 @@ abstract class BaseZerobusStream implements AutoCloseable {
    * once (after a bounded batch, or periodically for a long-running stream). It returns once
    * everything queued so far is acknowledged.
    *
-   * @throws NonRetriableException if the stream is closed
-   * @throws ZerobusException if an error occurs or the flush times out
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
+   * @throws ZerobusException if the stream failed with a transient cause, or another error occurs
+   *     (e.g. a timeout)
    */
   public void flush() throws ZerobusException {
-    ensureOpen();
+    // Don't surface the terminal cause here: if everything is already acked, the native call
+    // returns normally. Let it decide; it returns the real cause only when records are pending.
+    if (nativeHandle == 0) {
+      throw new NonRetriableException("Stream is closed");
+    }
     nativeFlush(nativeHandle);
     logger.info("All records have been flushed");
   }
@@ -283,13 +293,16 @@ abstract class BaseZerobusStream implements AutoCloseable {
   /**
    * Ensures the stream is open.
    *
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
    */
   protected void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
+      // Use-after-close: non-retryable.
       throw new NonRetriableException("Stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
+      // Failed on its own: throw the real published cause; a clean close has none.
+      nativeThrowTerminalCause(nativeHandle);
       throw new NonRetriableException("Stream is closed");
     }
   }
@@ -307,6 +320,8 @@ abstract class BaseZerobusStream implements AutoCloseable {
   private native void nativeWaitForOffset(long handle, long offset);
 
   private native void nativeFlush(long handle);
+
+  private native void nativeThrowTerminalCause(long handle);
 
   private native void nativeClose(long handle) throws ZerobusException;
 

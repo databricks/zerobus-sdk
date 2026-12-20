@@ -159,10 +159,30 @@ namespace zerobus {
 #define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
 
 /**
+ * Zstandard compression of each whole gRPC request message.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
+
+/**
+ * Decode dictionary-encoded columns to plain values before sending.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_HYDRATE 0
+
+/**
+ * Resend dictionaries when their values change.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_RESEND 1
+
+/**
+ * Send dictionary deltas when possible.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_DELTA 2
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 4
+#define ZEROBUS_FFI_ABI_VERSION 5
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -226,9 +246,17 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
 
 /**
+ * `CStreamAuth`.
+ */
+#define ZEROBUS_STRUCT_STREAM_AUTH 11
+
+/**
  * A single header key-value pair for C FFI.
  *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+ * Values for keys ending in `-bin` must be standard base64 text, padded or
+ * unpadded. The SDK decodes them; raw binary values are not supported.
  */
 typedef struct CHeader {
   char *key;
@@ -236,7 +264,15 @@ typedef struct CHeader {
 } CHeader;
 
 /**
- * A collection of headers returned from the headers provider callback.
+ * A collection of headers filled by the headers provider callback.
+ *
+ * The SDK zeroes this buffer and sets `struct_size` to its size before the
+ * callback. Write only fields fully covered by that size. Set `struct_size`
+ * to the size written, at most the supplied size; leaving it unchanged means
+ * the whole supplied buffer was written. The minimum is the end of
+ * `error_message`. An invalid returned size fails the call with a
+ * non-retryable error; cleanup uses only complete fields covered by that size,
+ * capped at the supplied buffer size.
  *
  * `error_message` is null on success. A plain message reports a permanent
  * error; a message built by `zerobus_alloc_retryable_error_message` reports a
@@ -246,10 +282,11 @@ typedef struct CHeader {
  *
  * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
  * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
- * SDK takes ownership of the whole `CHeaders` and frees it after each call, so
- * the callback must not free it or return static or shared memory.
+ * SDK owns and frees these contents after each call, not the struct itself.
+ * The callback must not free them or use static or shared memory.
  */
 typedef struct CHeaders {
+  uintptr_t struct_size;
   struct CHeader *headers;
   uintptr_t count;
   char *error_message;
@@ -275,10 +312,12 @@ typedef struct CZerobusSdk {
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CArrowStreamConfigurationOptions)`, then call
  * `zerobus_arrow_get_default_config` before changing fields. New fields are
- * only appended. A `struct_size` smaller than the end of
+ * only appended. An appended field must start at or after the previous
+ * `sizeof`. A `struct_size` smaller than the end of
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
  * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
- * with a non-retryable error. Every `bool` field must hold 0 or 1.
+ * with a non-retryable error. Older sizes get defaults for fields they do not
+ * cover. Every `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -291,7 +330,8 @@ typedef struct CArrowStreamConfigurationOptions {
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
   /**
-   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
+   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values: IPC LZ4 or zstd, gRPC zstd,
+   * or none. Other values are rejected.
    */
   int32_t ipc_compression;
   /**
@@ -304,6 +344,18 @@ typedef struct CArrowStreamConfigurationOptions {
    * Bounded transport cleanup still runs when the value is 0.
    */
   uint64_t stream_paused_max_wait_time_ms;
+  /**
+   * One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
+   * Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+   * dictionary-encoded columns fails stream creation with
+   * `ZEROBUS_ERROR_INVALID_SCHEMA`.
+   */
+  int32_t dictionary_handling;
+  /**
+   * Must be 0; another value fails stream creation with a non-retryable
+   * error. Ends the struct at its last field, with no tail padding.
+   */
+  uint32_t reserved0;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -336,13 +388,12 @@ typedef struct CResult {
  * Function pointer type for the headers provider callback.
  * A `user-agent` value returned by a `HeadersProviderCallback` is sent before
  * the SDK value in the same header.
- * The callback should return a CHeaders struct.
+ * Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
  * retries when recovery is enabled.
- * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
-typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
 /**
  * The result of an IdP token callback.
@@ -353,8 +404,16 @@ typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
  * and frees them with its own allocator, and on Windows the caller's heap and
  * this library's can differ. If both are set, the error wins and both are
  * freed.
+ *
+ * The SDK zeroes the buffer and sets `struct_size` to its capacity. Write only
+ * complete fields covered by it. Set `struct_size` to the size written, at
+ * most the supplied size; leaving it unchanged means the full buffer was
+ * written. The minimum is the end of `is_retryable`. Invalid sizes fail
+ * permanently; cleanup uses only complete fields covered by the returned size,
+ * capped at the supplied buffer size.
  */
 typedef struct CIdpToken {
+  uintptr_t struct_size;
   /**
    * The current external IdP token, or null on failure.
    */
@@ -366,13 +425,20 @@ typedef struct CIdpToken {
   /**
    * Whether the failure is transient. A retryable failure is retried like a
    * failed OAuth token request; a non-retryable one stops stream recovery.
-   * Ignored on success.
+   * Ignored on success, but must still be 0 or 1: any other byte fails the
+   * call.
    */
   bool is_retryable;
+  /**
+   * Must be 0 where the returned size covers it: any other byte fails the
+   * call. Ends the struct at its last field, with no tail padding.
+   */
+  uint8_t reserved0[7];
 } CIdpToken;
 
 /**
  * Function pointer type for the IdP token callback.
+ * Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
  *
  * Called only when the SDK must mint or refresh the exchanged Databricks token
  * (a cache miss or a proactive refresh), never per request. It runs on an
@@ -380,7 +446,7 @@ typedef struct CIdpToken {
  * tables, and may perform a network call, so it must be thread-safe. It must
  * not unwind across the FFI boundary.
  */
-typedef struct CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+typedef void (*IdpTokenSupplierCallback)(void *user_data, struct CIdpToken *out);
 
 /**
  * Opaque C ABI view of a canonical Arrow C Data Interface ArrowArray.
@@ -434,12 +500,14 @@ typedef struct CZerobusStream {
  *
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
- * before changing fields. New fields are only appended. A library reads the
- * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * before changing fields. New fields are only appended. An appended field
+ * must start at or after the previous `sizeof`. A library reads the first
+ * `struct_size` bytes. A `struct_size` smaller than the end of
  * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
  * struct with non-zero bytes this library does not know, makes stream
- * creation fail with a non-retryable error. Every `bool` field must hold 0
- * or 1.
+ * creation fail with a non-retryable error. A struct from an older header (at
+ * least the minimum) gets defaults for the fields it does not cover. Every
+ * `bool` field must hold 0 or 1.
  */
 typedef struct CStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -485,6 +553,19 @@ typedef struct CStreamConfigurationOptions {
   void (*ack_on_ack)(int64_t offset_id, void *user_data);
   void (*ack_on_error)(int64_t offset_id, const char *error_message, void *user_data);
   void *ack_user_data;
+  /**
+   * When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
+   */
+  bool has_max_ingest_payload_bytes;
+  /**
+   * Maximum total encoded record bytes per ingest call, for JSON and proto
+   * records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+   * A larger ingest call fails with a non-retryable error before any send;
+   * the `_nowait` calls drop such a record without reporting it. A value
+   * above the default passes this check, but the server rejects a request
+   * above 10 MiB.
+   */
+  uint64_t max_ingest_payload_bytes;
 } CStreamConfigurationOptions;
 
 /**
@@ -500,6 +581,93 @@ typedef struct CStreamConfigurationOptions {
 typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
                                           const struct CResult *result,
                                           void *user_data);
+
+/**
+ * Authentication kind for `CStreamAuth`. Zero is not a valid kind.
+ */
+typedef uint32_t CStreamAuthKind;
+/**
+ * Authenticate with a headers callback.
+ */
+#define CStreamAuthKind_HEADERS_PROVIDER 1
+/**
+ * Authenticate with OAuth client credentials.
+ */
+#define CStreamAuthKind_OAUTH 2
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Authenticate with a personal access token (Private Preview).
+ */
+#define CStreamAuthKind_PAT 3
+#endif
+/**
+ * Authenticate with an external IdP token.
+ */
+#define CStreamAuthKind_FEDERATED 4
+
+/**
+ * Stream authentication. Zero the struct, including padding, and set
+ * `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
+ * The minimum accepted size is the end of `cache_identity` (80 bytes on
+ * 64-bit targets). Sizes below that minimum or above 4096 are rejected.
+ * Unknown trailing bytes must be zero.
+ *
+ * HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
+ * `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
+ * rejects `headers_callback`, `client_id`, `client_secret`,
+ * `idp_token_callback`, and `cache_identity`. FEDERATED uses
+ * `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
+ * `client_id` selects account federation. It rejects `headers_callback`,
+ * `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+ * A null `CStreamAuth` pointer or a null required field fails with
+ * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+ * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+ *
+ * A null struct, or one with a size below the minimum or above 4096, leaves
+ * `user_data` with the caller. Otherwise, the FFI takes it when
+ * `free_user_data` is set, even if another size or field check rejects the
+ * struct. The hook runs exactly once: at once if no callback owner takes
+ * `user_data`; otherwise after the last owner drops and its callbacks return,
+ * which can be after a failed create returns. Without
+ * the hook, the caller must keep `user_data` alive until all callbacks finish.
+ * Callbacks and the free hook may run on internal threads, must be thread-safe,
+ * and must not unwind across the C boundary.
+ * Strings and the struct need only remain valid until the create call returns.
+ */
+typedef struct CStreamAuth {
+  uintptr_t struct_size;
+  CStreamAuthKind kind;
+  /**
+   * Required for HEADERS_PROVIDER; follows `HeadersProviderCallback`.
+   */
+  void (*headers_callback)(void *user_data, struct CHeaders *out);
+  void *user_data;
+  void (*free_user_data)(void *user_data);
+  /**
+   * Required for OAUTH; optional federation client ID for FEDERATED.
+   */
+  const char *client_id;
+  /**
+   * Required for OAUTH.
+   */
+  const char *client_secret;
+  /**
+   * Required for PAT.
+   */
+  const char *token;
+  /**
+   * Required for FEDERATED; follows `IdpTokenSupplierCallback`.
+   */
+  void (*idp_token_callback)(void *user_data, struct CIdpToken *out);
+  /**
+   * A stable, non-empty id for one logical federated identity. For account-level
+   * federation, streams on the same SDK that write the same table with the same id
+   * share one exchanged token, and two ids never share one. Workload identity
+   * federation caches by `client_id` instead.
+   * Never derive it from a pointer, which can be reused.
+   */
+  const char *cache_identity;
+} CStreamAuth;
 
 /**
  * Function pointer type for async offset-returning operations.
@@ -593,7 +761,7 @@ extern "C" {
 
 /**
  * Allocate a zeroed `CHeader` array of `count` elements for a headers callback
- * to populate and return in a `CHeaders`.
+ * to store in the `CHeaders` it fills.
  *
  * Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
  * `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,
@@ -631,9 +799,13 @@ char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
 char *zerobus_alloc_retryable_error_message(const uint8_t *data, uintptr_t len);
 
 /**
- * Free headers returned from callback
+ * Free the contents of `headers`, not the caller-owned struct. Null is a no-op.
+ * Read only complete fields covered by `struct_size`, capped at this library's
+ * struct size even if the reported size is invalid. Without a complete count,
+ * the array itself is freed but its elements cannot be identified and are leaked.
+ * The caller must supply valid pointers in each covered field.
  */
-void zerobus_free_headers(struct CHeaders headers);
+void zerobus_free_headers(struct CHeaders *headers);
 
 /**
  * Creates an Arrow Flight stream authenticated with OAuth client credentials.
@@ -882,6 +1054,25 @@ void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const c
 void zerobus_sdk_builder_connection_per_stream(struct CZerobusSdkBuilder *builder, bool enabled);
 
 /**
+ * Enables or disables caching of tokens minted by the built-in OAuth and
+ * federated authentication paths. Enabled by default. Has no effect on
+ * personal access token authentication, which sends a fixed token. No-op on
+ * null.
+ */
+void zerobus_sdk_builder_token_cache_enabled(struct CZerobusSdkBuilder *builder, bool enabled);
+
+/**
+ * Sets the refresh buffer, in milliseconds: a cached token is re-minted on
+ * the next stream creation once it is within this buffer of its expiry.
+ * Default 300000 (5 minutes). The actual lead time is capped at half the
+ * cached token's lifetime. Applies to the built-in OAuth and
+ * federated authentication paths; has no effect on personal access token
+ * authentication, or when token caching is disabled. No-op on null.
+ */
+void zerobus_sdk_builder_token_refresh_buffer_ms(struct CZerobusSdkBuilder *builder,
+                                                 uint64_t buffer_ms);
+
+/**
  * Selects a no-TLS gRPC channel. TLS is on by default.
  */
 void zerobus_sdk_builder_disable_tls(struct CZerobusSdkBuilder *builder);
@@ -960,6 +1151,39 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      CreateStreamAsyncCallback callback,
                                      void *user_data,
                                      struct CResult *result);
+
+/**
+ * Creates a JSON or protobuf stream using `auth`. For JSON, select JSON in
+ * `options` and pass a null descriptor. See `CStreamAuth` for ownership.
+ * The SDK handle must be valid during this call; free must not race it.
+ * Non-null input pointers must be valid.
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *sdk,
+                                                           const char *table_name,
+                                                           const uint8_t *descriptor_proto_bytes,
+                                                           uintptr_t descriptor_proto_len,
+                                                           const struct CStreamAuth *auth,
+                                                           const struct CStreamConfigurationOptions *options,
+                                                           struct CResult *result);
+
+/**
+ * Schedules stream creation using `auth`. Returns `true` once the request has
+ * been validated and scheduled; then calls `callback` exactly once on an
+ * internal thread. The SDK handle must be valid during this call; free must
+ * not race its start. Free does not cancel pending creates, which may still
+ * return a stream. Non-null input pointers must be valid until this call
+ * returns. The callback and its user data must remain valid until invoked.
+ * See `CStreamAuth` for ownership.
+ */
+bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
+                                               const char *table_name,
+                                               const uint8_t *descriptor_proto_bytes,
+                                               uintptr_t descriptor_proto_len,
+                                               const struct CStreamAuth *auth,
+                                               const struct CStreamConfigurationOptions *options,
+                                               CreateStreamAsyncCallback callback,
+                                               void *callback_user_data,
+                                               struct CResult *result);
 
 #if defined(ZEROBUS_PAT_AUTH)
 /**
@@ -1137,10 +1361,10 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  * - `client_id`: the Databricks service principal for workload identity
  *   federation, or null for account-level federation.
  * - `cache_identity`: a stable, non-empty id for one logical federated
- *   identity. For account-level federation, streams with the same id share one
- *   exchanged token and two ids never share one. Workload identity federation
- *   caches by `client_id` instead. Never derive it from a pointer, which can be
- *   reused.
+ *   identity. For account-level federation, streams on the same SDK that
+ *   write the same table with the same id share one exchanged token, and two
+ *   ids never share one. Workload identity federation caches by `client_id`
+ *   instead. Never derive it from a pointer, which can be reused.
  *
  * Ownership: once this function is called the FFI owns `user_data` and invokes
  * `free_user_data` exactly once on every path, never while an
@@ -1475,6 +1699,25 @@ void zerobus_free_error_message(char *message);
 bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
+ * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
+ * an IPC stream with only a schema. PAT is not supported for Arrow streams.
+ * A PAT auth fails with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its
+ * `user_data` follows the `CStreamAuth` ownership rules. The SDK handle
+ * must be valid during this call; free must not race it. Non-null input pointers
+ * must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_arrow_stream_free`.
+ */
+struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSdk *sdk,
+                                                               const char *table_name,
+                                                               const uint8_t *schema_ipc_bytes,
+                                                               uintptr_t schema_ipc_len,
+                                                               const struct CStreamAuth *auth,
+                                                               const struct CArrowStreamConfigurationOptions *options,
+                                                               struct CResult *result);
+
+/**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
  * Returns NULL on error; free with `zerobus_proto_schema_free`.
  */
@@ -1551,6 +1794,29 @@ bool zerobus_get_token(const char *workspace_url,
  * Free a token and zero it. Accepts null and an already-freed token.
  */
 void zerobus_free_token(struct CZerobusToken *token);
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Creates or resumes a persistent stream using `auth`.
+ *
+ * Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` follows the `CStreamAuth`
+ * ownership rules. See `zerobus_sdk_create_persistent_stream` for
+ * the other arguments. The SDK handle must be valid during this call; free
+ * must not race it. Non-null input pointers must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_persistent_stream_free`.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(struct CZerobusSdk *sdk,
+                                                                                const char *table_name,
+                                                                                const uint8_t *descriptor_proto_bytes,
+                                                                                uintptr_t descriptor_proto_len,
+                                                                                const struct CStreamAuth *auth,
+                                                                                const char *resume_stream_id,
+                                                                                const struct CStreamConfigurationOptions *options,
+                                                                                struct CResult *result);
+#endif
 
 #if defined(ZEROBUS_EOS)
 /**

@@ -32,6 +32,12 @@
 
 ### Internal Changes
 
+- Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal
+  cause. It is backed by two internal getters, `ZerobusStream::published_error()` and the
+  Arrow stream's `terminal_error()`, that return the cause if the stream failed on its own.
+  Both getters are `#[doc(hidden)]` and for the bindings only, not user API. The native ABI
+  is now 7; release a `jni/v*` build from this source before the next Java release.
+
 ### Breaking Changes
 
 ### Deprecations
