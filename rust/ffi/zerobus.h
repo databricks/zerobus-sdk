@@ -2240,6 +2240,7 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * hook for its passed `user_data` before returning. Hooks run on the replacing or
  * clearing thread, on the forwarder thread after a callback set or while a
  * delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
+ * The hook must not unwind or let an exception escape.
  * Queued events go to the callback current at delivery.
  *
  * A successful call from another thread waits for a running callback; do not
