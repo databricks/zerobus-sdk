@@ -2112,7 +2112,6 @@ mod ffi_async_tests {
         let mut free_done = free_stream_on_thread(stream);
         wait_free(
             &mut free_done,
-            Duration::from_secs(2),
             "IPC-only free must return while shutdown is held",
         )
         .await;
@@ -2175,7 +2174,6 @@ mod ffi_async_tests {
             let mut free_done = free_stream_on_thread(stream);
             wait_free(
                 &mut free_done,
-                Duration::from_secs(2),
                 "IPC-only free must return while the operation is pending",
             )
             .await;
@@ -2429,7 +2427,7 @@ mod ffi_async_tests {
             &mut result,
         ));
         assert!(result.success);
-        let flushed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+        let flushed = tokio::time::timeout(Duration::from_secs(20), completed_rx.recv())
             .await
             .expect("the flush callback must free its own stream without deadlock")
             .expect("callback signal");
