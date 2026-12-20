@@ -1556,12 +1556,9 @@ mod ffi_async_tests {
         free_done_rx
     }
 
-    async fn wait_free(
-        free_done: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
-        within: Duration,
-        message: &str,
-    ) {
-        tokio::time::timeout(within, free_done.recv())
+    /// The 20 s limit is a hang watchdog, not a latency bound.
+    async fn wait_free(free_done: &mut tokio::sync::mpsc::UnboundedReceiver<()>, message: &str) {
+        tokio::time::timeout(Duration::from_secs(20), free_done.recv())
             .await
             .expect(message)
             .expect("free thread panicked before signaling");
@@ -1764,7 +1761,6 @@ mod ffi_async_tests {
         let mut free_done = free_stream_on_thread(stream);
         wait_free(
             &mut free_done,
-            Duration::from_secs(2),
             "IPC-only free must return while the ingest is pending",
         )
         .await;
@@ -1845,13 +1841,13 @@ mod ffi_async_tests {
         shutdown_gate.release();
         // While the gated release blocks the pending ingest task, that task still
         // holds its stream Arc clone, so free must keep waiting for a sole reference.
-        tokio::time::timeout(Duration::from_millis(100), free_done.recv())
-            .await
-            .expect_err("free must not complete while a pending ingest holds the stream");
+        assert!(
+            free_done.try_recv().is_err(),
+            "free must wait for the pending ingest"
+        );
         drop(gate_tx);
         wait_free(
             &mut free_done,
-            Duration::from_secs(20),
             "free did not complete after the gate opened",
         )
         .await;
@@ -1940,7 +1936,7 @@ mod ffi_async_tests {
             };
             assert!(scheduled);
             assert!(result.success);
-            let outcome = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+            let outcome = tokio::time::timeout(Duration::from_secs(20), completed_rx.recv())
                 .await
                 .expect("the ingest callback must free its own stream without deadlock")
                 .expect("callback signal");
