@@ -14,7 +14,7 @@
 //! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
-use crate::stream::clone_sdk_arc;
+use crate::stream::{begin_stream_auth, clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
     ZerobusError, ZerobusResult, ZerobusSdk,
@@ -29,6 +29,10 @@ use tokio::sync::RwLock;
 
 /// Record type code for Avro records. Rejected for persistent streams.
 const RECORD_TYPE_AVRO: i32 = 4;
+
+/// Rejection message for federated auth. Both the early reject and the
+/// defensive `StreamCreateAuth::Federated` arm use it.
+const FEDERATED_UNSUPPORTED: &str = "federated auth is not supported for persistent streams";
 
 /// Opaque handle to a persistent stream. Rust owns the memory; free it with
 /// `zerobus_persistent_stream_free`.
@@ -62,6 +66,8 @@ enum PersistentAuth {
         client_secret: String,
     },
     HeadersProvider(Arc<dyn HeadersProvider>),
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken(String),
 }
 
 /// Parsed inputs for a persistent stream open.
@@ -118,6 +124,10 @@ fn apply_persistent_options<'a>(
         } else {
             None
         });
+    let builder = match c.max_ingest_payload_bytes_usize()? {
+        Some(bytes) => builder.max_ingest_payload_bytes(bytes),
+        None => builder,
+    };
 
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
@@ -174,6 +184,8 @@ async fn open_persistent_stream(
             client_secret,
         } => base.oauth(client_id, client_secret),
         PersistentAuth::HeadersProvider(provider) => base.headers_provider(provider),
+        #[cfg(feature = "pat-auth")]
+        PersistentAuth::PersonalAccessToken(token) => base.personal_access_token(token),
     };
 
     let builder = match record_type {
@@ -209,7 +221,7 @@ async fn open_persistent_stream(
     NativePersistentStream::into_raw(stream, ack_gate)
 }
 
-/// Parses the table, descriptor, resume ID, and options shared by both create entry points.
+/// Parses inputs shared by the persistent create entry points.
 unsafe fn parse_open_request(
     table_name: *const c_char,
     descriptor_proto_bytes: *const u8,
@@ -267,6 +279,83 @@ fn finish_open(
             ptr::null_mut()
         }
     }
+}
+
+/// Creates or resumes a persistent stream using `auth`.
+///
+/// Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+/// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` follows the `CStreamAuth`
+/// ownership rules. See `zerobus_sdk_create_persistent_stream` for
+/// the other arguments. The SDK handle must be valid during this call; free
+/// must not race it. Non-null input pointers must be valid.
+///
+/// Returns NULL on error; see `result`. Free the handle with
+/// `zerobus_persistent_stream_free`.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    resume_stream_id: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusPersistentStream {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { StreamAuthOwner::read(auth) };
+    ffi_guard(result, ptr::null_mut(), move || {
+        let Some((auth_owner, auth)) = (unsafe {
+            begin_stream_auth(auth, auth_is_null, result, |auth| {
+                (auth.kind == CStreamAuthKind::FEDERATED).then_some(FEDERATED_UNSUPPORTED)
+            })
+        }) else {
+            return ptr::null_mut();
+        };
+        let auth = match auth {
+            StreamCreateAuth::OAuth {
+                client_id,
+                client_secret,
+            } => PersistentAuth::OAuth {
+                client_id,
+                client_secret,
+            },
+            StreamCreateAuth::HeadersProvider { headers_provider } => {
+                PersistentAuth::HeadersProvider(headers_provider)
+            }
+            #[cfg(feature = "pat-auth")]
+            StreamCreateAuth::PersonalAccessToken { token } => {
+                PersistentAuth::PersonalAccessToken(token)
+            }
+            StreamCreateAuth::Federated(_) => {
+                write_invalid_argument(result, FEDERATED_UNSUPPORTED, false);
+                return ptr::null_mut();
+            }
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let res = RUNTIME.block_on(async {
+            let request = unsafe {
+                parse_open_request(
+                    table_name,
+                    descriptor_proto_bytes,
+                    descriptor_proto_len,
+                    resume_stream_id,
+                    options,
+                )
+            }?;
+            drop(auth_owner);
+            open_persistent_stream(&sdk_ref, request, auth)
+                .await
+                .map_err(CResult::error)
+        });
+        finish_open(result, res)
+    })
 }
 
 /// Creates a persistent stream with OAuth client credentials, or resumes one.

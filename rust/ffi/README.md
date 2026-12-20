@@ -70,20 +70,36 @@ non-retryable error. Passing NULL options uses the defaults. A `struct_size`
 smaller than the end of `ack_user_data` (128 bytes on 64-bit targets) or above
 4096 bytes is rejected. A larger struct whose extra bytes are not zero is also
 rejected. These errors are non-retryable, and `zerobus_get_default_config`
-returns false for a `struct_size` outside the accepted range.
-A `bool` field that holds a byte other than 0 or 1 fails stream creation with
-a non-retryable error.
+returns false for a `struct_size` outside the accepted range. A struct from an
+older header (at least the minimum) gets defaults for the fields it does not
+cover. A `bool` field that holds a byte other than 0 or 1 fails stream creation
+with a non-retryable error.
+
+`max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
+true. It is the largest total encoded record size, in bytes, per ingest call
+for JSON and proto records. Zero is rejected with a non-retryable error. A
+larger ingest call fails with a non-retryable error before any send; the
+`_nowait` calls drop such a record without reporting it. When the flag is
+false, the core default of 10,420,224 bytes applies. A value above the default
+passes this check, but the server rejects a request above 10 MiB.
 
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 `zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
 same size and `bool` rules; its minimum `struct_size` is the end of
-`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets). Its
-`stream_paused_max_wait_time_ms` value is present only when
+`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), and an older
+header (at least the minimum) gets defaults for the fields it does not cover.
+Its `stream_paused_max_wait_time_ms` value is present only when
 `has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
-`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`, and
-`ZEROBUS_ARROW_COMPRESSION_ZSTD`; other values fail stream creation with a
-non-retryable error. Passing NULL options uses the defaults. `CRecord`,
-`CRecordArray`, and `CArrowBatchArray` have fixed layouts and no `struct_size`.
+`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
+`ZEROBUS_ARROW_COMPRESSION_ZSTD`, and `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`;
+other values fail stream creation with a non-retryable error. `reserved0` must
+be 0; another value fails stream creation with a non-retryable error.
+`dictionary_handling` accepts `ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
+`ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`. Zerobus
+does not support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
+options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
+have fixed layouts and no `struct_size`.
 
 ## Cross-compilation
 
@@ -125,7 +141,7 @@ FFI release libraries do not include them.
 
 | Operation | Entry points |
 |-----------|--------------|
-| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider`, `zerobus_sdk_create_persistent_stream_with_auth` |
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
@@ -134,27 +150,194 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
+### Choosing an auth mode
+
+Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
+protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to
+`sizeof(CStreamAuth)`, and select one kind. The minimum accepted size is the end
+of `cache_identity` (80 bytes on 64-bit targets). This minimum does not change
+when fields are appended.
+
+| Kind | Fields used | Fields rejected |
+|------|-------------|-----------------|
+| `CStreamAuthKind_HEADERS_PROVIDER` | `headers_callback`, `user_data`, `free_user_data` | None; other fields are ignored. |
+| `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
+| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
+| `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
+
+`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+and federated auth. PAT is not supported for Arrow streams. With `eos`,
+`zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
+OAuth, and PAT (with `pat-auth`), but not federated auth.
+
+For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
+streams with one record batch each. The schema must match the target table.
+This function reads the connection and credential environment variables, ingests
+all supplied batches, then flushes and closes the stream:
+
+```c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "zerobus.h"
+
+int ingest_arrow_batches(const uint8_t *schema_ipc, uintptr_t schema_len,
+                         const uint8_t *const *batches,
+                         const uintptr_t *batch_lens, uintptr_t batch_count) {
+    const char *endpoint = getenv("ZEROBUS_SERVER_ENDPOINT");
+    const char *workspace_url = getenv("DATABRICKS_WORKSPACE_URL");
+    const char *table_name = getenv("ZEROBUS_TABLE_NAME");
+    const char *client_id = getenv("DATABRICKS_CLIENT_ID");
+    const char *client_secret = getenv("DATABRICKS_CLIENT_SECRET");
+    if (!endpoint || !workspace_url || !table_name || !client_id || !client_secret) {
+        fprintf(stderr, "Set the Zerobus connection and credential environment variables.\n");
+        return 1;
+    }
+
+    CResult r = { .struct_size = sizeof(CResult) };
+    CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint);
+    zerobus_sdk_builder_unity_catalog_url(builder, workspace_url);
+    CZerobusSdk *sdk = zerobus_sdk_builder_build(builder, &r);
+    if (!sdk) {
+        fprintf(stderr, "SDK creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        return 1;
+    }
+
+    CStreamAuth auth = {0};
+    auth.struct_size = sizeof(auth);
+    auth.kind = CStreamAuthKind_OAUTH;
+    auth.client_id = client_id;
+    auth.client_secret = client_secret;
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    CArrowStream *stream = zerobus_sdk_create_arrow_stream_with_auth(
+        sdk, table_name, schema_ipc, schema_len, &auth, NULL, &r);
+    if (!stream) {
+        fprintf(stderr, "Stream creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        zerobus_sdk_free(sdk);
+        return 1;
+    }
+
+    int failed = 0;
+    for (uintptr_t i = 0; i < batch_count; i++) {
+        r = (CResult){ .struct_size = sizeof(CResult) };
+        if (zerobus_arrow_stream_ingest_batch(stream, batches[i], batch_lens[i], &r) < 0) {
+            fprintf(stderr, "Ingest failed: %s\n", r.error_message ? r.error_message : "unknown error");
+            zerobus_free_error_message(r.error_message);
+            failed = 1;
+            break;
+        }
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_flush(stream, &r)) {
+        fprintf(stderr, "Flush failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_close(stream, &r)) {
+        fprintf(stderr, "Close failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    zerobus_arrow_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    return failed;
+}
+```
+
+A null federated `client_id` selects account federation. `cache_identity` is a
+stable, non-empty id for one logical federated identity. For account-level
+federation, streams on the same SDK that write the same table with the same id
+share one exchanged token, and two ids never share one. Workload identity
+federation caches by `client_id` instead.
+Never derive it from a pointer, which can be reused. Any kind may supply
+`user_data` and `free_user_data`. If `free_user_data` is set and its
+struct size is at least the minimum and at most 4096, the FFI calls it exactly
+once, even when a tail or field check rejects the struct. A null struct, or one
+with a size below the minimum or above 4096, leaves `user_data` with the caller.
+Without a free hook, the caller keeps `user_data`
+valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
+callback lifetime, and threading rules.
+The existing per-auth create functions remain available.
+
 ### Authentication
 
-JSON and protobuf streams authenticate in one of three ways, each with a
-synchronous and an asynchronous entry point:
+JSON and protobuf streams have per-auth create entry points. Federated auth
+has only a synchronous one; for async federated auth, use
+`zerobus_sdk_create_stream_with_auth_async` with `CStreamAuthKind_FEDERATED`:
 
 | Authentication | Entry points |
 |----------------|--------------|
 | OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+| Federated token | `zerobus_sdk_create_stream_with_federated_token` |
+
+A headers provider callback receives a pointer to a zeroed `CHeaders` whose
+`struct_size` is the available buffer size. Write only complete fields within
+that size. Set `struct_size` to the size written, at most the supplied size;
+leaving it unchanged means the full buffer was written. The minimum is the end
+of `error_message`; an invalid returned size fails the call with a non-retryable
+error. The SDK frees what the callback stores in `out`; use
+`zerobus_free_headers(&headers)` only for a struct the callback builds and
+discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
+`struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
+layout: a new field requires a new struct and new functions. Values of keys
+ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
+decodes it. Raw binary is not supported.
+
+This callback returns an empty header set. A real provider can allocate an array
+and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.
+
+```c
+#include <stddef.h>
+#include "zerobus.h"
+
+static void empty_headers(void *user_data, CHeaders *out) {
+    (void)user_data;
+    if (out == NULL) return;
+    uintptr_t capacity = out->struct_size;
+    uintptr_t written = offsetof(CHeaders, error_message) + sizeof(out->error_message);
+    if (capacity < written) return;
+    out->headers = NULL;
+    out->count = 0;
+    out->error_message = NULL;
+    out->struct_size = written;
+}
+```
 
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
 the SDK retries it when recovery is enabled. A message from
 `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
+External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
+(or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
+`zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
+`zerobus_sdk_create_arrow_stream_with_auth`. Its token callback fills a zeroed
+`CIdpToken` output
+buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+fields that fit, and set `struct_size` to the size written, at most the supplied
+size; leaving it unchanged means the full buffer was written. The minimum is the
+end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
+byte within the returned size fails the call. An invalid returned size fails
+with a non-retryable error; cleanup uses only complete fields covered by the
+returned size, capped at the supplied size.
+Allocate `token` and `error_message` with `zerobus_alloc_cstring`; the SDK
+takes ownership and frees them.
+
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only
 when the library is built with `--features pat-auth`, and `zerobus.h` declares
 them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
-prebuilt release libraries do not include them. Create the PAT with the
+prebuilt release libraries do not include them. The `CStreamAuthKind_PAT`
+constant is also declared only under `ZEROBUS_PAT_AUTH`. A library without
+`pat-auth` rejects kind 3 with `ZEROBUS_ERROR_INVALID_ARGUMENT`; check
+`zerobus_ffi_features()` for `ZEROBUS_FEATURE_PAT_AUTH` before using it. Create
+the PAT with the
 `zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
 sent as a bearer token and cannot be refreshed, so once it expires or is
 revoked, creating or recovering the stream fails with a non-retryable
@@ -163,8 +346,18 @@ one-shot credential-refresh retry that OAuth streams get at creation is
 skipped, because a PAT cannot be refreshed. The workspace URL is not used for
 PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
-Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
-`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth),
+`zerobus_sdk_create_arrow_stream_with_headers_provider`, or
+`zerobus_sdk_create_arrow_stream_with_auth` with another kind for those.
+
+Token caching applies to the built-in OAuth and federated authentication paths
+only; a PAT is sent as-is and is never cached. Configure it on the SDK builder
+before `zerobus_sdk_builder_build`:
+`zerobus_sdk_builder_token_cache_enabled` turns the per-table token cache on
+(default) or off, and `zerobus_sdk_builder_token_refresh_buffer_ms` sets the
+refresh buffer: a cached token is re-minted on the next stream creation once it
+is within this buffer of its expiry (default 300000 ms). The actual lead time is
+capped at half the cached token's lifetime.
 
 ### Go (CGO with static library)
 
@@ -263,8 +456,9 @@ you pass in. In a callback's `CResult`, copy it instead; don't free it.
 
 For callers that do not want to block a thread in the synchronous stream
 creation functions, use `zerobus_sdk_create_stream_async`,
-`zerobus_sdk_create_stream_with_headers_provider_async`, or
-`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature). Each
+`zerobus_sdk_create_stream_with_headers_provider_async`,
+`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature), or
+`zerobus_sdk_create_stream_with_auth_async`. Each
 validates the request, writes `result`, and queues the work on the Rust
 runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
@@ -277,8 +471,11 @@ Read a field only if `struct_size` covers the field's end, and copy
 `error_message` if needed. All string, descriptor, and config inputs are copied
 before the async create call returns. The SDK handle must be valid during each
 create call; do not free it while a call is starting. Free does not cancel
-pending creates, which may still return a stream. Keep callback user data valid
-until the callback runs (`callback_user_data` for headers-provider creates).
+pending creates, which may still return a stream. Keep `callback_user_data` valid
+until the completion callback. `CStreamAuth.user_data` follows the ownership
+rule above: the FFI calls `free_user_data` after the last auth callback, or at
+once when no callback owns the data. Without a free hook, keep it valid until
+the last auth callback returns.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

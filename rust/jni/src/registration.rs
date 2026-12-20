@@ -26,9 +26,10 @@ type AbiStaticLong3StringsBool = for<'local> extern "system" fn(
     JString<'local>,
     jboolean,
 ) -> jlong;
-type AbiStaticLong3StringsBoolObject = for<'local> extern "system" fn(
+type AbiStaticLong4StringsBoolObject = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JClass<'local>,
+    JString<'local>,
     JString<'local>,
     JString<'local>,
     JString<'local>,
@@ -205,6 +206,14 @@ type AbiStaticAckIntObject = for<'local> extern "system" fn(
     jint,
 ) -> JObject<'local>;
 #[cfg(feature = "test-helpers")]
+type AbiStaticSdk2StringsObject = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JClass<'local>,
+    JObject<'local>,
+    JString<'local>,
+    JString<'local>,
+) -> JObject<'local>;
+#[cfg(feature = "test-helpers")]
 type AbiStaticObjectArray =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> JObject<'local>;
 
@@ -255,7 +264,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeLoader", "nativeAbiVersion", "()I", crate::Java_com_databricks_zerobus_NativeLoader_nativeAbiVersion, AbiStaticInt),
         static_method!("ZerobusSdk", "nativeCreate", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreate, AbiStaticLong3Strings),
         static_method!("ZerobusSdk", "nativeCreateWithConnectionPerStream", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithConnectionPerStream, AbiStaticLong3StringsBool),
-        static_method!("ZerobusSdk", "nativeCreateWithOptions", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZL$SDK_PACKAGE$/TlsOptions;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions, AbiStaticLong3StringsBoolObject),
+        static_method!("ZerobusSdk", "nativeCreateWithOptions", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZL$SDK_PACKAGE$/TlsOptions;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions, AbiStaticLong4StringsBoolObject),
         static_method!("ZerobusSdk", "nativeCreateNoTls", "(Ljava/lang/String;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateNoTls, AbiStaticLongString),
         static_method!("ZerobusSdk", "nativeDestroy", "(J)V", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeDestroy, AbiStaticVoidLong),
         static_method!("ZerobusSdk", "nativeGetToken", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[J)Ljava/lang/String;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeGetToken, AbiStaticToken),
@@ -273,6 +282,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         instance_method!("BaseZerobusStream", "nativeIngestRecordsOffset", "(JLjava/util/List;)J", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordsOffset, AbiInstanceIngestRecordsOffset),
         instance_method!("BaseZerobusStream", "nativeWaitForOffset", "(JJ)V", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeWaitForOffset, AbiInstanceWait),
         instance_method!("BaseZerobusStream", "nativeFlush", "(J)V", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeFlush, AbiInstanceVoidLong),
+        instance_method!("BaseZerobusStream", "nativeThrowTerminalCause", "(J)V", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeThrowTerminalCause, AbiInstanceVoidLong),
         instance_method!("BaseZerobusStream", "nativeClose", "(J)V", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeClose, AbiInstanceVoidLong),
         instance_method!("BaseZerobusStream", "nativeIsClosed", "(J)Z", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeIsClosed, AbiInstanceClosed),
         instance_method!("BaseZerobusStream", "nativeGetUnackedRecords", "(J)Ljava/util/List;", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUnackedRecords, AbiInstanceGetObject),
@@ -290,6 +300,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         instance_method!("ZerobusArrowStream", "nativeIngestBatch", "(J[B)J", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeIngestBatch, AbiInstanceArrowBatch),
         instance_method!("ZerobusArrowStream", "nativeWaitForOffset", "(JJ)V", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeWaitForOffset, AbiInstanceWait),
         instance_method!("ZerobusArrowStream", "nativeFlush", "(J)V", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeFlush, AbiInstanceVoidLong),
+        instance_method!("ZerobusArrowStream", "nativeThrowTerminalCause", "(J)V", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeThrowTerminalCause, AbiInstanceVoidLong),
         instance_method!("ZerobusArrowStream", "nativeClose", "(J)V", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeClose, AbiInstanceVoidLong),
         instance_method!("ZerobusArrowStream", "nativeIsClosed", "(J)Z", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeIsClosed, AbiInstanceClosed),
         instance_method!("ZerobusArrowStream", "nativeGetTableName", "(J)Ljava/lang/String;", crate::Java_com_databricks_zerobus_ZerobusArrowStream_nativeGetTableName, AbiInstanceGetObject),
@@ -309,6 +320,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestAckCallbackOnRuntimeWorker", "(L$SDK_PACKAGE$/AckCallback;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAckCallbackOnRuntimeWorker, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestIdpTokenSupplierCallbacks", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestIdpTokenSupplierCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestFederatedProviderSupplierError", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestFederatedProviderSupplierError, AbiStaticObjectObject),
+        static_method!("NativeTestHelper", "nativeTestAgeFederatedToken", "(L$SDK_PACKAGE$/ZerobusSdk;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAgeFederatedToken, AbiStaticSdk2StringsObject),
         static_method!("NativeTestHelper", "nativeTestRegisteredMethods", "()[Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods, AbiStaticObjectArray),
     ]);
 

@@ -69,6 +69,49 @@ describe('ZerobusSdk', () => {
             assert.ok(sdk);
         });
 
+        it('should accept producerId together with applicationName', () => {
+            // 'my app' is a valid application name but an invalid producer id
+            // (space), so swapped options would throw.
+            const sdk = new ZerobusSdk(
+                'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                'https://test-workspace.cloud.databricks.com',
+                { applicationName: 'my app', producerId: 'team/app-1' }
+            );
+            assert.ok(sdk);
+        });
+
+        it('should reject an invalid producerId', () => {
+            assert.throws(
+                () =>
+                    new ZerobusSdk(
+                        'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                        'https://test-workspace.cloud.databricks.com',
+                        { producerId: 'team a' }
+                    ),
+                {
+                    code: 'GenericFailure',
+                    message:
+                        "Failed to create SDK: Invalid argument: producer_id contains the byte 0x20; only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed.",
+                }
+            );
+        });
+
+        it('should reject producerId with a non-ASCII applicationName', () => {
+            assert.throws(
+                () =>
+                    new ZerobusSdk(
+                        'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                        'https://test-workspace.cloud.databricks.com',
+                        { applicationName: 'café/1.0', producerId: 'orders-writer' }
+                    ),
+                {
+                    code: 'GenericFailure',
+                    message:
+                        'Failed to create SDK: Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII when producer_id is set, because the server drops a non-ASCII user-agent.',
+                }
+            );
+        });
+
         it('should accept shared connection mode', () => {
             const sdk = new ZerobusSdk(
                 'https://1234567890.zerobus.us-west-2.cloud.databricks.com',

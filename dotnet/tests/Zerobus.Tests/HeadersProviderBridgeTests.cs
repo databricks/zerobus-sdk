@@ -116,7 +116,7 @@ public class HeadersProviderBridgeTests
         Assert.That(copied.Count, Is.EqualTo(1), "CopyTo must shrink the dictionary");
 
         var bridge = new HeadersProviderBridge(new ShrinkingProvider());
-        var result = bridge.NativeCallback(IntPtr.Zero);
+        var result = InvokeCallback(bridge);
         try
         {
             Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
@@ -128,8 +128,61 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
         }
+    }
+
+    private sealed class FixedProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() =>
+            new Dictionary<string, string> { ["X-Custom"] = "v1" };
+    }
+
+    [Test]
+    public unsafe void NativeCallback_LargerStructSize_FillsKnownFieldsAndLeavesTailZero()
+    {
+        // A newer core passes a larger struct_size. The bridge clamps it to
+        // sizeof(CHeaders), fills its own fields, and must not write past them.
+        var bridge = new HeadersProviderBridge(new FixedProvider());
+        var size = sizeof(CHeaders) + 16;
+        var buffer = (byte*)NativeMemory.AllocZeroed((nuint)size);
+        var result = default(CHeaders);
+        try
+        {
+            ((CHeaders*)buffer)->StructSize = (nuint)size;
+            bridge.NativeCallback(IntPtr.Zero, (IntPtr)buffer);
+
+            result = *(CHeaders*)buffer;
+            Assert.That(result.StructSize, Is.EqualTo((nuint)sizeof(CHeaders)));
+            Assert.That(result.Count, Is.EqualTo((nuint)1));
+            Assert.That(result.Headers, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+
+            var tail = new byte[16];
+            Marshal.Copy((IntPtr)(buffer + sizeof(CHeaders)), tail, 0, tail.Length);
+            Assert.That(tail, Is.All.EqualTo((byte)0));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+            NativeMemory.Free(buffer);
+        }
+    }
+
+    [Test]
+    public unsafe void NativeCallback_StructSizeBeforeErrorMessage_LeavesFieldsUntouched()
+    {
+        // A struct_size that ends before ErrorMessage is reported back as-is and
+        // the fields stay as the caller left them.
+        var bridge = new HeadersProviderBridge(new FixedProvider());
+        var size = (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage));
+        var result = new CHeaders { StructSize = size };
+        bridge.NativeCallback(IntPtr.Zero, (IntPtr)(&result));
+
+        Assert.That(result.StructSize, Is.EqualTo(size));
+        Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+        Assert.That(result.Count, Is.EqualTo((nuint)0));
+        Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
     }
 
     // --- Error paths ---
@@ -150,10 +203,17 @@ public class HeadersProviderBridgeTests
         public IDictionary<string, string> GetHeaders() => throw _exception;
     }
 
+    private static unsafe CHeaders InvokeCallback(HeadersProviderBridge bridge)
+    {
+        var result = new CHeaders { StructSize = (nuint)sizeof(CHeaders) };
+        bridge.NativeCallback(IntPtr.Zero, (IntPtr)(&result));
+        return result;
+    }
+
     private static CHeaders InvokeCallback(Exception exception)
     {
         var bridge = new HeadersProviderBridge(new ThrowingProvider(exception));
-        return bridge.NativeCallback(IntPtr.Zero);
+        return InvokeCallback(bridge);
     }
 
     // Returns (not frees) the helper's output for the message's UTF-8 bytes.
@@ -204,7 +264,7 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
             NativeMethods.FreeErrorMessage(expected);
         }
     }
@@ -227,7 +287,7 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
         }
     }
 
@@ -247,7 +307,7 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
         }
     }
 
@@ -266,7 +326,7 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
         }
     }
 
@@ -288,7 +348,7 @@ public class HeadersProviderBridgeTests
         }
         finally
         {
-            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeHeaders(ref result);
             NativeMethods.FreeErrorMessage(expected);
         }
     }

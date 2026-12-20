@@ -22,6 +22,7 @@ internal struct CHeader
 [StructLayout(LayoutKind.Sequential)]
 internal struct CHeaders
 {
+    public nuint StructSize;
     public IntPtr Headers;      // CHeader*
     public nuint Count;
     public IntPtr ErrorMessage; // char*
@@ -102,6 +103,11 @@ internal struct CStreamConfigurationOptions
     public IntPtr AckOnAck;
     public IntPtr AckOnError;
     public IntPtr AckUserData;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasMaxIngestPayloadBytes;
+
+    public ulong MaxIngestPayloadBytes;
 }
 
 /// <summary>
@@ -136,10 +142,10 @@ internal struct CZerobusToken
 
 /// <summary>
 /// Callback signature for the headers provider.
-/// Matches: CHeaders (*HeadersProviderCallback)(void* user_data)
+/// Matches: void (*HeadersProviderCallback)(void* user_data, CHeaders* out)
 /// </summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate CHeaders HeadersProviderCallback(IntPtr userData);
+internal delegate void HeadersProviderCallback(IntPtr userData, IntPtr output);
 
 /// <summary>
 /// Callback that releases the headers provider's user_data.
@@ -195,6 +201,7 @@ internal static class FfiStructKind
     internal const int Header = 5;
     internal const int Headers = 6;
     internal const int Token = 9;
+    internal const int StreamAuth = 11;
 }
 
 /// <summary>
@@ -249,7 +256,7 @@ internal static partial class NativeMethods
     /// ABI version this SDK is built against. Must match the
     /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
     /// </summary>
-    internal const uint ExpectedFfiAbiVersion = 4;
+    internal const uint ExpectedFfiAbiVersion = 5;
 
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 
@@ -565,7 +572,7 @@ internal static partial class NativeMethods
     public static extern unsafe IntPtr AllocRetryableErrorMessage(byte* data, nuint len);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_headers")]
-    public static extern void FreeHeaders(CHeaders headers);
+    public static extern void FreeHeaders(ref CHeaders headers);
 
     // --- Configuration ---
 
