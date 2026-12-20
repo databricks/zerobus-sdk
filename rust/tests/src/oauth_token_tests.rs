@@ -1839,3 +1839,378 @@ mod ffi_builder_token_cache_tests {
         env_b.teardown(&[b_first, b_second], &mut result);
     }
 }
+
+/// `CStreamAuth` and the auth-based stream creates through the C ABI.
+///
+/// The FFI blocks on its own tokio runtime, so these are plain `#[test]`
+/// functions; the mock servers run on a separate runtime owned by each test
+/// (same shape as `persistent_ffi_tests`).
+mod ffi_stream_auth_tests {
+    use super::*;
+    use mock_oauth::MockOAuthServer;
+    use std::ffi::{c_void, CStr, CString};
+    use std::os::raw::c_char;
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::runtime::Runtime;
+    use zerobus_ffi::{
+        zerobus_alloc_cstring, zerobus_alloc_header_array, zerobus_sdk_create_stream_with_auth,
+        zerobus_sdk_create_stream_with_auth_async, CHeader, CHeaders, CIdpToken, CStreamAuth,
+        CStreamAuthKind as Kind, CZerobusStream,
+    };
+    use zerobus_ffi::{
+        zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+        zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_free,
+        zerobus_stream_close, zerobus_stream_free, CResult, ZEROBUS_RECORD_TYPE_JSON,
+    };
+    use zerobus_test_support::grpc::MockZerobusServer;
+
+    fn new_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Takes and frees the error message in `result`, if one is set.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// One C-ABI SDK with its own mock OAuth endpoint and mock gRPC server.
+    /// The runtime owns the servers and must outlive them, so it lives here.
+    struct FfiEnv {
+        rt: Runtime,
+        oauth: MockOAuthServer,
+        // The mock gRPC server; it must live as long as the SDK.
+        grpc: MockZerobusServer,
+        sdk: *mut zerobus_ffi::CZerobusSdk,
+    }
+
+    impl FfiEnv {
+        fn new() -> Self {
+            let rt = Runtime::new().expect("mock runtime");
+            let (oauth, uc_url) = rt.block_on(start_mock_oauth_server());
+            let (grpc, grpc_url) = rt
+                .block_on(start_mock_server())
+                .expect("start mock gRPC server");
+            let endpoint = CString::new(grpc_url).unwrap();
+            let workspace = CString::new(uc_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_unity_catalog_url(builder, workspace.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let mut result = new_result();
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(
+                !sdk.is_null(),
+                "SDK build failed: {:?}",
+                take_error(&mut result)
+            );
+            Self {
+                rt,
+                oauth,
+                grpc,
+                sdk,
+            }
+        }
+
+        fn set_token_responses(&self, responses: Vec<MockTokenResponse>) {
+            self.rt.block_on(self.oauth.set_responses(responses));
+        }
+
+        /// Closes and frees the given streams, then frees the SDK.
+        fn teardown(&self, streams: &[*mut zerobus_ffi::CZerobusStream], result: &mut CResult) {
+            for &stream in streams {
+                assert!(
+                    zerobus_stream_close(stream, result),
+                    "stream close failed: {:?}",
+                    take_error(result)
+                );
+                zerobus_stream_free(stream);
+            }
+            zerobus_sdk_free(self.sdk);
+        }
+    }
+
+    const PAT_TOKEN: &str = "dapi-test-token";
+    const IDP_TOKEN: &str = "idp-jwt-token";
+    const EXCHANGED_TOKEN: &str = "dbx-exchanged-token";
+    const MINTED_TOKEN: &str = "minted-token";
+    const FEDERATED_CLIENT_ID: &str = "sp-client-id";
+    /// `Basic` + base64("test-client-id:test-client-secret").
+    const MINT_BASIC_AUTH: &str = "Basic dGVzdC1jbGllbnQtaWQ6dGVzdC1jbGllbnQtc2VjcmV0";
+
+    fn alloc(text: &str) -> *mut c_char {
+        zerobus_alloc_cstring(text.as_ptr(), text.len())
+    }
+
+    struct OwnedCredentials {
+        client_id: *mut c_char,
+        client_secret: *mut c_char,
+        token: *mut c_char,
+        spoil: bool,
+        frees: AtomicUsize,
+    }
+
+    extern "C" fn free_credentials(user_data: *mut c_void) {
+        let owned = unsafe { &*(user_data as *const OwnedCredentials) };
+        if owned.spoil {
+            for text in [owned.client_id, owned.client_secret, owned.token] {
+                unsafe { *text = 0 };
+            }
+        }
+        owned.frees.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn headers_callback(_user_data: *mut c_void, out: *mut CHeaders) {
+        let headers = zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = CHeader {
+                key: alloc("authorization"),
+                value: alloc("Bearer from-callback"),
+            };
+            ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            );
+        }
+    }
+
+    extern "C" fn idp_token_callback(_user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = alloc(IDP_TOKEN);
+            (*out).error_message = ptr::null_mut();
+            (*out).is_retryable = false;
+        }
+    }
+
+    type AuthCreateOutcome = (usize, bool, Option<String>);
+
+    extern "C" fn send_auth_create_outcome(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        let (sender, count) = unsafe {
+            &*(user_data as *const (std::sync::mpsc::Sender<AuthCreateOutcome>, AtomicUsize))
+        };
+        count.fetch_add(1, Ordering::SeqCst);
+        let result = unsafe { &*result };
+        let message = (!result.error_message.is_null()).then(|| {
+            unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        let _ = sender.send((stream as usize, result.success, message));
+    }
+
+    /// Also proves the create copies the credential strings before the free hook spoils them.
+    #[test]
+    fn create_stream_with_auth_reaches_each_auth_kind() {
+        setup_tracing();
+        let table = CString::new(TABLE_NAME).unwrap();
+        let mut options = crate::utils::ffi_default_config();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        options.recovery = false;
+
+        for (kind, bearer, token_response) in [
+            (Kind::HEADERS_PROVIDER, "Bearer from-callback", None),
+            (Kind::OAUTH, "Bearer minted-token", Some(MINTED_TOKEN)),
+            (Kind::PAT, "Bearer dapi-test-token", None),
+            (
+                Kind::FEDERATED,
+                "Bearer dbx-exchanged-token",
+                Some(EXCHANGED_TOKEN),
+            ),
+        ] {
+            for asynchronous in [false, true] {
+                let what = format!("kind {} async {}", kind.0, asynchronous);
+                let env = FfiEnv::new();
+                env.rt.block_on(env.grpc.inject_responses(
+                    TABLE_NAME,
+                    vec![MockResponse::CreateStream {
+                        stream_id: format!("with-auth-{}-{}", kind.0, asynchronous),
+                        delay_ms: 0,
+                    }],
+                ));
+                if let Some(token) = token_response {
+                    env.set_token_responses(vec![MockTokenResponse::ok(token)]);
+                }
+                let keeps_credentials = matches!(kind, Kind::OAUTH | Kind::PAT);
+                let owned: &'static OwnedCredentials = Box::leak(Box::new(OwnedCredentials {
+                    client_id: CString::new(CLIENT_ID).unwrap().into_raw(),
+                    client_secret: CString::new(CLIENT_SECRET).unwrap().into_raw(),
+                    token: CString::new(PAT_TOKEN).unwrap().into_raw(),
+                    spoil: keeps_credentials,
+                    frees: AtomicUsize::new(0),
+                }));
+                let sp_client_id = CString::new(FEDERATED_CLIENT_ID).unwrap();
+                let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.kind = kind;
+                auth.user_data = owned as *const OwnedCredentials as *mut c_void;
+                auth.free_user_data = Some(free_credentials);
+                match kind {
+                    Kind::HEADERS_PROVIDER => {
+                        auth.token = owned.token;
+                        auth.client_id = owned.client_id;
+                        auth.headers_callback = Some(headers_callback);
+                    }
+                    Kind::OAUTH => {
+                        auth.token = owned.token;
+                        auth.idp_token_callback = Some(idp_token_callback);
+                        auth.client_id = owned.client_id;
+                        auth.client_secret = owned.client_secret;
+                    }
+                    Kind::PAT => auth.token = owned.token,
+                    Kind::FEDERATED => {
+                        auth.idp_token_callback = Some(idp_token_callback);
+                        auth.cache_identity = c"go:with-auth".as_ptr();
+                        if asynchronous {
+                            auth.client_id = sp_client_id.as_ptr();
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+
+                let (sender, receiver) = std::sync::mpsc::channel::<AuthCreateOutcome>();
+                // Leaked: a late callback after a failed assert must not touch freed memory.
+                let completion: &_ = Box::leak(Box::new((sender, AtomicUsize::new(0))));
+                let stream = if !asynchronous {
+                    let mut result = new_result();
+                    result.success = false;
+                    let created = zerobus_sdk_create_stream_with_auth(
+                        env.sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        &auth,
+                        &options,
+                        &mut result,
+                    );
+                    assert!(
+                        !created.is_null(),
+                        "{what}: create failed: {:?}",
+                        take_error(&mut result)
+                    );
+                    assert!(result.success, "{what}");
+                    created
+                } else {
+                    let callback_user_data = completion as *const _ as *mut c_void;
+                    let mut result = new_result();
+                    result.success = false;
+                    let started = zerobus_sdk_create_stream_with_auth_async(
+                        env.sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        &auth,
+                        &options,
+                        send_auth_create_outcome,
+                        callback_user_data,
+                        &mut result,
+                    );
+                    assert!(started, "{what}: should schedule");
+                    assert!(result.success, "{what}: scheduling should succeed");
+                    let (stream_address, success, message) = receiver
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap_or_else(|_| panic!("{what}: no completion"));
+                    assert!(success, "{what}: create failed: {message:?}");
+                    let stream = stream_address as *mut CZerobusStream;
+                    assert!(!stream.is_null(), "{what}");
+                    stream
+                };
+
+                let auth_headers = env.rt.block_on(env.grpc.get_auth_headers());
+                assert_eq!(auth_headers.len(), 1, "{what}");
+                assert_eq!(
+                    auth_headers[0].authorization.as_deref(),
+                    Some(bearer),
+                    "{what}"
+                );
+
+                match kind {
+                    Kind::HEADERS_PROVIDER | Kind::PAT => {
+                        assert_eq!(env.oauth.mint_count(), 0, "{what}: no mint");
+                    }
+                    Kind::OAUTH => {
+                        assert_eq!(env.oauth.mint_count(), 1, "{what}");
+                        let requests = env.rt.block_on(env.oauth.requests());
+                        assert_eq!(
+                            requests[0].header("authorization"),
+                            Some(MINT_BASIC_AUTH),
+                            "{what}: the mint must carry the original credentials"
+                        );
+                    }
+                    Kind::FEDERATED => {
+                        let requests = env.rt.block_on(env.oauth.requests());
+                        assert_eq!(requests.len(), 1, "{what}: one exchange");
+                        let expected_client_id = asynchronous.then_some(FEDERATED_CLIENT_ID);
+                        assert_eq!(
+                            requests[0].form_value("client_id"),
+                            expected_client_id,
+                            "{what}: client_id is sent only for workload federation"
+                        );
+                        assert_eq!(
+                            requests[0].form_value("subject_token"),
+                            Some(IDP_TOKEN),
+                            "{what}"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+
+                assert_eq!(
+                    owned.frees.load(Ordering::SeqCst),
+                    usize::from(keeps_credentials),
+                    "{what}: free before close"
+                );
+                if keeps_credentials {
+                    let credential = if kind == Kind::OAUTH {
+                        owned.client_id
+                    } else {
+                        owned.token
+                    };
+                    assert_eq!(unsafe { *credential }, 0, "{what}: copied before free");
+                }
+                let mut close_result = new_result();
+                env.teardown(&[stream], &mut close_result);
+                // Runtime tasks can release the provider just after stream teardown.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while owned.frees.load(Ordering::SeqCst) == 0
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    owned.frees.load(Ordering::SeqCst),
+                    1,
+                    "{what}: free after close"
+                );
+                assert_eq!(
+                    completion.1.load(Ordering::SeqCst),
+                    usize::from(asynchronous),
+                    "{what}: completion count"
+                );
+            }
+        }
+    }
+}

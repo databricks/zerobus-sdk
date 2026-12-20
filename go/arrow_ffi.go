@@ -155,6 +155,7 @@ typedef void (*IdpTokenSupplierCallback)(void *user_data, CIdpToken *out);
 #define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
 #define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
+#define ZEROBUS_STRUCT_STREAM_AUTH 11
 extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *isRetryable);

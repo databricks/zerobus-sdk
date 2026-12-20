@@ -549,7 +549,7 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
     bool_fields: &[(usize, &str)],
 ) -> ZerobusResult<T> {
     let full_size = std::mem::size_of::<T>();
-    let given = ptr::read(ptr.cast::<usize>());
+    let given = ptr::read_unaligned(ptr.cast::<usize>());
     if given < min_size {
         return Err(ZerobusError::InvalidArgument(format!(
             "{name}.struct_size is {given}; the minimum is {min_size}"
@@ -717,6 +717,125 @@ pub type HeadersProviderCallback =
 /// May run on an internal SDK thread (a tokio worker, not necessarily the
 /// thread that created the stream), so it must be safe to call from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
+
+/// Authentication kind for `CStreamAuth`. Zero is not a valid kind.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CStreamAuthKind(pub u32);
+
+impl CStreamAuthKind {
+    /// Authenticate with a headers callback.
+    pub const HEADERS_PROVIDER: CStreamAuthKind = CStreamAuthKind(1);
+    /// Authenticate with OAuth client credentials.
+    pub const OAUTH: CStreamAuthKind = CStreamAuthKind(2);
+    /// Authenticate with a personal access token (Private Preview).
+    #[cfg(feature = "pat-auth")]
+    pub const PAT: CStreamAuthKind = CStreamAuthKind(3);
+    /// Authenticate with an external IdP token.
+    pub const FEDERATED: CStreamAuthKind = CStreamAuthKind(4);
+}
+
+/// Stream authentication. Zero the struct, including padding, and set
+/// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
+/// The minimum accepted size is the end of `cache_identity` (80 bytes on
+/// 64-bit targets). Sizes below that minimum or above 4096 are rejected.
+/// Unknown trailing bytes must be zero.
+///
+/// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
+/// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
+/// rejects `headers_callback`, `client_id`, `client_secret`,
+/// `idp_token_callback`, and `cache_identity`. FEDERATED uses
+/// `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
+/// `client_id` selects account federation. It rejects `headers_callback`,
+/// `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+/// A null `CStreamAuth` pointer or a null required field fails with
+/// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+/// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+///
+/// A null struct, or one with a size below the minimum or above 4096, leaves
+/// `user_data` with the caller. Otherwise, the FFI takes it when
+/// `free_user_data` is set, even if another size or field check rejects the
+/// struct. The hook runs exactly once: at once if no callback owner takes
+/// `user_data`; otherwise after the last owner drops and its callbacks return,
+/// which can be after a failed create returns. Without
+/// the hook, the caller must keep `user_data` alive until all callbacks finish.
+/// Callbacks and the free hook may run on internal threads, must be thread-safe,
+/// and must not unwind across the C boundary.
+/// Strings and the struct need only remain valid until the create call returns.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CStreamAuth {
+    pub struct_size: usize,
+    pub kind: CStreamAuthKind,
+    /// Required for HEADERS_PROVIDER; follows `HeadersProviderCallback`.
+    pub headers_callback:
+        Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>,
+    pub user_data: *mut std::ffi::c_void,
+    pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    /// Required for OAUTH; optional federation client ID for FEDERATED.
+    pub client_id: *const c_char,
+    /// Required for OAUTH.
+    pub client_secret: *const c_char,
+    /// Required for PAT.
+    pub token: *const c_char,
+    /// Required for FEDERATED; follows `IdpTokenSupplierCallback`.
+    pub idp_token_callback: Option<
+        extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut crate::federated::CIdpToken),
+    >,
+    /// A stable, non-empty id for one logical federated identity. For account-level
+    /// federation, streams on the same SDK that write the same table with the same id
+    /// share one exchanged token, and two ids never share one. Workload identity
+    /// federation caches by `client_id` instead.
+    /// Never derive it from a pointer, which can be reused.
+    pub cache_identity: *const c_char,
+}
+
+/// Smallest `struct_size` accepted for `CStreamAuth`: the end of
+/// `cache_identity`, its last field in the first version. Never changes,
+/// even when fields are appended.
+pub(crate) const C_STREAM_AUTH_MIN_SIZE: usize =
+    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>();
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(C_STREAM_AUTH_MIN_SIZE == 80);
+
+pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
+pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
+    "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
+    "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
+    "CStreamAuth sets fields this library does not support; zero them or use a newer library";
+
+/// Copies `*auth` and rejects nonzero unknown trailing bytes.
+///
+/// # Safety
+/// A non-null `auth` must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_stream_auth(
+    auth: *const CStreamAuth,
+) -> Result<CStreamAuth, &'static str> {
+    if auth.is_null() {
+        return Err(NULL_STREAM_AUTH);
+    }
+    // Zero is valid for every field, including nullable callbacks.
+    read_sized_struct(
+        auth,
+        C_STREAM_AUTH_MIN_SIZE,
+        std::mem::zeroed(),
+        "CStreamAuth",
+        &[],
+    )
+    .map_err(|_| {
+        let size = ptr::read_unaligned(auth.cast::<usize>());
+        if size < C_STREAM_AUTH_MIN_SIZE {
+            STREAM_AUTH_TOO_SMALL
+        } else if size > MAX_STRUCT_SIZE {
+            STREAM_AUTH_TOO_LARGE
+        } else {
+            STREAM_AUTH_UNKNOWN_FIELDS
+        }
+    })
+}
 
 /// Function pointer type for async stream creation completion.
 ///
