@@ -23,6 +23,9 @@
   is unchanged.
 
 ### Bug Fixes
+- `ZerobusSdkBuilder::build()` now rejects non-ASCII application names
+  even without a producer ID. Use an ASCII application name or omit it
+  ([#1220](https://github.com/databricks/zerobus-sdk/issues/1220)).
 
 ### Documentation
 
