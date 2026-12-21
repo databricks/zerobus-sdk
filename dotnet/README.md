@@ -84,8 +84,6 @@ To use PAT authentication with a pre-built library, build it with the FFI's
 ### `ZerobusSdk`
 
 The main entry point. Manages the connection to Zerobus and Unity Catalog.
-Do not dispose the SDK while its calls are running. A recreate waiting for its
-source stream to close is still running until its task completes.
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
@@ -97,9 +95,11 @@ using var sdk = ZerobusSdk.CreateBuilder()
 Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
 frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
 are running. An async create counts as returned when the method returns its task: a create
-still pending at disposal completes as usual. Both methods wait synchronously for a recreate
-that has started native work to finish. Streams created before disposal keep working. A new
-stream, or `RecreateStream`, after disposal throws `ObjectDisposedException`.
+still pending at disposal completes as usual. A recreate waiting for its source stream to
+close is still running until its task completes. Both methods wait synchronously for a running
+`RecreateStream` to finish; they do not wait for `RecreateStreamAsync` once it has scheduled
+its native work. Streams created before disposal keep working. A new stream, or
+`RecreateStream`, after disposal throws `ObjectDisposedException`.
 
 ```csharp
 await using var sdk = ZerobusSdk.CreateBuilder()
@@ -646,6 +646,7 @@ It currently passes `CancellationToken.None`, so bound your own wait, for exampl
 a timeout on the `HttpClient`.
 A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
 A provider that implements only `GetHeaders()` needs no change.
+See [`examples/JsonHeadersProvider`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonHeadersProvider) for a runnable version.
 
 ```csharp
 public class AsyncHeadersProvider : IHeadersProvider
@@ -1138,6 +1139,7 @@ dotnet/
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
+    ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

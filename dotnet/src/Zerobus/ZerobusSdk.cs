@@ -18,9 +18,9 @@ namespace Databricks.Zerobus;
 /// run; dispose the SDK after they return. An async create counts as returned when the
 /// method returns its task: a create still pending at disposal keeps the native SDK alive
 /// and completes as usual. A recreate waiting for its source stream to close is still
-/// running until its task completes. Dispose and DisposeAsync wait synchronously for a
-/// recreate that has started native work. Streams created before disposal keep working after
-/// it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
+/// running until its task completes. Dispose and DisposeAsync wait synchronously for a running
+/// <see cref="RecreateStream(ZerobusStream)"/>; they do not wait for an async recreate once it
+/// has scheduled its native work. Streams created before disposal keep working after it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
 /// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// <para>
@@ -1683,8 +1683,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Releases the SDK's native handle, the same as <see cref="Dispose()"/>. Both methods
-    /// wait synchronously for a recreate that has started native work to finish. Safe to call
-    /// more than once.
+    /// wait synchronously for a running <see cref="RecreateStream(ZerobusStream)"/> to finish.
+    /// Safe to call more than once.
     /// </summary>
     /// <returns>A completed <see cref="ValueTask"/> after disposal finishes.</returns>
     public ValueTask DisposeAsync()
