@@ -1494,13 +1494,9 @@ mod ffi_async_tests {
     ) {
         let recorder = unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) };
         recorder.calls.fetch_add(1, Ordering::SeqCst);
-        copy_outcome(
-            ArrowAsyncValue::Bool(value),
-            unsafe { &*result },
-            &recorder.sender,
-        );
-        // Ownership returns to the caller for the next callback.
-        std::mem::forget(recorder);
+        let sender = recorder.sender.clone();
+        std::mem::forget(recorder); // Ownership returns to the caller for the next callback.
+        copy_outcome(ArrowAsyncValue::Bool(value), unsafe { &*result }, &sender);
     }
 
     async fn next_outcome(
