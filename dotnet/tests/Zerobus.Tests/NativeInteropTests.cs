@@ -271,7 +271,18 @@ public class NativeInteropTests
         var ex = NativeInterop.ToException(ref result);
 
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
-        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+        Assert.That(ex.GrpcCode, Is.Null);
+    }
+
+    [Test]
+    public void ToException_StreamClosedWithGrpcOk_ReportsZero()
+    {
+        var result = new CResult { ErrorCode = 8, GrpcCode = 0 };
+
+        var ex = NativeInterop.ToException(ref result);
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+        Assert.That(ex.GrpcCode, Is.EqualTo(0));
     }
 
     [Test]
@@ -282,7 +293,7 @@ public class NativeInteropTests
         var ex = NativeInterop.ToException(ref result);
 
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+        Assert.That(ex.GrpcCode, Is.Null);
     }
 
     [Test]
@@ -301,7 +312,7 @@ public class NativeInteropTests
         Assert.That(result.GrpcCode, Is.Zero);
         var ex = NativeInterop.ToException(ref result);
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
-        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+        Assert.That(ex.GrpcCode, Is.Null);
         Assert.That(ex.RawMessage, Is.EqualTo("unknown error"));
     }
 

@@ -13,7 +13,7 @@ public class ZerobusExceptionTests
 
         Assert.That(ex.IsRetryable, Is.True);
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
-        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+        Assert.That(ex.GrpcCode, Is.Null);
         Assert.That(ex.RawMessage, Is.EqualTo("connection lost"));
         Assert.That(ex.Message, Does.Contain("retryable"));
         Assert.That(ex.Message, Does.Contain("connection lost"));

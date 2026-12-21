@@ -128,7 +128,7 @@ internal static class NativeInterop
             22 => ZerobusErrorCode.Unknown,
             _ => ZerobusErrorCode.Unknown,
         };
-        return new ZerobusException(message, isRetryable, code, errorCode == 0 ? -1 : grpcCode);
+        return new ZerobusException(message, isRetryable, code, errorCode == 0 ? null : grpcCode);
     }
 
     /// <summary>
@@ -266,7 +266,7 @@ internal static class NativeInterop
         }
         catch (EntryPointNotFoundException)
         {
-            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
         }
 
         if (ptr == IntPtr.Zero)
@@ -324,7 +324,7 @@ internal static class NativeInterop
                 }
                 catch (EntryPointNotFoundException)
                 {
-                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
+                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
                 }
 
                 if (!scheduled)
@@ -661,7 +661,7 @@ internal static class NativeInterop
 #endif
         if ((features & FfiFeature.PatAuth) == 0)
         {
-            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
         }
     }
 
@@ -695,7 +695,7 @@ internal static class NativeInterop
                 : $"expected CStreamAuth size of at least {StreamAuthSize}, found {nativeSize}";
             throw new ZerobusException(
                 $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version.",
-                isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
         }
     }
 
@@ -1514,7 +1514,7 @@ internal static class NativeInterop
         if (!NativeMethods.GetDefaultConfig(ref config))
             throw new ZerobusException(
                 $"zerobus_get_default_config rejected struct_size {config.StructSize}. Install the native library that matches this SDK version.",
-                isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
         return config;
     }
 

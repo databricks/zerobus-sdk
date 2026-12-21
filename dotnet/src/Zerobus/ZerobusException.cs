@@ -17,17 +17,18 @@ public sealed class ZerobusException : Exception
     /// <param name="message">The error message.</param>
     /// <param name="isRetryable">Whether this error is transient and may succeed on retry.</param>
     public ZerobusException(string message, bool isRetryable)
-        : this(message, isRetryable, ZerobusErrorCode.Unknown, -1)
+        : this(message, isRetryable, ZerobusErrorCode.Unknown, null)
     {
     }
 
-    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int grpcCode)
+    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode)
         : base(FormatMessage(message, isRetryable))
     {
         IsRetryable = isRetryable;
         RawMessage = message;
         ErrorCode = errorCode;
-        GrpcCode = grpcCode;
+        // The native side reports -1 for no status.
+        GrpcCode = grpcCode >= 0 ? grpcCode : null;
     }
 
     /// <summary>
@@ -38,11 +39,11 @@ public sealed class ZerobusException : Exception
 
     /// <summary>
     /// The gRPC status code (0–16), set only for <see cref="ZerobusErrorCode.CreateStream"/>
-    /// and <see cref="ZerobusErrorCode.StreamClosed"/> errors; -1 otherwise.
+    /// and <see cref="ZerobusErrorCode.StreamClosed"/> errors; <c>null</c> otherwise.
     /// 0 (OK) means the server ended the stream without an error status; such
-    /// an error is retryable. Exceptions created with the public constructor use -1.
+    /// an error is retryable. Exceptions created with the public constructor use <c>null</c>.
     /// </summary>
-    public int GrpcCode { get; }
+    public int? GrpcCode { get; }
 
     /// <summary>
     /// Whether this error is transient and the operation may succeed if retried.

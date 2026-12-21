@@ -734,12 +734,12 @@ the recreate still runs. A non-retryable error needs a fix to the input or the
 configuration first.
 
 `GrpcCode` is the gRPC status code (0–16), set only for `CreateStream` and
-`StreamClosed` errors; it is -1 otherwise. A `GrpcCode` of 0 (OK) means the
+`StreamClosed` errors; it is `null` otherwise. A `GrpcCode` of 0 (OK) means the
 server ended the stream without an error status; such an error is retryable.
 `InvalidArgument` also reports a native library that does not match this SDK.
 Exceptions created by application code with the public constructor have
-`ErrorCode = Unknown` and `GrpcCode = -1`.
-SDK errors without native detail also use `Unknown` and `-1`.
+`ErrorCode = Unknown` and `GrpcCode = null`.
+SDK errors without native detail also use `Unknown` and `null`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
 returning a task. If the source stream is disposed while a recreate runs, the task reports

@@ -80,7 +80,7 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         {
             Assert.That(error!.IsRetryable, Is.False);
             Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-            Assert.That(error.GrpcCode, Is.EqualTo(-1));
+            Assert.That(error.GrpcCode, Is.Null);
             Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
         }
     }
@@ -98,7 +98,7 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
         Assert.That(error!.IsRetryable, Is.False);
         Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-        Assert.That(error.GrpcCode, Is.EqualTo(-1));
+        Assert.That(error.GrpcCode, Is.Null);
         Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
     }
 
@@ -127,7 +127,7 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         {
             Assert.That(error!.IsRetryable, Is.False);
             Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-            Assert.That(error.GrpcCode, Is.EqualTo(-1));
+            Assert.That(error.GrpcCode, Is.Null);
             Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
         }
     }
