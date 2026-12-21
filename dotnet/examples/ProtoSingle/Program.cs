@@ -1,6 +1,7 @@
 using Databricks.Zerobus;
 using Databricks.Zerobus.Examples;
 using Google.Protobuf;
+using Microsoft.Extensions.Logging;
 
 // Get configuration from environment.
 var serverEndpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
@@ -17,41 +18,54 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
 // Use the descriptor for the exact generated message type sent on this stream.
 byte[] descriptorProto = MyMessage.Descriptor.ToProto().ToByteArray();
 
-// Create SDK instance.
-using var sdk = ZerobusSdk.CreateBuilder()
-    .Endpoint(serverEndpoint)
-    .UnityCatalogUrl(workspaceUrl)
-    .Build();
+using var factory = LoggerFactory.Create(b => b
+    .AddConsole()
+    .AddFilter("Databricks.Zerobus", LogLevel.Information));
 
-// Configure stream options for protobuf.
-var options = StreamConfigurationOptions.Default with
+ZerobusSdk.SetLoggerFactory(factory);
+try
 {
-    MaxInflightRequests = 50_000,
-};
+    // Create SDK instance.
+    using var sdk = ZerobusSdk.CreateBuilder()
+        .Endpoint(serverEndpoint)
+        .UnityCatalogUrl(workspaceUrl)
+        .Build();
 
-// Create protobuf stream.
-using var stream = sdk.CreateProtoStream(
-    tableName,
-    descriptorProto,
-    StreamAuth.OAuth(clientId, clientSecret),
-    options);
-
-Console.WriteLine("Ingesting protobuf records...");
-
-for (int i = 0; i < 5; i++)
-{
-    var message = new MyMessage
+    // Configure stream options for protobuf.
+    var options = StreamConfigurationOptions.Default with
     {
-        DeviceName = $"sensor-{i}",
-        Temp = 20 + i,
-        Humidity = 60 + i,
+        MaxInflightRequests = 50_000,
     };
-    byte[] protoBytes = message.ToByteArray();
 
-    long offset = stream.IngestRecord(protoBytes);
-    Console.WriteLine($"Ingested protobuf record {i} at offset {offset}");
+    // Create protobuf stream.
+    using var stream = sdk.CreateProtoStream(
+        tableName,
+        descriptorProto,
+        StreamAuth.OAuth(clientId, clientSecret),
+        options);
+
+    Console.WriteLine("Ingesting protobuf records...");
+
+    for (int i = 0; i < 5; i++)
+    {
+        var message = new MyMessage
+        {
+            DeviceName = $"sensor-{i}",
+            Temp = 20 + i,
+            Humidity = 60 + i,
+        };
+        byte[] protoBytes = message.ToByteArray();
+
+        long offset = stream.IngestRecord(protoBytes);
+        Console.WriteLine($"Ingested protobuf record {i} at offset {offset}");
+    }
+
+    // Flush all pending records.
+    stream.Flush();
+    Console.WriteLine("All protobuf records flushed and acknowledged!");
 }
-
-// Flush all pending records.
-stream.Flush();
-Console.WriteLine("All protobuf records flushed and acknowledged!");
+finally
+{
+    // Clear the callback before the factory is disposed.
+    ZerobusSdk.SetLoggerFactory(null);
+}
