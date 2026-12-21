@@ -520,7 +520,7 @@ it with `go run -tags zerobus_pat .` from that directory.
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`.
 
 > **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
 > of its own, so return the headers your endpoint needs to authenticate the request, usually
@@ -746,10 +746,35 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 )
 ```
 
-The wire value becomes `zerobus-sdk-go/<version> my-app/1.0`. By convention,
+The SDK value becomes `zerobus-sdk-go/<version> my-app/1.0`. By convention,
 application names use `<product>/<version>`. The existing
 `NewZerobusSdk(endpoint, unityCatalogURL)` constructor remains available when
 no options are needed.
+
+To send a producer id, the name of the application or component that writes
+the data, add `WithProducerID`. Unlike `WithApplicationName`, which names the
+client software and its version (for example `my-app/1.0`), the producer id is
+a stable name for the writer, with no version:
+
+```go
+sdk, err := zerobus.NewZerobusSdkWithOptions(
+    serverEndpoint,
+    workspaceURL,
+    zerobus.WithProducerID("orders-writer"),
+    zerobus.WithApplicationName("my-app/1.0"),
+)
+```
+
+The SDK value becomes
+`zerobus-sdk-go/<version> producer/orders-writer my-app/1.0`. The id is trimmed;
+a blank id means no producer id, and the last `WithProducerID` wins. A trimmed
+id longer than 128 bytes, or with a byte other than an ASCII letter, digit or
+one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. So does
+a producer id with an application name that is not ASCII. A `user-agent` from a
+headers provider must be ASCII: the SDK does not check it, and the server
+drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses
+that token, not the one set with `WithProducerID`. A `user-agent` value returned
+by a `HeadersProvider` is sent before the SDK value in the same header.
 
 Every JSON/protobuf stream gets a dedicated gRPC connection by default. Pass
 `WithConnectionPerStream(false)` to multiplex streams over one shared HTTP/2
@@ -1367,6 +1392,8 @@ func NewZerobusSdkWithOptions(
 
 func WithApplicationName(name string) SdkOption
 
+func WithProducerID(id string) SdkOption
+
 func WithConnectionPerStream(enabled bool) SdkOption
 ```
 
@@ -1376,8 +1403,16 @@ Creates a new SDK instance.
 - `unityCatalogURL` - Your Databricks workspace URL, used for Unity Catalog and OAuth
 - `SdkOption` - An optional SDK-construction setting passed to
   `NewZerobusSdkWithOptions`
-- `WithApplicationName` - Appends a trimmed application identifier to the
-  default wire user-agent, `zerobus-sdk-go/<version>`; blank names are ignored
+- `WithApplicationName` - Appends a trimmed application identifier to the SDK
+  value in the user-agent, `zerobus-sdk-go/<version>[ producer/<id>][ <name>]`;
+  blank names are ignored
+- `WithProducerID` - Adds a `producer/<id>` token to the user-agent, right after
+  the SDK prefix and before the application name; a blank id means no
+  producer id. A `user-agent` value returned by a `HeadersProvider` is sent
+  before the SDK value in the same header. A `user-agent` from a headers
+  provider must be ASCII: the SDK does not check it, and the server drops a
+  non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+  token, not the one set with `WithProducerID`
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a
   dedicated gRPC connection. The default is `true`; pass `false` to share one
   HTTP/2 connection
@@ -1394,7 +1429,8 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 )
 ```
 
-This example sends `zerobus-sdk-go/<version> my-app/1.0` as the wire user-agent.
+This example sends `zerobus-sdk-go/<version> my-app/1.0` as the SDK value in the
+user-agent.
 Invalid UTF-8, NUL bytes, and values that are invalid in an HTTP header return
 a non-retryable construction error.
 
