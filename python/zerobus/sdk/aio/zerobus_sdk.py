@@ -292,7 +292,8 @@ class PersistentStream:
     @property
     def resume_watermark(self) -> Optional[int]:
         """The offset the server had committed when the stream opened, or ``None`` if nothing
-        was committed yet (always ``None`` for a new stream)."""
+        was committed yet. A new stream created with ``offset_id_seed`` above 0 reports
+        ``seed - 1``."""
         return self._inner.resume_watermark
 
     @property
@@ -356,6 +357,7 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
 
         Raises:
             ValueError: If the table, authentication, or record format is not set.
+            NonRetriableException: If ``offset_id_seed`` was set, even to 0.
         """
         table_properties, settings = self._native_args()
         return PersistentStream(

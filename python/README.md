@@ -513,9 +513,28 @@ stream.close()  # ends this connection only; the stream stays available to resum
 
 Run the program once with no stream ID. Save the printed `stream_id`. After a restart, run it
 again with the saved ID. `resume_watermark` is `None` when the server has committed nothing
-yet. This is always the case for a new stream, and it can also be the case after `resume()`.
+yet. For a new stream that is the case unless you set `offset_id_seed` (below); a stream created
+with `offset_id_seed(seed)` above 0 reports `seed - 1`, and so does a resume before its first
+commit.
 
 In the async SDK, `build()` and `resume()` are coroutines, and the stream methods are awaited.
+
+### Starting at a set offset
+
+A new stream numbers its ingest calls from 0. To start at another offset, call
+`offset_id_seed(seed)` on the builder before `build()`. The first ingest call gets offset `seed`,
+and each later call gets the next offset, so the offsets can match a numbering your source already
+has without gaps. A batch from `ingest_records_offset()` takes one offset for all its records.
+
+```python
+stream = builder.offset_id_seed(1000).build()
+```
+
+`seed` must be from 0 to 2^62. A value outside that range raises `ValueError`. `resume()` rejects
+the setting, even when `seed` is 0, because a resumed stream continues after its committed offset.
+The server must support seeds: a server without that support ignores a seed above 0, and the
+stream then fails on its first record. Like the rest of the persistent stream API, this is in
+development.
 
 ### Recovering after a failure
 
@@ -535,7 +554,7 @@ and replay. To recover, follow these steps:
 
 1. Call `resume(stream_id)` with the same table and record format.
 2. Read `resume_watermark`. This is the last offset the server committed, or `None` if it
-   committed nothing.
+   committed nothing (`seed - 1` for a stream created with a seed above 0).
 3. Send again every record that your source holds after that offset. If `resume_watermark` is
    `None`, send again every record.
 
@@ -547,9 +566,9 @@ resumed the same stream.
 
 The builder has these setters: `table`, `oauth`, `headers_provider`,
 `personal_access_token`, `json`, `compiled_proto`, `recovery`, `recovery_timeout_ms`,
-`recovery_backoff_ms`, `recovery_retries`, `create_retries`, `server_lack_of_ack_timeout_ms`,
-`flush_timeout_ms`, `max_inflight_requests`, `max_ingest_payload_bytes`, `ack_callback`,
-and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
+`recovery_backoff_ms`, `recovery_retries`, `create_retries`, `offset_id_seed`,
+`server_lack_of_ack_timeout_ms`, `flush_timeout_ms`, `max_inflight_requests`,
+`max_ingest_payload_bytes`, `ack_callback`, and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
 `headers_provider`, and `personal_access_token`, the last call wins.
 
 `PersistentStream` has `ingest_record_offset()`, `ingest_records_offset()`,

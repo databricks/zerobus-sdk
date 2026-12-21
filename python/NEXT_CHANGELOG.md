@@ -36,6 +36,15 @@
   `create_retries(0)` on the builder to keep `build()` to one attempt; it also makes
   `resume()` on that builder a single attempt, so use a builder without it for `resume()`.
 
+- Added `PersistentStreamBuilder.offset_id_seed(seed)`, which sets the offset of the first
+  record of a new persistent stream (in development, like the rest of persistent streams).
+  Without it the stream starts at 0, as before. A seed must be from 0 to 2^62; another value
+  raises `ValueError`. A stream created with a seed above 0 reports `seed - 1` as its
+  `resume_watermark`. It needs a server with seed support: a server without it ignores a
+  seed above 0, and the stream then fails on its first record. `resume()` raises
+  `NonRetriableException` when the seed is set, even to 0, because a resumed stream
+  continues after its committed offset.
+
 - `get_token()` returns the table-scoped OAuth token the SDK uses for its streams,
   with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
@@ -129,3 +138,5 @@
   and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
   the access token.
 - Added the `producer_id` keyword argument to `ZerobusSdk` (sync and async).
+- Added `PersistentStreamBuilder.offset_id_seed(seed: int)`. It accepts an integer from 0 to
+  2^62 (a `bool` or other non-integer raises `TypeError`) and is used only by `build()`.

@@ -220,6 +220,7 @@ class PersistentStreamSettings:
         ack_callback: Optional[AckCallback] = None,
         callback_max_wait_time_ms_set: bool = False,
         callback_max_wait_time_ms: Optional[int] = None,
+        offset_id_seed: Optional[int] = None,
     ) -> None: ...
 
 # =============================================================================
@@ -440,7 +441,8 @@ class sync:
         @property
         def resume_watermark(self) -> Optional[int]:
             """The offset the server had committed when the stream opened, or ``None`` if nothing
-            was committed yet (always ``None`` for a new stream)."""
+            was committed yet. A new stream created with ``offset_id_seed`` above 0 reports
+            ``seed - 1``."""
             ...
 
         @property
@@ -747,7 +749,8 @@ class aio:
         @property
         def resume_watermark(self) -> Optional[int]:
             """The offset the server had committed when the stream opened, or ``None`` if nothing
-            was committed yet (always ``None`` for a new stream)."""
+            was committed yet. A new stream created with ``offset_id_seed`` above 0 reports
+            ``seed - 1``."""
             ...
 
         @property

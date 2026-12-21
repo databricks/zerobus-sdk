@@ -275,6 +275,7 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
 
         Raises:
             ValueError: If the table, authentication, or record format is not set.
+            NonRetriableException: If ``offset_id_seed`` was set, even to 0.
         """
         table_properties, settings = self._native_args()
         return self._sdk.open_persistent_stream(table_properties, settings, self._check_stream_id(stream_id))
