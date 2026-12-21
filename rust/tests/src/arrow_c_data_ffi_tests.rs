@@ -1771,37 +1771,49 @@ mod ffi_async_tests {
 
     #[tokio::test]
     async fn ffi_async_wait_respects_nonzero_offset() -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        // Batch 0 is acked and batch 1 gets a terminal error, so each wait
+        // reports the outcome of its own offset.
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockFlightResponse::BatchAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                        ack_up_to_records: 1,
+                    },
+                    MockFlightResponse::Error {
+                        status: Status::invalid_argument("terminal error for batch 1"),
+                        delay_ms: 50,
+                    },
+                ],
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
         let first = batch_ipc_bytes(&create_test_record_batch(
             Arc::clone(&schema),
             vec![1],
             vec![Some("a")],
         ));
         let second = batch_ipc_bytes(&create_test_record_batch(schema, vec![2], vec![Some("b")]));
-        let mut first_gate = ingest_and_hold(stream, first).await?;
+        let mut gate = ingest_and_hold(stream, first).await?;
         assert_eq!(ingest_ffi_ipc_batch(stream, second).await?, 1);
         let mut wait_zero = schedule_wait_recorded(stream, 0);
         let mut wait_one = schedule_wait_recorded(stream, 1);
+        assert_callback_count(&wait_zero.calls, 0, "wait 0").await;
+        assert_callback_count(&wait_one.calls, 0, "wait 1").await;
 
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        let (reached, proceed) = stream_ref
-            .arm_request_body_before_batch_poll_barrier()
-            .await;
-        let mut second_gate = TestBarrierGuard(Some(proceed));
-        first_gate.release();
-        tokio::time::timeout(Duration::from_secs(5), reached.notified())
-            .await
-            .expect("request body must park before the second batch");
+        gate.release();
         expect_bool_ok(&mut wait_zero.receiver, true).await;
-        assert_eq!(wait_zero.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(wait_one.calls.load(Ordering::SeqCst), 0);
-        assert!(wait_one.receiver.try_recv().is_err());
+        let outcome = expect_bool_err(&mut wait_one.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        assert_eq!(outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT);
+        assert!(!outcome.is_retryable);
+        assert_callback_count(&wait_zero.calls, 1, "wait 0").await;
+        assert_callback_count(&wait_one.calls, 1, "wait 1").await;
 
-        second_gate.release();
-        expect_bool_ok(&mut wait_one.receiver, true).await;
         free_ffi_handles(sdk, stream).await;
-        assert_eq!(wait_zero.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(wait_one.calls.load(Ordering::SeqCst), 1);
         assert!(wait_zero.receiver.try_recv().is_err());
         assert!(wait_one.receiver.try_recv().is_err());
         Ok(())
