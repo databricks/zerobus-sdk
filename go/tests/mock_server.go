@@ -222,11 +222,18 @@ func (m *MockZerobusServer) PersistentStream(stream pb.Zerobus_PersistentStreamS
 		streamID = fmt.Sprintf("persistent_stream_%d", m.streamCounter)
 		m.counterMutex.Unlock()
 
-		m.persistentStreamsMutex.Lock()
-		m.persistentStreams[streamID] = &persistentStreamState{
+		state := &persistentStreamState{
 			recordType: createReq.GetRecordType(),
 			descriptor: createReq.GetDescriptorProto(),
 		}
+		// Like the server, a stream created at seed s reads as committed up to s-1
+		// until its first record commits.
+		if seed := payload.CreateStream.GetOffsetIdSeed(); seed > 0 {
+			committed := seed - 1
+			state.committed = &committed
+		}
+		m.persistentStreamsMutex.Lock()
+		m.persistentStreams[streamID] = state
 		omitID := m.persistentOmitNextID
 		m.persistentOmitNextID = false
 		m.persistentStreamsMutex.Unlock()

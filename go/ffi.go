@@ -81,6 +81,8 @@ typedef struct CStreamConfigurationOptions {
     void *ack_user_data;
     bool has_max_ingest_payload_bytes;
     uint64_t max_ingest_payload_bytes;
+    bool has_offset_id_seed;
+    int64_t offset_id_seed;
 } CStreamConfigurationOptions;
 
 // Forward declare functions we need
@@ -553,6 +555,14 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		recordType = defaults.RecordType
 	}
 
+	// Handle optional OffsetIDSeed
+	var offsetIDSeed C.int64_t
+	hasOffsetIDSeed := C.bool(false)
+	if opts.OffsetIDSeed != nil {
+		offsetIDSeed = C.int64_t(*opts.OffsetIDSeed)
+		hasOffsetIDSeed = C.bool(true)
+	}
+
 	// Handle optional StreamPausedMaxWaitTimeMs
 	var streamPausedMaxWaitMs C.uint64_t
 	hasStreamPausedMaxWait := C.bool(false)
@@ -582,6 +592,8 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		// No payload-limit option in the Go SDK yet; the core default applies.
 		has_max_ingest_payload_bytes: C.bool(false),
 		max_ingest_payload_bytes:     0,
+		has_offset_id_seed:           hasOffsetIDSeed,
+		offset_id_seed:               offsetIDSeed,
 	}
 }
 

@@ -700,6 +700,22 @@ Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithH
 
 `StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
 
+To number a new stream from an offset your records already use, set `OffsetIDSeed` on the options passed to a create call. The first record then gets that offset, and `ResumeWatermark()` returns the seed minus one. Offsets advance per ingest call, not per record: a batch from `IngestRecordsOffset` takes one offset for all its records. To replay by your source's numbers, send one record per `IngestRecordOffset` call, or keep your own map from batch offsets to source positions.
+
+```go
+seed := int64(1000)
+opts := zerobus.DefaultStreamConfigurationOptions()
+opts.RecordType = zerobus.RecordTypeJson
+opts.OffsetIDSeed = &seed
+
+stream, err := sdk.CreatePersistentStream(tableProps, clientID, clientSecret, opts)
+// stream.ResumeWatermark() is 999, true; the first IngestRecordOffset returns 1000.
+```
+
+`OffsetIDSeed` accepts 0 to 2^62; a value outside that range is an error. Only the two persistent create calls honor it. Every other create call, including `CreateStreamWithFederatedToken` and `CreateStreamWithPersonalAccessToken`, and both resume calls, return an error when it is set, because a resumed stream continues at its committed offset. Clear it before you reuse the options for a resume. A server without seed support ignores a seed above 0, and the stream then fails on its first record.
+
+A seed of 0 numbers the stream as nil does: no watermark, and the first record gets offset 0. It still counts as set, so the resume calls and the other create calls reject it.
+
 A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
 
 See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
@@ -1077,6 +1093,7 @@ if err := stream.Close(); err != nil {
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
 | `RecordType` | `int` | Proto | Record type: `RecordTypeProto` or `RecordTypeJson` |
 | `StreamPausedMaxWaitTimeMs` | `*uint64` | nil | Max time to wait during graceful close when server sends pause signal (`nil` = wait full server duration, `0` = immediate, `x` = min(x, server_duration)) |
+| `OffsetIDSeed` | `*int64` | nil | Offset of the first record of a new persistent stream, from 0 to 2^62. Only `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider` accept it; other calls return an error. See [Persistent Streams](#persistent-streams-in-development). |
 
 **Example:**
 
@@ -1733,7 +1750,7 @@ A durable stream (Eos). In development: the API can change in a minor release. O
 | Method | Description |
 |--------|-------------|
 | `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
-| `ResumeWatermark() (int64, bool)` | Returns the committed offset captured when the stream opened, and whether one exists. A new stream returns `false`. A resumed stream numbers its offsets from the watermark plus one. |
+| `ResumeWatermark() (int64, bool)` | On a resume, returns the committed offset captured when the stream opened. On a create with `OffsetIDSeed` above 0, returns the seed minus one, also on a resume before the first commit. Otherwise returns `false`. A stream with watermark W numbers its offsets from W+1. |
 | `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
 | `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. An empty batch returns `-1` and no error. |
 | `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |

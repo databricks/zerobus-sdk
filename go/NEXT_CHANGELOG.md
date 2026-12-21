@@ -81,3 +81,8 @@
 - Added `ZerobusSdk.CreateStreamWithPersonalAccessToken` (Private Preview; compiled
   only with the `zerobus_pat` build tag).
 - Added `WithProducerID`.
+- Added `StreamConfigurationOptions.OffsetIDSeed` (`*int64`, nil by default) to set the
+  offset of the first record of a new persistent stream, from 0 to 2^62. It is honored
+  only by `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider`
+  (in development). A seed above 0 makes `ResumeWatermark()` return the seed minus
+  one. Other calls return an error when it is set. The native ABI is unchanged.

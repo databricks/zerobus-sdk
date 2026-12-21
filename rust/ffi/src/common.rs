@@ -363,6 +363,16 @@ pub struct CStreamConfigurationOptions {
     /// above the default passes this check, but the server rejects a request
     /// above 10 MiB.
     pub max_ingest_payload_bytes: u64,
+    /// When false, a new persistent stream numbers its first record 0. Only a
+    /// persistent create honors a set flag: on an ephemeral create, or on a
+    /// resume, it fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+    pub has_offset_id_seed: bool,
+    /// Offset of the first record of a new persistent stream, from 0 to 2^62.
+    /// Read only when `has_offset_id_seed` is true. A seed above 0 makes the
+    /// stream's resume watermark `offset_id_seed - 1`. A server without seed
+    /// support ignores a seed above 0, and the stream then fails on its first
+    /// record.
+    pub offset_id_seed: i64,
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an
@@ -417,8 +427,7 @@ const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
 /// must not end in tail padding (add an explicit reserved field instead), so
 /// `struct_size` tells the layouts apart.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    std::mem::offset_of!(CStreamConfigurationOptions, max_ingest_payload_bytes)
-        + std::mem::size_of::<u64>();
+    std::mem::offset_of!(CStreamConfigurationOptions, offset_id_seed) + std::mem::size_of::<i64>();
 
 // The struct ends at its last field, with no tail padding.
 const _: () = assert!(
@@ -447,10 +456,18 @@ pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOpti
         ack_user_data: ptr::null_mut(),
         has_max_ingest_payload_bytes: false,
         max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES as u64,
+        has_offset_id_seed: false,
+        offset_id_seed: 0,
     }
 }
 
 impl CStreamConfigurationOptions {
+    /// Returns `offset_id_seed` when its presence flag is set, or `None` so the
+    /// core applies no seed.
+    pub(crate) fn offset_id_seed(&self) -> Option<i64> {
+        self.has_offset_id_seed.then_some(self.offset_id_seed)
+    }
+
     /// Returns `max_inflight_requests` as the core's `usize`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
         usize::try_from(self.max_inflight_requests).map_err(|_| {
@@ -520,6 +537,10 @@ pub(crate) unsafe fn read_stream_configuration_options(
             (
                 offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
                 "has_max_ingest_payload_bytes",
+            ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_offset_id_seed),
+                "has_offset_id_seed",
             ),
         ],
     )
