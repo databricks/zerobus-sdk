@@ -96,13 +96,12 @@ Rules for `user_data` and the `free_user_data` hook:
 
 A successful call from another thread waits for a running callback or a hook
 on the forwarder thread; do not hold a lock that either takes while you call
-this function. Registration
-fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid level with a
-callback, and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing
-subscriber is installed or the forwarder thread cannot start; both are
-non-retryable. If the host owns the `log` logger, registration still succeeds,
-but those logs stay with the host, and the SDK does not change the `log`
-maximum level.
+this function. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
+invalid level with a callback, and with `ZEROBUS_ERROR_INVALID_STATE` when a
+foreign global tracing subscriber is installed or the forwarder thread cannot
+start; both are non-retryable. If the host owns the `log` logger, registration
+still succeeds, but those logs stay with the host, and the SDK does not change
+the `log` maximum level.
 
 ## Version checks
 
