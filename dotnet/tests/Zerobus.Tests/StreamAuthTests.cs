@@ -222,19 +222,24 @@ public class StreamAuthTests
         Assert.That(ex.Message, Does.StartWith("Proto streams require a non-empty DescriptorProto."));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void TypedJsonCreate_EmptyDescriptorInCopy_ThrowsAtCall(bool useAsync)
+    [Test]
+    public void TableProperties_EmptyDescriptorInCopy_NormalizesToNull()
     {
+        byte[] nullArray = null!;
+        var table = new TableProperties("table", new byte[] { 1 }) with { DescriptorProto = ReadOnlyMemory<byte>.Empty };
+        Assert.That(table.DescriptorProto, Is.Null);
+        Assert.That(table, Is.EqualTo(new TableProperties("table")));
+        Assert.That((table with { DescriptorProto = nullArray }).DescriptorProto, Is.Null);
+
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var table = new TableProperties("table") with { DescriptorProto = ReadOnlyMemory<byte>.Empty };
         var auth = StreamAuth.OAuth("id", "secret");
-        var ex = Assert.Throws<ArgumentException>(() =>
-        {
-            if (useAsync) _ = sdk.CreateJsonStreamAsync(table, auth);
-            else _ = sdk.CreateJsonStream(table, auth);
-        });
-        Assert.That(ex!.Message, Does.StartWith("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams."));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        var jsonTask = sdk.CreateJsonStreamAsync(table, auth, cancellationToken: canceled.Token);
+        Assert.That(jsonTask.IsCanceled, Is.True);
+        var ex = Assert.Throws<ArgumentException>(() => sdk.CreateProtoStream(table, auth));
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+        Assert.That(ex.Message, Does.StartWith("Proto streams require a non-empty DescriptorProto."));
     }
 
     [TestCase("generic", false, "auth")]
@@ -693,8 +698,7 @@ public class StreamAuthOwnershipTests
             Assert.That(ex!.ParamName, Is.EqualTo(parameter));
             var message = scenario switch
             {
-                "protoEmpty" or "empty" => "DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams.",
-                "missing" or "protoNull" => "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto).",
+                "missing" or "protoNull" or "protoEmpty" or "empty" => "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto).",
                 "jsonDescriptor" => "JSON streams cannot specify DescriptorProto. Use TableProperties(tableName).",
                 _ => null,
             };

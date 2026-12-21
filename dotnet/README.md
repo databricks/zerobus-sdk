@@ -85,9 +85,8 @@ To use PAT authentication with a pre-built library, build it with the FFI's
 converts when passed to the constructor. Code that reads an array must use
 `DescriptorProto.Value.ToArray()`, or use `DescriptorProto.Value.Span` without a copy.
 Collection expressions such as `[1, 2]` need an explicit array type, such as
-`new byte[] { 1, 2 }`. The constructor treats a null or empty array as a
-null descriptor. Setting `DescriptorProto` to empty memory in an initializer or
-`with` expression is not valid for stream creation.
+`new byte[] { 1, 2 }`. The constructor, an initializer and a `with` expression
+treat a null or empty value as a null descriptor.
 
 `ZerobusStream` and the untyped create and recreate overloads are deprecated and
 will be removed in 2.0.0. Use `JsonZerobusStream` or `ProtoZerobusStream`, their
@@ -96,8 +95,8 @@ matching create methods, and the typed `RecreateStream` overloads. Pass
 a JSON table must not have one. The deprecated members raise compiler warning
 `ZEROBUS0001`.
 
-For the other breaking changes and their migration steps, see Breaking Changes in
-[NEXT_CHANGELOG.md](NEXT_CHANGELOG.md).
+For the other breaking changes and their migration steps, see Breaking Changes
+under Release v0.2.0 in the [.NET changelog](https://github.com/databricks/zerobus-sdk/blob/main/dotnet/CHANGELOG.md#release-v020).
 
 ## API Reference
 

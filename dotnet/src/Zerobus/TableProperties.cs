@@ -15,9 +15,19 @@ public sealed record TableProperties(
     string TableName,
     ReadOnlyMemory<byte>? DescriptorProto = null)
 {
+    private readonly ReadOnlyMemory<byte>? _descriptorProto = Normalize(DescriptorProto);
+
     /// <summary>
     /// The serialized protobuf descriptor, or null if none was supplied.
-    /// Empty descriptors passed to the constructor are treated as null.
+    /// Empty descriptors passed to the constructor or set with <c>init</c> (for example in a
+    /// <c>with</c> expression) are treated as null.
     /// </summary>
-    public ReadOnlyMemory<byte>? DescriptorProto { get; init; } = DescriptorProto is { IsEmpty: true } ? null : DescriptorProto;
+    public ReadOnlyMemory<byte>? DescriptorProto
+    {
+        get => _descriptorProto;
+        init => _descriptorProto = Normalize(value);
+    }
+
+    private static ReadOnlyMemory<byte>? Normalize(ReadOnlyMemory<byte>? descriptor) =>
+        descriptor is { IsEmpty: true } ? null : descriptor;
 }

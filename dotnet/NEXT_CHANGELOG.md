@@ -8,7 +8,8 @@
   Migration: a `byte[]` converts when passed to the constructor. Code that reads
   an array must use `DescriptorProto.Value.ToArray()` or use `.Value.Span` without
   a copy. Give collection expressions an explicit array type, for example
-  `new byte[] { 1, 2 }`. The constructor treats empty memory as a null descriptor.
+  `new byte[] { 1, 2 }`. The constructor, an initializer and a `with` expression
+  treat empty memory as a null descriptor.
 
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
   4,294,967,295. Before, stream creation failed with a non-retryable
@@ -102,9 +103,9 @@
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
   overloads, and their `Async` versions, that take `TableProperties` and a
   `StreamAuth`. JSON rejects a descriptor; protobuf requires a non-empty
-  descriptor. A `CreateStream` or `CreateStreamAsync` call that passes `null`
-  for both the client ID and the secret now selects the `StreamAuth` overload,
-  so its `ArgumentNullException` names `auth`.
+  descriptor. A `CreateStream` call that passes `null` for both the client ID
+  and the secret now selects the `StreamAuth` overload, so its
+  `ArgumentNullException` names `auth`.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview) for
   personal access token authentication. The NuGet native library is built with
   the `pat-auth` feature.

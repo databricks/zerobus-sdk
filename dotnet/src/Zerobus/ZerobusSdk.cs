@@ -1525,7 +1525,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A replacement JSON stream ready for ingestion.</returns>
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    /// <exception cref="ZerobusException">The stream cannot be recreated.</exception>
+    /// <exception cref="ZerobusException">Recreation failed, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public JsonZerobusStream RecreateStream(JsonZerobusStream stream)
@@ -1566,7 +1566,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A replacement protobuf stream ready for ingestion.</returns>
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    /// <exception cref="ZerobusException">The stream cannot be recreated.</exception>
+    /// <exception cref="ZerobusException">Recreation failed, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ProtoZerobusStream RecreateStream(ProtoZerobusStream stream)
@@ -1630,14 +1630,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             var recordType => recordType,
         };
 
-        if (descriptor is { Length: 0 })
-        {
-            throw new ArgumentException(
-                "DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams.",
-                nameof(tableProperties));
-        }
-
-        var hasDescriptor = descriptor is { Length: > 0 };
+        // TableProperties turns empty memory into null, so a descriptor here is non-empty.
+        var hasDescriptor = descriptor is not null;
 
         if (effectiveRecordType == RecordType.Json && hasDescriptor)
         {
