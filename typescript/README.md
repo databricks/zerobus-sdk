@@ -519,12 +519,15 @@ await stream.close();
 pass it explicitly it must agree with the schema. `avroSchema` is mutually exclusive with
 `descriptorProto`.
 
-**Value conventions:** `long` / BIGINT fields take a JavaScript `BigInt` (e.g. `1n`) so the
-full 64-bit range is preserved (a plain `number` loses precision past 2^53);
+**Value conventions:** `long` / BIGINT fields take a JavaScript `BigInt` (e.g. `1n`) for the
+full 64-bit range; a plain `number` is accepted only when it is a safe integer, and one that
+isn't is rejected with an error (not silently truncated) — use a `BigInt`.
 `date`, `timestamp-millis` / `-micros`, and `local-timestamp-millis` / `-micros` fields accept
 a `Date` (read as UTC); `date` also accepts a `'YYYY-MM-DD'` string and reads a `Date` as its
-UTC calendar day. A `Date` or `BigInt` reaches the full range for `timestamp-micros` (a plain
-`number` is exact only to about year 2255). For `["int","long"]`
+UTC calendar day. A `Date` or `BigInt` reaches the full range for `timestamp-micros`; a plain
+`number` must be a safe integer (below ~2^53 µs, about year 2255) and is rejected past it. A
+`Date` carries only millisecond resolution on `timestamp-micros` and `local-timestamp-micros`,
+so pass a `BigInt` of microseconds when you need sub-millisecond precision. For `["int","long"]`
 a `number` selects `int` and a `BigInt` selects `long`; a same-type union such as
 `["float","double"]` takes the wrapped form `{ double: 1.5 }`. See the
 [Avro examples](examples/avro/README.md) for the full set of conventions.

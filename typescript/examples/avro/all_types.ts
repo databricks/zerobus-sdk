@@ -23,7 +23,7 @@ const AVRO_SCHEMA = JSON.stringify({
         // Primitives.
         { name: 'f_boolean', type: 'boolean' },
         { name: 'f_int', type: 'int' },
-        { name: 'f_long', type: 'long' }, // int64 — BigInt (a plain number loses precision past 2^53)
+        { name: 'f_long', type: 'long' }, // int64: a BigInt, or a safe-integer number (an unsafe number is rejected)
         { name: 'f_float', type: 'float' },
         { name: 'f_double', type: 'double' },
         { name: 'f_string', type: 'string' },
@@ -79,8 +79,8 @@ const RECORD = {
     f_time_micros: 9 * 3600000000, // time-of-day: microseconds since midnight (a number)
     f_timestamp_millis: new Date('2025-01-01T09:00:00Z'), // a Date, or epoch-millis as number/BigInt
     f_timestamp_micros: new Date('9999-12-31T23:59:59Z'), // a Date (full range), or epoch-micros as a BigInt
-    f_local_ts_millis: new Date('2025-01-01T09:00:00Z'), // a Date, read by its UTC value
-    f_local_ts_micros: new Date('2025-01-01T09:00:00Z'), // a Date, read by its UTC value
+    f_local_ts_millis: new Date('2025-01-01T09:00:00Z'), // a Date (read by its UTC value), or ms as number/BigInt
+    f_local_ts_micros: new Date('2025-01-01T09:00:00Z'), // a Date (read by its UTC value), or µs as number/BigInt
 };
 
 async function main() {

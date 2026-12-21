@@ -21,6 +21,12 @@
 
 ### Documentation
 
+- Corrected the Avro value conventions in the README and `examples/avro/README.md`: a plain
+  `number` that isn't a safe integer is rejected with an error on a `long` (and on
+  `timestamp-micros`), not silently truncated — use a `BigInt`. Also noted that a `Date` carries
+  only millisecond resolution on `timestamp-micros` / `local-timestamp-micros`; pass a `BigInt` of
+  microseconds for sub-millisecond precision.
+
 ### Internal Changes
 
 ### Breaking Changes
