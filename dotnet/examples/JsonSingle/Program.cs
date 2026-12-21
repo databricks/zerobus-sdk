@@ -50,15 +50,18 @@ for (int i = 0; i < 5; i++)
         long offset = stream.IngestRecord(jsonRecord);
         Console.WriteLine($"Queued record {i} at offset {offset}");
     }
-    catch (ZerobusException ex) when (ex.IsRetryable)
-    {
-        failed++;
-        Console.WriteLine($"Failed to ingest record {i} (retryable): {ex.RawMessage}");
-    }
     catch (ZerobusException ex)
     {
         failed++;
-        Console.WriteLine($"Failed to ingest record {i}: {ex.RawMessage}");
+        // New error codes may be added in any release; keep the default arm.
+        var kind = ex.ErrorCode switch
+        {
+            ZerobusErrorCode.StreamClosed => "Stream closed",
+            ZerobusErrorCode.InvalidArgument => "Invalid argument",
+            _ => "Other or unknown error",
+        };
+        Console.WriteLine(
+            $"Failed to ingest record {i}: {kind}: {ex.RawMessage} (retryable: {ex.IsRetryable})");
     }
 }
 

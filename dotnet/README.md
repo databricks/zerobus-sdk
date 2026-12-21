@@ -726,14 +726,19 @@ catch (ZerobusException ex)
 With recovery enabled, the SDK retries transient errors while retries remain.
 After retries are exhausted, or when recovery is disabled, a failed stream
 continues to return its cause. When `IsRetryable` is `true` and recovery cannot
-continue, call `sdk.RecreateStream(stream)` to re-queue unacknowledged records
-before continuing. A non-retryable error needs a fix to the input or the
+continue, call `stream.Close()` first, then `sdk.RecreateStream(stream)` to
+re-queue unacknowledged records before continuing. A `Flush()` that runs past
+`FlushTimeout` leaves the stream open, and `RecreateStream` rejects an open
+stream with `InvalidState`. `Close()` can also throw; catch that exception so
+the recreate still runs. A non-retryable error needs a fix to the input or the
 configuration first.
 
 `GrpcCode` is the gRPC status code (0–16), set only for `CreateStream` and
-`StreamClosed` errors; it is -1 otherwise. `InvalidArgument` also reports a
-native library that does not match this SDK. Exceptions created by application
-code with the public constructor have `ErrorCode = Unknown` and `GrpcCode = -1`.
+`StreamClosed` errors; it is -1 otherwise. A `GrpcCode` of 0 (OK) means the
+server ended the stream without an error status; such an error is retryable.
+`InvalidArgument` also reports a native library that does not match this SDK.
+Exceptions created by application code with the public constructor have
+`ErrorCode = Unknown` and `GrpcCode = -1`.
 SDK errors without native detail also use `Unknown` and `-1`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before

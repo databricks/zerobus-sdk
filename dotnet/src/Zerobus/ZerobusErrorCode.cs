@@ -33,19 +33,19 @@ public enum ZerobusErrorCode
     /// <summary>The workspace token is invalid.</summary>
     InvalidUcToken = 7,
 
-    /// <summary>The stream is closed.</summary>
+    /// <summary>The server or transport ended the stream, or a flush or wait timed out; see <see cref="ZerobusException.GrpcCode"/>. An ingest after <c>Close()</c> reports <see cref="InvalidState"/>.</summary>
     StreamClosed = 8,
 
     /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>
     InvalidArgument = 9,
 
-    /// <summary>The schema is invalid.</summary>
+    /// <summary>Reported by Arrow Flight streams only; gRPC streams report a rejected schema as <see cref="CreateStream"/> or <see cref="InvalidArgument"/>.</summary>
     InvalidSchema = 10,
 
     /// <summary>The server response was unexpected.</summary>
     UnexpectedStreamResponse = 11,
 
-    /// <summary>The state is invalid.</summary>
+    /// <summary>The operation isn't valid in the stream's current state, for example an ingest after <c>Close()</c>.</summary>
     InvalidState = 12,
 
     /// <summary>A connection timed out.</summary>
