@@ -14,7 +14,9 @@
   `StreamAuth.Headers(provider)`. A value is immutable and reusable, and its
   `ToString()` hides the client secret.
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
-  overloads, and their `Async` versions, that take a `StreamAuth` (Beta).
+  overloads, and their `Async` versions, that take a `StreamAuth` (Beta). A call
+  that passes `null` for both the client ID and the secret now selects the
+  `StreamAuth` overload, so its `ArgumentNullException` names `auth`.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
