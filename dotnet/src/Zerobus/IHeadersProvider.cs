@@ -21,6 +21,12 @@ namespace Databricks.Zerobus;
 /// the call to return (deadlock).
 /// </para>
 /// <para>
+/// Blocking: while <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/> runs, it
+/// holds one of the SDK's native worker threads (one per CPU core), so a slow fetch can
+/// delay other streams. Do not wait on SDK calls, such as <see cref="ZerobusSdk.GetToken"/>
+/// or a stream method, inside the provider: they need a free worker and can deadlock.
+/// </para>
+/// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>
 /// is permanent by default and fails the stream. To report a temporary failure, throw a
 /// <see cref="ZerobusException"/> with <c>isRetryable</c> set to <c>true</c>. The
