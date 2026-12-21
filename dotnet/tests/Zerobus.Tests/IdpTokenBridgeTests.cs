@@ -92,7 +92,7 @@ public class IdpTokenBridgeTests
         var fullSize = Marshal.SizeOf<CIdpToken>();
         var output = Marshal.AllocHGlobal(fullSize + 8);
         Func<string> supplier = error ? () => throw new ZerobusException("temporary", true) : () => "jwt";
-        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));
         try
         {
             for (var i = 0; i < fullSize + 8; i++) Marshal.WriteByte(output, i, i < minimum ? (byte)0 : (byte)0xa5);
@@ -128,7 +128,7 @@ public class IdpTokenBridgeTests
         var fullSize = Marshal.SizeOf<CIdpToken>();
         var output = Marshal.AllocHGlobal(fullSize + 8);
         Func<string> supplier = () => "jwt";
-        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));
         try
         {
             for (var i = 0; i < fullSize + 8; i++) Marshal.WriteByte(output, i, i < fullSize ? (byte)0 : (byte)0xa5);
@@ -161,7 +161,7 @@ public class IdpTokenBridgeTests
         var fullSize = Marshal.SizeOf<CIdpToken>();
         var calls = 0;
         Func<string> supplier = () => { calls++; return "jwt"; };
-        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));
         var output = Marshal.AllocHGlobal(fullSize);
         try
         {
@@ -187,7 +187,7 @@ public class IdpTokenBridgeTests
     {
         var calls = 0;
         Func<string> supplier = () => { calls++; return "jwt"; };
-        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));
         try
         {
             Assert.DoesNotThrow(() => IdpTokenBridge.NativeCallback(handle, IntPtr.Zero));
@@ -229,7 +229,7 @@ public class IdpTokenBridgeTests
 
     private static CIdpToken InvokeCallback(Func<string> supplier)
     {
-        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier));
         var output = AllocateOutput();
         try
         {
@@ -304,7 +304,7 @@ public class IdpTokenBridgeOwnershipTests
     private static (IntPtr userData, WeakReference weak) AllocBridgeHandle(Func<string> supplier)
     {
         var bridge = new IdpTokenBridge(supplier);
-        return (IdpTokenBridge.AllocHandle(bridge, supplier), new WeakReference(bridge));
+        return (IdpTokenBridge.AllocHandle(bridge), new WeakReference(bridge));
     }
 }
 #endif

@@ -628,9 +628,7 @@ internal static class NativeInterop
 #endif
         if ((features & FfiFeature.PatAuth) == 0)
         {
-            throw new ZerobusException(
-                "The native Zerobus library was built without the 'pat-auth' feature; personal access token authentication is not available.",
-                isRetryable: false);
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
         }
     }
 
@@ -712,8 +710,7 @@ internal static class NativeInterop
                     native.CacheIdentity = Marshal.StringToCoTaskMemUTF8(federated.CacheIdentity);
                     // Last: nothing after it can fail, so the handle is not leaked.
                     native.UserData = IdpTokenBridge.AllocHandle(
-                        new IdpTokenBridge(federated.IdpTokenSupplier),
-                        federated.IdpTokenSupplier);
+                        new IdpTokenBridge(federated.IdpTokenSupplier));
                     break;
                 default:
                     throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth));

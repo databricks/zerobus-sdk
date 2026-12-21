@@ -7,7 +7,6 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class MissingPatFeatureIntegrationTests : IntegrationTestBase
 {
     private const string MissingFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
-    private const string MissingAuthFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature; personal access token authentication is not available.";
 
     [SetUp]
     public void RequireDefaultNativeLibrary()
@@ -96,7 +95,7 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             ? Assert.ThrowsAsync<ZerobusException>(async () => await sdk.CreateStreamAsync(CreateTableProperties(), auth, options))
             : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
         Assert.That(error!.IsRetryable, Is.False);
-        Assert.That(error.RawMessage, Is.EqualTo(MissingAuthFeatureMessage));
+        Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
     }
 
     [Test]

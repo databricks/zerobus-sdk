@@ -250,10 +250,13 @@ stream. It does not exchange or refresh the token. Once the token expires or is 
 creating or recovering a stream fails with a non-retryable `ZerobusException`
 (`IsRetryable` is `false`); create a new stream with a new token, and see
 [Replaying records after the token is rotated](#replaying-records-after-the-token-is-rotated)
-to keep the records the failed stream had not acknowledged. A `null` token throws
-`ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
+to keep the records the failed stream had not acknowledged. For these factories, a `null`
+token throws `ArgumentNullException`, and an empty token throws a non-retryable
+`ZerobusException`.
 
-Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads.
+Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads. It throws
+`ArgumentNullException` for a `null` token and `ArgumentException` for an empty, white-space-only
+or NUL-containing one, when the value is built.
 
 PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
 See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.

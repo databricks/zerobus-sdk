@@ -78,11 +78,11 @@ internal sealed class IdpTokenBridge
     /// create passes to the FFI as <c>user_data</c>; <see cref="NativeFree"/>
     /// releases it.
     /// </summary>
-    internal static IntPtr AllocHandle(IdpTokenBridge bridge, Func<string> supplier)
+    internal static IntPtr AllocHandle(IdpTokenBridge bridge)
     {
         var ptr = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
 #if DEBUG
-        LiveHandles[ptr] = supplier;
+        LiveHandles[ptr] = bridge._supplier;
 #endif
         return ptr;
     }
