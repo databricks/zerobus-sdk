@@ -873,8 +873,10 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * `zerobus_arrow_stream_close`, then free. If close fails, read
  * `zerobus_arrow_stream_get_unacked_batches` before free.
  *
- * IPC-only streams: free does not block. Pending async operations still run, and each
- * callback runs once. A callback can run after free returns.
+ * IPC-only streams: free does not block. Pending async operations still run, and the
+ * stream runs with them, headers-provider and token callbacks included, until the last
+ * one completes. Without a `free_user_data` hook, keep `user_data` valid until then.
+ * Each callback runs once and can run after free returns.
  *
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
