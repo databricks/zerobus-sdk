@@ -264,6 +264,40 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task Recreate_SameSourceConcurrently_RejectsSecondBeforeNativeCall([Values] bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("claimed_source"),
+            MockResponses.CreateStreamResponse("claimed_replacement", delayMs: 1500),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var provider = new CountingHeadersProvider(new TestHeadersProvider().GetHeaders());
+        await using var source = await sdk.CreateStreamAsync(
+            CreateTableProperties(), StreamAuth.Headers(provider), CreateDefaultOptions());
+        await source.CloseAsync();
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "source must close first");
+
+        var first = useAsync ? sdk.RecreateStreamAsync(source) : Task.Run(() => sdk.RecreateStream(source));
+        await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the first recreate must reach the server");
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(source))
+                : Assert.Throws<ZerobusException>(() => sdk.RecreateStream(source));
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(first.IsCompleted, Is.False, "the second recreate must fail without waiting for the first");
+        }
+        finally
+        {
+            await using var replacement = await first.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(provider.CallCount, Is.EqualTo(2), "only source creation and one native recreate may run");
+        }
+    }
+
+    [Test]
     public async Task RecreateAsync_CancelAfterScheduling_ReturnsUsableStream()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -328,6 +362,10 @@ public class CancellationTests : IntegrationTestBase
         }
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "no replacement must be created");
+        if (!disposeSdk)
+        {
+            await using var replacement = await sdk.RecreateStreamAsync(source).WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     [Test]
@@ -378,7 +416,7 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task SyncClose_FailureIsReportedAgain()
+    public async Task Close_RepeatAfterSeenFailure_ReturnsWithoutError([Values] bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -390,11 +428,62 @@ public class CancellationTests : IntegrationTestBase
         var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
         await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
         await stream.IngestRecordAsync("record"u8.ToArray());
-        var first = Assert.Throws<ZerobusException>(() => stream.Close());
-        var second = Assert.Throws<ZerobusException>(() => stream.Close());
-        var third = Assert.ThrowsAsync<ZerobusException>(async () => await stream.CloseAsync());
-        Assert.That(second!.Message, Is.EqualTo(first!.Message));
-        Assert.That(third!.Message, Is.EqualTo(first.Message));
+        if (useAsync)
+            Assert.ThrowsAsync<ZerobusException>(async () => await stream.CloseAsync());
+        else
+            Assert.Throws<ZerobusException>(() => stream.Close());
+        Assert.DoesNotThrow(() => stream.Close());
+        Assert.DoesNotThrowAsync(async () => await stream.CloseAsync());
+    }
+
+    [Test]
+    public async Task CloseAsync_ConcurrentWaiters_AllReceiveFailure()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("concurrent_close_failure"),
+            MockResponses.RecordAckResponse(0, delayMs: 3000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        var first = stream.CloseAsync();
+        var second = stream.CloseAsync();
+        Assert.That(first.IsCompleted, Is.False, "both callers must join the pending close");
+        Assert.That(second.IsCompleted, Is.False);
+        var error = Assert.ThrowsAsync<ZerobusException>(async () => await first);
+        var joinedError = Assert.ThrowsAsync<ZerobusException>(async () => await second);
+        Assert.That(joinedError!.ErrorCode, Is.EqualTo(error!.ErrorCode));
+        Assert.DoesNotThrowAsync(async () => await stream.CloseAsync());
+    }
+
+    [Test]
+    public async Task CloseAsync_Retry_DropsFinishedWaits()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("close_retries"),
+            MockResponses.RecordAckResponse(0, delayMs: 2000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            using var cts = new CancellationTokenSource();
+            var close = stream.CloseAsync(cts.Token);
+            Assert.That(close.IsCompleted, Is.False, "the close must still be pending");
+            cts.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await close);
+        }
+        var waits = (List<Task>)typeof(ZerobusStream)
+            .GetField("_closeWaits", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(stream)!;
+        Assert.That(waits, Has.Count.EqualTo(1), "finished close waits must not accumulate");
+        await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Test]

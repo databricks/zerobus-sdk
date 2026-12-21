@@ -437,6 +437,8 @@ for the source to close. After that, await the result and use the returned strea
 handle the exception. If the source is disposed before the handoff, the recreate closes
 the replacement and reports `ObjectDisposedException`. That close may already have
 written the source's unacknowledged records, so do not re-send them without checking.
+While a recreate of a source stream runs, another recreate of the same source fails
+with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
 #### `GetToken`
 
@@ -585,7 +587,9 @@ catch (ZerobusException)
 
 `Close()` gracefully closes the stream (flushes first) but keeps the stream
 readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
-report the first close's failure, and other stream calls wait for a pending close.
+return without error once a caller has received the close result. Callers already
+waiting for that close still receive its failure. Other stream calls wait for a
+pending close.
 If you call `RecreateStream(stream)`, the original stream object is disposed and
 no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
@@ -767,7 +771,8 @@ write the record twice. An ingest blocked by the inflight limit may not yet be
 queued, so a concurrent flush may not include it. A later wait or flush can confirm
 a canceled wait or flush.
 After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
-A later close reports the same failure if close fails.
+If close fails, a later close reports the failure only if no caller has received it.
+Callers already waiting for the same close still receive its failure.
 
 ```csharp
 foreach (var record in records)
@@ -776,18 +781,19 @@ using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 seconds.
 ```
 
-`Dispose` and `DisposeAsync` wait for canceled native operations before freeing the
-stream. A canceled flush can still take up to `FlushTimeout`, and disposal closes
-with another flush. Together these can take about twice `FlushTimeout` (about ten
-minutes with the default timeout), plus close overhead. `DisposeAsync` waits without
-blocking the caller thread on those operations. If every wait for a close was
+`CloseAsync`, `Dispose` and `DisposeAsync` wait for running async native operations.
+Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
+and close performs another flush. Together these can take about twice `FlushTimeout`
+(about ten minutes with the default timeout), plus close overhead. `DisposeAsync`
+waits without blocking the caller thread on those operations. If every wait for a close was
 canceled and that close fails, disposal frees the stream and then reports the failure.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits
 for the source to close. After scheduling, it ignores cancellation and returns the
 replacement stream or an exception. Await the result to learn the outcome.
-Passing no token (or `CancellationToken.None`) adds no extra task or registration.
+Except for `CloseAsync`, passing no token (or `CancellationToken.None`) adds no
+extra cancellation task or registration.
 
 ## Logging
 

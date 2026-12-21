@@ -43,10 +43,6 @@
   conversions may not. Migration: recompile callers and use a lambda such as
   `() => stream.FlushAsync()` for method-group conversions.
 
-- A later `Close` or `CloseAsync` now reports the first close's failure. Other
-  stream calls wait for a pending close. Migration: handle the failure on each
-  close call, and allow time for a pending close before using the stream.
-
 ### New Features and Improvements
 
 - Every async method except `DisposeAsync` now takes an optional trailing
@@ -61,8 +57,9 @@
   Recreate honors cancellation only before native scheduling, including while it
   waits for the source to close; after that it returns a stream or an exception.
   Disposal waits for canceled native operations and reports a close failure if
-  all close waits were canceled. Passing no token adds no extra task or
-  registration. See the README "Cancellation" section.
+  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  no extra cancellation task or registration. See the README "Cancellation"
+  section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
@@ -190,6 +187,11 @@
 ### Bug Fixes
 
 - A `null` record in an async batch no longer leaks a native callback handle.
+- A second recreate of a source stream while one is running now fails with a
+  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
+  source's unacknowledged records twice.
+- `CloseAsync` waits for running async native calls before closing. After a
+  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
@@ -292,6 +294,13 @@
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
 ### API Changes
+
+- Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
+  (including deprecated factories) and `RecreateStreamAsync` overloads, to
+  `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
+  `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
+  `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
+  `TypedZerobusStream`.
 
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).

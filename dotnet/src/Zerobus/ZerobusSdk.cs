@@ -1459,7 +1459,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </para>
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
-    /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
+    /// <exception cref="ZerobusException">Recreation failed, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ZerobusStream RecreateStream(ZerobusStream stream)
@@ -1467,12 +1467,18 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var ptr = stream.WithNativeOperation(source =>
+        stream.ClaimRecreate();
+        IntPtr ptr;
+        try
         {
-            var sdk = EnterRecreate();
-            try { return NativeInterop.SdkRecreateStream(sdk, source); }
-            finally { ExitRecreate(); }
-        });
+            ptr = stream.WithNativeOperation(source =>
+            {
+                var sdk = EnterRecreate();
+                try { return NativeInterop.SdkRecreateStream(sdk, source); }
+                finally { ExitRecreate(); }
+            });
+        }
+        catch { stream.ReleaseRecreate(); throw; }
         GC.KeepAlive(this);
         try { return stream.Recreate(ptr); }
         catch (Exception handoffError)
@@ -1511,18 +1517,25 @@ public sealed class ZerobusSdk : IDisposable
         ZerobusStream stream,
         CancellationToken cancellationToken)
     {
-        var createTask = stream.WithNativeOperationAsync(source =>
+        stream.ClaimRecreate();
+        IntPtr ptr;
+        try
         {
-            var sdk = EnterRecreate();
-            try
+            var createTask = stream.WithNativeOperationAsync(source =>
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                return NativeInterop.SdkRecreateStreamAsync(sdk, source);
-            }
-            finally { ExitRecreate(); }
-        }, cancellationToken);
-        GC.KeepAlive(this);
-        var ptr = await createTask.ConfigureAwait(false);
+                var sdk = EnterRecreate();
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return NativeInterop.SdkRecreateStreamAsync(sdk, source);
+                }
+                finally { ExitRecreate(); }
+            }, cancellationToken);
+            GC.KeepAlive(this);
+            // After scheduling, the task ends only when the native recreate ends.
+            ptr = await createTask.ConfigureAwait(false);
+        }
+        catch { stream.ReleaseRecreate(); throw; }
         try { return stream.Recreate(ptr); }
         catch (Exception handoffError)
         {

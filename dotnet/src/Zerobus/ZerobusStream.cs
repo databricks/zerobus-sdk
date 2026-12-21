@@ -41,6 +41,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
     private int _closeObserved;
+    private int _recreateClaimed;
 
     internal ZerobusStream(IntPtr ptr)
     {
@@ -115,7 +116,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long>(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload)),
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken),
             cancellationToken);
     }
 
@@ -143,7 +144,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long>(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload)),
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload), cancellationToken),
             cancellationToken);
     }
 
@@ -202,7 +203,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long?>(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records)),
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken),
             cancellationToken);
     }
 
@@ -241,7 +242,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long?>(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records)),
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken),
             cancellationToken);
     }
 
@@ -283,7 +284,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset)),
+            WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset), cancellationToken),
             cancellationToken);
     }
 
@@ -322,7 +323,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(NativeInterop.StreamFlushAsync),
+            WithReadLockAsync(NativeInterop.StreamFlushAsync, cancellationToken),
             cancellationToken);
     }
 
@@ -379,7 +380,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<ReadOnlyMemory<byte>[]>(cancellationToken);
         return WithCancellation(
-            WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync),
+            WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken),
             cancellationToken);
     }
 
@@ -393,7 +394,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// This method does not free native resources. Call <see cref="Dispose()"/>
     /// after you have finished any recovery operations. Later close calls join the
-    /// same operation and report its outcome, including a failure.
+    /// same operation. Once a caller receives a close failure, later close calls succeed.
+    /// Callers already waiting for that close still receive its failure.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
@@ -428,6 +430,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ptr = GetNativePointerForCall();
             pending = _pendingClose!;
+            if (pending is { IsCompleted: true } && Volatile.Read(ref _closeObserved) != 0)
+                return Task.CompletedTask;
             if (pending is null)
             {
                 completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -441,7 +445,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             else
             {
                 wait = ObserveCloseAsync(pending, cancellationToken);
-                (_closeWaits ??= []).Add(wait);
+                _closeWaits ??= [];
+                _closeWaits.RemoveAll(static task => task.IsCompleted);
+                _closeWaits.Add(wait);
             }
         }
         finally { _lifetimeLock.ExitWriteLock(); }
@@ -644,6 +650,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     internal void ValidateNotDisposed() => ThrowIfDisposed();
 
+    internal void ClaimRecreate()
+    {
+        ThrowIfDisposed();
+        if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
+            throw new ZerobusException("The source stream is already claimed for recreation.",
+                isRetryable: false, ZerobusErrorCode.InvalidState, -1);
+    }
+
+    internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);
+
     /// <summary>
     /// Transfers this stream's native pointer to a new wrapper around
     /// <paramref name="newPtr"/>, disposing this one. The provider (when one is
@@ -765,7 +781,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task WithReadLockAsync(Func<IntPtr, Task> call)
+    private Task WithReadLockAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken = default)
     {
         _lifetimeLock.EnterReadLock();
         try
@@ -773,7 +789,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             var ptr = GetNativePointerForCall();
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call);
+                return AfterCloseAsync(pending, call, cancellationToken);
             BeginAsyncOperation();
             try { return CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException(ex); }
@@ -790,10 +806,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call)
+    private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken)
     {
-        try { await pending.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); } catch { /* run against the closed stream */ }
-        await WithReadLockAsync(call).ConfigureAwait(false);
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

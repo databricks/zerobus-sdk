@@ -441,6 +441,29 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void TypedStreamAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork()
+    {
+        using var inner = new ZerobusStream(IntPtr.Zero);
+        var json = new JsonZerobusStream(inner);
+        var proto = new ProtoZerobusStream(inner);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.That(json.IngestRecordAsync("{}", cts.Token).IsCanceled, Is.True);
+        Assert.That(json.IngestRecordsAsync(Array.Empty<string>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(json.WaitForOffsetAsync(0, cts.Token).IsCanceled, Is.True);
+        Assert.That(json.FlushAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(json.CloseAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(json.GetUnackedRecordsAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.IngestRecordAsync(Array.Empty<byte>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.IngestRecordsAsync(Array.Empty<byte[]>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.WaitForOffsetAsync(0, cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.FlushAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.CloseAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(proto.GetUnackedRecordsAsync(cts.Token).IsCanceled, Is.True);
+    }
+
+    [Test]
     public void StreamAsync_DisposedWithCanceledToken_ThrowsDisposedAtCall()
     {
         var stream = new ZerobusStream(IntPtr.Zero);

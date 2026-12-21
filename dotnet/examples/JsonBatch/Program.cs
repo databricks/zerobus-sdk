@@ -46,5 +46,6 @@ stream.IngestRecords(batchRecords);
 Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 
 // Wait once for the entire batch to be acknowledged.
-stream.Flush();
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+await stream.FlushAsync(cts.Token);
 Console.WriteLine("Batch successfully acknowledged!");
