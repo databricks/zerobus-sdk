@@ -1037,12 +1037,12 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * treats a blank value as no producer id, then fails if it is longer than 128
  * bytes or holds a byte other than an ASCII letter, digit or one of
  * ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is set and the
- * application name is not ASCII. A `user-agent` from a headers provider must
- * be ASCII: the SDK does not check it, and the server drops a non-ASCII
- * `user-agent`. If it holds a `producer/` token, the server uses that token,
- * not the one set with `zerobus_sdk_builder_producer_id`. The last call wins.
- * A `user-agent` from a headers provider is sent before the SDK value in the
- * same header. Null is a no-op.
+ * application name is not ASCII. A `user-agent` from a headers provider is
+ * sent before the SDK value in the same header. A `user-agent` from a headers
+ * provider must be ASCII: the SDK does not check it, and the server drops a
+ * non-ASCII `user-agent`. If it holds a `producer/` token, the server uses
+ * that token, not the one set with `zerobus_sdk_builder_producer_id`. The
+ * last call wins. Null is a no-op.
  */
 void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
