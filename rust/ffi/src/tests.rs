@@ -2733,8 +2733,13 @@ fn panic_recorder() -> (*mut std::ffi::c_void, mpsc::Receiver<PanicOutcome>) {
 
 fn record_panic_outcome(user_data: *mut std::ffi::c_void, int_value: i64, result: *const CResult) {
     let recorder = unsafe { Box::from_raw(user_data as *mut PanicRecorder) };
+    // Send through a clone: once the test sees the value it frees the box,
+    // which can happen while send is still running.
+    let sender = recorder.sender.clone();
+    // Ownership returns to the caller (the test's final drop).
+    std::mem::forget(recorder);
     let result = unsafe { &*result };
-    let _ = recorder.sender.send(PanicOutcome {
+    let _ = sender.send(PanicOutcome {
         int_value,
         success: result.success,
         error_code: result.error_code,
@@ -2748,8 +2753,6 @@ fn record_panic_outcome(user_data: *mut std::ffi::c_void, int_value: i64, result
                 .into_owned()
         },
     });
-    // Ownership returns to the caller (the test's final drop).
-    std::mem::forget(recorder);
 }
 
 extern "C" fn record_offset_panic(
