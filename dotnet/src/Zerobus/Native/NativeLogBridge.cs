@@ -393,9 +393,14 @@ internal static unsafe class NativeLogBridge
 
         // From inside a log callback, a setter on another thread can hold
         // s_lock while the native set waits for this callback to return, so
-        // never wait on s_lock here. The native set would also throw.
+        // never wait on s_lock here. SetLoggerFactoryCore would also throw
+        // (s_inCallback). Unset on a pool thread instead; the queued delegate
+        // keeps this load context alive until it runs.
         if (s_inCallback)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static _ => UnsetOnUnload(), null);
             return;
+        }
 
         try
         {
