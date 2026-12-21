@@ -20,6 +20,13 @@
   producer id is set and the application name is not ASCII. A `user-agent` from
   a headers provider must be ASCII: the SDK does not check it, and the server
   drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
+- Added `PersistentStreamBuilder.offsetIdSeed(long)` (persistent streams, in development),
+  which sets the offset of the first record of a new stream. Without it the stream starts at 0,
+  as before. The seed must be from 0 to 2^62; the setter throws `IllegalArgumentException`
+  otherwise. A stream created with a seed above 0 reports `seed - 1` from
+  `getResumeWatermark()`. `resume()` throws `IllegalStateException` when a seed is set, even
+  0. A server without seed support ignores a seed above 0, and the stream then fails on its
+  first record.
 
 ### Bug Fixes
 
@@ -44,9 +51,9 @@
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 8 for the producer id option. Release a
-  `jni/v*` build from this source before the Java release, and rebuild any
-  local macOS dylibs used by the release build.
+- Bumped the native JNI ABI version to 9 for the producer id option and the persistent
+  stream offset seed. Release a `jni/v*` build from this source before the Java release,
+  and rebuild any local macOS dylibs used by the release build.
 - Added the `nativeThrowTerminalCause` JNI export, which reads a failed stream's real cause so
   `ensureOpen()` can surface it.
 
@@ -57,3 +64,4 @@
 ### API Changes
 
 - New public API: `ZerobusSdkBuilder.producerId(String)`.
+- New public API: `PersistentStreamBuilder.offsetIdSeed(long)` (in development).

@@ -849,11 +849,20 @@ stream.close(); // ends this connection only; the stream stays available to resu
 ```
 
 Run the program once with no stream ID. Save the printed stream ID. After a restart, run it
-again with the saved ID. `getResumeWatermark()` is empty when the server has committed nothing
-yet. This is always the case for a new stream, and it can also be the case after `resume()`.
+again with the saved ID. `getResumeWatermark()` is the offset before the first record this stream
+numbers, captured when it opened: the committed offset on a resume, `seed - 1` on a create with a
+seed above 0 (also on a resume of such a stream before its first commit), and empty otherwise. A
+new stream without a seed is empty.
 
 For Protocol Buffer records, call `compiledProto(descriptorProto)` instead of `json()`. It returns
 a builder for a `ZerobusPersistentProtoStream`.
+
+To start a new stream at an offset other than 0, call `offsetIdSeed(seed)` on the builder before
+`build()`. The seed must be from 0 to 2^62. The first record of the new stream gets offset `seed`,
+and `getResumeWatermark()` returns `seed - 1`. Only `build()` uses the seed: `resume()` throws
+`IllegalStateException` when a seed is set, even when it is 0, because a resumed stream continues
+after its committed offset. A server without
+seed support ignores a seed above 0, and the stream then fails on its first record.
 
 ### Recovering after a failure
 
@@ -868,7 +877,8 @@ these steps:
    `flush()` or `waitForOffset()` timeout does not close the stream.
 2. Call `resume(streamId)` with the same table and record format.
 3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
-   committed nothing.
+   committed nothing. For a stream created with a seed, it is `seed - 1` until the first record
+   commits.
 4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
    is empty, send again every record.
 
@@ -890,7 +900,7 @@ values use the SDK defaults. Of `oauth` and `headersProvider`, the last call win
 future-based `ingestRecord()`.
 
 See [`examples/json/PersistentStreamExample.java`](examples/json/PersistentStreamExample.java). It
-reads the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
+reads the optional `ZEROBUS_PERSISTENT_STREAM_ID` and `ZEROBUS_OFFSET_ID_SEED` environment variables.
 
 ---
 
@@ -1832,7 +1842,7 @@ Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the st
 
 ### PersistentStreamBuilder (In Development)
 
-Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`. See [Persistent Streams](#persistent-streams-in-development).
+Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`, and also has a setter of its own, `offsetIdSeed`. See [Persistent Streams](#persistent-streams-in-development).
 
 ```java
 PersistentStreamBuilder table(String tableName)
@@ -1845,6 +1855,7 @@ PersistentStreamBuilder recoveryRetries(int n)
 PersistentStreamBuilder serverLackOfAckTimeoutMs(int ms)
 PersistentStreamBuilder flushTimeoutMs(int ms)
 PersistentStreamBuilder maxInflightRecords(int n)
+PersistentStreamBuilder offsetIdSeed(long seed) // create only: first offset, 0 to 2^62
 PersistentStreamBuilder ackCallback(AckCallback callback)
 
 // Format selection -> typed sub-builder:
@@ -1879,7 +1890,7 @@ Returns the stream ID. Save it to resume the stream later.
 ```java
 Optional<Long> getResumeWatermark()
 ```
-Returns the offset that the server had committed when the stream opened, or empty if the server had committed nothing. The value does not change after the stream opens.
+Returns the offset before the first record this stream numbers, captured when it opened: the committed offset on a resume, `seed - 1` on a create with a seed above 0 (also on a resume of such a stream before its first commit), and empty otherwise. The value does not change after the stream opens.
 
 **Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`. `close()` ends this connection only; the stream stays available to resume. There are no `getUnacked*()` methods.
 

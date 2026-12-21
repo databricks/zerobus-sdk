@@ -165,7 +165,9 @@ pub(crate) async fn open_persistent_stream(
 ///     HeadersProvider headersProvider,
 ///     Object options,
 ///     int formatCode,
-///     String resumeStreamId
+///     String resumeStreamId,
+///     long offsetIdSeed,
+///     boolean hasOffsetIdSeed
 /// );
 /// ```
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersistentStream<
@@ -182,6 +184,8 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersis
     options: JObject<'local>,
     format_code: jint,
     resume_stream_id: JString<'local>,
+    offset_id_seed: jlong,
+    has_offset_id_seed: jboolean,
 ) -> JObject<'local> {
     guard(env, |env| {
         native_create_persistent_stream(
@@ -195,6 +199,8 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersis
             options,
             format_code,
             resume_stream_id,
+            offset_id_seed,
+            has_offset_id_seed,
         )
     })
 }
@@ -211,6 +217,8 @@ fn native_create_persistent_stream<'local>(
     options: JObject<'local>,
     format_code: jint,
     resume_stream_id: JString<'local>,
+    offset_id_seed: jlong,
+    has_offset_id_seed: jboolean,
 ) -> JObject<'local> {
     let future = match create_completable_future(&mut env) {
         Ok(f) => f,
@@ -285,6 +293,11 @@ fn native_create_persistent_stream<'local>(
         }
     };
 
+    // The flag, not the value, says whether a seed is set: the core's `resume()` rejects
+    // any seed, even 0.
+    let offset_id_seed: Option<OffsetId> =
+        (has_offset_id_seed != JNI_FALSE).then_some(offset_id_seed);
+
     let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
     let sdk_arc = sdk.sdk.clone();
 
@@ -301,6 +314,10 @@ fn native_create_persistent_stream<'local>(
                 None => None,
             };
             let builder = apply_auth(sdk_arc.persistent_stream_builder().table(table_name), auth)?;
+            let builder = match offset_id_seed {
+                Some(seed) => builder.offset_id_seed(seed),
+                None => builder,
+            };
             open_persistent_stream(
                 builder,
                 format_code,

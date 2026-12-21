@@ -53,6 +53,13 @@ public final class PersistentStreamBuilder {
   // PersistentStreamBuilder keeps them in a Rust StreamBuilder.
   private final StreamBuilder base;
 
+  // Largest offset ID seed the server and the Rust core accept (2^62).
+  private static final long MAX_OFFSET_ID_SEED = 1L << 62;
+
+  // Null when unset: only an explicit seed is sent to the core, because it rejects a seed on
+  // resume even when the seed is 0.
+  private Long offsetIdSeed;
+
   /**
    * Package-private constructor. Use {@link ZerobusSdk#persistentStreamBuilder()} to create
    * instances.
@@ -198,6 +205,26 @@ public final class PersistentStreamBuilder {
   }
 
   /**
+   * Sets the offset of the first record of a new stream, so offsets can follow a gap-free numbering
+   * your source already has. Without it, a new stream starts at 0.
+   *
+   * <p>Only {@code build()} uses it; {@code resume()} rejects any seed, even 0. For a seed above 0,
+   * {@code getResumeWatermark()} returns {@code seed - 1}. A server without seed support ignores a
+   * seed above 0, and the stream then fails on its first record.
+   *
+   * @param seed the offset of the first record, from 0 to 2^62
+   * @return this builder for method chaining
+   * @throws IllegalArgumentException if {@code seed} is negative or greater than 2^62
+   */
+  public PersistentStreamBuilder offsetIdSeed(long seed) {
+    if (seed < 0 || seed > MAX_OFFSET_ID_SEED) {
+      throw new IllegalArgumentException("offsetIdSeed must be from 0 to 2^62, got " + seed);
+    }
+    this.offsetIdSeed = seed;
+    return this;
+  }
+
+  /**
    * Selects the JSON record format.
    *
    * @return a {@link PersistentJsonStreamBuilder} that builds or resumes a {@link
@@ -236,6 +263,18 @@ public final class PersistentStreamBuilder {
   /** Builds the stream options, applying only the values that were explicitly set. */
   StreamConfigurationOptions toStreamOptions() {
     return base.toStreamOptions();
+  }
+
+  /**
+   * Rejects an offset ID seed on resume, even 0. The builder state conflicts with the call, as with
+   * a missing table in {@link #validateRequired()}, so this is an {@link IllegalStateException}.
+   */
+  void requireNoOffsetIdSeed() {
+    if (offsetIdSeed != null) {
+      throw new IllegalStateException(
+          "offsetIdSeed applies only to build(): a resumed stream continues after its committed"
+              + " offset");
+    }
   }
 
   private static String requireStreamId(String streamId) {
@@ -284,10 +323,14 @@ public final class PersistentStreamBuilder {
      * @param streamId the stream ID from {@link ZerobusPersistentJsonStream#getStreamId()}
      * @return a future that completes with the {@link ZerobusPersistentJsonStream} when ready
      * @throws IllegalArgumentException if {@code streamId} is blank
+     * @throws IllegalStateException if an {@link PersistentStreamBuilder#offsetIdSeed(long)} was
+     *     set
      * @throws IllegalStateException if the table name or authentication has not been set
      */
     public CompletableFuture<ZerobusPersistentJsonStream> resume(String streamId) {
-      return open(requireStreamId(streamId));
+      String id = requireStreamId(streamId);
+      parent.requireNoOffsetIdSeed();
+      return open(id);
     }
 
     private CompletableFuture<ZerobusPersistentJsonStream> open(String resumeStreamId) {
@@ -299,6 +342,7 @@ public final class PersistentStreamBuilder {
           base.getClientSecret(),
           base.getHeadersProvider(),
           parent.toStreamOptions(),
+          parent.offsetIdSeed,
           resumeStreamId);
     }
   }
@@ -338,10 +382,14 @@ public final class PersistentStreamBuilder {
      * @param streamId the stream ID from {@link ZerobusPersistentProtoStream#getStreamId()}
      * @return a future that completes with the {@link ZerobusPersistentProtoStream} when ready
      * @throws IllegalArgumentException if {@code streamId} is blank
+     * @throws IllegalStateException if an {@link PersistentStreamBuilder#offsetIdSeed(long)} was
+     *     set
      * @throws IllegalStateException if the table name or authentication has not been set
      */
     public CompletableFuture<ZerobusPersistentProtoStream> resume(String streamId) {
-      return open(requireStreamId(streamId));
+      String id = requireStreamId(streamId);
+      parent.requireNoOffsetIdSeed();
+      return open(id);
     }
 
     private CompletableFuture<ZerobusPersistentProtoStream> open(String resumeStreamId) {
@@ -354,6 +402,7 @@ public final class PersistentStreamBuilder {
           base.getClientSecret(),
           base.getHeadersProvider(),
           parent.toStreamOptions(),
+          parent.offsetIdSeed,
           resumeStreamId);
     }
   }

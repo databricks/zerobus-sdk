@@ -118,8 +118,9 @@ abstract class BasePersistentStream implements AutoCloseable {
    * are acknowledged. Records ingested after a resume get offsets that start at the watermark plus
    * one.
    *
-   * @return the committed offset, or empty if the server had committed nothing (always empty for a
-   *     new stream)
+   * @return the offset before the first record this stream numbers, captured when it opened: the
+   *     committed offset on a resume, {@code seed - 1} on a create with a seed above 0 (also on a
+   *     resume of such a stream before its first commit), and empty otherwise
    */
   public Optional<Long> getResumeWatermark() {
     return resumeWatermark;

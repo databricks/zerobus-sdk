@@ -521,7 +521,8 @@ public class ZerobusSdk implements AutoCloseable {
 
   /**
    * Shared implementation for creating or resuming a persistent JSON stream. Used by {@link
-   * #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   * #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream. A
+   * {@code null} {@code offsetIdSeed} leaves the offsets starting at 0.
    */
   CompletableFuture<ZerobusPersistentJsonStream> createPersistentJsonStreamInternal(
       String tableName,
@@ -529,6 +530,7 @@ public class ZerobusSdk implements AutoCloseable {
       String clientSecret,
       HeadersProvider headersProvider,
       StreamConfigurationOptions options,
+      Long offsetIdSeed,
       String resumeStreamId) {
 
     ensureOpen();
@@ -552,7 +554,9 @@ public class ZerobusSdk implements AutoCloseable {
             headersProvider,
             effectiveOptions,
             RecordFormat.JSON.code(),
-            resumeStreamId);
+            resumeStreamId,
+            offsetIdSeed == null ? 0L : offsetIdSeed,
+            offsetIdSeed != null);
 
     return handleFuture.thenApply(
         handle -> {
@@ -567,6 +571,7 @@ public class ZerobusSdk implements AutoCloseable {
   /**
    * Shared implementation for creating or resuming a persistent Protocol Buffer stream. Used by
    * {@link #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   * A {@code null} {@code offsetIdSeed} leaves the offsets starting at 0.
    */
   CompletableFuture<ZerobusPersistentProtoStream> createPersistentProtoStreamInternal(
       String tableName,
@@ -575,6 +580,7 @@ public class ZerobusSdk implements AutoCloseable {
       String clientSecret,
       HeadersProvider headersProvider,
       StreamConfigurationOptions options,
+      Long offsetIdSeed,
       String resumeStreamId) {
 
     ensureOpen();
@@ -598,7 +604,9 @@ public class ZerobusSdk implements AutoCloseable {
             headersProvider,
             effectiveOptions,
             RecordFormat.PROTO.code(),
-            resumeStreamId);
+            resumeStreamId,
+            offsetIdSeed == null ? 0L : offsetIdSeed,
+            offsetIdSeed != null);
 
     return handleFuture.thenApply(
         handle -> {
@@ -1406,7 +1414,9 @@ public class ZerobusSdk implements AutoCloseable {
       HeadersProvider headersProvider,
       Object options,
       int formatCode,
-      String resumeStreamId);
+      String resumeStreamId,
+      long offsetIdSeed,
+      boolean hasOffsetIdSeed);
 
   private native CompletableFuture<Long> nativeCreateArrowStream(
       long sdkHandle,
