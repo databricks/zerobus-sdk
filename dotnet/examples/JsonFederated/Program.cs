@@ -10,6 +10,7 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
 var idpTokenFile = Environment.GetEnvironmentVariable("IDP_TOKEN_FILE")
     ?? throw new InvalidOperationException("IDP_TOKEN_FILE not set");
 
+// A federation policy must already be configured in Databricks.
 // Optional. Unset means account federation; set means workload identity.
 var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
 

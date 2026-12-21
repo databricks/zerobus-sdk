@@ -622,8 +622,16 @@ var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
 ```
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
-`Federated` exchanges an identity-provider token for a Databricks token. The supplier
-must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
+`Federated` exchanges an identity-provider token for a Databricks token. A federation
+policy must already be configured in Databricks. Two modes are supported:
+
+- **Account-level federation** (no client ID): no Databricks service principal. The token's
+  subject resolves to an identity synced into Databricks, for example through automatic
+  identity management.
+- **Workload identity federation** (with `clientId`): authenticate as a Databricks service
+  principal that has a federation policy and no secret.
+
+The supplier must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
 timeout on the IdP request, and do not wait on SDK calls that need the token being supplied.
 A null or empty result, or one with a NUL character, is a non-retryable error. If a refresh
 fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
