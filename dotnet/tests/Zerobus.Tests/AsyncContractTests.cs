@@ -199,7 +199,6 @@ public class AsyncContractTests
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var tableProperties = new TableProperties(null!);
-#pragma warning disable ZEROBUS0001
         void Call()
         {
             switch (kind)
@@ -209,7 +208,6 @@ public class AsyncContractTests
                 case "pat": sdk.CreateStreamWithPersonalAccessToken(tableProperties, "token"); break;
             }
         }
-#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentNullException>(Call);
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
@@ -222,7 +220,6 @@ public class AsyncContractTests
     {
         var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
-#pragma warning disable ZEROBUS0001
         void Call()
         {
             switch (kind, format)
@@ -233,7 +230,6 @@ public class AsyncContractTests
                 case ("headers", "proto"): sdk.CreateProtoStreamWithHeadersProvider("table", [1], new Provider()); break;
             }
         }
-#pragma warning restore ZEROBUS0001
         Assert.Throws<ObjectDisposedException>(Call);
     }
 

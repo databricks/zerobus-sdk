@@ -75,7 +75,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         if (json)
         {
-            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            await using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), auth, options);
             string[] records = ["{\"id\":1}", null!];
             ex = useAsync
                 ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
@@ -84,7 +84,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
         }
         else
         {
-            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            await using var stream = sdk.CreateProtoStream(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), auth, options);
             byte[][] records = ["record 1"u8.ToArray(), null!];
             ex = useAsync
                 ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
