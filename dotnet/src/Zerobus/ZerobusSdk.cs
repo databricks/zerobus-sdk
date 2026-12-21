@@ -1494,7 +1494,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <param name="stream">The existing stream to recreate from.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -1561,7 +1561,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <param name="stream">The failed or closed JSON stream to recreate.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -1597,7 +1597,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <param name="stream">The failed or closed protobuf stream to recreate.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>

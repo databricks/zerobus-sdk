@@ -653,7 +653,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex!.IsRetryable, Is.True);
-        using var retried = sdk.RecreateStream(stream); // a failed recreate releases the source
+        using var retried = sdk.RecreateStream(stream);
     }
 
     [Test]
@@ -679,7 +679,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex!.IsRetryable, Is.True);
-        await using var retried = await sdk.RecreateStreamAsync(stream); // a failed recreate releases the source
+        await using var retried = await sdk.RecreateStreamAsync(stream);
     }
 
     [Test]

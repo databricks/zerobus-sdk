@@ -301,7 +301,6 @@
   `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
   `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
   `TypedZerobusStream`.
-
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
