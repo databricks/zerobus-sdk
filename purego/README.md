@@ -529,7 +529,7 @@ artifacts or package-registry uploads. Releases use `purego/v<version>` tags.
 Consumers can install a tagged module with:
 
 ```bash
-go get github.com/databricks/zerobus-sdk/purego@v0.1.0
+go get github.com/databricks/zerobus-sdk/purego@v0.2.0
 ```
 
 Cutting a release:
