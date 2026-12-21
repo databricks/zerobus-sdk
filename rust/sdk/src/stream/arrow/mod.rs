@@ -109,6 +109,8 @@ type TestNotifyGate = Mutex<Option<Arc<Notify>>>;
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 struct TestHooks {
+    recovery_backoff_started: TestNotifyGate,
+    recovery_backoff_elapsed: TestNotifyGate,
     reconnect_rebuild: TestBarrierGate,
     replay_send: TestBarrierGate,
     ack_applied: TestNotifyGate,
@@ -570,8 +572,12 @@ impl ZerobusArrowStream {
         }
     }
 
-    /// Only finalized errors are terminal; recovery publishes transient errors too.
-    pub(crate) async fn terminal_error(&self) -> Option<ZerobusError> {
+    /// Internal: the terminal cause the stream published when it failed on its own, or `None`
+    /// while it is still open (recovery publishes transient errors too, which this does not
+    /// return). Waits for close finalization before reading. Used by the language bindings; not
+    /// part of the supported public API.
+    #[doc(hidden)]
+    pub async fn terminal_error(&self) -> Option<ZerobusError> {
         if self.is_ingest_admission_closed() {
             self.wait_for_terminal_outcome().await.err()
         } else {
@@ -1199,6 +1205,15 @@ impl ZerobusArrowStream {
         let notify = Arc::new(Notify::new());
         *gate.lock().await = Some(Arc::clone(&notify));
         notify
+    }
+
+    /// Test-only: observes the next recovery backoff entering and leaving its wait.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_recovery_backoff_notifications(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let started = Self::arm_test_notify(&self.test_hooks.recovery_backoff_started).await;
+        let elapsed = Self::arm_test_notify(&self.test_hooks.recovery_backoff_elapsed).await;
+        (started, elapsed)
     }
 
     /// Test-only: arms the reconnect rebuild barrier. The next `reconnect` pauses after

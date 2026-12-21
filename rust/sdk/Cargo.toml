@@ -97,8 +97,9 @@ eos = []
 # server-side enablement; adds no dependencies and no toolchain floor.
 pat-auth = []
 testing = []
-# Test-only deterministic seams (barriers/notifies) for the Arrow stream. Zero footprint
-# unless enabled; never enabled by FFI/production builds.
+# Test-only deterministic seams (barriers/notifies) for Arrow and gRPC stream recovery,
+# unary retries and the token cache. Zero footprint unless enabled; never enabled by
+# FFI/production builds (the JNI `test-helpers` test build enables it).
 test-hooks = ["arrow-flight"]
 
 [lints.clippy]

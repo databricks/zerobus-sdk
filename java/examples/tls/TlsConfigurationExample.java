@@ -38,6 +38,7 @@ public class TlsConfigurationExample {
         try (ZerobusSdk sdk = ZerobusSdk.builder()
                 .serverEndpoint(serverEndpoint)
                 .unityCatalogEndpoint(workspaceUrl)
+                .producerId("orders-writer")
                 .tlsOptions(tls)
                 .build()) {
 

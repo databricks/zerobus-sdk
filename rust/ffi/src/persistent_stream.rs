@@ -14,7 +14,7 @@
 //! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
-use crate::stream::clone_sdk_arc;
+use crate::stream::{begin_stream_auth, clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
     ZerobusError, ZerobusResult, ZerobusSdk,
@@ -29,6 +29,10 @@ use tokio::sync::RwLock;
 
 /// Record type code for Avro records. Rejected for persistent streams.
 const RECORD_TYPE_AVRO: i32 = 4;
+
+/// Rejection message for federated auth. Both the early reject and the
+/// defensive `StreamCreateAuth::Federated` arm use it.
+const FEDERATED_UNSUPPORTED: &str = "federated auth is not supported for persistent streams";
 
 /// Opaque handle to a persistent stream. Rust owns the memory; free it with
 /// `zerobus_persistent_stream_free`.
@@ -62,6 +66,8 @@ enum PersistentAuth {
         client_secret: String,
     },
     HeadersProvider(Arc<dyn HeadersProvider>),
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken(String),
 }
 
 /// Parsed inputs for a persistent stream open.
@@ -118,6 +124,10 @@ fn apply_persistent_options<'a>(
         } else {
             None
         });
+    let builder = match c.max_ingest_payload_bytes_usize()? {
+        Some(bytes) => builder.max_ingest_payload_bytes(bytes),
+        None => builder,
+    };
 
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
@@ -174,6 +184,8 @@ async fn open_persistent_stream(
             client_secret,
         } => base.oauth(client_id, client_secret),
         PersistentAuth::HeadersProvider(provider) => base.headers_provider(provider),
+        #[cfg(feature = "pat-auth")]
+        PersistentAuth::PersonalAccessToken(token) => base.personal_access_token(token),
     };
 
     let builder = match record_type {
@@ -209,21 +221,21 @@ async fn open_persistent_stream(
     NativePersistentStream::into_raw(stream, ack_gate)
 }
 
-/// Parses the table, descriptor, resume ID, and options shared by both create entry points.
+/// Parses inputs shared by the persistent create entry points.
 unsafe fn parse_open_request(
     table_name: *const c_char,
     descriptor_proto_bytes: *const u8,
     descriptor_proto_len: usize,
     resume_stream_id: *const c_char,
     options: *const CStreamConfigurationOptions,
-) -> ZerobusResult<PersistentOpenRequest> {
-    let table_name = c_str_to_string(table_name).map_err(invalid_argument)?;
+) -> Result<PersistentOpenRequest, CResult> {
+    let table_name = required_c_str(table_name)?;
 
     let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
         let bytes = std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len);
         Some(
             prost_types::DescriptorProto::decode(bytes)
-                .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
+                .map_err(|e| CResult::error(ZerobusError::InvalidArgument(e.to_string())))?,
         )
     } else {
         None
@@ -232,14 +244,17 @@ unsafe fn parse_open_request(
     let resume_stream_id = if resume_stream_id.is_null() {
         None
     } else {
-        let id = c_str_to_string(resume_stream_id).map_err(invalid_argument)?;
+        let id =
+            c_str_to_string(resume_stream_id).map_err(|e| CResult::error(invalid_argument(e)))?;
         if id.is_empty() {
-            return Err(invalid_argument("resume_stream_id must not be empty"));
+            return Err(CResult::error(invalid_argument(
+                "resume_stream_id must not be empty",
+            )));
         }
         Some(id)
     };
 
-    let options = read_stream_configuration_options(options)?;
+    let options = read_stream_configuration_options(options).map_err(CResult::error)?;
 
     Ok(PersistentOpenRequest {
         table_name,
@@ -252,7 +267,7 @@ unsafe fn parse_open_request(
 /// Writes the open result and returns the new handle, or null on failure.
 fn finish_open(
     result: *mut CResult,
-    res: ZerobusResult<*mut CZerobusPersistentStream>,
+    res: Result<*mut CZerobusPersistentStream, CResult>,
 ) -> *mut CZerobusPersistentStream {
     match res {
         Ok(stream_ptr) => {
@@ -260,14 +275,87 @@ fn finish_open(
             stream_ptr
         }
         Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
-            }
+            write_result(result, err);
             ptr::null_mut()
         }
     }
+}
+
+/// Creates or resumes a persistent stream using `auth`.
+///
+/// Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+/// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` follows the `CStreamAuth`
+/// ownership rules. See `zerobus_sdk_create_persistent_stream` for
+/// the other arguments. The SDK handle must be valid during this call; free
+/// must not race it. Non-null input pointers must be valid.
+///
+/// Returns NULL on error; see `result`. Free the handle with
+/// `zerobus_persistent_stream_free`.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    resume_stream_id: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusPersistentStream {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { StreamAuthOwner::read(auth) };
+    ffi_guard(result, ptr::null_mut(), move || {
+        let Some((auth_owner, auth)) = (unsafe {
+            begin_stream_auth(auth, auth_is_null, result, |auth| {
+                (auth.kind == CStreamAuthKind::FEDERATED).then_some(FEDERATED_UNSUPPORTED)
+            })
+        }) else {
+            return ptr::null_mut();
+        };
+        let auth = match auth {
+            StreamCreateAuth::OAuth {
+                client_id,
+                client_secret,
+            } => PersistentAuth::OAuth {
+                client_id,
+                client_secret,
+            },
+            StreamCreateAuth::HeadersProvider { headers_provider } => {
+                PersistentAuth::HeadersProvider(headers_provider)
+            }
+            #[cfg(feature = "pat-auth")]
+            StreamCreateAuth::PersonalAccessToken { token } => {
+                PersistentAuth::PersonalAccessToken(token)
+            }
+            StreamCreateAuth::Federated(_) => {
+                write_invalid_argument(result, FEDERATED_UNSUPPORTED, false);
+                return ptr::null_mut();
+            }
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let res = RUNTIME.block_on(async {
+            let request = unsafe {
+                parse_open_request(
+                    table_name,
+                    descriptor_proto_bytes,
+                    descriptor_proto_len,
+                    resume_stream_id,
+                    options,
+                )
+            }?;
+            drop(auth_owner);
+            open_persistent_stream(&sdk_ref, request, auth)
+                .await
+                .map_err(CResult::error)
+        });
+        finish_open(result, res)
+    })
 }
 
 /// Creates a persistent stream with OAuth client credentials, or resumes one.
@@ -300,15 +388,14 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
 
         let res = RUNTIME.block_on(async {
-            let client_id = unsafe { c_str_to_string(client_id) }.map_err(invalid_argument)?;
-            let client_secret =
-                unsafe { c_str_to_string(client_secret) }.map_err(invalid_argument)?;
+            let client_id = unsafe { required_c_str(client_id)? };
+            let client_secret = unsafe { required_c_str(client_secret)? };
             let request = unsafe {
                 parse_open_request(
                     table_name,
@@ -327,6 +414,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
                 },
             )
             .await
+            .map_err(CResult::error)
         });
 
         finish_open(result, res)
@@ -357,6 +445,12 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
     options: *const CStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CZerobusPersistentStream {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         // INVARIANT: construct the provider before any fallible work, so its Drop
         // frees `user_data` on every error path below. See
@@ -370,7 +464,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
@@ -391,6 +485,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
                 PersistentAuth::HeadersProvider(headers_provider),
             )
             .await
+            .map_err(CResult::error)
         });
 
         finish_open(result, res)
@@ -410,11 +505,7 @@ fn ingest_one(stream: &NativePersistentStream, record: EncodedRecord, result: *m
             offset
         }
         Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
-            }
+            write_result(result, CResult::error(err));
             -1
         }
     }
@@ -441,11 +532,7 @@ fn ingest_batch(
             -2 // Empty batch
         }
         Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
-            }
+            write_result(result, CResult::error(err));
             -1
         }
     }
@@ -461,13 +548,18 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_record(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if data.is_null() {
-            write_error_result(result, "Invalid data pointer", false);
+            write_error_code(
+                result,
+                "Invalid data pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
@@ -487,14 +579,14 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_record(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
         let json_str = match unsafe { c_str_to_string(json_data) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(json_data.is_null()));
                 return -1;
             }
         };
@@ -514,7 +606,12 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if records.is_null() || record_lens.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
         if num_records == 0 {
@@ -524,7 +621,7 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
@@ -553,7 +650,12 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_records(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if json_records.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
         if num_records == 0 {
@@ -563,22 +665,26 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_records(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
 
-        let json_vec: Result<Vec<EncodedRecord>, &'static str> = unsafe {
+        let json_vec: Result<Vec<EncodedRecord>, (&'static str, bool)> = unsafe {
             let json_slice = std::slice::from_raw_parts(json_records, num_records);
             json_slice
                 .iter()
-                .map(|ptr| c_str_to_string(*ptr).map(EncodedRecord::Json))
+                .map(|ptr| {
+                    c_str_to_string(*ptr)
+                        .map(EncodedRecord::Json)
+                        .map_err(|e| (e, ptr.is_null()))
+                })
                 .collect()
         };
         match json_vec {
             Ok(payloads) => ingest_batch(stream_ref, payloads, result),
-            Err(e) => {
-                write_error_result(result, e, false);
+            Err((e, is_null)) => {
+                write_error_code(result, e, false, input_error_code(is_null));
                 -1
             }
         }
@@ -596,7 +702,7 @@ pub extern "C" fn zerobus_persistent_stream_wait_for_offset(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -612,11 +718,7 @@ pub extern "C" fn zerobus_persistent_stream_wait_for_offset(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -633,7 +735,7 @@ pub extern "C" fn zerobus_persistent_stream_flush(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -649,11 +751,7 @@ pub extern "C" fn zerobus_persistent_stream_flush(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -680,7 +778,7 @@ pub extern "C" fn zerobus_persistent_stream_close(
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -697,11 +795,7 @@ pub extern "C" fn zerobus_persistent_stream_close(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }

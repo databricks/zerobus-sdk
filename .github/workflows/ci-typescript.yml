@@ -126,7 +126,8 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build without optional features
-        run: npm run build:debug
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" npm run build:debug
 
       - name: Test PAT feature-off path
         run: node test/pat-feature-off.test.js
@@ -144,7 +145,8 @@ jobs:
         run: node test/wrapper-types.cjs arrow-only
 
       - name: Build
-        run: npm run build:debug:all
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" npm run build:debug:all
 
       - name: Test
         run: npm run test:unit

@@ -1,33 +1,44 @@
+use crate::arrow::{
+    default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
+    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+};
 use crate::common::{
-    default_stream_configuration_options, read_stream_configuration_options,
-    STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
+    STREAM_CONFIGURATION_OPTIONS_FIELDS_END, STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
+    validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
     zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
-    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
-    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_token_cache_enabled,
+    zerobus_sdk_builder_token_refresh_buffer_ms, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_arrow_stream_with_headers_provider,
+    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
     zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
     zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
-    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult,
+    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult, CStreamAuth,
     CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider, ZerobusError,
     ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
     ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
     ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
-    ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH,
     ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
-use crate::{ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO};
+use crate::{
+    ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
+    ZEROBUS_ARROW_COMPRESSION_NONE, ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_ARROW_DICTIONARY_DELTA,
+    ZEROBUS_ARROW_DICTIONARY_HYDRATE, ZEROBUS_ARROW_DICTIONARY_RESEND, ZEROBUS_RECORD_TYPE_JSON,
+    ZEROBUS_RECORD_TYPE_PROTO,
+};
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
 use std::ffi::{CStr, CString};
 use std::ptr;
@@ -64,14 +75,15 @@ fn test_validate_stream_ptr_null() {
 }
 
 #[test]
-fn test_write_error_result() {
+fn test_write_invalid_argument() {
     let mut result = CResult {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
-    write_error_result(&mut result as *mut CResult, "Test error", true);
+    write_invalid_argument(&mut result as *mut CResult, "Test error", true);
 
     assert!(!result.success);
     assert!(!result.error_message.is_null());
@@ -91,6 +103,7 @@ fn test_write_success_result() {
         success: false,
         error_message: CString::new("error").unwrap().into_raw(),
         is_retryable: true,
+        ..unwritten_result()
     };
 
     write_success_result(&mut result as *mut CResult);
@@ -101,9 +114,9 @@ fn test_write_success_result() {
 }
 
 #[test]
-fn test_write_error_result_with_null_pointer() {
+fn test_write_invalid_argument_with_null_pointer() {
     // Should not panic when result pointer is null
-    write_error_result(ptr::null_mut(), "Test error", false);
+    write_invalid_argument(ptr::null_mut(), "Test error", false);
     // If we get here, test passed
 }
 
@@ -198,6 +211,19 @@ pub(crate) fn default_config() -> CStreamConfigurationOptions {
     config
 }
 
+/// IPC stream bytes for a one-field (`id: Int64`) schema, so an Arrow create
+/// gets past schema parsing.
+pub(crate) fn one_field_schema_ipc_bytes() -> Vec<u8> {
+    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+    let schema = arrow_schema::Schema::new(vec![field]);
+    let mut bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    bytes
+}
+
 fn invalid_argument_message(result: ZerobusResult<impl Sized>) -> String {
     match result {
         Err(ZerobusError::InvalidArgument(message)) => message,
@@ -228,34 +254,38 @@ fn test_c_record_type_unknown_value_rejected() {
     );
 }
 
-/// Caller-side buffer larger than `CStreamConfigurationOptions`, for size tests.
-/// Every byte is initialized, so no test reads struct padding.
-#[repr(C, align(8))]
-struct OptionsBuffer([u8; 4097]);
+/// One byte past the 4096-byte `struct_size` cap. Every byte is initialized,
+/// so no test reads struct padding.
+const OPTIONS_BUFFER_SIZE: usize = 4097;
 
-impl OptionsBuffer {
-    /// Returns a buffer of `fill` bytes with `struct_size` set to `struct_size`.
+/// Initialized caller-side bytes for both configuration layouts and a larger tail.
+#[repr(C, align(8))]
+struct OptionsBuffer<T>([u8; OPTIONS_BUFFER_SIZE], std::marker::PhantomData<T>);
+
+impl<T> OptionsBuffer<T> {
     fn new(struct_size: usize, fill: u8) -> Self {
-        let mut buf = OptionsBuffer([fill; 4097]);
+        assert!(std::mem::size_of::<T>() + 16 <= OPTIONS_BUFFER_SIZE);
+        assert!(std::mem::align_of::<T>() <= 8);
+        assert!(struct_size <= OPTIONS_BUFFER_SIZE);
+        let mut buf = OptionsBuffer([fill; OPTIONS_BUFFER_SIZE], std::marker::PhantomData);
         buf.0[..std::mem::size_of::<usize>()].copy_from_slice(&struct_size.to_ne_bytes());
         buf
     }
 
-    /// Writes `value` at byte `offset`.
-    fn set<T>(&mut self, offset: usize, value: T) {
-        assert!(offset + std::mem::size_of::<T>() <= self.0.len());
-        unsafe { ptr::write_unaligned(self.0.as_mut_ptr().add(offset).cast::<T>(), value) };
+    fn set<V>(&mut self, offset: usize, value: V) {
+        assert!(offset + std::mem::size_of::<V>() <= self.0.len());
+        unsafe { ptr::write_unaligned(self.0.as_mut_ptr().add(offset).cast::<V>(), value) };
     }
 
-    fn as_options(&mut self) -> *mut CStreamConfigurationOptions {
+    fn as_options(&mut self) -> *mut T {
         self.0.as_mut_ptr().cast()
     }
 }
 
 #[test]
-fn test_stream_options_min_size_is_full_size() {
+fn test_stream_options_fields_end_is_full_size() {
     assert_eq!(
-        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
         std::mem::size_of::<CStreamConfigurationOptions>()
     );
 }
@@ -265,11 +295,100 @@ fn test_read_stream_options_exact_size_accepted() {
     let mut options = default_config();
     options.max_inflight_requests = 42;
     options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 654_321;
     let read = unsafe { read_stream_configuration_options(&options) }
         .unwrap()
         .unwrap();
     assert_eq!(read.max_inflight_requests, 42);
     assert_eq!(read.record_type, ZEROBUS_RECORD_TYPE_JSON);
+    assert!(read.has_max_ingest_payload_bytes);
+    assert_eq!(read.max_ingest_payload_bytes, 654_321);
+}
+
+#[test]
+fn test_read_stream_options_min_size_gets_payload_defaults() {
+    let mut buf =
+        OptionsBuffer::<CStreamConfigurationOptions>::new(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, 0);
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
+        7u64,
+    );
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
+        1u8,
+    );
+    let read = unsafe { read_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_requests, 7);
+    assert!(
+        !read.has_max_ingest_payload_bytes,
+        "a field past struct_size keeps the default"
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes,
+        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES as u64
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes_usize().unwrap(),
+        None,
+        "an unset limit must keep the core default"
+    );
+}
+
+#[test]
+fn test_read_sized_struct_does_not_validate_bool_at_size_boundary() {
+    // Use u8 so the invalid byte cannot become a Rust bool.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Bytes {
+        struct_size: usize,
+        flag: u8,
+    }
+
+    let size = std::mem::offset_of!(Bytes, flag);
+    let input = Bytes {
+        struct_size: size,
+        flag: 2,
+    };
+    let defaults = Bytes {
+        struct_size: 0,
+        flag: 0,
+    };
+    let read = unsafe {
+        crate::common::read_sized_struct(&input, size, defaults, "Bytes", &[(size, "flag")])
+    }
+    .unwrap();
+    assert_eq!(read.flag, 0);
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_presence_uses_default_or_value() {
+    let mut options = default_config();
+    assert_eq!(options.max_ingest_payload_bytes_usize().unwrap(), None);
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 12_345;
+    assert_eq!(
+        options.max_ingest_payload_bytes_usize().unwrap(),
+        Some(12_345)
+    );
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_zero_rejected() {
+    let mut options = default_config();
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let message = invalid_argument_message(options.max_ingest_payload_bytes_usize());
+    assert!(
+        message.contains("max_ingest_payload_bytes must be at least 1"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "a zero payload limit must be permanent"
+    );
 }
 
 #[test]
@@ -281,7 +400,7 @@ fn test_read_stream_options_null_means_defaults() {
 
 #[test]
 fn test_read_stream_options_older_smaller_layout_rejected() {
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for given in [0, std::mem::size_of::<usize>(), size - 8] {
         let mut options = default_config();
         options.struct_size = given;
@@ -312,7 +431,7 @@ fn test_read_stream_options_above_max_size_rejected() {
 #[test]
 fn test_read_stream_options_larger_with_zero_tail_accepted() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut buf = OptionsBuffer::new(size + 16, 0);
+    let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(size + 16, 0);
     buf.set(
         std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
         7u64,
@@ -326,7 +445,7 @@ fn test_read_stream_options_larger_with_zero_tail_accepted() {
 #[test]
 fn test_read_stream_options_larger_with_nonzero_tail_rejected() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut buf = OptionsBuffer::new(size + 16, 0);
+    let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(size + 16, 0);
     buf.0[size + 9] = 1;
     let message =
         invalid_argument_message(unsafe { read_stream_configuration_options(buf.as_options()) });
@@ -344,6 +463,7 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
         "recovery",
         "has_stream_paused_max_wait_time_ms",
         "has_callback_max_wait_time_ms",
+        "has_max_ingest_payload_bytes",
     ] {
         let offset = match field {
             "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
@@ -351,9 +471,12 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
                 CStreamConfigurationOptions,
                 has_stream_paused_max_wait_time_ms
             ),
+            "has_max_ingest_payload_bytes" => {
+                std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+            }
             _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
         };
-        let mut buf = OptionsBuffer::new(size, 0);
+        let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(size, 0);
         buf.set(offset, 2u8);
         let message = invalid_argument_message(unsafe {
             read_stream_configuration_options(buf.as_options())
@@ -425,24 +548,178 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 }
 
 #[test]
+fn test_create_stream_classifies_the_failed_input() {
+    extern "C" fn never_called(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        panic!("a rejected create must not schedule its callback");
+    }
+
+    let table = CString::new("main.default.events").unwrap();
+    let bad_table = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let id = CString::new("client-id").unwrap();
+    let sdk = build_unreachable_sdk();
+
+    // The table name fails first. The NULL secret must not change its code.
+    let cases = [
+        (
+            &bad_table,
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "Invalid argument: Invalid UTF-8 string.",
+            "Invalid UTF-8 string",
+        ),
+        (
+            &table,
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Invalid argument: Null pointer passed.",
+            "Null pointer passed",
+        ),
+    ];
+    for (table_name, code, sync_message, async_message) in cases {
+        let mut sync_result = unwritten_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            &mut sync_result,
+        );
+        assert!(stream.is_null());
+        let mut async_result = unwritten_result();
+        let scheduled = zerobus_sdk_create_stream_async(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            never_called,
+            ptr::null_mut(),
+            &mut async_result,
+        );
+        assert!(!scheduled);
+
+        for (result, expected) in [(sync_result, sync_message), (async_result, async_message)] {
+            assert!(!result.success);
+            assert!(!result.is_retryable);
+            assert_eq!((result.error_code, result.grpc_code), (code, -1));
+            let message = unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(result.error_message);
+            assert_eq!(message, expected);
+        }
+    }
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_stream_zero_max_ingest_payload_bytes_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "max_ingest_payload_bytes must be at least 1");
+    zerobus_sdk_free(sdk);
+}
+
+#[cfg(feature = "eos")]
+#[test]
+fn test_create_persistent_stream_zero_max_ingest_payload_bytes_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let mut result = presumed_success_result();
+    let stream = crate::zerobus_sdk_create_persistent_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "max_ingest_payload_bytes must be at least 1");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
-    for struct_size in [size, size + 8, size + 16] {
-        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
-        assert!(zerobus_get_default_config(buf.as_options()));
-        let written = unsafe { &*buf.as_options() };
-        assert_eq!(written.struct_size, struct_size);
-        assert_eq!(
-            written.max_inflight_requests,
-            defaults.max_inflight_requests
-        );
-        assert_eq!(written.record_type, ZEROBUS_RECORD_TYPE_PROTO);
-        assert_eq!(written.ack_user_data, ptr::null_mut());
-        assert!(
-            buf.0[size..struct_size].iter().all(|b| *b == 0),
-            "bytes past sizeof inside struct_size not zeroed"
-        );
+    // MIN_SIZE is an older caller's struct, which ends before the payload fields.
+    for struct_size in [
+        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        size,
+        size + 8,
+        size + 16,
+    ] {
+        let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(struct_size, 0xAA);
+        let options = buf.as_options();
+        assert!(zerobus_get_default_config(options));
+        // Read field by field: past a MIN_SIZE struct the bool holds 0xAA, not a
+        // valid bool, so no reference to the whole struct is made.
+        unsafe {
+            assert_eq!(
+                ptr::addr_of!((*options).struct_size).read_unaligned(),
+                struct_size
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).max_inflight_requests).read_unaligned(),
+                defaults.max_inflight_requests
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).record_type).read_unaligned(),
+                ZEROBUS_RECORD_TYPE_PROTO
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).ack_user_data).read_unaligned(),
+                ptr::null_mut()
+            );
+        }
+        if struct_size >= size {
+            let written = unsafe { &*options };
+            assert!(!written.has_max_ingest_payload_bytes);
+            assert_eq!(
+                written.max_ingest_payload_bytes,
+                defaults.max_ingest_payload_bytes
+            );
+            assert_eq!(written.max_ingest_payload_bytes, 10_420_224);
+            assert!(
+                buf.0[size..struct_size].iter().all(|b| *b == 0),
+                "bytes past sizeof inside struct_size not zeroed"
+            );
+        }
         assert!(
             buf.0[struct_size..].iter().all(|b| *b == 0xAA),
             "bytes past struct_size changed"
@@ -453,9 +730,9 @@ fn test_get_default_config_writes_only_struct_size_bytes() {
 #[test]
 fn test_get_default_config_null_or_small_size_returns_false() {
     assert!(!zerobus_get_default_config(ptr::null_mut()));
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for struct_size in [0, size - 8] {
-        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
+        let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(struct_size, 0xAA);
         let before = buf.0;
         assert!(!zerobus_get_default_config(buf.as_options()));
         assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
@@ -473,6 +750,394 @@ fn test_get_default_config_above_max_size_returns_false() {
     let before = rejected.0;
     assert!(!zerobus_get_default_config(rejected.as_options()));
     assert_eq!(rejected.0, before, "struct_size 4097 wrote bytes");
+}
+
+fn default_arrow_config() -> CArrowStreamConfigurationOptions {
+    let mut config = CArrowStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    assert!(zerobus_arrow_get_default_config(&mut config));
+    config
+}
+
+#[test]
+fn test_arrow_options_min_size_ends_at_original_last_field() {
+    assert_eq!(
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        std::mem::offset_of!(
+            CArrowStreamConfigurationOptions,
+            stream_paused_max_wait_time_ms
+        ) + std::mem::size_of::<u64>()
+    );
+    // The first appended field starts where the original layout ended.
+    assert_eq!(
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
+    );
+}
+
+#[test]
+fn test_read_arrow_options_exact_size_accepted() {
+    let mut options = default_arrow_config();
+    options.max_inflight_batches = 42;
+    options.ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE;
+    options.has_stream_paused_max_wait_time_ms = true;
+    options.stream_paused_max_wait_time_ms = 321;
+    options.dictionary_handling = ZEROBUS_ARROW_DICTIONARY_RESEND;
+    let read = unsafe { read_arrow_stream_configuration_options(&options) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 42);
+    assert_eq!(read.ipc_compression, ZEROBUS_ARROW_COMPRESSION_NONE);
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&read), Some(321));
+    assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_RESEND);
+}
+
+#[test]
+fn test_arrow_options_sizeof_ends_at_reserved0() {
+    // No tail padding: a later appended field cannot hide inside the old sizeof.
+    assert_eq!(
+        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
+            + std::mem::size_of::<u32>()
+    );
+}
+
+#[test]
+fn test_read_arrow_options_nonzero_reserved0_rejected() {
+    let mut options = default_arrow_config();
+    options.reserved0 = 1;
+    let message =
+        invalid_argument_message(unsafe { read_arrow_stream_configuration_options(&options) });
+    assert!(
+        message.contains("CArrowStreamConfigurationOptions.reserved0 is 1; it must be 0"),
+        "{message}"
+    );
+}
+
+#[test]
+fn test_read_arrow_options_partial_size_keeps_defaults() {
+    let dictionary = std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling);
+    let reserved0 = std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0);
+    for size in [
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE + 3,
+    ] {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        buf.set(
+            std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+            7_u64,
+        );
+        // Markers in the fields past struct_size; the reader must not see them.
+        if dictionary >= size {
+            buf.set(dictionary, ZEROBUS_ARROW_DICTIONARY_DELTA);
+        }
+        if reserved0 >= size {
+            buf.set(reserved0, u32::MAX);
+        }
+        let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.max_inflight_batches, 7);
+        assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE);
+        assert_eq!(read.reserved0, 0);
+    }
+}
+
+#[test]
+fn test_arrow_dictionary_handling_constants_map_to_core_values() {
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_HYDRATE).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Hydrate
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_RESEND).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Resend
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_DELTA).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Delta
+    );
+}
+
+#[test]
+fn test_arrow_dictionary_handling_unknown_value_rejected() {
+    let message = invalid_argument_message(crate::arrow::c_to_dictionary_handling(3));
+    assert!(message.contains("3"), "{message}");
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_HYDRATE (0)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_RESEND (1)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_DELTA (2)"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "unknown dictionary_handling must be permanent"
+    );
+}
+
+#[test]
+fn test_read_arrow_options_smaller_layout_rejected() {
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
+    for given in [0, std::mem::size_of::<usize>(), size - 8] {
+        let mut options = default_arrow_config();
+        options.struct_size = given;
+        let message =
+            invalid_argument_message(unsafe { read_arrow_stream_configuration_options(&options) });
+        assert!(
+            message.contains(&format!(
+                "struct_size is {given}; the minimum is {ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE}"
+            )),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn test_read_arrow_options_larger_with_zero_tail_accepted() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size + 16, 0);
+    buf.set(
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+        7_u64,
+    );
+    let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 7);
+}
+
+#[test]
+fn test_read_arrow_options_larger_with_nonzero_tail_rejected() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size + 16, 0);
+    buf.0[size + 9] = 1;
+    let message = invalid_argument_message(unsafe {
+        read_arrow_stream_configuration_options(buf.as_options())
+    });
+    assert!(
+        message.contains(&format!("struct_size is {}", size + 16)),
+        "{message}"
+    );
+    assert!(message.contains(&format!("{size} bytes")), "{message}");
+}
+
+#[test]
+fn test_read_arrow_options_bool_byte_above_one_rejected() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    for (field, offset) in [
+        (
+            "recovery",
+            std::mem::offset_of!(CArrowStreamConfigurationOptions, recovery),
+        ),
+        (
+            "has_stream_paused_max_wait_time_ms",
+            std::mem::offset_of!(
+                CArrowStreamConfigurationOptions,
+                has_stream_paused_max_wait_time_ms
+            ),
+        ),
+    ] {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        buf.set(offset, 2u8);
+        let message = invalid_argument_message(unsafe {
+            read_arrow_stream_configuration_options(buf.as_options())
+        });
+        assert!(
+            message.contains(&format!("CArrowStreamConfigurationOptions.{field} is 2")),
+            "{message}"
+        );
+        assert!(message.contains("expected 0 or 1"), "{message}");
+    }
+}
+
+#[test]
+fn test_create_arrow_stream_options_struct_size_zero_rejected() {
+    let sdk = build_unreachable_sdk();
+    let mut options = default_arrow_config();
+    options.struct_size = 0;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_zero_struct_size_rejected(&mut result);
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_arrow_stream_unknown_compression_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let client_id = CString::new("client-id").unwrap();
+    let client_secret = CString::new("client-secret").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let mut options = default_arrow_config();
+    options.ipc_compression = 999;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        client_id.as_ptr(),
+        client_secret.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    let (success, is_retryable, message) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!is_retryable);
+    assert!(message.contains("Unknown ipc_compression 999"), "{message}");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut options = default_arrow_config();
+    options.recovery = false;
+    options.dictionary_handling = 3;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "Unknown dictionary_handling 3");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let defaults = default_arrow_stream_configuration_options();
+    // MIN_SIZE is an older caller's struct (the ABI 5 sizeof).
+    for struct_size in [ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, size, size + 16] {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
+        assert!(zerobus_arrow_get_default_config(buf.as_options()));
+        let written = unsafe { &*buf.as_options() };
+        assert_eq!(written.struct_size, struct_size);
+        assert_eq!(written.max_inflight_batches, defaults.max_inflight_batches);
+        assert_eq!(written.ipc_compression, ZEROBUS_ARROW_COMPRESSION_ZSTD);
+        assert!(!written.has_stream_paused_max_wait_time_ms);
+        if struct_size > size {
+            assert!(
+                buf.0[size..struct_size].iter().all(|b| *b == 0),
+                "bytes past sizeof inside struct_size {struct_size} not zeroed"
+            );
+        }
+        assert!(
+            buf.0[struct_size..].iter().all(|b| *b == 0xAA),
+            "bytes past struct_size {struct_size} changed"
+        );
+    }
+}
+
+#[test]
+fn test_get_default_arrow_config_null_or_small_size_returns_false() {
+    assert!(!zerobus_arrow_get_default_config(ptr::null_mut()));
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
+    for struct_size in [0, size - 8] {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
+        let before = buf.0;
+        assert!(!zerobus_arrow_get_default_config(buf.as_options()));
+        assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
+    }
+}
+
+#[test]
+fn test_arrow_compression_unknown_value_rejected() {
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_NONE).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::Uncompressed
+    );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::IpcLz4
+    );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_ZSTD).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::IpcZstd
+    );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::GrpcZstd
+    );
+    let message = invalid_argument_message(crate::arrow::c_to_compression(999));
+    assert!(message.contains("999"), "{message}");
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_NONE"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_ZSTD"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD"),
+        "{message}"
+    );
+}
+
+#[test]
+fn test_arrow_pause_wait_presence_uses_default_or_value() {
+    let mut options = default_arrow_config();
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&options), None);
+    options.has_stream_paused_max_wait_time_ms = true;
+    options.stream_paused_max_wait_time_ms = 321;
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&options), Some(321));
+}
+
+#[test]
+fn test_arrow_max_inflight_batches_conversion_is_checked() {
+    let mut options = default_arrow_config();
+    options.max_inflight_batches = usize::MAX as u64;
+    assert_eq!(options.max_inflight_batches_usize().unwrap(), usize::MAX);
+    #[cfg(target_pointer_width = "32")]
+    {
+        options.max_inflight_batches = u64::MAX;
+        assert!(matches!(
+            options.max_inflight_batches_usize(),
+            Err(ZerobusError::InvalidArgument(_))
+        ));
+    }
 }
 
 // ========================================================================
@@ -509,6 +1174,7 @@ fn build_via_c_builder(
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     (sdk, result)
@@ -585,6 +1251,7 @@ fn test_builder_build_consumes_on_error() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     assert!(sdk.is_null());
@@ -612,6 +1279,8 @@ fn test_builder_setters_on_null_are_safe() {
     zerobus_sdk_builder_application_name(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_connection_per_stream(ptr::null_mut(), false);
     zerobus_sdk_builder_disable_tls(ptr::null_mut());
+    zerobus_sdk_builder_token_cache_enabled(ptr::null_mut(), false);
+    zerobus_sdk_builder_token_refresh_buffer_ms(ptr::null_mut(), 0);
 }
 
 #[test]
@@ -638,6 +1307,7 @@ fn test_builder_disable_tls_for_plain_http() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     assert!(result.success);
@@ -660,6 +1330,7 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut build_result as *mut CResult);
     assert!(build_result.success, "SDK build should succeed");
@@ -675,6 +1346,7 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
     let stream = zerobus_sdk_create_stream(
@@ -715,15 +1387,18 @@ fn test_sdk_arc_survives_handle_free() {
 // the SDK it cloned and call back exactly once.
 #[test]
 fn test_async_creates_call_back_after_sdk_free() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
         }
     }
 
-    for with_headers in [false, true] {
+    for entry in ["oauth", "headers", "stream_auth"] {
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
         let client_id = CString::new("client-id").unwrap();
@@ -731,7 +1406,27 @@ fn test_async_creates_call_back_after_sdk_free() {
         let opts = json_stream_config();
         let mut create_result = unwritten_result();
         let (user_data, receiver) = create_stream_outcome_channel();
-        let (started, entry_point) = if with_headers {
+        let (started, entry_point) = if entry == "stream_auth" {
+            let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+            auth.kind = crate::CStreamAuthKind::OAUTH;
+            auth.client_id = client_id.as_ptr();
+            auth.client_secret = client_secret.as_ptr();
+            (
+                crate::zerobus_sdk_create_stream_with_auth_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &auth as *const _,
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_with_auth_async",
+            )
+        } else if entry == "headers" {
             (
                 zerobus_sdk_create_stream_with_headers_provider_async(
                     sdk,
@@ -768,9 +1463,11 @@ fn test_async_creates_call_back_after_sdk_free() {
         assert_create_stream_scheduled(started, user_data, &create_result, entry_point);
         zerobus_sdk_free(sdk);
 
-        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+        let outcome = receiver
             .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
             .expect("callback should run after SDK free");
+        let (stream_is_null, callback_success, callback_retryable) =
+            (outcome.0, outcome.1, outcome.2);
         assert!(
             stream_is_null,
             "{entry_point}: callback should receive a null stream on failure"
@@ -810,7 +1507,7 @@ fn test_create_arrow_stream_unreachable_reports_retryable_error() {
     let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
     writer.finish().unwrap();
     drop(writer);
-    let mut opts = zerobus_arrow_get_default_config();
+    let mut opts = default_arrow_config();
     opts.recovery = false;
     opts.recovery_timeout_ms = 2_000;
     let mut create_result = presumed_success_result();
@@ -881,9 +1578,8 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
     let sdk = build_unreachable_sdk();
     let mut r = CResult {
-        success: true,
-        error_message: ptr::null_mut(),
         is_retryable: true,
+        ..presumed_success_result()
     };
     let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
 
@@ -910,12 +1606,90 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 }
 
 #[test]
+fn test_create_arrow_stream_failure_preserves_typed_error() {
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut options = default_arrow_config();
+    options.recovery = false;
+    options.recovery_timeout_ms = 2_000;
+    let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+    auth.kind = crate::CStreamAuthKind::OAUTH;
+    auth.client_id = credential.as_ptr();
+    auth.client_secret = credential.as_ptr();
+
+    // The plain create and the auth-based OAuth create keep the same typed error.
+    for with_auth in [false, true] {
+        // The token endpoint answers 500 at once, so the fetch fails with
+        // TokenFetchError well before the attempt deadline. A closed port is not
+        // enough: Windows takes about 2 s to refuse a loopback connect. It
+        // answers once, so each create gets its own endpoint and SDK.
+        let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
+        let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+        let uc_c = CString::new(token_url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+        zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut build_result = unwritten_result();
+        let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+        assert!(
+            build_result.success && !sdk.is_null(),
+            "SDK build should succeed"
+        );
+        let mut result = presumed_success_result();
+        let stream = if with_auth {
+            crate::zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                &options,
+                &mut result,
+            )
+        } else {
+            zerobus_sdk_create_arrow_stream(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                credential.as_ptr(),
+                credential.as_ptr(),
+                &options,
+                &mut result,
+            )
+        };
+        let what = format!("with_auth: {with_auth}");
+        assert!(stream.is_null(), "{what}");
+        assert!(!result.success, "{what}");
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_TOKEN_FETCH,
+            "{what}"
+        );
+        let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
+        assert_eq!(result.is_retryable, fetch_is_retryable, "{what}");
+        assert_eq!(result.grpc_code, -1, "{what}");
+        zerobus_free_error_message(result.error_message);
+        zerobus_sdk_free(sdk);
+    }
+}
+
+#[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
-    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let (sdk, result) = build_via_c_builder("http://127.0.0.1:1", "http://127.0.0.1:1", None, None);
@@ -997,9 +1771,12 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
     );
     assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, fields) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
+    // Async callbacks get the library's own size: the end of its last field.
+    let end = crate::common::CRESULT_FIELDS_END;
+    assert_eq!(fields, (end, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1));
     assert!(
         stream_is_null,
         "callback should receive a null stream on failure"
@@ -1019,11 +1796,17 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
 
 #[test]
 fn test_create_stream_with_headers_provider_async_reports_completion_error_via_callback() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1052,7 +1835,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         "create_stream_with_headers_provider_async",
     );
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, _) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
     assert!(
@@ -1090,8 +1873,9 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
-// (stream_is_null, success, is_retryable, error_message) as the create callback saw them.
-type CreateStreamOutcome = (bool, bool, bool, String);
+// (stream_is_null, success, is_retryable, error_message, (struct_size, error_code, grpc_code))
+// as the create callback saw them.
+type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
 
 // The callback owns the boxed sender, so it never touches memory the test
 // thread dropped after giving up on the receive.
@@ -1125,6 +1909,11 @@ extern "C" fn send_create_stream_outcome(
         result_ref.success,
         result_ref.is_retryable,
         error_message,
+        (
+            result_ref.struct_size,
+            result_ref.error_code,
+            result_ref.grpc_code,
+        ),
     ));
     if !stream.is_null() {
         zerobus_stream_free(stream);
@@ -1224,6 +2013,11 @@ mod pat_auth {
                 stream.is_null(),
                 "{token:?}: an empty token must not create a stream"
             );
+            assert_eq!(
+                create_result.error_code,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(create_result.grpc_code, -1);
             let (success, retryable, msg) = drain_result(&mut create_result);
             assert!(!success, "{token:?}: result should indicate failure");
             assert!(
@@ -1278,24 +2072,29 @@ mod pat_auth {
     #[test]
     fn test_create_stream_with_pat_async_reports_completion_error_via_callback() {
         let sdk = build_unreachable_sdk();
-        let token = CString::new("").unwrap();
+        for token in ["", " ", "\t\r\n"] {
+            let token = CString::new(token).unwrap();
+            let (stream_is_null, callback_success, callback_retryable, callback_message, codes) =
+                create_stream_with_pat_async_outcome(sdk, &token);
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
-            create_stream_with_pat_async_outcome(sdk, &token);
-
-        assert!(
-            stream_is_null,
-            "callback should receive a null stream on failure"
-        );
-        assert!(!callback_success, "callback result should indicate failure");
-        assert!(
-            !callback_retryable,
-            "an empty token should be reported as a non-retryable error"
-        );
-        assert!(
-            callback_message.contains("personal access token must not be empty"),
-            "unexpected callback error message: {callback_message}"
-        );
+            assert!(
+                stream_is_null,
+                "callback should receive a null stream on failure"
+            );
+            assert!(!callback_success, "callback result should indicate failure");
+            assert!(
+                !callback_retryable,
+                "an empty token should be reported as a non-retryable error"
+            );
+            assert_eq!(
+                (codes.1, codes.2),
+                (crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1)
+            );
+            assert!(
+                callback_message.contains("personal access token must not be empty"),
+                "unexpected callback error message: {callback_message}"
+            );
+        }
 
         zerobus_sdk_free(sdk);
     }
@@ -1307,7 +2106,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("dapi-test-token").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -1361,9 +2160,11 @@ mod pat_auth {
         );
         zerobus_sdk_free(sdk);
 
-        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+        let outcome = receiver
             .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
             .expect("callback should run after SDK free");
+        let (stream_is_null, callback_success, callback_retryable) =
+            (outcome.0, outcome.1, outcome.2);
         assert!(
             stream_is_null,
             "callback should receive a null stream on failure"
@@ -1531,11 +2332,17 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     ) {
     }
 
-    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1543,6 +2350,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
     let table = CString::new("main.default.events").unwrap();
@@ -1572,6 +2380,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            ..presumed_success_result()
         };
         assert!(!crate::zerobus_sdk_create_stream_with_pat_async(
             ptr::null_mut(),
@@ -1592,6 +2401,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_sdk_create_stream_with_headers_provider_async(
         ptr::null_mut(),
@@ -1613,6 +2423,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_sdk_recreate_stream_async(
         ptr::null_mut(),
@@ -1628,6 +2439,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_proto_record_async(
         ptr::null_mut(),
@@ -1644,6 +2456,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_json_record_async(
         ptr::null_mut(),
@@ -1659,6 +2472,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_proto_records_async(
         ptr::null_mut(),
@@ -1676,6 +2490,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_json_records_async(
         ptr::null_mut(),
@@ -1692,6 +2507,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_wait_for_offset_async(
         ptr::null_mut(),
@@ -1707,6 +2523,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_flush_async(
         ptr::null_mut(),
@@ -1721,6 +2538,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_get_unacked_records_async(
         ptr::null_mut(),
@@ -1735,6 +2553,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_close_async(
         ptr::null_mut(),
@@ -1760,9 +2579,8 @@ fn test_blocking_stream_calls_reject_null_stream() {
     // Starts retryable so the non-retryable assert proves the call wrote it.
     fn retryable_success_result() -> CResult {
         CResult {
-            success: true,
-            error_message: ptr::null_mut(),
             is_retryable: true,
+            ..presumed_success_result()
         }
     }
     fn assert_rejected(r: &CResult, call: &str) {
@@ -1916,11 +2734,17 @@ fn test_zerobus_free_error_message_valid() {
 
 #[test]
 fn test_callback_headers_provider_sequential() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1937,7 +2761,7 @@ fn test_callback_headers_provider_sequential() {
 
 #[test]
 fn test_callback_headers_provider_returns_headers() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // Allocate with the FFI helpers, so zerobus_free_headers frees them
         // with the matching allocator.
         let key = b"Authorization";
@@ -1950,10 +2774,16 @@ fn test_callback_headers_provider_returns_headers() {
             };
         }
 
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1975,16 +2805,22 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
         release: AtomicBool,
     }
 
-    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         let input = unsafe { &*(user_data as *const BlockingInput) };
         input.entered.store(true, AtomicOrdering::SeqCst);
         while !input.release.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2049,11 +2885,17 @@ fn test_headers_provider_free_user_data_called_on_drop() {
     static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static FREE_SENTINEL: u8 = 0;
 
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2099,15 +2941,21 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 
     // Blocks in-flight until the main thread releases it, mirroring a slow
     // get_headers on a worker thread during recovery.
-    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         ENTERED.store(true, AtomicOrdering::SeqCst);
         while !RELEASE.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2155,11 +3003,17 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 // A null free_user_data opts out of ownership: Drop must not call anything.
 #[test]
 fn test_headers_provider_no_free_callback_is_noop_on_drop() {
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     // No free callback: dropping must be a no-op (and must not deref user_data).
@@ -2178,7 +3032,7 @@ struct HeadersErrorCallbackInput {
     returned_non_null: AtomicBool,
 }
 
-extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
     let input = unsafe { &*(user_data as *const HeadersErrorCallbackInput) };
     let error_message = if input.retryable {
         zerobus_alloc_retryable_error_message(input.data, input.len)
@@ -2188,10 +3042,16 @@ extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeade
     input
         .returned_non_null
         .store(!error_message.is_null(), AtomicOrdering::SeqCst);
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message,
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message,
+            },
+        )
     }
 }
 
@@ -2271,14 +3131,20 @@ fn test_headers_provider_error_classification() {
 
 #[test]
 fn test_headers_provider_malformed_headers_are_rejected() {
-    extern "C" fn malformed(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn malformed(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // The case index selects the malformed shape, in the order of cases below.
         let case = unsafe { *(user_data as *const usize) };
         if case == 0 {
-            return CHeaders {
-                headers: ptr::null_mut(),
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         if case == 1 {
@@ -2294,10 +3160,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                     value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
                 };
             }
-            return CHeaders {
-                headers,
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers,
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         let headers = crate::zerobus_alloc_header_array(1);
@@ -2307,10 +3179,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                 value: ptr::null_mut(),
             };
         }
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let cases = [
@@ -2346,6 +3224,379 @@ fn test_headers_provider_malformed_headers_are_rejected() {
             other => panic!("expected InvalidArgument for {problem}, got {other:?}"),
         }
     }
+}
+
+// The callback reports the size in `*user_data` as `struct_size`, with one
+// valid header.
+extern "C" fn headers_with_reported_size(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    let size = unsafe { *(user_data as *const usize) };
+    let headers = crate::zerobus_alloc_header_array(1);
+    unsafe {
+        *headers = CHeader {
+            key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+            value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+        };
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: size,
+                headers,
+                count: 1,
+                error_message: ptr::null_mut(),
+            },
+        )
+    }
+}
+
+#[test]
+fn test_headers_provider_invalid_struct_size_is_rejected() {
+    let sizes = [
+        0,
+        CHEADERS_MIN_SIZE - 1,
+        std::mem::size_of::<CHeaders>() + 1,
+        usize::MAX,
+    ];
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for size in sizes {
+        let provider = CallbackHeadersProvider::new(
+            headers_with_reported_size,
+            (&size as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = runtime
+            .block_on(provider.get_headers())
+            .expect_err(&format!("struct_size {size} must be rejected"));
+        assert!(
+            !error.is_retryable(),
+            "struct_size {size} must be permanent"
+        );
+        assert!(
+            matches!(error, ZerobusError::InvalidArgument(_)),
+            "wrong error variant for struct_size {size}: {error:?}"
+        );
+    }
+}
+
+// The callback reports an invalid struct_size and a retryable error message;
+// the size gate must win. `get_headers` frees the message itself before
+// returning the error.
+extern "C" fn headers_with_invalid_size_and_retryable_error(
+    user_data: *mut std::ffi::c_void,
+    out: *mut CHeaders,
+) {
+    let size = unsafe { *(user_data as *const usize) };
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: size,
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(ptr::null(), 0),
+            },
+        )
+    }
+}
+
+#[test]
+fn test_headers_provider_invalid_struct_size_is_checked_before_error_message() {
+    let size = std::mem::size_of::<CHeaders>() + 1;
+    let provider = CallbackHeadersProvider::new(
+        headers_with_invalid_size_and_retryable_error,
+        (&size as *const usize).cast_mut().cast(),
+        None,
+    );
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers())
+        .expect_err("an invalid struct_size must be rejected even with an error message");
+    assert!(
+        !error.is_retryable(),
+        "an invalid struct_size must be permanent even with a retryable message: {error:?}"
+    );
+    match error {
+        ZerobusError::InvalidArgument(message) => assert!(
+            message.contains(&format!(
+                "CHeaders.struct_size is {size}; expected {CHEADERS_MIN_SIZE}..={}",
+                std::mem::size_of::<CHeaders>()
+            )),
+            "{message}"
+        ),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+// The callback leaves `struct_size` as the SDK set it and writes only the
+// fields. A `-bin` value is base64 text and must pass through as given.
+#[test]
+fn test_headers_provider_unchanged_struct_size_reads_all_fields() {
+    extern "C" fn fields_only(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        let headers = crate::zerobus_alloc_header_array(2);
+        unsafe {
+            *headers = CHeader {
+                key: zerobus_alloc_cstring(b"authorization".as_ptr(), 13),
+                value: zerobus_alloc_cstring(b"Bearer token".as_ptr(), 12),
+            };
+            *headers.add(1) = CHeader {
+                key: zerobus_alloc_cstring(b"x-trace-bin".as_ptr(), 11),
+                value: zerobus_alloc_cstring(b"AAEC/w==".as_ptr(), 8),
+            };
+            (*out).headers = headers;
+            (*out).count = 2;
+        }
+    }
+    let provider = CallbackHeadersProvider::new(fields_only, ptr::null_mut(), None);
+    let headers = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers())
+        .expect("a callback that keeps struct_size must be accepted");
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers["authorization"], "Bearer token");
+    assert_eq!(headers["x-trace-bin"], "AAEC/w==");
+}
+
+#[test]
+fn test_idp_token_callback_struct_size_contract() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    struct CallbackState {
+        size: usize,
+        initial_size: usize,
+        fields_zeroed: bool,
+    }
+    extern "C" fn with_size(user_data: *mut c_void, out: *mut CIdpToken) {
+        let state = unsafe { &mut *user_data.cast::<CallbackState>() };
+        let size = state.size;
+        unsafe {
+            state.initial_size = (*out).struct_size;
+            let header = std::mem::size_of::<usize>();
+            if (header..=std::mem::size_of::<CIdpToken>()).contains(&state.initial_size) {
+                let bytes = std::slice::from_raw_parts(
+                    out.cast::<u8>().add(header),
+                    state.initial_size - header,
+                );
+                state.fields_zeroed = bytes.iter().all(|byte| *byte == 0);
+            }
+            if size
+                >= std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            }
+            (*out).struct_size = size;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    for size in [
+        0,
+        CIDP_TOKEN_MIN_SIZE - 1,
+        full + 1,
+        4096,
+        4097,
+        usize::MAX,
+        CIDP_TOKEN_MIN_SIZE,
+        full,
+    ] {
+        let mut state = CallbackState {
+            size,
+            initial_size: 0,
+            fields_zeroed: false,
+        };
+        let owner = CallbackIdpTokenSupplier::new(with_size, (&raw mut state).cast(), None);
+        let result = owner.get_token();
+        assert_eq!(state.initial_size, full);
+        assert!(state.fields_zeroed);
+        if (CIDP_TOKEN_MIN_SIZE..=full).contains(&size) {
+            assert_eq!(result.unwrap(), "token");
+        } else {
+            let error = result.unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(error.to_string().contains(&format!(
+                "CIdpToken.struct_size is {size}; expected {CIDP_TOKEN_MIN_SIZE}..={full}"
+            )));
+        }
+    }
+}
+
+#[test]
+fn test_idp_token_invalid_size_ignores_uncovered_pointers() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn uncovered(user_data: *mut c_void, out: *mut CIdpToken) {
+        let size = unsafe { *(user_data as *const usize) };
+        unsafe {
+            if size
+                < std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = 8usize as *mut std::ffi::c_char;
+            } else {
+                (*out).error_message = 8usize as *mut std::ffi::c_char;
+            }
+            (*out).struct_size = size;
+        }
+    }
+    for size in [
+        std::mem::offset_of!(CIdpToken, token) + std::mem::size_of::<*mut std::ffi::c_char>() - 1,
+        std::mem::offset_of!(CIdpToken, error_message)
+            + std::mem::size_of::<*mut std::ffi::c_char>()
+            - 1,
+    ] {
+        let owner = CallbackIdpTokenSupplier::new(
+            uncovered,
+            (&size as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = owner.get_token().unwrap_err();
+        assert!(!error.is_retryable());
+    }
+}
+
+#[test]
+fn test_idp_token_callback_unchanged_size_and_invalid_bool() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn token(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe { (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5) };
+    }
+    let owner = CallbackIdpTokenSupplier::new(token, ptr::null_mut(), None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+
+    extern "C" fn invalid_bool(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).error_message = zerobus_alloc_cstring(b"error".as_ptr(), 5);
+            out.cast::<u8>()
+                .add(std::mem::offset_of!(CIdpToken, is_retryable))
+                .write(2);
+        }
+    }
+    let owner = CallbackIdpTokenSupplier::new(invalid_bool, ptr::null_mut(), None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.is_retryable is 2; expected 0 or 1"));
+}
+
+#[test]
+fn test_idp_token_callback_rejects_nonzero_reserved0_it_covers() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    // Sets a token and a non-zero last reserved byte; `user_data` holds the
+    // struct_size to return.
+    extern "C" fn dirty_reserved(user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            (*out).reserved0[6] = 1;
+            (*out).struct_size = user_data as usize;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, full as *mut c_void, None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.reserved0 is not zero; leave it 0"));
+
+    // A returned size that ends before the dirty byte does not cover it.
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, (full - 1) as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+    let owner =
+        CallbackIdpTokenSupplier::new(dirty_reserved, CIDP_TOKEN_MIN_SIZE as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+}
+
+// ========================================================================
+// zerobus_free_headers tests
+// ========================================================================
+
+// Dangling but non-null: freeing or reading it would crash the test run.
+const UNTOUCHED_PTR: usize = 0x8;
+
+#[test]
+fn test_free_headers_null_is_noop() {
+    zerobus_free_headers(ptr::null_mut());
+}
+
+// Only a leak checker sees a missing free; a wrong free crashes here.
+#[test]
+fn test_free_headers_accepts_covered_and_oversize_struct_size() {
+    for struct_size in [std::mem::size_of::<CHeaders>(), usize::MAX] {
+        let headers = crate::zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = CHeader {
+                key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+                value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+            };
+        }
+        let mut c_headers = CHeaders {
+            struct_size,
+            headers,
+            count: 1,
+            error_message: zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+        };
+        zerobus_free_headers(&mut c_headers);
+    }
+}
+
+#[test]
+fn test_free_headers_does_not_touch_fields_past_struct_size() {
+    let headers_offset = std::mem::offset_of!(CHeaders, headers);
+    let count_offset = std::mem::offset_of!(CHeaders, count);
+    // (struct_size, frees the array) for sizes that cover less than the whole struct.
+    for (struct_size, frees_array) in [(headers_offset, false), (count_offset, true)] {
+        // A zeroed element, so a read of the uncovered `count` would loop out of bounds.
+        let array = crate::zerobus_alloc_header_array(1);
+        let mut c_headers = CHeaders {
+            struct_size,
+            headers: if frees_array {
+                array
+            } else {
+                UNTOUCHED_PTR as *mut CHeader
+            },
+            count: usize::MAX / std::mem::size_of::<CHeader>(),
+            error_message: UNTOUCHED_PTR as *mut std::ffi::c_char,
+        };
+        zerobus_free_headers(&mut c_headers);
+        if !frees_array {
+            unsafe { libc::free(array.cast()) };
+        }
+        assert_eq!(
+            c_headers.error_message as usize, UNTOUCHED_PTR,
+            "error_message below CHEADERS_MIN_SIZE must not be freed"
+        );
+    }
+}
+
+// A size covering the count but not `error_message` frees the counted array;
+// the message gate is CHEADERS_MIN_SIZE, not the end of `count`. Freeing the
+// `UNTOUCHED_PTR` message would crash, so the test proves the gate.
+#[test]
+fn test_free_headers_size_covers_count_but_not_error_message() {
+    let count_end = std::mem::offset_of!(CHeaders, count) + std::mem::size_of::<usize>();
+    let array = crate::zerobus_alloc_header_array(1);
+    unsafe {
+        *array = CHeader {
+            key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+            value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+        };
+    }
+    let mut c_headers = CHeaders {
+        struct_size: count_end,
+        headers: array,
+        count: 1,
+        error_message: UNTOUCHED_PTR as *mut std::ffi::c_char,
+    };
+    zerobus_free_headers(&mut c_headers);
+    assert_eq!(
+        c_headers.error_message as usize, UNTOUCHED_PTR,
+        "error_message below CHEADERS_MIN_SIZE must not be freed"
+    );
 }
 
 // ========================================================================
@@ -2838,11 +4089,17 @@ fn json_config_with_ack_callback() -> crate::CStreamConfigurationOptions {
 }
 
 // Headers callback for the with-headers-provider path; never invoked (create fails first).
-extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message: ptr::null_mut(),
+extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            },
+        )
     }
 }
 
@@ -3130,6 +4387,53 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
     zerobus_sdk_free(sdk);
 }
 
+// Same rule for the Arrow headers-provider entry point. It owns `user_data`
+// before the options read, so `free_user_data` must run exactly once even on
+// the rejection path.
+#[test]
+fn test_create_arrow_stream_with_headers_provider_rejects_zero_struct_size() {
+    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FREE_SENTINEL: u8 = 0;
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        if std::ptr::eq(user_data as *const u8, &FREE_SENTINEL) {
+            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let mut options = default_arrow_config();
+    options.struct_size = 0;
+    let user_data = (&FREE_SENTINEL as *const u8) as *mut std::ffi::c_void;
+
+    let mut result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        &mut result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        stream.is_null(),
+        "a zero struct_size must not create a stream"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the rejection"
+    );
+    assert_zero_struct_size_rejected(&mut result);
+
+    zerobus_sdk_free(sdk);
+}
+
 // ========================================================================
 // Dynamic protobuf schema tests
 // ========================================================================
@@ -3164,6 +4468,7 @@ fn unwritten_result() -> CResult {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..CResult::success()
     }
 }
 
@@ -3174,6 +4479,7 @@ fn presumed_success_result() -> CResult {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..CResult::success()
     }
 }
 
@@ -3779,6 +5085,29 @@ fn drain_result(result: &mut CResult) -> (bool, bool, String) {
     (result.success, result.is_retryable, msg)
 }
 
+fn assert_create_invalid_argument(result: &mut CResult, expected: &str) {
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, is_retryable, message) = drain_result(result);
+    assert!(!success);
+    assert!(!is_retryable);
+    assert!(
+        message.contains(expected),
+        "unexpected error message: {message}"
+    );
+}
+
+// Asserts a create call rejected zero-`struct_size` options: failed,
+// non-retryable, and named by the shared sized-struct message.
+fn assert_zero_struct_size_rejected(result: &mut CResult) {
+    let (success, is_retryable, message) = drain_result(result);
+    assert!(!success, "a zero struct_size should fail");
+    assert!(!is_retryable, "a zero struct_size must not be retryable");
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "unexpected error message: {message}"
+    );
+}
+
 #[test]
 fn test_ffi_guard_passes_value_through_on_success() {
     let mut result = unwritten_result();
@@ -3927,6 +5256,9 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("proto_schema.rs", include_str!("proto_schema.rs")),
         ("arrow.rs", include_str!("arrow.rs")),
         ("common.rs", include_str!("common.rs")),
+        ("token.rs", include_str!("token.rs")),
+        #[cfg(feature = "eos")]
+        ("persistent_stream.rs", include_str!("persistent_stream.rs")),
         ("version.rs", include_str!("version.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
@@ -4159,8 +5491,8 @@ fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
 }
 
 #[test]
-fn ffi_abi_version_is_two() {
-    assert_eq!(zerobus_ffi_abi_version(), 2);
+fn ffi_abi_version_is_five() {
+    assert_eq!(zerobus_ffi_abi_version(), 5);
     assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
 }
 
@@ -4220,6 +5552,10 @@ fn ffi_struct_size_matches_each_public_struct() {
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_IDP_TOKEN),
         std::mem::size_of::<CIdpToken>()
     );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_AUTH),
+        std::mem::size_of::<CStreamAuth>()
+    );
 }
 
 #[test]
@@ -4227,4 +5563,1301 @@ fn ffi_struct_size_returns_zero_for_unknown_kinds() {
     assert_eq!(zerobus_ffi_struct_size(0), 0);
     assert_eq!(zerobus_ffi_struct_size(-1), 0);
     assert_eq!(zerobus_ffi_struct_size(9999), 0);
+}
+
+#[test]
+fn result_error_codes_are_stable() {
+    assert_eq!(crate::ZEROBUS_ERROR_NONE, 0);
+    assert_eq!(crate::ZEROBUS_ERROR_CHANNEL_CREATION, 1);
+    assert_eq!(crate::ZEROBUS_ERROR_CREATE_STREAM, 2);
+    assert_eq!(crate::ZEROBUS_ERROR_TLS_CONNECTION, 3);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT, 4);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_TABLE_NAME, 5);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_UC_ENDPOINT, 6);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_UC_TOKEN, 7);
+    assert_eq!(crate::ZEROBUS_ERROR_STREAM_CLOSED, 8);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 9);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_SCHEMA, 10);
+    assert_eq!(crate::ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE, 11);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_STATE, 12);
+    assert_eq!(crate::ZEROBUS_ERROR_CONNECTION_TIMEOUT, 13);
+    assert_eq!(crate::ZEROBUS_ERROR_TOKEN_FETCH, 14);
+    assert_eq!(crate::ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE, 15);
+    assert_eq!(crate::ZEROBUS_ERROR_SCHEMA_FETCH, 16);
+    assert_eq!(crate::ZEROBUS_ERROR_UNARY_INGEST, 17);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_POINTER, 18);
+    assert_eq!(crate::ZEROBUS_ERROR_PANIC, 19);
+    assert_eq!(crate::ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK, 20);
+    assert_eq!(crate::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, 21);
+    assert_eq!(crate::ZEROBUS_ERROR_UNKNOWN, 22);
+}
+
+#[test]
+fn result_maps_status_and_ffi_errors() {
+    use crate::*;
+    use databricks_zerobus_ingest_sdk::{GrpcCode, GrpcStatus};
+    use ZerobusError::*;
+    let s = |code| GrpcStatus::new(code, "x");
+    let check = |error: ZerobusError, code: i32, grpc: i32| {
+        let retryable = error.is_retryable();
+        let result = CResult::error(error);
+        assert!(!result.success);
+        assert_eq!(result.error_code, code);
+        assert_eq!(result.grpc_code, grpc);
+        assert_eq!(result.is_retryable, retryable);
+        zerobus_free_error_message(result.error_message);
+    };
+    // Codes are the pinned ZEROBUS_ERROR_* values (see result_error_codes_are_stable).
+    for (error, code, grpc) in [
+        (ChannelCreationError("bad".into()), 1, -1),
+        (FailedToEstablishTlsConnectionError, 3, -1),
+        (InvalidZerobusEndpointError("bad".into()), 4, -1),
+        (InvalidTableName("bad".into()), 5, -1),
+        (InvalidUCEndpointError("bad".into()), 6, -1),
+        (InvalidUCTokenError("bad".into()), 7, -1),
+        (StreamClosedError(s(GrpcCode::PermissionDenied)), 8, 7),
+        (InvalidArgument("bad".into()), 9, -1),
+        (UnexpectedStreamResponseError("x".into()), 11, -1),
+        (InvalidStateError("bad".into()), 12, -1),
+        (ConnectionTimeout("timeout".into()), 13, -1),
+        (TokenFetchError("bad".into()), 14, -1),
+        (UnaryIngestError(s(GrpcCode::PermissionDenied)), 17, 7),
+        (CreateStreamError(s(GrpcCode::Ok)), 2, 0),
+        (CreateStreamError(s(GrpcCode::Cancelled)), 2, 1),
+        (CreateStreamError(s(GrpcCode::Unknown)), 2, 2),
+        (CreateStreamError(s(GrpcCode::InvalidArgument)), 2, 3),
+        (CreateStreamError(s(GrpcCode::DeadlineExceeded)), 2, 4),
+        (CreateStreamError(s(GrpcCode::NotFound)), 2, 5),
+        (CreateStreamError(s(GrpcCode::AlreadyExists)), 2, 6),
+        (CreateStreamError(s(GrpcCode::PermissionDenied)), 2, 7),
+        (CreateStreamError(s(GrpcCode::ResourceExhausted)), 2, 8),
+        (CreateStreamError(s(GrpcCode::FailedPrecondition)), 2, 9),
+        (CreateStreamError(s(GrpcCode::Aborted)), 2, 10),
+        (CreateStreamError(s(GrpcCode::OutOfRange)), 2, 11),
+        (CreateStreamError(s(GrpcCode::Unimplemented)), 2, 12),
+        (CreateStreamError(s(GrpcCode::Internal)), 2, 13),
+        (CreateStreamError(s(GrpcCode::Unavailable)), 2, 14),
+        (CreateStreamError(s(GrpcCode::DataLoss)), 2, 15),
+        (CreateStreamError(s(GrpcCode::Unauthenticated)), 2, 16),
+    ] {
+        check(error, code, grpc);
+    }
+
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_stream_flush(ptr::null_mut(), &mut result));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    assert_eq!(result.grpc_code, -1);
+    zerobus_free_error_message(result.error_message);
+    let mut result = unwritten_result();
+    ffi_guard(&mut result, (), || panic!("failure"));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_PANIC);
+    zerobus_free_error_message(result.error_message);
+}
+
+#[test]
+fn result_size_bounds_writes() {
+    use crate::common::{CRESULT_MIN_SIZE, MAX_STRUCT_SIZE};
+    let size = std::mem::size_of::<CResult>();
+    // The word array gives the buffer the alignment of CResult.
+    let mut words = [usize::MAX; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    for given in [0, CRESULT_MIN_SIZE - 1, MAX_STRUCT_SIZE + 1] {
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+        let before = bytes.to_vec();
+        let out = bytes.as_mut_ptr().cast::<CResult>();
+        assert!(!crate::zerobus_stream_flush(ptr::null_mut(), out));
+        assert_eq!(bytes, before);
+        // The call body never runs for an out-of-range size.
+        assert!(!ffi_guard(out, false, || true));
+        assert_eq!(bytes, before);
+    }
+    for given in [CRESULT_MIN_SIZE, size, size + 8] {
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+        let out = bytes.as_mut_ptr().cast::<CResult>();
+        let (record, len): (*const u8, usize) = (ptr::null(), 0);
+        assert_eq!(
+            crate::zerobus_stream_ingest_proto_records(ptr::null_mut(), &record, &len, 0, out,),
+            -2
+        );
+        assert!(unsafe { (*out).success });
+        assert_eq!(unsafe { (*out).struct_size }, given);
+        if given > size {
+            assert!(bytes[size..given].iter().all(|&b| b == 0));
+        }
+        assert!(bytes[given..].iter().all(|&b| b == 0xaa));
+    }
+}
+
+#[test]
+fn bad_result_size_still_resets_out_params() {
+    // A struct_size of 0 (e.g. a migrated `CResult r = {0}`) makes ffi_guard
+    // return before the body; the outputs must still be reset, and the result
+    // left untouched.
+    let mut words = [0usize; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    bytes.fill(0xaa);
+    bytes[..std::mem::size_of::<usize>()].fill(0);
+    let before = bytes.to_vec();
+    let out = bytes.as_mut_ptr().cast::<CResult>();
+    let stale = ptr::NonNull::<u8>::dangling().as_ptr();
+
+    let (mut data, mut len) = (stale, 7usize);
+    assert!(!crate::zerobus_proto_schema_encode_json(
+        ptr::null(),
+        ptr::null(),
+        &mut data,
+        &mut len,
+        out,
+    ));
+    assert!(data.is_null());
+    assert_eq!(len, 0);
+
+    let mut token = CZerobusToken {
+        access_token: stale.cast(),
+        expires_at_unix_ms: 42,
+    };
+    assert!(!crate::zerobus_get_token(
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        &mut token,
+        out,
+    ));
+    assert!(token.access_token.is_null());
+    assert_eq!(token.expires_at_unix_ms, 0);
+    assert_eq!(bytes, before);
+}
+
+#[test]
+fn bad_result_size_still_releases_callback_user_data() {
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_auth as persistent_with_auth;
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
+    use crate::{
+        zerobus_sdk_create_arrow_stream_with_auth as arrow_with_auth,
+        zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
+        zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
+        zerobus_sdk_create_stream_with_auth as with_auth,
+        zerobus_sdk_create_stream_with_auth_async as with_auth_async,
+        zerobus_sdk_create_stream_with_federated_token as federated,
+        zerobus_sdk_create_stream_with_headers_provider as headers,
+        zerobus_sdk_create_stream_with_headers_provider_async as headers_async, CStreamAuth,
+        CStreamAuthKind,
+    };
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn free(_: *mut c_void) {
+        FREED.fetch_add(1, Ordering::SeqCst);
+    }
+    extern "C" fn no_token(_: *mut c_void, _: *mut crate::CIdpToken) {
+        unreachable!()
+    }
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}
+    let (s, t, d, u) = (ptr::null_mut(), ptr::null(), ptr::null(), ptr::null_mut());
+    let (o, h, f) = (ptr::null(), empty_headers, Some(free as _));
+    // A stream auth the reader accepts: its free hook still fires even though
+    // the too-small result means the body never runs.
+    let mut stream_auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    stream_auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    stream_auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+    stream_auth.headers_callback = Some(empty_headers);
+    stream_auth.free_user_data = Some(free);
+    for entry in 0..10 {
+        let mut result = unwritten_result();
+        result.struct_size = 0;
+        let r = &mut result;
+        let failed = match entry {
+            0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
+            1 => !headers_async(s, t, d, 0, h, u, f, o, no_stream, u, r),
+            2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
+            3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
+            4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
+            #[cfg(feature = "eos")]
+            5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
+            6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
+            7 => !with_auth_async(s, t, d, 0, &stream_auth, o, no_stream, u, r),
+            8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
+            #[cfg(feature = "eos")]
+            9 => persistent_with_auth(s, t, d, 0, &stream_auth, t, o, r).is_null(),
+            // The eos-only entries; every listed entry must have an arm, so a
+            // missed one panics here instead of silently continuing.
+            #[cfg(not(feature = "eos"))]
+            5 | 9 => continue,
+            _ => unreachable!("entry {entry} has no arm"),
+        };
+        assert!(failed, "entry {entry}");
+        assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(result.struct_size, 0, "entry {entry}");
+    }
+}
+
+mod stream_auth {
+    use super::*;
+    use crate::common::{
+        read_stream_auth, C_STREAM_AUTH_MIN_SIZE, MAX_STRUCT_SIZE, NULL_STREAM_AUTH,
+        STREAM_AUTH_TOO_LARGE, STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
+    };
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_auth;
+    use crate::{
+        zerobus_sdk_create_stream_with_auth, zerobus_sdk_create_stream_with_auth_async,
+        CStreamAuth, CStreamAuthKind as Kind, CStreamConfigurationOptions, CZerobusSdk,
+    };
+    use std::ffi::{c_char, c_void};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    macro_rules! end_of {
+        ($field:ident) => {
+            std::mem::offset_of!(CStreamAuth, $field) + std::mem::size_of_val(&full_auth().$field)
+        };
+    }
+
+    fn full_auth() -> CStreamAuth {
+        let mut auth = base_auth(
+            Kind::OAUTH,
+            std::ptr::NonNull::<u8>::dangling().cast().as_ptr(),
+        );
+        auth.headers_callback = Some(empty_headers);
+        auth.token = c"token".as_ptr();
+        auth.idp_token_callback = Some(no_token_supplier);
+        auth.cache_identity = c"identity".as_ptr();
+        auth
+    }
+
+    fn auth_bytes(mut auth: CStreamAuth, struct_size: usize, tail: u8) -> Vec<u8> {
+        auth.struct_size = struct_size;
+        let mut bytes = vec![tail; struct_size.max(std::mem::size_of::<CStreamAuth>())];
+        unsafe { ptr::write_unaligned(bytes.as_mut_ptr().cast::<CStreamAuth>(), auth) };
+        bytes
+    }
+
+    #[test]
+    fn read_stream_auth_accepts_full_size_and_zero_tail() {
+        let auth = full_auth();
+        let known = std::mem::size_of::<CStreamAuth>();
+        let rows = [
+            (C_STREAM_AUTH_MIN_SIZE, "the minimum accepted size"),
+            (known, "the current size"),
+            (known + 16, "the current size plus a zero tail"),
+            (4096, "the maximum size"),
+        ];
+        for (struct_size, name) in rows {
+            let bytes = auth_bytes(auth, struct_size, 0);
+            let read = unsafe { read_stream_auth(bytes.as_ptr().cast()) }
+                .unwrap_or_else(|e| panic!("{name}: unexpected reject: {e}"));
+            assert_eq!(read.struct_size, struct_size, "{name}");
+            assert_eq!(read.kind.0, auth.kind.0, "{name}: kind");
+            assert!(read.headers_callback.is_some(), "{name}: headers_callback");
+            assert!(!read.user_data.is_null(), "{name}: user_data");
+            assert!(read.free_user_data.is_some(), "{name}: free_user_data");
+            let later_fields = [
+                (
+                    "client_id",
+                    !read.client_id.is_null(),
+                    end_of!(client_secret),
+                ),
+                (
+                    "client_secret",
+                    !read.client_secret.is_null(),
+                    end_of!(client_secret),
+                ),
+                ("token", !read.token.is_null(), end_of!(token)),
+                (
+                    "idp_token_callback",
+                    read.idp_token_callback.is_some(),
+                    end_of!(idp_token_callback),
+                ),
+                (
+                    "cache_identity",
+                    !read.cache_identity.is_null(),
+                    end_of!(cache_identity),
+                ),
+            ];
+            for (field, kept, first_size) in later_fields {
+                assert_eq!(kept, struct_size >= first_size, "{name}: {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_stream_auth_rejects_null_and_bad_sizes() {
+        let auth = full_auth();
+        assert_eq!(
+            unsafe { read_stream_auth(ptr::null()) }.err().unwrap(),
+            NULL_STREAM_AUTH
+        );
+        let known = std::mem::size_of::<CStreamAuth>();
+        // Wrappers surface these texts, so pin each one.
+        assert_eq!(NULL_STREAM_AUTH, "CStreamAuth pointer is null");
+        assert_eq!(
+            STREAM_AUTH_TOO_SMALL,
+            "CStreamAuth struct_size is not the size of a known CStreamAuth version; \
+             set it to sizeof(CStreamAuth)"
+        );
+        assert_eq!(
+            STREAM_AUTH_TOO_LARGE,
+            "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)"
+        );
+        assert_eq!(
+            STREAM_AUTH_UNKNOWN_FIELDS,
+            "CStreamAuth sets fields this library does not support; zero them or use a newer library"
+        );
+        let rows: [(usize, Option<(usize, u8)>, &str); 8] = [
+            (0, None, STREAM_AUTH_TOO_SMALL),
+            (end_of!(free_user_data), None, STREAM_AUTH_TOO_SMALL),
+            (end_of!(client_secret), None, STREAM_AUTH_TOO_SMALL),
+            (end_of!(token), None, STREAM_AUTH_TOO_SMALL),
+            (C_STREAM_AUTH_MIN_SIZE - 1, None, STREAM_AUTH_TOO_SMALL),
+            (4097, None, STREAM_AUTH_TOO_LARGE),
+            (known + 16, Some((known + 9, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
+            (4096, Some((4095, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
+        ];
+        for (struct_size, poke, expected) in rows {
+            let mut bytes = auth_bytes(auth, struct_size, 0);
+            if let Some((offset, value)) = poke {
+                bytes[offset] = value;
+            }
+            let error = unsafe { read_stream_auth(bytes.as_ptr().cast()) }
+                .err()
+                .unwrap();
+            assert_eq!(error, expected, "struct_size {struct_size}");
+        }
+    }
+
+    fn counted_user_data() -> (*mut c_void, Arc<AtomicUsize>) {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let user_data = Arc::into_raw(Arc::clone(&counter)) as *mut AtomicUsize as *mut c_void;
+        (user_data, counter)
+    }
+
+    extern "C" fn free_counter_hook(user_data: *mut c_void) {
+        let counter = unsafe { Arc::from_raw(user_data as *const AtomicUsize) };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn count_completions(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        let counter = unsafe { &*(user_data as *const AtomicUsize) };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn no_token_supplier(_user_data: *mut c_void, _out: *mut crate::CIdpToken) {
+        unreachable!("this row must fail before the supplier runs")
+    }
+
+    fn wait_for_count(counter: &AtomicUsize, expected: usize, what: String) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while counter.load(Ordering::SeqCst) < expected && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), expected, "{what}");
+    }
+
+    const BAD_DESCRIPTOR: [u8; 3] = [0xff; 3];
+
+    /// Which create entry point a case drives.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Entry {
+        Sync,
+        Async,
+        /// The persistent create exists only with the `eos` feature.
+        #[cfg(feature = "eos")]
+        Persistent,
+    }
+
+    /// Every create entry point in this build, with a name for messages.
+    fn all_entries() -> Vec<(Entry, &'static str)> {
+        vec![
+            (Entry::Sync, "sync"),
+            (Entry::Async, "async"),
+            #[cfg(feature = "eos")]
+            (Entry::Persistent, "persistent"),
+        ]
+    }
+
+    #[derive(Clone, Copy)]
+    struct Args {
+        sdk: *mut CZerobusSdk,
+        table: *const c_char,
+        descriptor: &'static [u8],
+        options: *const CStreamConfigurationOptions,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum BadArg {
+        Valid,
+        NullSdk,
+        NullTable,
+        BadDescriptor,
+        ZeroOptions,
+    }
+
+    struct Fixture {
+        sdk: *mut CZerobusSdk,
+        table: CString,
+        options: CStreamConfigurationOptions,
+        zero_options: CStreamConfigurationOptions,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut options = default_config();
+            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.recovery = false;
+            let mut zero_options = options;
+            zero_options.struct_size = 0;
+            Self {
+                sdk: build_unreachable_sdk(),
+                table: CString::new("main.default.events").unwrap(),
+                options,
+                zero_options,
+            }
+        }
+
+        fn args(&self, bad: BadArg) -> Args {
+            let mut args = Args {
+                sdk: self.sdk,
+                table: self.table.as_ptr(),
+                descriptor: &[],
+                options: &self.options,
+            };
+            match bad {
+                BadArg::Valid => {}
+                BadArg::NullSdk => args.sdk = ptr::null_mut(),
+                BadArg::NullTable => args.table = ptr::null(),
+                BadArg::BadDescriptor => args.descriptor = &BAD_DESCRIPTOR,
+                BadArg::ZeroOptions => args.options = &self.zero_options,
+            }
+            args
+        }
+    }
+
+    fn create_fails(
+        args: Args,
+        auth: *const CStreamAuth,
+        entry: Entry,
+        result: *mut CResult,
+        what: &str,
+    ) {
+        let (descriptor, descriptor_len) = (args.descriptor.as_ptr(), args.descriptor.len());
+        match entry {
+            Entry::Sync => {
+                let stream = zerobus_sdk_create_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    args.options,
+                    result,
+                );
+                assert!(stream.is_null(), "{what}: must not create a stream");
+            }
+            Entry::Async => {
+                let (completions, counter) = counted_user_data();
+                let started = zerobus_sdk_create_stream_with_auth_async(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    args.options,
+                    count_completions,
+                    completions,
+                    result,
+                );
+                assert!(!started, "{what}: must not schedule the callback");
+                assert_eq!(counter.load(Ordering::SeqCst), 0, "{what}: no completion");
+                drop(unsafe { Arc::from_raw(completions as *const AtomicUsize) });
+            }
+            #[cfg(feature = "eos")]
+            Entry::Persistent => {
+                let stream = zerobus_sdk_create_persistent_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    descriptor,
+                    descriptor_len,
+                    auth,
+                    ptr::null(),
+                    args.options,
+                    result,
+                );
+                assert!(stream.is_null(), "{what}: must not create a stream");
+            }
+        }
+    }
+
+    fn base_auth(kind: Kind, user_data: *mut c_void) -> CStreamAuth {
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = kind;
+        auth.user_data = user_data;
+        auth.free_user_data = Some(free_counter_hook);
+        match kind {
+            Kind::HEADERS_PROVIDER => auth.headers_callback = Some(empty_headers),
+            Kind::OAUTH => {
+                auth.client_id = c"client-id".as_ptr();
+                auth.client_secret = c"client-secret".as_ptr();
+            }
+            #[cfg(feature = "pat-auth")]
+            Kind::PAT => auth.token = c"test-token".as_ptr(),
+            Kind::FEDERATED => {
+                auth.idp_token_callback = Some(no_token_supplier);
+                auth.cache_identity = c"go:abc".as_ptr();
+            }
+            _ => {}
+        }
+        auth
+    }
+
+    #[test]
+    fn create_with_auth_rejects_bad_kind_and_fields() {
+        let invalid = crate::ZEROBUS_ERROR_INVALID_ARGUMENT;
+        let null = crate::ZEROBUS_ERROR_INVALID_POINTER;
+        type Edit = fn(&mut CStreamAuth);
+        let rows: &[(Kind, i32, &[Edit])] = &[
+            (Kind(0), invalid, &[|_| {}]),
+            (Kind::OAUTH, invalid, &[|a| a.client_id = c"\xff".as_ptr()]),
+            (
+                Kind::FEDERATED,
+                invalid,
+                &[
+                    |a| a.headers_callback = Some(empty_headers),
+                    |a| a.client_secret = c"secret".as_ptr(),
+                    |a| a.token = c"token".as_ptr(),
+                    |a| a.cache_identity = c" ".as_ptr(),
+                ],
+            ),
+            (
+                Kind::HEADERS_PROVIDER,
+                null,
+                &[|a| a.headers_callback = None],
+            ),
+            (
+                Kind::OAUTH,
+                null,
+                &[
+                    |a| a.client_id = ptr::null(),
+                    |a| a.client_secret = ptr::null(),
+                ],
+            ),
+            (
+                Kind::FEDERATED,
+                null,
+                &[
+                    |a| a.idp_token_callback = None,
+                    |a| a.cache_identity = ptr::null(),
+                ],
+            ),
+            #[cfg(feature = "pat-auth")]
+            (
+                Kind::PAT,
+                invalid,
+                &[
+                    |a| a.headers_callback = Some(empty_headers),
+                    |a| a.client_id = c"id".as_ptr(),
+                    |a| a.client_secret = c"secret".as_ptr(),
+                    |a| a.idp_token_callback = Some(no_token_supplier),
+                    |a| a.cache_identity = c"identity".as_ptr(),
+                ],
+            ),
+            #[cfg(feature = "pat-auth")]
+            (Kind::PAT, null, &[|a| a.token = ptr::null()]),
+        ];
+        let fixture = Fixture::new();
+        for &(kind, code, edits) in rows {
+            for (index, edit) in edits.iter().enumerate() {
+                for (entry, asynchronous) in [(Entry::Sync, false), (Entry::Async, true)] {
+                    let what = format!(
+                        "kind {}, code {code}, edit {index}, async: {asynchronous}",
+                        kind.0
+                    );
+                    let (user_data, frees) = counted_user_data();
+                    let mut auth = base_auth(kind, user_data);
+                    edit(&mut auth);
+                    let mut result = presumed_success_result();
+                    create_fails(
+                        fixture.args(BadArg::Valid),
+                        &auth,
+                        entry,
+                        &mut result,
+                        &what,
+                    );
+                    assert_eq!(result.error_code, code, "{what}");
+                    let (success, retryable, message) = drain_result(&mut result);
+                    assert_eq!((success, retryable), (false, false), "{what}");
+                    if kind.0 == 3 && code == crate::ZEROBUS_ERROR_INVALID_ARGUMENT {
+                        assert_eq!(
+                            message,
+                            "Invalid argument: CStreamAuth headers_callback, client_id, client_secret, idp_token_callback and cache_identity must be NULL for CStreamAuthKind_PAT.",
+                            "{what}"
+                        );
+                    }
+                    assert_eq!(frees.load(Ordering::SeqCst), 1, "{what}: free_user_data");
+                }
+            }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum AuthArg {
+        Null,
+        SizeZero,
+        KindZero,
+    }
+
+    #[test]
+    fn create_with_auth_checks_auth_first_and_a_rejected_read_keeps_user_data() {
+        let rows = [
+            (AuthArg::Null, BadArg::BadDescriptor),
+            (AuthArg::Null, BadArg::Valid),
+            (AuthArg::SizeZero, BadArg::NullSdk),
+            (AuthArg::SizeZero, BadArg::NullTable),
+            (AuthArg::SizeZero, BadArg::ZeroOptions),
+            (AuthArg::SizeZero, BadArg::BadDescriptor),
+            // A known size takes ownership even when the auth kind is invalid.
+            (AuthArg::KindZero, BadArg::NullSdk),
+        ];
+        let fixture = Fixture::new();
+        for (auth_arg, bad) in rows {
+            let (code, message, expected_frees) = match auth_arg {
+                AuthArg::Null => (
+                    crate::ZEROBUS_ERROR_INVALID_POINTER,
+                    Some(NULL_STREAM_AUTH),
+                    None,
+                ),
+                AuthArg::SizeZero => (
+                    crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                    Some(STREAM_AUTH_TOO_SMALL),
+                    Some(0),
+                ),
+                AuthArg::KindZero => (crate::ZEROBUS_ERROR_INVALID_ARGUMENT, None, Some(1)),
+            };
+            for (entry, entry_name) in all_entries() {
+                let what = format!("{auth_arg:?} auth, {bad:?}, entry: {entry_name}");
+                let (user_data, frees) = counted_user_data();
+                let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.user_data = user_data;
+                auth.free_user_data = Some(free_counter_hook);
+                let auth_ptr: *const CStreamAuth = match auth_arg {
+                    AuthArg::Null => ptr::null(),
+                    AuthArg::SizeZero => {
+                        auth.struct_size = 0;
+                        &auth
+                    }
+                    AuthArg::KindZero => {
+                        auth.kind = Kind(0);
+                        &auth
+                    }
+                };
+                let mut result = presumed_success_result();
+                create_fails(fixture.args(bad), auth_ptr, entry, &mut result, &what);
+                assert_eq!(result.error_code, code, "{what}");
+                let (success, retryable, actual_message) = drain_result(&mut result);
+                assert_eq!((success, retryable), (false, false), "{what}");
+                if let Some(expected) = message {
+                    assert_eq!(actual_message, expected, "{what}");
+                }
+                if let Some(expected) = expected_frees {
+                    assert_eq!(
+                        frees.load(Ordering::SeqCst),
+                        expected,
+                        "{what}: free_user_data"
+                    );
+                }
+                if expected_frees != Some(1) {
+                    drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+                }
+            }
+        }
+
+        let all_null = Args {
+            sdk: ptr::null_mut(),
+            table: ptr::null(),
+            descriptor: &[],
+            options: ptr::null(),
+        };
+        let mut zero_auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        zero_auth.struct_size = 0;
+        for auth_ptr in [ptr::null(), &zero_auth as *const CStreamAuth] {
+            for (entry, entry_name) in all_entries() {
+                let what = format!(
+                    "too-small CResult, auth null: {}, entry: {entry_name}",
+                    auth_ptr.is_null()
+                );
+                let mut words = [usize::MAX; 16];
+                let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+                bytes[..std::mem::size_of::<usize>()].copy_from_slice(&0usize.to_ne_bytes());
+                let before = bytes.to_vec();
+                create_fails(all_null, auth_ptr, entry, bytes.as_mut_ptr().cast(), &what);
+                assert_eq!(bytes, before, "{what}: the result must be untouched");
+            }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[test]
+    fn begin_stream_auth_rejects_kind_before_preparing_and_frees_user_data() {
+        let (user_data, frees) = counted_user_data();
+        let mut auth = base_auth(Kind::OAUTH, user_data);
+        auth.client_id = ptr::null();
+        let mut result = presumed_success_result();
+        let owner = unsafe { crate::stream::StreamAuthOwner::read(&auth) };
+        let prepared = unsafe {
+            crate::stream::begin_stream_auth(owner, false, &mut result, |auth| {
+                assert_eq!(auth.kind.0, Kind::OAUTH.0);
+                Some("kind is not supported here")
+            })
+        };
+        assert!(prepared.is_none());
+        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+        let (success, retryable, message) = drain_result(&mut result);
+        assert_eq!((success, retryable), (false, false));
+        assert_eq!(message, "kind is not supported here");
+        assert_eq!(frees.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn create_with_auth_frees_user_data_only_for_sizes_in_range() {
+        let fixture = Fixture::new();
+        let known_size = std::mem::size_of::<CStreamAuth>();
+        let rows = [
+            (end_of!(free_user_data), None, 0, "before user_data"),
+            (
+                C_STREAM_AUTH_MIN_SIZE - 1,
+                None,
+                0,
+                "one byte below minimum",
+            ),
+            (known_size + 16, Some(known_size + 9), 1, "nonzero tail"),
+            (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
+        ];
+        for (struct_size, poke, expected_frees, name) in rows {
+            for (entry, entry_name) in all_entries() {
+                let what = format!("{name}, entry: {entry_name}");
+                let (user_data, frees) = counted_user_data();
+                let auth = base_auth(Kind::OAUTH, user_data);
+                let mut bytes = auth_bytes(auth, struct_size, 0);
+                if let Some(offset) = poke {
+                    bytes[offset] = 1;
+                }
+                let mut result = presumed_success_result();
+                create_fails(
+                    fixture.args(BadArg::Valid),
+                    bytes.as_ptr().cast(),
+                    entry,
+                    &mut result,
+                    &what,
+                );
+                assert_eq!(
+                    result.error_code,
+                    crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                    "{what}"
+                );
+                let (success, retryable, message) = drain_result(&mut result);
+                assert_eq!((success, retryable), (false, false), "{what}");
+                if struct_size == C_STREAM_AUTH_MIN_SIZE - 1 {
+                    assert_eq!(message, STREAM_AUTH_TOO_SMALL, "{what}");
+                }
+                assert_eq!(frees.load(Ordering::SeqCst), expected_frees, "{what}");
+                if expected_frees == 0 {
+                    drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+                }
+            }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    struct PoisonTableName {
+        bytes: *mut u8,
+        len: usize,
+    }
+
+    extern "C" fn poison_table_name(user_data: *mut c_void) {
+        let table = unsafe { &*(user_data as *const PoisonTableName) };
+        unsafe { ptr::write_bytes(table.bytes, 0xff, table.len) };
+    }
+
+    #[test]
+    fn create_with_auth_copies_inputs_before_freeing_user_data() {
+        let fixture = Fixture::new();
+        for asynchronous in [false, true] {
+            let mut table_name = b"main.default.events\0".to_vec();
+            let table_ptr = table_name.as_mut_ptr();
+            let poison = PoisonTableName {
+                bytes: table_ptr,
+                len: table_name.len() - 1,
+            };
+            let mut auth = base_auth(
+                Kind::OAUTH,
+                (&poison as *const PoisonTableName).cast_mut().cast(),
+            );
+            auth.free_user_data = Some(poison_table_name);
+            let mut args = fixture.args(BadArg::Valid);
+            args.table = table_ptr.cast_const().cast();
+            let mut result = presumed_success_result();
+
+            if asynchronous {
+                let (callback_user_data, receiver) = create_stream_outcome_channel();
+                let started = zerobus_sdk_create_stream_with_auth_async(
+                    args.sdk,
+                    args.table,
+                    args.descriptor.as_ptr(),
+                    args.descriptor.len(),
+                    &auth,
+                    args.options,
+                    send_create_stream_outcome,
+                    callback_user_data,
+                    &mut result,
+                );
+                assert_create_stream_scheduled(
+                    started,
+                    callback_user_data,
+                    &result,
+                    "create_stream_with_auth_async",
+                );
+                let (stream_is_null, success, retryable, _, _) = receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("create callback should report the connection failure");
+                assert!(stream_is_null);
+                assert!(!success);
+                assert!(
+                    retryable,
+                    "the copied table name should reach stream creation"
+                );
+            } else {
+                let stream = zerobus_sdk_create_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    args.descriptor.as_ptr(),
+                    args.descriptor.len(),
+                    &auth,
+                    args.options,
+                    &mut result,
+                );
+                assert!(stream.is_null());
+                assert!(!result.success);
+                assert!(
+                    result.is_retryable,
+                    "the copied table name should reach stream creation"
+                );
+                assert_ne!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+                drain_result(&mut result);
+            }
+
+            assert_eq!(table_name[..poison.len], vec![0xff; poison.len]);
+        }
+
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let mut arrow_options = default_arrow_stream_configuration_options();
+        arrow_options.recovery = false;
+        for entry in ["arrow", "persistent"] {
+            #[cfg(not(feature = "eos"))]
+            if entry == "persistent" {
+                continue;
+            }
+            let mut table_name = b"main.default.events\0".to_vec();
+            let table_ptr = table_name.as_mut_ptr();
+            let poison = PoisonTableName {
+                bytes: table_ptr,
+                len: table_name.len() - 1,
+            };
+            let mut auth = base_auth(
+                Kind::OAUTH,
+                (&poison as *const PoisonTableName).cast_mut().cast(),
+            );
+            auth.free_user_data = Some(poison_table_name);
+            let mut result = presumed_success_result();
+            if entry == "arrow" {
+                let stream = crate::zerobus_sdk_create_arrow_stream_with_auth(
+                    fixture.sdk,
+                    table_ptr.cast_const().cast(),
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    &auth,
+                    &arrow_options,
+                    &mut result,
+                );
+                assert!(stream.is_null(), "{entry}");
+            } else {
+                #[cfg(feature = "eos")]
+                {
+                    let mut args = fixture.args(BadArg::Valid);
+                    args.table = table_ptr.cast_const().cast();
+                    create_fails(args, &auth, Entry::Persistent, &mut result, entry);
+                }
+            }
+            assert!(!result.success, "{entry}");
+            assert!(
+                result.error_code != crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    && result.error_code != crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "{entry}: the copied table name should reach stream creation"
+            );
+            drain_result(&mut result);
+            assert_eq!(table_name[..poison.len], vec![0xff; poison.len], "{entry}");
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[test]
+    fn create_with_auth_frees_accepted_user_data_once_on_every_failure_path() {
+        let fixture = Fixture::new();
+        let kinds = [
+            (Kind::HEADERS_PROVIDER, "headers_provider"),
+            (Kind::OAUTH, "oauth"),
+            (Kind::FEDERATED, "federated"),
+        ];
+        let bad_args = [
+            BadArg::NullSdk,
+            BadArg::NullTable,
+            BadArg::BadDescriptor,
+            BadArg::ZeroOptions,
+            BadArg::Valid,
+        ];
+        let modes = all_entries();
+        for (kind, kind_name) in kinds {
+            for bad in bad_args {
+                for (entry, entry_name) in &modes {
+                    // Persistent rejects FEDERATED before the inputs; its own
+                    // test covers that.
+                    if kind == Kind::FEDERATED
+                        && (bad == BadArg::Valid || entry_name == &"persistent")
+                    {
+                        continue;
+                    }
+                    let asynchronous = *entry == Entry::Async;
+                    let what = format!("{kind_name}, {bad:?}, entry: {entry_name}");
+                    let (user_data, frees) = counted_user_data();
+                    let auth = base_auth(kind, user_data);
+                    let args = fixture.args(bad);
+                    let mut result = presumed_success_result();
+                    if asynchronous && bad == BadArg::Valid {
+                        result.success = false;
+                        let (callback_user_data, receiver) = create_stream_outcome_channel();
+                        let started = zerobus_sdk_create_stream_with_auth_async(
+                            args.sdk,
+                            args.table,
+                            args.descriptor.as_ptr(),
+                            args.descriptor.len(),
+                            &auth,
+                            args.options,
+                            send_create_stream_outcome,
+                            callback_user_data,
+                            &mut result,
+                        );
+                        assert_create_stream_scheduled(
+                            started,
+                            callback_user_data,
+                            &result,
+                            "create_stream_with_auth_async",
+                        );
+                        let (stream_is_null, success, retryable, _message, _) = receiver
+                            .recv_timeout(Duration::from_secs(10))
+                            .unwrap_or_else(|_| panic!("{what}: callback should be invoked"));
+                        assert!(stream_is_null, "{what}");
+                        assert!(!success, "{what}");
+                        assert!(retryable, "{what}: a connection failure is retryable");
+                    } else {
+                        create_fails(args, &auth, *entry, &mut result, &what);
+                        let code = match bad {
+                            BadArg::NullSdk | BadArg::NullTable => {
+                                Some(crate::ZEROBUS_ERROR_INVALID_POINTER)
+                            }
+                            BadArg::BadDescriptor | BadArg::ZeroOptions => {
+                                Some(crate::ZEROBUS_ERROR_INVALID_ARGUMENT)
+                            }
+                            BadArg::Valid => None,
+                        };
+                        if let Some(code) = code {
+                            assert_eq!(result.error_code, code, "{what}");
+                        }
+                        let (_, retryable, _) = drain_result(&mut result);
+                        if code.is_some() {
+                            assert!(!retryable, "{what}");
+                        } else {
+                            // Valid arguments reach the connect, which fails.
+                            assert!(retryable, "{what}: a connection failure is retryable");
+                        }
+                    }
+                    // Runtime tasks can release the provider just after the call.
+                    wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
+                }
+            }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn arrow_create_with_auth_rejects_pat_as_invalid_argument() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth;
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        for valid in [true, false] {
+            let (user_data, frees) = counted_user_data();
+            let mut auth = base_auth(Kind::PAT, user_data);
+            if !valid {
+                auth.token = ptr::null();
+            }
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                if valid { sdk } else { ptr::null_mut() },
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                ptr::null(),
+                &mut result,
+            );
+            assert!(stream.is_null(), "a PAT must not create an Arrow stream");
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false));
+            assert_eq!(
+                message,
+                "CStreamAuthKind_PAT is not supported for Arrow streams"
+            );
+            assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        }
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn arrow_create_with_auth_checks_auth_first_and_frees_user_data_on_failure() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth;
+
+        // Per-test counts: `frees` from the free hook, `callbacks` from the
+        // headers callback, both behind one `user_data`.
+        struct ArrowCounts {
+            frees: AtomicUsize,
+            callbacks: AtomicUsize,
+        }
+
+        extern "C" fn free_counts(user_data: *mut c_void) {
+            let counts = unsafe { &*(user_data as *const ArrowCounts) };
+            counts.frees.fetch_add(1, Ordering::SeqCst);
+        }
+
+        extern "C" fn counting_empty_headers(user_data: *mut c_void, out: *mut CHeaders) {
+            let counts = unsafe { &*(user_data as *const ArrowCounts) };
+            counts.callbacks.fetch_add(1, Ordering::SeqCst);
+            empty_headers(user_data, out);
+        }
+
+        fn accepted_headers_auth(counts: &'static ArrowCounts) -> CStreamAuth {
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = Kind::HEADERS_PROVIDER;
+            auth.user_data = counts as *const ArrowCounts as *mut c_void;
+            auth.free_user_data = Some(free_counts);
+            auth.headers_callback = Some(counting_empty_headers);
+            auth
+        }
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+
+        // A rejected auth is checked first: even with a null SDK, a null table,
+        // a zero-size options struct and an empty schema, its error wins.
+        let mut zero_arrow_options = default_arrow_stream_configuration_options();
+        zero_arrow_options.struct_size = 0;
+        for (auth_arg, code, message, expected_frees) in [
+            (
+                AuthArg::Null,
+                crate::ZEROBUS_ERROR_INVALID_POINTER,
+                Some(NULL_STREAM_AUTH),
+                0,
+            ),
+            (
+                AuthArg::SizeZero,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                Some(STREAM_AUTH_TOO_SMALL),
+                0,
+            ),
+            // A known size takes ownership even when the auth kind is invalid.
+            (
+                AuthArg::KindZero,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                None,
+                1,
+            ),
+        ] {
+            let what = format!("{auth_arg:?} auth");
+            let (user_data, frees) = counted_user_data();
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.user_data = user_data;
+            auth.free_user_data = Some(free_counter_hook);
+            let auth_ptr: *const CStreamAuth = match auth_arg {
+                AuthArg::Null => ptr::null(),
+                AuthArg::SizeZero => {
+                    auth.struct_size = 0;
+                    &auth
+                }
+                AuthArg::KindZero => {
+                    auth.kind = Kind(0);
+                    &auth
+                }
+            };
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                auth_ptr,
+                &zero_arrow_options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "{what}");
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, actual_message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            if let Some(expected) = message {
+                assert_eq!(actual_message, expected, "{what}");
+            }
+            if expected_frees == 1 {
+                wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
+            } else {
+                // Not taken: release the counter Arc here.
+                assert_eq!(frees.load(Ordering::SeqCst), 0, "{what}: no free");
+                drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+            }
+        }
+
+        // An accepted auth frees its user_data once on every later failure,
+        // and none of these failures reaches the headers callback.
+        let mut bad_compression_options = default_arrow_stream_configuration_options();
+        bad_compression_options.ipc_compression = 999;
+        #[derive(Debug)]
+        enum ArrowBad {
+            NullSdk,
+            NullTable,
+            NullSchema,
+            EmptySchema,
+            BadIpcBytes,
+            ZeroOptions,
+            BadCompression,
+        }
+        let rows = [
+            (ArrowBad::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (ArrowBad::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (ArrowBad::ZeroOptions, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
+            (
+                ArrowBad::BadCompression,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+        ];
+        for (bad, code) in rows {
+            let what = format!("{bad:?}");
+            // Leaked, so a late or extra free hook never writes freed memory.
+            let counts: &'static ArrowCounts = Box::leak(Box::new(ArrowCounts {
+                frees: AtomicUsize::new(0),
+                callbacks: AtomicUsize::new(0),
+            }));
+            let auth = accepted_headers_auth(counts);
+            let mut zero_arrow_options = default_arrow_stream_configuration_options();
+            zero_arrow_options.struct_size = 0;
+            let (options, schema_ptr, schema_len) = match bad {
+                ArrowBad::ZeroOptions => (
+                    &zero_arrow_options as *const crate::CArrowStreamConfigurationOptions,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                ),
+                ArrowBad::BadCompression => (
+                    &bad_compression_options as *const crate::CArrowStreamConfigurationOptions,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                ),
+                ArrowBad::NullSchema => (ptr::null(), ptr::null(), schema_bytes.len()),
+                ArrowBad::EmptySchema => (ptr::null(), schema_bytes.as_ptr(), 0),
+                ArrowBad::BadIpcBytes => (ptr::null(), BAD_DESCRIPTOR.as_ptr(), 3),
+                ArrowBad::NullSdk | ArrowBad::NullTable => {
+                    (ptr::null(), schema_bytes.as_ptr(), schema_bytes.len())
+                }
+            };
+            let (sdk, table) = match bad {
+                ArrowBad::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
+                ArrowBad::NullTable => (fixture.sdk, ptr::null()),
+                _ => (fixture.sdk, fixture.table.as_ptr()),
+            };
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table,
+                schema_ptr,
+                schema_len,
+                &auth,
+                options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "{what}");
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, _) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            assert_eq!(
+                counts.callbacks.load(Ordering::SeqCst),
+                0,
+                "{what}: the headers callback must not run"
+            );
+            wait_for_count(&counts.frees, 1, format!("{what}: free_user_data once"));
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[cfg(feature = "eos")]
+    #[test]
+    fn create_persistent_stream_with_auth_rejects_federated_auth() {
+        let fixture = Fixture::new();
+        // The last row has no IdP callback: the kind is rejected before the fields.
+        for (bad, null_callback) in [
+            (BadArg::Valid, false),
+            (BadArg::NullSdk, false),
+            (BadArg::Valid, true),
+        ] {
+            let what = format!("{bad:?}, null idp_token_callback: {null_callback}");
+            let (user_data, frees) = counted_user_data();
+            let mut auth = base_auth(Kind::FEDERATED, user_data);
+            if null_callback {
+                auth.idp_token_callback = None;
+            }
+            let mut result = presumed_success_result();
+            create_fails(
+                fixture.args(bad),
+                &auth,
+                Entry::Persistent,
+                &mut result,
+                &what,
+            );
+            assert_eq!(
+                result.error_code,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                "{what}"
+            );
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            assert_eq!(
+                message, "federated auth is not supported for persistent streams",
+                "{what}"
+            );
+            assert_eq!(frees.load(Ordering::SeqCst), 1, "{what}: free_user_data");
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
 }

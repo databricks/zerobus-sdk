@@ -5,6 +5,7 @@ use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
+use std::time::Duration;
 
 // ============================================================================
 // ZerobusSdkBuilder FFI
@@ -152,6 +153,38 @@ pub extern "C" fn zerobus_sdk_builder_connection_per_stream(
     })
 }
 
+/// Enables or disables caching of tokens minted by the built-in OAuth and
+/// federated authentication paths. Enabled by default. Has no effect on
+/// personal access token authentication, which sends a fixed token. No-op on
+/// null.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_token_cache_enabled(
+    builder: *mut CZerobusSdkBuilder,
+    enabled: bool,
+) {
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| b.token_cache_enabled(enabled))
+    })
+}
+
+/// Sets the refresh buffer, in milliseconds: a cached token is re-minted on
+/// the next stream creation once it is within this buffer of its expiry.
+/// Default 300000 (5 minutes). The actual lead time is capped at half the
+/// cached token's lifetime. Applies to the built-in OAuth and
+/// federated authentication paths; has no effect on personal access token
+/// authentication, or when token caching is disabled. No-op on null.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
+    builder: *mut CZerobusSdkBuilder,
+    buffer_ms: u64,
+) {
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| {
+            b.token_refresh_buffer(Duration::from_millis(buffer_ms))
+        })
+    })
+}
+
 /// Selects a no-TLS gRPC channel. TLS is on by default.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
@@ -168,9 +201,18 @@ pub extern "C" fn zerobus_sdk_builder_build(
     builder: *mut CZerobusSdkBuilder,
     result: *mut CResult,
 ) -> *mut CZerobusSdk {
+    if !result_size_valid(result) {
+        zerobus_sdk_builder_free(builder);
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         if builder.is_null() {
-            write_error_result(result, "Builder pointer is null", false);
+            write_error_code(
+                result,
+                "Builder pointer is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return ptr::null_mut();
         }
         // Reclaim ownership of the builder Box so it is dropped on every path,
@@ -182,11 +224,7 @@ pub extern "C" fn zerobus_sdk_builder_build(
                 Arc::into_raw(Arc::new(sdk)) as *mut CZerobusSdk
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
         }

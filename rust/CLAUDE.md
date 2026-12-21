@@ -15,6 +15,7 @@ From `rust/`: `make build` / `build-release`, `build-ffi` (rebuilds `zerobus.h`)
 - **`make test` is a feature matrix.** Workspace minus SDK+JNI, then SDK `--all-features`, then SDK `--no-default-features`, then `zerobus-jni --all-features`. Plain `cargo test --workspace` skips `avro` and no-default-features.
 - **`examples/avro` isn't in CI** (workspace-excluded). Check it with `cd examples/avro && cargo test`.
 - **A `tests/src/` file runs only if listed as `[[test]]`** in `tests/Cargo.toml`; otherwise it builds only when a registered target `mod`s it.
+- **No wall-clock bounds in tests.** Loaded CI runners (Windows especially) stall for seconds, so don't assert elapsed-time ceilings or rely on short TTLs and real sleeps. Use paused Tokio time with mock gates (`utils::run_with_paused_time_watchdog_timeout`, `MockResponseGate::wait_until_entered`) and assert outcomes; a long real-time watchdog only catches hangs.
 
 ## FFI and JNI rules
 

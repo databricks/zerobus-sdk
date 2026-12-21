@@ -3,7 +3,7 @@
 use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
-use crate::stream::clone_sdk_arc;
+use crate::stream::{clone_sdk_arc, StreamCreateAuth};
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
@@ -14,8 +14,8 @@ use databricks_zerobus_ingest_sdk::internal::{
     mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream,
-    ZerobusError, ZerobusResult,
+    ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
+    StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult, ZerobusSdk,
 };
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -40,13 +40,38 @@ pub struct CArrowStream {
     _private: [u8; 0],
 }
 
+/// No IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_NONE: i32 = -1;
+/// LZ4 frame IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME: i32 = 0;
+/// Zstandard IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
+/// Zstandard compression of each whole gRPC request message.
+pub const ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD: i32 = 2;
+
+/// Decode dictionary-encoded columns to plain values before sending.
+pub const ZEROBUS_ARROW_DICTIONARY_HYDRATE: i32 = 0;
+/// Resend dictionaries when their values change.
+pub const ZEROBUS_ARROW_DICTIONARY_RESEND: i32 = 1;
+/// Send dictionary deltas when possible.
+pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
+
 /// Configuration options for Arrow Flight streams.
 ///
-/// `ipc_compression`: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+/// Zero-initialize the struct (`= {0}`), set `struct_size` to
+/// `sizeof(CArrowStreamConfigurationOptions)`, then call
+/// `zerobus_arrow_get_default_config` before changing fields. New fields are
+/// only appended. An appended field must start at or after the previous
+/// `sizeof`. A `struct_size` smaller than the end of
+/// `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
+/// bytes, or a larger struct with non-zero unknown bytes, fails stream creation
+/// with a non-retryable error. Older sizes get defaults for fields they do not
+/// cover. Every `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
-    pub max_inflight_batches: usize,
+    pub struct_size: usize,
+    pub max_inflight_batches: u64,
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
@@ -54,33 +79,166 @@ pub struct CArrowStreamConfigurationOptions {
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub connection_timeout_ms: u64,
-    /// -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+    /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values: IPC LZ4 or zstd, gRPC zstd,
+    /// or none. Other values are rejected.
     pub ipc_compression: i32,
-    /// Maximum acknowledgment wait in milliseconds during graceful stream close.
-    /// -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
-    /// Bounded transport cleanup still runs with 0; very short server grace periods get a
-    /// best-effort local cleanup window even if the server may already have hard-closed.
-    pub stream_paused_max_wait_time_ms: i64,
+    /// When false, use the available server pause grace period for acknowledgments.
+    pub has_stream_paused_max_wait_time_ms: bool,
+    /// Maximum acknowledgment wait in milliseconds during server-initiated rotation.
+    /// 0 skips the ACK wait; a positive value caps it within the server grace period.
+    /// Bounded transport cleanup still runs when the value is 0.
+    pub stream_paused_max_wait_time_ms: u64,
+    /// One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
+    /// Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+    /// dictionary-encoded columns fails stream creation with
+    /// `ZEROBUS_ERROR_INVALID_SCHEMA`.
+    pub dictionary_handling: i32,
+    /// Must be 0; another value fails stream creation with a non-retryable
+    /// error. Ends the struct at its last field, with no tail padding.
+    pub reserved0: u32,
 }
 
-fn c_to_compression(value: i32) -> ArrowCompression {
+pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
     match value {
-        0 => ArrowCompression::IpcLz4,
-        1 => ArrowCompression::IpcZstd,
-        _ => ArrowCompression::Uncompressed,
+        ZEROBUS_ARROW_COMPRESSION_NONE => Ok(ArrowCompression::Uncompressed),
+        ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME => Ok(ArrowCompression::IpcLz4),
+        ZEROBUS_ARROW_COMPRESSION_ZSTD => Ok(ArrowCompression::IpcZstd),
+        ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD => Ok(ArrowCompression::GrpcZstd),
+        other => Err(ZerobusError::InvalidArgument(format!(
+            "Unknown ipc_compression {other}; use ZEROBUS_ARROW_COMPRESSION_NONE (-1), \
+             ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME (0), ZEROBUS_ARROW_COMPRESSION_ZSTD (1), \
+             or ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD (2)"
+        ))),
     }
 }
 
-fn c_to_stream_paused_ms(value: i64) -> Option<u64> {
-    if value < 0 {
-        None
-    } else {
-        Some(value as u64)
+pub(crate) fn c_to_dictionary_handling(value: i32) -> ZerobusResult<ArrowDictionaryHandling> {
+    match value {
+        ZEROBUS_ARROW_DICTIONARY_HYDRATE => Ok(ArrowDictionaryHandling::Hydrate),
+        ZEROBUS_ARROW_DICTIONARY_RESEND => Ok(ArrowDictionaryHandling::Resend),
+        ZEROBUS_ARROW_DICTIONARY_DELTA => Ok(ArrowDictionaryHandling::Delta),
+        other => Err(ZerobusError::InvalidArgument(format!(
+            "Unknown dictionary_handling {other}; use ZEROBUS_ARROW_DICTIONARY_HYDRATE (0), \
+             ZEROBUS_ARROW_DICTIONARY_RESEND (1), or ZEROBUS_ARROW_DICTIONARY_DELTA (2)"
+        ))),
     }
+}
+
+pub(crate) fn c_to_stream_paused_ms(c: &CArrowStreamConfigurationOptions) -> Option<u64> {
+    c.has_stream_paused_max_wait_time_ms
+        .then_some(c.stream_paused_max_wait_time_ms)
+}
+
+/// Smallest `struct_size` accepted for Arrow options: the end of the last
+/// field when `struct_size` was added. Never changes, even when fields are
+/// appended.
+pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::offset_of!(
+    CArrowStreamConfigurationOptions,
+    stream_paused_max_wait_time_ms
+) + std::mem::size_of::<u64>(
+);
+
+// The struct and README docs name this size for 64-bit targets.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
+
+/// End of the last Arrow-options field this library writes. When appending a
+/// field, raise this to its end (not the minimum), give it a default in
+/// `default_arrow_stream_configuration_options`, and add any new `bool` to
+/// `bool_fields` in `read_arrow_stream_configuration_options`. An appended
+/// field must start at or after the previous `sizeof`, and the struct must not
+/// end in tail padding (add an explicit reserved field instead), so
+/// `struct_size` tells the layouts apart.
+pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0) + std::mem::size_of::<u32>();
+
+// The first appended field starts at the original sizeof, and the struct ends
+// at its last field.
+const _: () = assert!(
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
+        == ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+);
+const _: () = assert!(
+    std::mem::size_of::<CArrowStreamConfigurationOptions>()
+        == ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END
+);
+
+/// Returns the default Arrow stream options written by the default-config function.
+pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
+    use databricks_zerobus_ingest_sdk::stream_options::defaults;
+    CArrowStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        max_inflight_batches: 1_000,
+        recovery: defaults::RECOVERY,
+        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
+        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
+        recovery_retries: defaults::RECOVERY_RETRIES,
+        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
+        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
+        connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
+        ipc_compression: ZEROBUS_ARROW_COMPRESSION_ZSTD,
+        has_stream_paused_max_wait_time_ms: false,
+        stream_paused_max_wait_time_ms: 0,
+        dictionary_handling: ZEROBUS_ARROW_DICTIONARY_HYDRATE,
+        reserved0: 0,
+    }
+}
+
+impl CArrowStreamConfigurationOptions {
+    /// Returns `max_inflight_batches` as the core's `usize`.
+    pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
+        usize::try_from(self.max_inflight_batches).map_err(|_| {
+            ZerobusError::InvalidArgument(format!(
+                "max_inflight_batches {} exceeds the maximum {}",
+                self.max_inflight_batches,
+                usize::MAX
+            ))
+        })
+    }
+}
+
+/// Reads caller Arrow options. NULL means core defaults and gives `None`.
+///
+/// # Safety
+/// A non-null pointer must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_arrow_stream_configuration_options(
+    options: *const CArrowStreamConfigurationOptions,
+) -> ZerobusResult<Option<CArrowStreamConfigurationOptions>> {
+    if options.is_null() {
+        return Ok(None);
+    }
+    let read = read_sized_struct(
+        options,
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        default_arrow_stream_configuration_options(),
+        "CArrowStreamConfigurationOptions",
+        &[
+            (
+                std::mem::offset_of!(CArrowStreamConfigurationOptions, recovery),
+                "recovery",
+            ),
+            (
+                std::mem::offset_of!(
+                    CArrowStreamConfigurationOptions,
+                    has_stream_paused_max_wait_time_ms
+                ),
+                "has_stream_paused_max_wait_time_ms",
+            ),
+        ],
+    )?;
+    if read.reserved0 != 0 {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "CArrowStreamConfigurationOptions.reserved0 is {}; it must be 0",
+            read.reserved0
+        )));
+    }
+    Ok(Some(read))
 }
 
 /// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
 /// Must be freed with `zerobus_arrow_free_batch_array`.
+///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 #[repr(C)]
 pub struct CArrowBatchArray {
     /// Array of pointers to IPC-encoded batch bytes.
@@ -115,7 +273,7 @@ fn validate_arrow_stream_ptr_mut<'a>(
 
 /// Deserializes an `Arc<ArrowSchema>` from Arrow IPC stream bytes (schema-only stream).
 #[allow(clippy::result_large_err)]
-fn ipc_bytes_to_schema(
+pub(crate) fn ipc_bytes_to_schema(
     bytes: &[u8],
 ) -> ZerobusResult<std::sync::Arc<databricks_zerobus_ingest_sdk::ArrowSchema>> {
     use std::io::Cursor;
@@ -142,12 +300,12 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
     Ok(buf)
 }
 
-fn apply_c_arrow_stream_options<'a>(
+pub(crate) fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
-) -> StreamBuilder<'a> {
-    builder
-        .max_inflight_batches(c.max_inflight_batches)
+) -> ZerobusResult<StreamBuilder<'a>> {
+    Ok(builder
+        .max_inflight_batches(c.max_inflight_batches_usize()?)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
         .recovery_backoff_ms(c.recovery_backoff_ms)
@@ -155,8 +313,25 @@ fn apply_c_arrow_stream_options<'a>(
         .server_lack_of_ack_timeout_ms(c.server_lack_of_ack_timeout_ms)
         .flush_timeout_ms(c.flush_timeout_ms)
         .connection_timeout_ms(c.connection_timeout_ms)
-        .compression(c_to_compression(c.ipc_compression))
-        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c.stream_paused_max_wait_time_ms))
+        .compression(c_to_compression(c.ipc_compression)?)
+        .dictionary_handling(c_to_dictionary_handling(c.dictionary_handling)?)
+        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c)))
+}
+
+pub(crate) async fn build_arrow_stream_from_parts(
+    sdk_ref: &ZerobusSdk,
+    table_name: String,
+    schema: Arc<ArrowSchema>,
+    auth: StreamCreateAuth,
+    options: Option<&CArrowStreamConfigurationOptions>,
+) -> ZerobusResult<ZerobusArrowStream> {
+    let mut builder = auth
+        .apply_to_builder(sdk_ref.stream_builder().table(table_name))
+        .arrow(schema);
+    if let Some(options) = options {
+        builder = apply_c_arrow_stream_options(builder, options)?;
+    }
+    builder.build_arrow().await
 }
 
 // ---- Arrow FFI functions ----
@@ -180,45 +355,54 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str =
-                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
-            let client_id_str =
-                unsafe { c_str_to_string(client_id).map_err(|e| (e.to_string(), false))? };
-            let client_secret_str =
-                unsafe { c_str_to_string(client_secret).map_err(|e| (e.to_string(), false))? };
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(CResult::error)?;
+            let table_name_str = unsafe {
+                c_str_to_string(table_name).map_err(|e| {
+                    CResult::message(e, false, input_error_code(table_name.is_null()))
+                })?
+            };
+            let client_id_str = unsafe {
+                c_str_to_string(client_id).map_err(|e| {
+                    CResult::message(e, false, input_error_code(client_id.is_null()))
+                })?
+            };
+            let client_secret_str = unsafe {
+                c_str_to_string(client_secret).map_err(|e| {
+                    CResult::message(e, false, input_error_code(client_secret.is_null()))
+                })?
+            };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err((
-                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                return Err(CResult::message(
+                    "Schema IPC bytes are required for Arrow stream",
                     false,
+                    input_error_code(schema_ipc_bytes.is_null()),
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
                 .oauth(client_id_str, client_secret_str)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder
-                .build_arrow()
-                .await
-                .map_err(|e| (e.to_string(), e.is_retryable()))?;
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -226,8 +410,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 write_success_result(result);
                 ptr
             }
-            Err((msg, retryable)) => {
-                write_error_result(result, &msg, retryable);
+            Err(err) => {
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -257,6 +441,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     options: *const CArrowStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CArrowStream {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         // INVARIANT: construct the provider Arc *before* any fallible work (see
         // the proto path in stream.rs). It owns `user_data`, so its Drop invokes
@@ -272,41 +462,44 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str =
-                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(CResult::error)?;
+            let table_name_str = unsafe {
+                c_str_to_string(table_name).map_err(|e| {
+                    CResult::message(e, false, input_error_code(table_name.is_null()))
+                })?
+            };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err((
-                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                return Err(CResult::message(
+                    "Schema IPC bytes are required for Arrow stream",
                     false,
+                    input_error_code(schema_ipc_bytes.is_null()),
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
                 .headers_provider(headers_provider)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder
-                .build_arrow()
-                .await
-                .map_err(|e| (e.to_string(), e.is_retryable()))?;
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -314,8 +507,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 write_success_result(result);
                 ptr
             }
-            Err((msg, retryable)) => {
-                write_error_result(result, &msg, retryable);
+            Err(err) => {
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -346,6 +539,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     options: *const CArrowStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CArrowStream {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
@@ -354,40 +553,42 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
 
         let res = RUNTIME.block_on(async {
-            let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(CResult::error)?;
+            let auth = unsafe { federated_auth(owner, client_id, cache_identity) }
+                .map_err(|err| CResult::input_error(err, cache_identity.is_null()))?;
+            let table_name_str = unsafe { required_c_str(table_name)? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(ZerobusError::InvalidArgument(
-                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                return Err(CResult::input_error(
+                    ZerobusError::InvalidArgument(
+                        "Schema IPC bytes are required for Arrow stream".to_string(),
+                    ),
+                    schema_ipc_bytes.is_null(),
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes)?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
                 .federated_auth(auth.idp_token_supplier, auth.client_id)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder.build_arrow().await?;
-            Ok::<*mut CArrowStream, ZerobusError>(
-                Box::into_raw(Box::new(stream)) as *mut CArrowStream
-            )
+            // Keep the typed error so a transient IdP failure stays retryable.
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
         });
 
         match res {
@@ -396,12 +597,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 ptr
             }
             Err(err) => {
-                // Keep the typed error so a transient IdP failure stays retryable.
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -535,14 +731,19 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if ipc_bytes.is_null() || ipc_len == 0 {
-            write_error_result(result, "IPC bytes are required", false);
+            write_error_code(
+                result,
+                "IPC bytes are required",
+                false,
+                input_error_code(ipc_bytes.is_null()),
+            );
             return -1;
         }
 
         let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
@@ -561,11 +762,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
                 offset
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -599,12 +796,23 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
     schema: *mut CArrowSchema,
     result: *mut CResult,
 ) -> i64 {
+    if !result_size_valid(result) {
+        // Both inputs transfer ownership even when the result cannot be written.
+        if !array.is_null() && !schema.is_null() {
+            unsafe {
+                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+            }
+        }
+        return -1;
+    }
     ffi_guard(result, -1, move || {
         if array.is_null() || schema.is_null() {
-            write_error_result(
+            write_error_code(
                 result,
                 "ArrowArray and ArrowSchema pointers are required",
                 false,
+                ZEROBUS_ERROR_INVALID_POINTER,
             );
             return -1;
         }
@@ -613,7 +821,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
         let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
 
         if array.is_released() || schema.release().is_none() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 "Arrow C Data input has already been released",
                 false,
@@ -624,7 +832,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
         let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(stream) => stream,
             Err(message) => {
-                write_error_result(result, message, false);
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
@@ -632,9 +840,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
         let batch = match unsafe { import_c_data_record_batch(array, schema) } {
             Ok(batch) => batch,
             Err(error) => {
-                if !result.is_null() {
-                    unsafe { *result = CResult::error(error) };
-                }
+                write_result(result, CResult::error(error));
                 return -1;
             }
         };
@@ -646,9 +852,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
                 offset
             }
             Err(error) => {
-                if !result.is_null() {
-                    unsafe { *result = CResult::error(error) };
-                }
+                write_result(result, CResult::error(error));
                 -1
             }
         }
@@ -670,14 +874,19 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if ipc_bytes.is_null() || ipc_len == 0 {
-            write_error_result(result, "IPC bytes are required", false);
+            write_error_code(
+                result,
+                "IPC bytes are required",
+                false,
+                input_error_code(ipc_bytes.is_null()),
+            );
             return -1;
         }
 
         let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return -1;
             }
         };
@@ -696,11 +905,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
                 offset
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -718,7 +923,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
         let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -731,11 +936,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -752,7 +953,7 @@ pub extern "C" fn zerobus_arrow_stream_flush(
         let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -765,11 +966,7 @@ pub extern "C" fn zerobus_arrow_stream_flush(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -786,7 +983,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
         let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -799,11 +996,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -836,7 +1029,7 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
             let stream_ref = match validate_arrow_stream_ptr(stream) {
                 Ok(s) => s,
                 Err(msg) => {
-                    write_error_result(result, msg, false);
+                    write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                     return empty;
                 }
             };
@@ -863,7 +1056,7 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
                             Ok(bytes) => owned.push(bytes.into_boxed_slice()),
                             Err(e) => {
                                 // `owned` drops here, freeing already-converted batches.
-                                write_error_result(result, &e.to_string(), false);
+                                write_result(result, CResult::error(e));
                                 return empty;
                             }
                         }
@@ -895,11 +1088,7 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
                     }
                 }
                 Err(err) => {
-                    if !result.is_null() {
-                        unsafe {
-                            *result = CResult::error(err);
-                        }
-                    }
+                    write_result(result, CResult::error(err));
                     empty
                 }
             }
@@ -954,22 +1143,27 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
     )
 }
 
-/// Returns the default Arrow stream configuration options.
-// Not wrapped in `ffi_guard`: builds a `#[repr(C)]` struct from constants, so
-// nothing here can panic.
+/// Fills `out` with the default Arrow stream configuration options.
+///
+/// Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+/// sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
+/// `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+/// this library does not know, and leaves `struct_size` as set. Returns false
+/// and writes nothing when `out` is NULL or `struct_size` is smaller than the
+/// end of `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets) or
+/// above 4096 bytes. Safe to call from any thread.
+// Not wrapped in `ffi_guard`: copies constants into the caller's struct and
+// cannot panic.
 #[no_mangle]
-pub extern "C" fn zerobus_arrow_get_default_config() -> CArrowStreamConfigurationOptions {
-    use databricks_zerobus_ingest_sdk::stream_options::defaults;
-    CArrowStreamConfigurationOptions {
-        max_inflight_batches: 1_000,
-        recovery: defaults::RECOVERY,
-        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
-        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
-        recovery_retries: defaults::RECOVERY_RETRIES,
-        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
-        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
-        connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
-        ipc_compression: 1,
-        stream_paused_max_wait_time_ms: -1,
+pub extern "C" fn zerobus_arrow_get_default_config(
+    out: *mut CArrowStreamConfigurationOptions,
+) -> bool {
+    unsafe {
+        write_sized_struct(
+            out,
+            ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+            ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
+            &default_arrow_stream_configuration_options(),
+        )
     }
 }

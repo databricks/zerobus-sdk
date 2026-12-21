@@ -87,7 +87,7 @@ def main():
 
     try:
         # Step 1: Initialize the SDK
-        sdk = ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, application_name="my-app/1.0")
+        sdk = ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, application_name="my-app/1.0", producer_id="orders-writer")
         logger.info("✓ SDK initialized")
 
         # Step 2: Define table properties

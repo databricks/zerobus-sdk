@@ -9,6 +9,18 @@
 
 ### New Features and Improvements
 
+- Added `CStreamAuth` to select stream authentication in one struct. PAT
+  authentication requires the `pat-auth` feature.
+- Added `zerobus_sdk_create_stream_with_auth` and
+  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
+  including asynchronous federated authentication.
+
+- Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams. PAT is
+  not supported for Arrow streams.
+- Added `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
+  (`eos`, in development). PAT requires the `pat-auth` feature; federated
+  authentication is not supported.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -39,8 +51,8 @@
 - Added external-IdP token federation, for example with Microsoft Entra ID.
   `zerobus_sdk_create_stream_with_federated_token` and
   `zerobus_sdk_create_arrow_stream_with_federated_token` take an
-  `IdpTokenSupplierCallback` that returns the current IdP token (or an error and
-  whether it is retryable) as a `CIdpToken`, with both strings allocated by
+  `IdpTokenSupplierCallback` that fills a `CIdpToken` with the current IdP token
+  (or an error and whether it is retryable), with both strings allocated by
   `zerobus_alloc_cstring`. The SDK exchanges the token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires. A null `client_id` selects account-level federation; a non-null
@@ -49,6 +61,11 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+  The callback fills an SDK-owned, zeroed `CIdpToken` whose `struct_size` is the
+  buffer size: write only fields covered by it and set `struct_size` to the size
+  written, at most the supplied size. The minimum is the end of `is_retryable`,
+  which must be 0 or 1; a non-zero `reserved0` byte within the returned size
+  also fails the call.
 - Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
   and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
   non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
@@ -62,6 +79,12 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+- Added `zerobus_sdk_builder_token_cache_enabled` and
+  `zerobus_sdk_builder_token_refresh_buffer_ms` to configure token caching on
+  the SDK builder. They apply to the built-in OAuth and federated
+  authentication paths, not to personal access tokens, which are sent as-is.
+  The refresh buffer defaults to 300000 ms; the actual refresh lead time is
+  capped at half the cached token's lifetime.
 
 ### Bug Fixes
 
@@ -133,8 +156,8 @@
 
 ### Documentation
 
-- Documented that the SDK frees the `CHeaders` a headers provider callback
-  returns, and which allocation helpers its array and strings must come from.
+- Documented that the SDK frees the contents a headers provider callback puts
+  in `CHeaders`, and which allocation helpers its array and strings must use.
 
 ### Internal Changes
 
@@ -149,11 +172,11 @@
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable
   headers provider error, is retryable. Input errors stay non-retryable.
-- Arrow Flight streams now compress IPC payloads with ZSTD by default.
-  `zerobus_arrow_get_default_config()` returns `ipc_compression = 1` (ZSTD) instead of `-1`
-  (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
-  `zerobus_sdk_create_arrow_stream_with_headers_provider` also uses ZSTD. Set
-  `ipc_compression = -1` to keep sending uncompressed payloads.
+- Arrow Flight streams now compress IPC payloads with ZSTD by default, and
+  passing `options = NULL` to stream creation also uses ZSTD. Set
+  `ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE` to send uncompressed
+  payloads. The default-config function writes `ZEROBUS_ARROW_COMPRESSION_ZSTD`
+  into the caller's sized options struct.
 - `zerobus_stream_close` and `zerobus_stream_close_async` now fail with the stream's
   terminal error when a stream failure closed the stream while records were still
   unacknowledged. They reported success. A repeated close succeeds as before.
@@ -162,36 +185,88 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
-  of being accepted. Migration: a raw C callback must return an array from
-  `zerobus_alloc_header_array` with every key and value set, or return a
-  `count` of 0.
+  of being accepted. Migration: a raw C callback must store an array from
+  `zerobus_alloc_header_array` with every key and value set in `out`, or set
+  `count` to 0.
 
 ### Breaking Changes
 
-- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
-  field, so a newer header can append fields without breaking an older
-  library. A `struct_size` smaller than the end of `ack_user_data` (128 bytes
-  on 64-bit targets) or above 4096 bytes, or a larger struct whose bytes past
-  the current layout are not zero, fails stream creation with a non-retryable
-  error. `zerobus_get_default_config` now takes a
-  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes,
-  and returns `false` without writing for NULL or a `struct_size` outside the
-  accepted range. `max_inflight_requests` is
-  now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
-  stream creation. An unknown `record_type` still fails stream creation;
-  the error now names the value and the accepted
-  `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
-  `ZEROBUS_FFI_ABI_VERSION` is now 2.
-  Migration: zero-initialize the struct (`= {0}`), set
+- `CHeaders` now starts with `struct_size`; the headers callback writes to an
+  output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
+  only fields covered by the supplied size, set `struct_size` to the size
+  written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
+  On a `CHeaders` you build yourself (for example `CHeaders tmp = {0}`), set
+  `struct_size = sizeof(CHeaders)` before `zerobus_free_headers`; with
+  `struct_size` 0 it frees nothing. `CHeader` keeps its layout.
+
+- `CResult` now starts with `struct_size`. Migration: zero-initialize each
+  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 5.
+  A size below the end of `grpc_code` or above 4096 bytes fails without
+  writing. The old `CResult r = {0};` now fails every call with no message;
+  use `CResult r = { .struct_size = sizeof(CResult) };`. Mirrors must append
+  `int32_t error_code;` and `int32_t grpc_code;` after `is_retryable`; async
+  callback results use the new layout.
+
+- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size` field,
+  so a newer header can append fields without breaking an older library. A
+  `struct_size` smaller than the end of `ack_user_data` (128 bytes on 64-bit
+  targets) or above 4096 bytes, or a larger struct whose bytes past the known
+  layout are not zero, fails stream creation with a non-retryable error. A
+  struct from an older header (at least the minimum) gets defaults for the
+  fields it does not cover. `zerobus_get_default_config` now takes a
+  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes, and
+  returns `false` without writing for NULL or a `struct_size` outside the
+  accepted range. `max_inflight_requests` is now `uint64_t`. A `bool` field
+  holding a byte other than 0 or 1 fails stream creation. An unknown
+  `record_type` still fails stream creation; the error now names the value and
+  the accepted `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`
+  constants. Migration: zero-initialize the struct (`= {0}`), set
   `options.struct_size = sizeof(options)`, and call
-  `zerobus_get_default_config(&options)` instead of assigning its return
-  value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
-  pass a `ZEROBUS_RECORD_TYPE_*` value; expect ABI version 2.
+  `zerobus_get_default_config(&options)` instead of assigning its return value;
+  declare `max_inflight_requests` as `uint64_t` in mirrored structs; pass a
+  `ZEROBUS_RECORD_TYPE_*` value.
+- `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
+  field. A `struct_size` smaller than the end of
+  `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
+  bytes, or a larger struct whose unknown bytes are not zero, fails stream
+  creation with a non-retryable error. A `bool` byte other than 0 or 1 also
+  fails stream creation.
+  `zerobus_arrow_get_default_config` now takes a
+  `CArrowStreamConfigurationOptions*`, writes only the first `struct_size`
+  bytes, and returns `false` for NULL or a `struct_size` smaller than that
+  minimum or above 4096 bytes.
+  `max_inflight_batches` is now `uint64_t`; `ipc_compression` accepts only
+  the `ZEROBUS_ARROW_COMPRESSION_*` values. Unknown compression values are rejected
+  instead of falling back to uncompressed. The `-1` sentinel for
+  `stream_paused_max_wait_time_ms` is replaced by
+  `has_stream_paused_max_wait_time_ms` and a `uint64_t` value. Migration:
+  zero-initialize the struct (`= {0}`), set
+  `options.struct_size = sizeof(options)`, and call
+  `zerobus_arrow_get_default_config(&options)`; declare
+  `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
+  presence flag and value, in that order in mirrored structs; use one of the
+  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 5.
 
 ### Deprecations
 
 ### API Changes
 
+- Added `CStreamAuth`, `CStreamAuthKind`, and the
+  `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
+  `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
+  available only with the `pat-auth` feature.
+- Added `ZEROBUS_STRUCT_STREAM_AUTH` for `zerobus_ffi_struct_size`, and added
+  `zerobus_sdk_create_stream_with_auth` and
+  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
+  The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+- Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams, and
+  `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
+  (`eos`, under `ZEROBUS_EOS`). Persistent PAT authentication requires the
+  `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+- Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
+- Added `zerobus_sdk_builder_token_cache_enabled` and
+  `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
+  additive.
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the
   off-by-default `pat-auth` feature; `zerobus.h` gains two prototypes under
@@ -205,8 +280,7 @@
 - Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
   listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
-- Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
-  additive; `CHeaders` keeps its layout.
+- Added `zerobus_alloc_retryable_error_message` to mark temporary errors.
 - Added version and layout queries: `zerobus_ffi_version` returns the library
   version as a static string; `zerobus_ffi_abi_version` returns the ABI version
   (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct
@@ -217,3 +291,25 @@
   for an unknown kind. The `zerobus.h` change is additive.
 - Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
   accepted values of `CStreamConfigurationOptions.record_type`.
+- Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
+  and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
+  `CArrowStreamConfigurationOptions.ipc_compression`.
+- Added the payload limit to `CStreamConfigurationOptions`: the new
+  `has_max_ingest_payload_bytes` flag and `max_ingest_payload_bytes` value, appended
+  at the end. The value is the largest total encoded record size per ingest call, in
+  bytes, for JSON and proto records. It applies only when the flag is true; zero is
+  rejected with a non-retryable error. A larger ingest call fails with a
+  non-retryable error before any send; the `_nowait` calls drop such a record
+  without reporting it. When the flag is false, the core default of 10,420,224
+  bytes applies. A value above the default passes this check, but the server
+  rejects a request above 10 MiB.
+- Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
+  request message with zstd. It is accepted by `ipc_compression`.
+- Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
+  `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
+  `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Zerobus does not
+  support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+  columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. The
+  `uint32_t reserved0` field after it must be 0; another value fails stream
+  creation with a non-retryable error. The struct ends at `reserved0`, with no
+  tail padding.

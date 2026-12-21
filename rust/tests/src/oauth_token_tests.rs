@@ -25,7 +25,7 @@ use databricks_zerobus_ingest_sdk::{
 
 use futures::future::join_all;
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
-use utils::setup_tracing;
+use utils::{run_with_paused_time_watchdog_timeout, setup_tracing};
 use zerobus_test_support::grpc::{start_mock_server, MockResponse};
 
 const TABLE_NAME: &str = "catalog.schema.orders";
@@ -261,40 +261,45 @@ mod token_minting_and_caching_tests {
         assert_eq!(oauth.mint_count(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dead_on_arrival_refresh_falls_back_to_cached() {
-        setup_tracing();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // Seed a still-valid token, then let it age into its refresh window; the
-        // refresh then returns a dead-on-arrival token (1s TTL, ~1.2s late), so the
-        // cache must fall back to the still-valid seed rather than install and serve
-        // the DOA token. The seed's 6s TTL (refresh window = min(300s, 3s) = 3s,
-        // entered after a 4s wait) leaves ~2s of life — enough to outlast the
-        // refresh's 1.2s delay and still be served as the fallback.
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::ok("token-2")
-                    .with_expires_in(Some("1"))
-                    .with_delay(Duration::from_millis(1200)),
-            ])
-            .await;
-        let provider = oauth_provider(uc_url);
-
-        let first = bearer_token(&provider.get_headers().await.unwrap());
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let second = bearer_token(&provider.get_headers().await.unwrap());
-
-        assert_eq!(first, "token-1");
-        assert_eq!(
-            second, "token-1",
-            "a dead-on-arrival refresh must fall back to the cached token, not serve the DOA one"
-        );
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "the refresh was attempted, then discarded as dead on arrival"
-        );
+        run_with_paused_time_watchdog_timeout(
+            async {
+                setup_tracing();
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let refresh_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::ok("token-2")
+                            .with_expires_in(Some("1"))
+                            .with_delay(Duration::from_millis(1200))
+                            .signalling(&refresh_armed),
+                    ])
+                    .await;
+                let provider = oauth_provider(uc_url);
+                let first = bearer_token(&provider.get_headers().await.unwrap());
+                tokio::time::advance(Duration::from_secs(4)).await;
+                let refresh = provider.get_headers();
+                tokio::pin!(refresh);
+                tokio::select! {
+                    result = &mut refresh => panic!("refresh ended before reply: {result:?}"),
+                    () = refresh_armed.notified() => {}
+                }
+                // The new token expires after 1 s from mint start; the seed still
+                // has 799 ms left when this delayed response arrives.
+                tokio::time::advance(Duration::from_millis(1201)).await;
+                let second = bearer_token(&refresh.await.unwrap());
+                assert_eq!(first, "token-1");
+                assert_eq!(
+                    second, "token-1",
+                    "the dead-on-arrival refresh must not be served"
+                );
+                assert_eq!(oauth.mint_count(), 2);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -580,46 +585,43 @@ mod direct_token_tests {
         assert!(err.is_retryable());
     }
 
-    // Real (not virtual) time: the point is that the attempt does not wait for
-    // the stalled body in wall-clock terms, up to the 10s attempt timeout.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn throttled_response_with_stalled_body_returns_without_reading_it() {
-        setup_tracing();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // The mock sends the 429 status, the `Retry-After` header, and a
-        // `Content-Length` of 100, then holds the socket open and never sends
-        // the body. Reading the body would burn the whole attempt timeout.
-        oauth
-            .set_responses(vec![MockTokenResponse::error(429, "unused")
-                .with_header("Retry-After", "1")
-                .with_stalled_body()])
-            .await;
-
-        let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(10));
-        let started = Instant::now();
-        let err = get_token_with(&uc_url, TABLE_NAME, &options)
-            .await
-            .unwrap_err();
-        let elapsed = started.elapsed();
-
-        // The status and hint arrive with the headers, so the error must come
-        // back long before the 10s timeout, which a body read would hit.
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "a 429 must not wait for its error body, took {elapsed:?}"
-        );
-        match &err {
-            ZerobusError::TokenTemporarilyUnavailable {
-                status,
-                retry_after,
-                ..
-            } => {
-                assert_eq!(*status, 429);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
-            }
-            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
-        }
-        assert!(err.is_retryable());
+        run_with_paused_time_watchdog_timeout(
+            async {
+                setup_tracing();
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let body_stalled = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![MockTokenResponse::error(429, "unused")
+                        .with_header("Retry-After", "1")
+                        .with_stalled_body()
+                        .signalling(&body_stalled)])
+                    .await;
+                let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(120));
+                let fetch = get_token_with(&uc_url, TABLE_NAME, &options);
+                let observe_stall = body_stalled.notified();
+                // No virtual time is advanced and the body is never released, so
+                // neither a body read nor the request timeout can satisfy this call.
+                let (result, ()) = tokio::join!(fetch, observe_stall);
+                let err = result.unwrap_err();
+                match &err {
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status,
+                        retry_after,
+                        ..
+                    } => {
+                        assert_eq!(*status, 429);
+                        assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                    }
+                    other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+                }
+                assert!(err.is_retryable());
+                assert_eq!(oauth.mint_count(), 1);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -806,91 +808,85 @@ mod stream_creation_tests {
         );
     }
 
-    // Real (not virtual) time: the mint is real socket I/O, so a paused clock
-    // would auto-advance to the stream-creation timeout and fire it before the
-    // real mint could complete. This mirrors the repo's `test_timeouted_stream_creation`,
-    // which also bounds a real connection with a real millisecond budget.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hung_refresh_falls_back_to_cached_token() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // The first mint yields a short-lived token (6s TTL; refresh window =
-        // min(300s, 3s) = 3s, entered after a 4s wait, leaving ~2s of life > the
-        // 500ms refresh cap); the proactive refresh triggered by the second stream
-        // then hangs and never replies.
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::Hang,
-            ])
-            .await;
-        grpc.inject_responses(
-            TABLE_NAME,
-            vec![
-                MockResponse::CreateStream {
-                    stream_id: "s1".to_string(),
-                    delay_ms: 0,
-                },
-                MockResponse::CreateStream {
-                    stream_id: "s2".to_string(),
-                    delay_ms: 0,
-                },
-            ],
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let refresh_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::Hang.signalling(&refresh_armed),
+                    ])
+                    .await;
+                grpc.inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "s1".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "s2".to_string(),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(grpc_url)
+                    .unity_catalog_url(uc_url)
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()
+                    .unwrap();
+                let first = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .build()
+                    .await
+                    .expect("first stream");
+                assert_eq!(oauth.mint_count(), 1);
+                tokio::time::advance(Duration::from_secs(4)).await;
+                let build = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .recovery_timeout_ms(1000)
+                    .build();
+                tokio::pin!(build);
+                let drive = async {
+                    refresh_armed.notified().await;
+                    tokio::time::advance(Duration::from_millis(499)).await;
+                };
+                tokio::select! {
+                    _ = &mut build => panic!("hung refresh ended before its half-budget"),
+                    () = drive => {}
+                }
+                assert!(futures::poll!(&mut build).is_pending());
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let second = build
+                    .await
+                    .expect("the half-budget must leave time for cached-token stream creation");
+                assert_eq!(oauth.mint_count(), 2);
+                let headers = grpc.get_auth_headers().await;
+                assert_eq!(headers.len(), 2);
+                assert!(headers
+                    .iter()
+                    .all(|h| h.authorization.as_deref() == Some("Bearer token-1")));
+                assert_eq!(grpc.get_create_requests().await.len(), 2);
+                drop((first, second));
+            },
+            Duration::from_secs(60),
         )
         .await;
-        // refresh_timeout = recovery_timeout_ms / 2 = 500ms. The 60s cached token
-        // outlives that cap, so the bounded refresh applies and can fall back to
-        // it; the 1s outer budget leaves room for the fallback plus the connect.
-        let sdk = ZerobusSdk::builder()
-            .endpoint(grpc_url)
-            .unity_catalog_url(uc_url)
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()
-            .expect("SDK should build");
-
-        // First stream: a cold mint of the short-lived token. It keeps the default
-        // timeout, because a cold mint can take over a second on a loaded CI
-        // runner; only the second stream, which never mints, needs the tight
-        // budget.
-        let started = tokio::time::Instant::now();
-        let first = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .build()
-            .await;
-        assert!(first.is_ok(), "first stream: {:?}", first.err());
-        assert_eq!(oauth.mint_count(), 1);
-
-        // Let the cached token age into its refresh window (without expiring).
-        // Age it from its mint start, so a slow first build can't use up its life.
-        tokio::time::sleep_until(started + Duration::from_secs(4)).await;
-
-        // Second stream: the cached token is in its refresh window, so a
-        // proactive refresh fires and hangs. The 500ms cap must make the SDK
-        // fall back to the still-valid cached token rather than hang.
-        let second = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .recovery_timeout_ms(1000)
-            .build()
-            .await;
-        assert!(
-            second.is_ok(),
-            "a hung refresh must fall back to the cached token, not hang: {:?}",
-            second.err()
-        );
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "the refresh must be attempted before the fallback"
-        );
     }
 
     #[tokio::test]
@@ -999,60 +995,56 @@ mod stream_creation_tests {
         );
     }
 
-    // Real (not virtual) time: the point is that no retry also means no wait
-    // for the hint, in wall-clock terms.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn throttled_token_error_without_retries_fails_immediately() {
         setup_tracing();
-        // The mint fails before any connection is attempted, so the gRPC
-        // endpoint is never contacted (the server is kept only to give the SDK
-        // a valid endpoint).
-        let (_grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1")
-            ])
-            .await;
-        let sdk = build_sdk(grpc_url, uc_url);
+        let (grpc, grpc_url) = start_mock_server().await.unwrap();
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                oauth
+                    .set_responses(vec![MockTokenResponse::error(429, "too many requests")
+                        .with_header("Retry-After", "1")])
+                    .await;
+                let sdk = build_sdk(grpc_url, uc_url);
 
-        let started = Instant::now();
-        let err = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .create_retries(0)
-            .recovery_backoff_ms(100)
-            .build()
-            .await
-            .err()
-            .expect("a throttled mint with no retry budget must fail stream creation");
-        let elapsed = started.elapsed();
+                // Time stays frozen while the real mint completes, so waiting
+                // for Retry-After with no retry budget cannot finish this build.
+                let err = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .create_retries(0)
+                    .recovery_backoff_ms(100)
+                    .build()
+                    .await
+                    .err()
+                    .expect("a throttled mint with no retry budget must fail stream creation");
 
-        // The typed error must carry the status and the hint the server sent.
-        match &err {
-            ZerobusError::TokenTemporarilyUnavailable {
-                status,
-                retry_after,
-                ..
-            } => {
-                assert_eq!(*status, 429);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
-            }
-            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
-        }
-        assert!(err.is_retryable());
-        assert_eq!(
-            oauth.mint_count(),
-            1,
-            "a zero retry budget must make a single attempt"
-        );
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "with no retry budget the error must surface without waiting the 1s hint, took {elapsed:?}"
-        );
+                match &err {
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status,
+                        retry_after,
+                        ..
+                    } => {
+                        assert_eq!(*status, 429);
+                        assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                    }
+                    other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+                }
+                assert!(err.is_retryable());
+                assert_eq!(
+                    oauth.mint_count(),
+                    1,
+                    "a zero retry budget allows only one mint"
+                );
+                assert!(grpc.get_create_requests().await.is_empty());
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1231,72 +1223,73 @@ mod stream_creation_tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_backoff_suppresses_a_concurrent_mint_stampede() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // Seed a short-lived token (6s TTL) and let it age into its refresh window,
-        // then fail the refresh. Only the slot-winner's refresh reaches the
-        // endpoint; the rest of the burst is suppressed by the post-fallback
-        // backoff. One 503 suffices: if the backoff failed to hold, the extra
-        // refreshers would fall through to the mock's default OK response and still
-        // push mint_count past 2.
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::error(503, "token endpoint down"),
-            ])
-            .await;
-        // One CreateStream for the seed, plus one per concurrent build.
-        grpc.inject_responses(TABLE_NAME, create_stream_responses(1 + CONCURRENT_BUILDS))
-            .await;
-        let sdk = build_sdk(grpc_url, uc_url);
-
-        // Seed the cache with the short-lived token.
-        let seed = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .build()
-            .await;
-        assert!(seed.is_ok(), "seed stream: {:?}", seed.err());
-        assert_eq!(oauth.mint_count(), 1);
-
-        // Let the seed age into its refresh window (leaving ~2s of life) so the
-        // burst triggers a refresh rather than a plain cache hit.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-
-        // Concurrent burst: whichever build wins the slot refreshes (503 → falls
-        // back to the cached token and arms a backoff of ~remaining/2); the others
-        // wake inside the backoff window and serve the cached token without
-        // refreshing. The whole burst completes in well under that backoff.
-        let builds: Vec<_> = (0..CONCURRENT_BUILDS)
-            .map(|_| {
-                sdk.stream_builder()
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::error(503, "token endpoint down"),
+                    ])
+                    .await;
+                grpc.inject_responses(TABLE_NAME, create_stream_responses(1 + CONCURRENT_BUILDS))
+                    .await;
+                let sdk = build_sdk(grpc_url, uc_url);
+                let seed = sdk
+                    .stream_builder()
                     .table(TABLE_NAME)
                     .oauth(CLIENT_ID, CLIENT_SECRET)
                     .json()
                     .recovery(false)
                     .build()
-            })
-            .collect();
-        let results = join_all(builds).await;
+                    .await
+                    .expect("seed stream");
+                assert_eq!(oauth.mint_count(), 1);
+                tokio::time::advance(Duration::from_secs(4)).await;
 
-        for (i, result) in results.iter().enumerate() {
-            assert!(
-                result.is_ok(),
-                "burst stream {i}: {:?}",
-                result.as_ref().err()
-            );
-        }
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "one cold mint plus exactly one failed refresh; backoff must suppress the rest of the burst"
-        );
+                // Keep the whole burst inside the fallback's refresh backoff
+                // and the seed token's remaining 2s of validity.
+                let builds: Vec<_> = (0..CONCURRENT_BUILDS)
+                    .map(|_| {
+                        sdk.stream_builder()
+                            .table(TABLE_NAME)
+                            .oauth(CLIENT_ID, CLIENT_SECRET)
+                            .json()
+                            .recovery(false)
+                            .build()
+                    })
+                    .collect();
+                let results = join_all(builds).await;
+                for (index, result) in results.iter().enumerate() {
+                    assert!(
+                        result.is_ok(),
+                        "burst stream {index}: {:?}",
+                        result.as_ref().err()
+                    );
+                }
+                assert_eq!(
+                    oauth.mint_count(),
+                    2,
+                    "refresh backoff must suppress the burst"
+                );
+                let headers = grpc.get_auth_headers().await;
+                assert_eq!(headers.len(), 1 + CONCURRENT_BUILDS);
+                assert!(headers
+                    .iter()
+                    .all(|h| h.authorization.as_deref() == Some("Bearer token-1")));
+                assert_eq!(
+                    grpc.get_create_requests().await.len(),
+                    1 + CONCURRENT_BUILDS
+                );
+                drop((seed, results));
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1638,5 +1631,714 @@ mod arrow_recovery_token_tests {
             gap >= Duration::from_secs(1) && gap < Duration::from_secs(5),
             "the recovery retry must wait the 1s Retry-After hint, waited {gap:?}"
         );
+    }
+}
+
+/// The SDK-level token cache settings through the C ABI builder
+/// (`zerobus_sdk_builder_token_cache_enabled` and
+/// `zerobus_sdk_builder_token_refresh_buffer_ms`).
+///
+/// The FFI blocks on its own tokio runtime, so these are plain `#[test]`
+/// functions; the mock servers run on a separate runtime owned by each test
+/// (same shape as `persistent_ffi_tests`).
+mod ffi_builder_token_cache_tests {
+    use super::*;
+    use mock_oauth::MockOAuthServer;
+    use std::ffi::{CStr, CString};
+    use std::ptr;
+    use tokio::runtime::Runtime;
+    use zerobus_ffi::{
+        zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+        zerobus_sdk_builder_new, zerobus_sdk_builder_token_cache_enabled,
+        zerobus_sdk_builder_token_refresh_buffer_ms, zerobus_sdk_builder_unity_catalog_url,
+        zerobus_sdk_create_stream, zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free,
+        CResult,
+    };
+    use zerobus_test_support::grpc::MockZerobusServer;
+
+    fn new_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Takes and frees the error message in `result`, if one is set.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// One C-ABI SDK with its own mock OAuth endpoint and mock gRPC server.
+    /// The runtime owns the servers and must outlive them, so it lives here.
+    struct FfiEnv {
+        rt: Runtime,
+        oauth: MockOAuthServer,
+        // Kept only so the mock gRPC server lives as long as the SDK.
+        _grpc: MockZerobusServer,
+        sdk: *mut zerobus_ffi::CZerobusSdk,
+    }
+
+    impl FfiEnv {
+        /// `configure` runs on the C builder just before `build`.
+        fn new(configure: impl FnOnce(*mut zerobus_ffi::CZerobusSdkBuilder)) -> Self {
+            let rt = Runtime::new().expect("mock runtime");
+            let (oauth, uc_url) = rt.block_on(start_mock_oauth_server());
+            let (grpc, grpc_url) = rt
+                .block_on(start_mock_server())
+                .expect("start mock gRPC server");
+            let endpoint = CString::new(grpc_url).unwrap();
+            let workspace = CString::new(uc_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_unity_catalog_url(builder, workspace.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            configure(builder);
+            let mut result = new_result();
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(
+                !sdk.is_null(),
+                "SDK build failed: {:?}",
+                take_error(&mut result)
+            );
+            Self {
+                rt,
+                oauth,
+                _grpc: grpc,
+                sdk,
+            }
+        }
+
+        fn set_token_responses(&self, responses: Vec<MockTokenResponse>) {
+            self.rt.block_on(self.oauth.set_responses(responses));
+        }
+
+        /// Creates a JSON stream with OAuth auth; asserts success. A failed
+        /// create also mints a token, so the mint counts need this check.
+        fn create_json_stream(&self) -> *mut zerobus_ffi::CZerobusStream {
+            let mut result = new_result();
+            result.success = false;
+            let table = CString::new(TABLE_NAME).unwrap();
+            let client_id = CString::new(CLIENT_ID).unwrap();
+            let client_secret = CString::new(CLIENT_SECRET).unwrap();
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let stream = zerobus_sdk_create_stream(
+                self.sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                client_id.as_ptr(),
+                client_secret.as_ptr(),
+                &options,
+                &mut result,
+            );
+            assert!(
+                result.success && !stream.is_null(),
+                "stream create failed: {:?}",
+                take_error(&mut result)
+            );
+            stream
+        }
+
+        /// Closes and frees the given streams, then frees the SDK.
+        fn teardown(&self, streams: &[*mut zerobus_ffi::CZerobusStream], result: &mut CResult) {
+            for &stream in streams {
+                assert!(
+                    zerobus_stream_close(stream, result),
+                    "stream close failed: {:?}",
+                    take_error(result)
+                );
+                zerobus_stream_free(stream);
+            }
+            zerobus_sdk_free(self.sdk);
+        }
+    }
+
+    #[test]
+    fn ffi_token_cache_enabled_decides_token_reuse_across_creates() {
+        setup_tracing();
+        for cache_enabled in [true, false] {
+            let env = FfiEnv::new(|builder| {
+                zerobus_sdk_builder_token_cache_enabled(builder, cache_enabled);
+            });
+            env.set_token_responses(vec![
+                MockTokenResponse::ok("token-1"),
+                MockTokenResponse::ok("token-2"),
+            ]);
+
+            let first = env.create_json_stream();
+            let second = env.create_json_stream();
+
+            let expected_mints = if cache_enabled { 1 } else { 2 };
+            assert_eq!(
+                env.oauth.mint_count(),
+                expected_mints,
+                "with the cache disabled every create must mint; enabled, both creates share one cached token"
+            );
+
+            let mut result = new_result();
+            env.teardown(&[first, second], &mut result);
+        }
+    }
+
+    #[test]
+    fn ffi_token_refresh_buffer_is_read_in_milliseconds() {
+        setup_tracing();
+        // SDK A keeps the default refresh buffer; SDK B sets 1000 ms.
+        let env_a = FfiEnv::new(|_| {});
+        let env_b = FfiEnv::new(|builder| {
+            zerobus_sdk_builder_token_refresh_buffer_ms(builder, 1000);
+        });
+        for env in [&env_a, &env_b] {
+            // 5 s token lifetime: the refresh lead is capped at ttl/2 = 2.5 s.
+            env.set_token_responses(vec![
+                MockTokenResponse::ok("token-1").with_expires_in(Some("5")),
+                MockTokenResponse::ok("token-2").with_expires_in(Some("5")),
+            ]);
+        }
+
+        let a_first = env_a.create_json_stream();
+        let b_first = env_b.create_json_stream();
+        // The one fixed sleep allowed here: it is the time the 5 s tokens age
+        // before the second create. Afterwards a token's remaining life
+        // (~2.4 s) is below A's default lead of min(300 s, 2.5 s) = 2.5 s but
+        // above B's 1000 ms lead, so A must re-mint and B must serve from
+        // cache. A seconds misread of the buffer would give B a 2.5 s lead and
+        // a second mint, failing the assertion below.
+        std::thread::sleep(Duration::from_millis(2600));
+        // B first: it is the case with the smaller time margin.
+        let b_second = env_b.create_json_stream();
+        let a_second = env_a.create_json_stream();
+
+        assert_eq!(
+            env_a.oauth.mint_count(),
+            2,
+            "the default lead exceeds the token's remaining life, so A re-mints"
+        );
+        assert_eq!(
+            env_b.oauth.mint_count(),
+            1,
+            "a 1000 ms lead is below the remaining life, so B serves the cached token"
+        );
+
+        let mut result = new_result();
+        env_a.teardown(&[a_first, a_second], &mut result);
+        env_b.teardown(&[b_first, b_second], &mut result);
+    }
+}
+
+/// `CStreamAuth` and the auth-based stream creates through the C ABI.
+///
+/// The FFI blocks on its own tokio runtime, so these are plain `#[test]`
+/// functions; the mock servers run on a separate runtime owned by each test
+/// (same shape as `persistent_ffi_tests`).
+mod ffi_stream_auth_tests {
+    use super::*;
+    use mock_oauth::MockOAuthServer;
+    use std::ffi::{c_void, CStr, CString};
+    use std::os::raw::c_char;
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::runtime::Runtime;
+    use zerobus_ffi::{
+        zerobus_alloc_cstring, zerobus_alloc_header_array, zerobus_sdk_create_stream_with_auth,
+        zerobus_sdk_create_stream_with_auth_async, CHeader, CHeaders, CIdpToken, CStreamAuth,
+        CStreamAuthKind as Kind, CZerobusStream,
+    };
+    use zerobus_ffi::{
+        zerobus_persistent_stream_close, zerobus_persistent_stream_free, zerobus_sdk_builder_build,
+        zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_persistent_stream_with_auth,
+        zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free, CResult,
+        ZEROBUS_RECORD_TYPE_JSON,
+    };
+    use zerobus_test_support::grpc::MockZerobusServer;
+
+    fn new_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Takes and frees the error message in `result`, if one is set.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// One C-ABI SDK with its own mock OAuth endpoint and mock gRPC server.
+    /// The runtime owns the servers and must outlive them, so it lives here.
+    struct FfiEnv {
+        rt: Runtime,
+        oauth: MockOAuthServer,
+        // The mock gRPC server; it must live as long as the SDK.
+        grpc: MockZerobusServer,
+        sdk: *mut zerobus_ffi::CZerobusSdk,
+    }
+
+    impl FfiEnv {
+        fn new() -> Self {
+            let rt = Runtime::new().expect("mock runtime");
+            let (oauth, uc_url) = rt.block_on(start_mock_oauth_server());
+            let (grpc, grpc_url) = rt
+                .block_on(start_mock_server())
+                .expect("start mock gRPC server");
+            let endpoint = CString::new(grpc_url).unwrap();
+            let workspace = CString::new(uc_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_unity_catalog_url(builder, workspace.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let mut result = new_result();
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(
+                !sdk.is_null(),
+                "SDK build failed: {:?}",
+                take_error(&mut result)
+            );
+            Self {
+                rt,
+                oauth,
+                grpc,
+                sdk,
+            }
+        }
+
+        fn set_token_responses(&self, responses: Vec<MockTokenResponse>) {
+            self.rt.block_on(self.oauth.set_responses(responses));
+        }
+
+        /// Closes and frees the given streams, then frees the SDK.
+        fn teardown(&self, streams: &[*mut zerobus_ffi::CZerobusStream], result: &mut CResult) {
+            for &stream in streams {
+                assert!(
+                    zerobus_stream_close(stream, result),
+                    "stream close failed: {:?}",
+                    take_error(result)
+                );
+                zerobus_stream_free(stream);
+            }
+            zerobus_sdk_free(self.sdk);
+        }
+    }
+
+    const PAT_TOKEN: &str = "dapi-test-token";
+    const IDP_TOKEN: &str = "idp-jwt-token";
+    const EXCHANGED_TOKEN: &str = "dbx-exchanged-token";
+    const MINTED_TOKEN: &str = "minted-token";
+    const FEDERATED_CLIENT_ID: &str = "sp-client-id";
+    /// `Basic` + base64("test-client-id:test-client-secret").
+    const MINT_BASIC_AUTH: &str = "Basic dGVzdC1jbGllbnQtaWQ6dGVzdC1jbGllbnQtc2VjcmV0";
+
+    fn alloc(text: &str) -> *mut c_char {
+        zerobus_alloc_cstring(text.as_ptr(), text.len())
+    }
+
+    struct OwnedCredentials {
+        client_id: *mut c_char,
+        client_secret: *mut c_char,
+        token: *mut c_char,
+        spoil: bool,
+        frees: AtomicUsize,
+    }
+
+    extern "C" fn free_credentials(user_data: *mut c_void) {
+        let owned = unsafe { &*(user_data as *const OwnedCredentials) };
+        if owned.spoil {
+            for text in [owned.client_id, owned.client_secret, owned.token] {
+                unsafe { *text = 0 };
+            }
+        }
+        owned.frees.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn headers_callback(_user_data: *mut c_void, out: *mut CHeaders) {
+        let headers = zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = CHeader {
+                key: alloc("authorization"),
+                value: alloc("Bearer from-callback"),
+            };
+            ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            );
+        }
+    }
+
+    extern "C" fn idp_token_callback(_user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = alloc(IDP_TOKEN);
+            (*out).error_message = ptr::null_mut();
+            (*out).is_retryable = false;
+        }
+    }
+
+    type AuthCreateOutcome = (usize, bool, Option<String>);
+
+    extern "C" fn send_auth_create_outcome(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        let (sender, count) = unsafe {
+            &*(user_data as *const (std::sync::mpsc::Sender<AuthCreateOutcome>, AtomicUsize))
+        };
+        count.fetch_add(1, Ordering::SeqCst);
+        let result = unsafe { &*result };
+        let message = (!result.error_message.is_null()).then(|| {
+            unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        let _ = sender.send((stream as usize, result.success, message));
+    }
+
+    /// Also proves the create copies the credential strings before the free hook spoils them.
+    #[test]
+    fn create_stream_with_auth_reaches_each_auth_kind() {
+        setup_tracing();
+        let table = CString::new(TABLE_NAME).unwrap();
+        let mut options = crate::utils::ffi_default_config();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        options.recovery = false;
+
+        for (kind, bearer, token_response) in [
+            (Kind::HEADERS_PROVIDER, "Bearer from-callback", None),
+            (Kind::OAUTH, "Bearer minted-token", Some(MINTED_TOKEN)),
+            (Kind::PAT, "Bearer dapi-test-token", None),
+            (
+                Kind::FEDERATED,
+                "Bearer dbx-exchanged-token",
+                Some(EXCHANGED_TOKEN),
+            ),
+        ] {
+            for asynchronous in [false, true] {
+                let what = format!("kind {} async {}", kind.0, asynchronous);
+                let env = FfiEnv::new();
+                env.rt.block_on(env.grpc.inject_responses(
+                    TABLE_NAME,
+                    vec![MockResponse::CreateStream {
+                        stream_id: format!("with-auth-{}-{}", kind.0, asynchronous),
+                        delay_ms: 0,
+                    }],
+                ));
+                if let Some(token) = token_response {
+                    env.set_token_responses(vec![MockTokenResponse::ok(token)]);
+                }
+                let keeps_credentials = matches!(kind, Kind::OAUTH | Kind::PAT);
+                let owned: &'static OwnedCredentials = Box::leak(Box::new(OwnedCredentials {
+                    client_id: CString::new(CLIENT_ID).unwrap().into_raw(),
+                    client_secret: CString::new(CLIENT_SECRET).unwrap().into_raw(),
+                    token: CString::new(PAT_TOKEN).unwrap().into_raw(),
+                    spoil: keeps_credentials,
+                    frees: AtomicUsize::new(0),
+                }));
+                let sp_client_id = CString::new(FEDERATED_CLIENT_ID).unwrap();
+                let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.kind = kind;
+                auth.user_data = owned as *const OwnedCredentials as *mut c_void;
+                auth.free_user_data = Some(free_credentials);
+                match kind {
+                    Kind::HEADERS_PROVIDER => {
+                        auth.token = owned.token;
+                        auth.client_id = owned.client_id;
+                        auth.headers_callback = Some(headers_callback);
+                    }
+                    Kind::OAUTH => {
+                        auth.token = owned.token;
+                        auth.idp_token_callback = Some(idp_token_callback);
+                        auth.client_id = owned.client_id;
+                        auth.client_secret = owned.client_secret;
+                    }
+                    Kind::PAT => auth.token = owned.token,
+                    Kind::FEDERATED => {
+                        auth.idp_token_callback = Some(idp_token_callback);
+                        auth.cache_identity = c"go:with-auth".as_ptr();
+                        if asynchronous {
+                            auth.client_id = sp_client_id.as_ptr();
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+
+                let (sender, receiver) = std::sync::mpsc::channel::<AuthCreateOutcome>();
+                // Leaked: a late callback after a failed assert must not touch freed memory.
+                let completion: &_ = Box::leak(Box::new((sender, AtomicUsize::new(0))));
+                let stream = if !asynchronous {
+                    let mut result = new_result();
+                    result.success = false;
+                    let created = zerobus_sdk_create_stream_with_auth(
+                        env.sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        &auth,
+                        &options,
+                        &mut result,
+                    );
+                    assert!(
+                        !created.is_null(),
+                        "{what}: create failed: {:?}",
+                        take_error(&mut result)
+                    );
+                    assert!(result.success, "{what}");
+                    created
+                } else {
+                    let callback_user_data = completion as *const _ as *mut c_void;
+                    let mut result = new_result();
+                    result.success = false;
+                    let started = zerobus_sdk_create_stream_with_auth_async(
+                        env.sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        &auth,
+                        &options,
+                        send_auth_create_outcome,
+                        callback_user_data,
+                        &mut result,
+                    );
+                    assert!(started, "{what}: should schedule");
+                    assert!(result.success, "{what}: scheduling should succeed");
+                    let (stream_address, success, message) = receiver
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap_or_else(|_| panic!("{what}: no completion"));
+                    assert!(success, "{what}: create failed: {message:?}");
+                    let stream = stream_address as *mut CZerobusStream;
+                    assert!(!stream.is_null(), "{what}");
+                    stream
+                };
+
+                let auth_headers = env.rt.block_on(env.grpc.get_auth_headers());
+                assert_eq!(auth_headers.len(), 1, "{what}");
+                assert_eq!(
+                    auth_headers[0].authorization.as_deref(),
+                    Some(bearer),
+                    "{what}"
+                );
+
+                match kind {
+                    Kind::HEADERS_PROVIDER | Kind::PAT => {
+                        assert_eq!(env.oauth.mint_count(), 0, "{what}: no mint");
+                    }
+                    Kind::OAUTH => {
+                        assert_eq!(env.oauth.mint_count(), 1, "{what}");
+                        let requests = env.rt.block_on(env.oauth.requests());
+                        assert_eq!(
+                            requests[0].header("authorization"),
+                            Some(MINT_BASIC_AUTH),
+                            "{what}: the mint must carry the original credentials"
+                        );
+                    }
+                    Kind::FEDERATED => {
+                        let requests = env.rt.block_on(env.oauth.requests());
+                        assert_eq!(requests.len(), 1, "{what}: one exchange");
+                        let expected_client_id = asynchronous.then_some(FEDERATED_CLIENT_ID);
+                        assert_eq!(
+                            requests[0].form_value("client_id"),
+                            expected_client_id,
+                            "{what}: client_id is sent only for workload federation"
+                        );
+                        assert_eq!(
+                            requests[0].form_value("subject_token"),
+                            Some(IDP_TOKEN),
+                            "{what}"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+
+                assert_eq!(
+                    owned.frees.load(Ordering::SeqCst),
+                    usize::from(keeps_credentials),
+                    "{what}: free before close"
+                );
+                if keeps_credentials {
+                    let credential = if kind == Kind::OAUTH {
+                        owned.client_id
+                    } else {
+                        owned.token
+                    };
+                    assert_eq!(unsafe { *credential }, 0, "{what}: copied before free");
+                }
+                let mut close_result = new_result();
+                env.teardown(&[stream], &mut close_result);
+                // Runtime tasks can release the provider just after stream teardown.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while owned.frees.load(Ordering::SeqCst) == 0
+                    && std::time::Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    owned.frees.load(Ordering::SeqCst),
+                    1,
+                    "{what}: free after close"
+                );
+                assert_eq!(
+                    completion.1.load(Ordering::SeqCst),
+                    usize::from(asynchronous),
+                    "{what}: completion count"
+                );
+            }
+        }
+    }
+
+    /// The auth-based persistent create reaches each supported kind: the
+    /// server sees the right `authorization` header on every open.
+    #[test]
+    fn create_persistent_stream_with_auth_reaches_each_auth_kind() {
+        setup_tracing();
+        for (kind, bearer, token_response) in [
+            (Kind::HEADERS_PROVIDER, "Bearer from-callback", None),
+            (Kind::OAUTH, "Bearer minted-token", Some(MINTED_TOKEN)),
+            (Kind::PAT, "Bearer dapi-test-token", None),
+        ] {
+            let what = format!("kind {}", kind.0);
+            // Each row has its own FfiEnv, so the mock captures only this open.
+            let table = CString::new(TABLE_NAME).unwrap();
+            let env = FfiEnv::new();
+            if let Some(token) = token_response {
+                env.set_token_responses(vec![MockTokenResponse::ok(token)]);
+            }
+            let owned: &'static OwnedCredentials = Box::leak(Box::new(OwnedCredentials {
+                client_id: CString::new(CLIENT_ID).unwrap().into_raw(),
+                client_secret: CString::new(CLIENT_SECRET).unwrap().into_raw(),
+                token: CString::new(PAT_TOKEN).unwrap().into_raw(),
+                spoil: false,
+                frees: AtomicUsize::new(0),
+            }));
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = kind;
+            auth.user_data = owned as *const OwnedCredentials as *mut c_void;
+            auth.free_user_data = Some(free_credentials);
+            match kind {
+                Kind::HEADERS_PROVIDER => auth.headers_callback = Some(headers_callback),
+                Kind::OAUTH => {
+                    auth.client_id = owned.client_id;
+                    auth.client_secret = owned.client_secret;
+                }
+                Kind::PAT => auth.token = owned.token,
+                _ => unreachable!(),
+            }
+
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.recovery = false;
+
+            let mut result = new_result();
+            result.success = false;
+            let stream = zerobus_sdk_create_persistent_stream_with_auth(
+                env.sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                &auth,
+                ptr::null(),
+                &options,
+                &mut result,
+            );
+            assert!(
+                !stream.is_null(),
+                "{what}: create failed: {:?}",
+                take_error(&mut result)
+            );
+            assert!(result.success, "{what}");
+
+            let auth_headers = env.rt.block_on(env.grpc.get_auth_headers());
+            assert_eq!(auth_headers.len(), 1, "{what}: one open captured");
+            assert_eq!(
+                auth_headers[0].authorization.as_deref(),
+                Some(bearer),
+                "{what}"
+            );
+
+            match kind {
+                Kind::HEADERS_PROVIDER => {
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        0,
+                        "{what}: free before close"
+                    );
+                }
+                Kind::OAUTH => {
+                    assert_eq!(env.oauth.mint_count(), 1, "{what}");
+                    let requests = env.rt.block_on(env.oauth.requests());
+                    assert_eq!(
+                        requests[0].header("authorization"),
+                        Some(MINT_BASIC_AUTH),
+                        "{what}: the mint must carry the original credentials"
+                    );
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        1,
+                        "{what}: free after create"
+                    );
+                }
+                Kind::PAT => {
+                    assert_eq!(env.oauth.mint_count(), 0, "{what}");
+                    assert_eq!(
+                        owned.frees.load(Ordering::SeqCst),
+                        1,
+                        "{what}: free after create"
+                    );
+                }
+                _ => unreachable!(),
+            }
+
+            let mut close_result = new_result();
+            assert!(
+                zerobus_persistent_stream_close(stream, &mut close_result),
+                "{what}: close failed: {:?}",
+                take_error(&mut close_result)
+            );
+            zerobus_persistent_stream_free(stream);
+            // HEADERS_PROVIDER frees when the closed stream drops the provider,
+            // possibly just after free returns; OAUTH and PAT freed at create.
+            // Every kind ends with one free.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while owned.frees.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                owned.frees.load(Ordering::SeqCst),
+                1,
+                "{what}: free after close"
+            );
+            zerobus_sdk_free(env.sdk);
+        }
     }
 }

@@ -248,6 +248,47 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
     }
 }
 
+/// Throw the stream's terminal cause if it failed on its own, else return normally.
+///
+/// Unlike `nativeFlush`, this reads the published cause directly, so it works even when the
+/// stream failed with nothing left unacknowledged.
+///
+/// # JNI Signature
+/// ```java
+/// private native void nativeThrowTerminalCause(long handle);
+/// ```
+pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeThrowTerminalCause<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) {
+    guard(env, |env| native_throw_terminal_cause(env, _obj, handle))
+}
+
+fn native_throw_terminal_cause<'local>(
+    mut env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) {
+    let stream_handle = unsafe { NativeArrowStreamHandle::borrow_from_raw(handle) };
+    if let Some(e) = block_on(terminal_cause(stream_handle)) {
+        throw_from_zerobus_error(&mut env, &e);
+    }
+}
+
+/// The stream's terminal cause if it failed on its own, else `None`.
+async fn terminal_cause(
+    handle: &NativeArrowStreamHandle,
+) -> Option<databricks_zerobus_ingest_sdk::ZerobusError> {
+    let guard = handle.stream.lock().await;
+    match guard.as_ref() {
+        Some(stream) => stream.terminal_error().await,
+        None => None,
+    }
+}
+
 /// Close the Arrow stream (blocking).
 ///
 /// # JNI Signature

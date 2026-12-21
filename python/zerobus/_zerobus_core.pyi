@@ -247,6 +247,12 @@ class HeadersProvider:
     """
     Base class for custom authentication headers (subclassable from Python).
 
+    A user-agent value returned by a HeadersProvider is sent before the SDK value
+    in the same header. A user-agent from a headers provider must be ASCII: the
+    SDK does not check it, and the server drops a non-ASCII user-agent.
+    If it holds a producer/ token, the server uses that token, not the one set
+    with producer_id.
+
     For custom authentication, subclass this and implement get_headers().
     For standard OAuth 2.0, use the client_id/client_secret parameters
     in create_stream() - OAuth is handled internally by the Rust SDK.
@@ -481,6 +487,7 @@ class sync:
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
             no_tls: bool = False,  # TESTING ONLY; requires the `testing` build feature
+            producer_id: Optional[str] = None,
         ) -> None:
             """
             Create a synchronous Zerobus SDK instance.
@@ -493,6 +500,25 @@ class sync:
                     gRPC requests toward the Zerobus server.
                 connection_per_stream: Whether each JSON/protobuf stream gets a
                     dedicated gRPC connection. Defaults to True.
+                producer_id: Optional producer id: the name of the application or
+                    component that writes the data. Unlike application_name, which names the
+                    client software and its version (for example "my-app/1.0"), the producer id
+                    is a stable name for the writer, with no version. The SDK sends it as a
+                    "producer/<id>" token in the user-agent header, after the SDK
+                    prefix and before the application name. The SDK value is
+                    zerobus-sdk-py/<version>[ producer/<id>][ <application_name>].
+                    Surrounding whitespace is
+                    trimmed and a blank value means no producer id. After trimming it must be at most
+                    128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
+                    NonRetriableException is raised.
+                    NonRetriableException is also raised if a producer id is set and the
+                    application name is not ASCII.
+                    A user-agent from a headers provider must be ASCII: the SDK does not
+                    check it, and the server drops a non-ASCII user-agent.
+                    If it holds a producer/ token, the server uses that token, not the
+                    one set with producer_id.
+                    A user-agent returned by a headers provider is sent before the
+                    SDK value in the same header.
             """
             ...
 
@@ -767,6 +793,7 @@ class aio:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
+            producer_id: Optional[str] = None,
         ) -> None:
             """
             Create an asynchronous Zerobus SDK instance.
@@ -779,6 +806,25 @@ class aio:
                     gRPC requests toward the Zerobus server.
                 connection_per_stream: Whether each JSON/protobuf stream gets a
                     dedicated gRPC connection. Defaults to True.
+                producer_id: Optional producer id: the name of the application or
+                    component that writes the data. Unlike application_name, which names the
+                    client software and its version (for example "my-app/1.0"), the producer id
+                    is a stable name for the writer, with no version. The SDK sends it as a
+                    "producer/<id>" token in the user-agent header, after the SDK
+                    prefix and before the application name. The SDK value is
+                    zerobus-sdk-py/<version>[ producer/<id>][ <application_name>].
+                    Surrounding whitespace is
+                    trimmed and a blank value means no producer id. After trimming it must be at most
+                    128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
+                    NonRetriableException is raised.
+                    NonRetriableException is also raised if a producer id is set and the
+                    application name is not ASCII.
+                    A user-agent from a headers provider must be ASCII: the SDK does not
+                    check it, and the server drops a non-ASCII user-agent.
+                    If it holds a producer/ token, the server uses that token, not the
+                    one set with producer_id.
+                    A user-agent returned by a headers provider is sent before the
+                    SDK value in the same header.
             """
             ...
 

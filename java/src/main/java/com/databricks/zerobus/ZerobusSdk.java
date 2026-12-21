@@ -175,6 +175,7 @@ public class ZerobusSdk implements AutoCloseable {
       String serverEndpoint,
       String unityCatalogEndpoint,
       String applicationName,
+      String producerId,
       boolean connectionPerStream,
       TlsOptions tlsOptions) {
     this.serverEndpoint = serverEndpoint;
@@ -182,15 +183,20 @@ public class ZerobusSdk implements AutoCloseable {
     logger.debug("Creating ZerobusSdk for endpoint: {}", serverEndpoint);
     this.nativeHandle =
         nativeCreateWithOptions(
-            serverEndpoint, unityCatalogEndpoint, applicationName, connectionPerStream, tlsOptions);
+            serverEndpoint,
+            unityCatalogEndpoint,
+            applicationName,
+            producerId,
+            connectionPerStream,
+            tlsOptions);
     if (this.nativeHandle == 0) {
       throw new RuntimeException("Failed to create native SDK instance");
     }
   }
 
   /**
-   * Returns a fluent {@link ZerobusSdkBuilder} for creating an SDK. Use it to set TLS options,
-   * which the constructors cannot express.
+   * Returns a fluent {@link ZerobusSdkBuilder} for creating an SDK. Use it to set TLS options or a
+   * producer id, which the constructors cannot express.
    *
    * @return a new SDK builder
    * @see ZerobusSdkBuilder
@@ -1154,8 +1160,17 @@ public class ZerobusSdk implements AutoCloseable {
 
     TableProperties<RecordType> tableProperties = closedStream.getTableProperties();
 
-    // Get cached unacked records from the closed stream
-    List<byte[]> unackedRecords = closedStream.getCachedUnackedRecords();
+    // Snapshot and release the unacked records. A stream that failed on its own (and was not
+    // closed first) has nothing cached yet, so read from the native stream, and fail the future
+    // if that read fails, instead of recreating with an empty set and losing records.
+    List<byte[]> unackedRecords;
+    try {
+      unackedRecords = closedStream.cacheAndReleaseUnackedRecords();
+    } catch (ZerobusException e) {
+      CompletableFuture<ZerobusStream<RecordType>> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
+    }
 
     byte[] descriptorProtoBytes = tableProperties.getDescriptorProto().toByteArray();
 
@@ -1323,6 +1338,7 @@ public class ZerobusSdk implements AutoCloseable {
       String serverEndpoint,
       String unityCatalogEndpoint,
       String applicationName,
+      String producerId,
       boolean connectionPerStream,
       TlsOptions tlsOptions);
 
