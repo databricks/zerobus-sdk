@@ -21,7 +21,7 @@ await using var sdk = ZerobusSdk.CreateBuilder()
 
 // Create JSON stream.
 using var stream = await sdk.CreateJsonStreamAsync(
-    tableName,
+    new TableProperties(tableName),
     StreamAuth.Headers(new FileTokenHeadersProvider(tokenFile, tableName)));
 
 Console.WriteLine("Ingesting records...");
