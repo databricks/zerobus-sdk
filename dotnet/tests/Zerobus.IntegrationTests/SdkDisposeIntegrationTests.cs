@@ -22,7 +22,7 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
 
         await sdk.DisposeAsync();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Action[] createCalls =
         [
             () => sdk.CreateStream(properties, "client-id", "client-secret", options),
@@ -38,7 +38,7 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
             () => sdk.CreateProtoStreamWithHeadersProvider(tableName, descriptor, provider, options),
             () => _ = sdk.CreateProtoStreamWithHeadersProviderAsync(tableName, descriptor, provider, options),
         ];
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         createCalls =
         [
             .. createCalls,
