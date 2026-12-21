@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 8 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 8 build before upgrading, or remove it from the
+Java SDK 1.12.0 requires JNI ABI 9 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 9 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -852,17 +852,23 @@ Run the program once with no stream ID. Save the printed stream ID. After a rest
 again with the saved ID. `getResumeWatermark()` is the offset before the first record this stream
 numbers, captured when it opened: the committed offset on a resume, `seed - 1` on a create with a
 seed above 0 (also on a resume of such a stream before its first commit), and empty otherwise. A
-new stream without a seed is empty.
+new stream without a seed is empty. The snippet uses one builder for `build()` and `resume()`, so
+that builder must not call `offsetIdSeed()`: `resume()` throws `IllegalStateException` when a seed
+is set.
 
 For Protocol Buffer records, call `compiledProto(descriptorProto)` instead of `json()`. It returns
 a builder for a `ZerobusPersistentProtoStream`.
 
 To start a new stream at an offset other than 0, call `offsetIdSeed(seed)` on the builder before
 `build()`. The seed must be from 0 to 2^62. The first record of the new stream gets offset `seed`,
-and `getResumeWatermark()` returns `seed - 1`. Only `build()` uses the seed: `resume()` throws
-`IllegalStateException` when a seed is set, even when it is 0, because a resumed stream continues
-after its committed offset. A server without
-seed support ignores a seed above 0, and the stream then fails on its first record.
+and, for a seed above 0, `getResumeWatermark()` returns `seed - 1`. Only `build()` uses the seed:
+`resume()` throws `IllegalStateException` when a seed is set, even when it is 0, because a resumed
+stream continues after its committed offset. Each `ingestRecordOffset()` or `ingestRecordsOffset()`
+call takes the next offset from `seed` on; a batch takes one offset for all its records. To replay
+by your source's numbers, send one record per `ingestRecordOffset()` call, or keep your own map from
+batch offsets to source positions. A server without seed support ignores a seed above 0, and the
+stream then fails on its first record. Call `resume()` on a builder that has no `offsetIdSeed()`,
+as the recovery steps below do.
 
 ### Recovering after a failure
 
@@ -875,10 +881,11 @@ these steps:
 1. Close the failed stream with `close()`. Try-with-resources does this for you. If the failure
    left records unacknowledged, `close()` throws it; the native stream is released either way. A
    `flush()` or `waitForOffset()` timeout does not close the stream.
-2. Call `resume(streamId)` with the same table and record format.
+2. Call `resume(streamId)` with the same table and record format, on a builder without
+   `offsetIdSeed()`.
 3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
-   committed nothing. For a stream created with a seed, it is `seed - 1` until the first record
-   commits.
+   committed nothing. For a stream created with a seed above 0, it is `seed - 1` until the first
+   record commits.
 4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
    is empty, send again every record.
 

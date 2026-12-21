@@ -36,6 +36,10 @@ import java.util.concurrent.CompletableFuture;
  *     savedId == null ? builder.build().join() : builder.resume(savedId).join();
  * }</pre>
  *
+ * <p>The example reuses one builder for {@code build()} and {@code resume()}, so that builder must
+ * not call {@link #offsetIdSeed(long)}: {@code resume()} throws {@code IllegalStateException} when
+ * a seed is set.
+ *
  * <h3>Thread Safety</h3>
  *
  * <p>A {@code PersistentStreamBuilder} is not thread-safe and is intended to be configured and
@@ -209,8 +213,10 @@ public final class PersistentStreamBuilder {
    * your source already has. Without it, a new stream starts at 0.
    *
    * <p>Only {@code build()} uses it; {@code resume()} rejects any seed, even 0. For a seed above 0,
-   * {@code getResumeWatermark()} returns {@code seed - 1}. A server without seed support ignores a
-   * seed above 0, and the stream then fails on its first record.
+   * {@code getResumeWatermark()} returns {@code seed - 1}. Each {@code ingestRecordOffset()} or
+   * {@code ingestRecordsOffset()} call takes the next offset from {@code seed} on; a batch takes
+   * one offset for all its records. A server without seed support ignores a seed above 0, and the
+   * stream then fails on its first record.
    *
    * @param seed the offset of the first record, from 0 to 2^62
    * @return this builder for method chaining

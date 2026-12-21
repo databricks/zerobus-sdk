@@ -14,8 +14,8 @@ import com.databricks.zerobus.*;
  *
  * <p>To start a new stream at an offset other than 0, set {@code ZEROBUS_OFFSET_ID_SEED} on the
  * first run. The seed applies only to the create. Keep the variable set on later runs as well: the
- * example numbers its records from the seed, so a resume with no committed record still starts at
- * the seed.
+ * example uses it to find where its records end, so it must match the seed the stream was created
+ * with.
  *
  * <p>Persistent streams support JSON and protobuf records. Authentication uses OAuth or a custom
  * headers provider. The API is in development because the persistent stream API in the Rust core
@@ -60,8 +60,13 @@ public class PersistentStreamExample {
             try (ZerobusPersistentJsonStream stream =
                     createOrResume(base, savedStreamId, hasSeed ? firstOffset : null)) {
                 // Record i is the one with offset i, numbered from the seed. The records up to the
-                // committed offset are already in the table: send only the rest.
-                long next = stream.getResumeWatermark().map(w -> w + 1).orElse(firstOffset);
+                // committed offset are already in the table: send only the rest. An empty
+                // watermark means the SDK numbers from 0, so a seed above 0 cannot be honored.
+                long next = stream.getResumeWatermark().map(w -> w + 1).orElse(0L);
+                if (next < firstOffset) {
+                    throw new IllegalStateException("stream starts at offset " + next
+                            + ", before ZEROBUS_OFFSET_ID_SEED " + firstOffset);
+                }
                 long end = firstOffset + NUM_RECORDS;
 
                 // Queue the records, then flush once to confirm them.
