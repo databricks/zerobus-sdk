@@ -20,7 +20,8 @@ namespace Databricks.Zerobus;
 /// and completes as usual. A recreate waiting for its source stream to close is still
 /// running until its task completes. Dispose and DisposeAsync wait synchronously for a running
 /// <see cref="RecreateStream(ZerobusStream)"/>; they do not wait for an async recreate once it
-/// has scheduled its native work. Streams created before disposal keep working after it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
+/// has scheduled its native work. Streams created before disposal keep working after it. A
+/// new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
 /// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// <para>
