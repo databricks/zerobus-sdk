@@ -867,8 +867,10 @@ stream continues after its committed offset. Each `ingestRecordOffset()` or `ing
 call takes the next offset from `seed` on; a batch takes one offset for all its records. To replay
 by your source's numbers, send one record per `ingestRecordOffset()` call, or keep your own map from
 batch offsets to source positions. A server without seed support ignores a seed above 0, and the
-stream then fails on its first record. Call `resume()` on a builder that has no `offsetIdSeed()`,
-as the recovery steps below do.
+stream then fails on its first record. A resume of that stream returns an empty watermark and
+numbers from 0, so stop there instead of replaying by your source's numbers, as
+`examples/json/PersistentStreamExample.java` does. Call `resume()` on a builder that has no
+`offsetIdSeed()`, as the recovery steps below do.
 
 ### Recovering after a failure
 
@@ -887,7 +889,8 @@ these steps:
    committed nothing. For a stream created with a seed above 0, it is `seed - 1` until the first
    record commits.
 4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
-   is empty, send again every record.
+   is empty, send again every record; for a stream you created with a seed above 0, an empty
+   watermark means the server ignored the seed, so stop instead (see above).
 
 The SDK does not store your records. Your application must know which of its records match
 which offsets, for example by storing its own source position with each batch.
