@@ -2243,10 +2243,13 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  *   registration is replaced or cleared and the last delivery that uses it
  *   ends. For a set from the callback, that is after the callback returns.
  * - A failed call leaves the old registration unchanged and runs the hook for
- *   the passed `user_data` before it returns. A clear does the same.
- * - Passing a `user_data` and hook that are still in use, registered or held
- *   by a running delivery, shares the data in a set, clear or failed call: the
- *   hook runs once, after the last use ends.
+ *   the passed `user_data` before it returns.
+ * - A clear removes the registration and also runs the hook for the
+ *   `user_data` passed to it before it returns.
+ * - Passing a `user_data` and hook that are still registered shares the data
+ *   in a set, clear or failed call: the hook runs once, after the last use
+ *   ends. A call from the callback also shares data that its own delivery
+ *   still holds.
  * - The FFI shares data only for the same pointer and hook. Do not pass data
  *   whose hook may still run with another hook or without a hook.
  * - The hook runs on the replacing or clearing thread, on the forwarder thread

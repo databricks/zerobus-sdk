@@ -7909,6 +7909,9 @@ mod log_callback {
         };
         // No callback is set; this clear only installs the subscriber.
         assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        if !tracing::enabled!(target: "zerobus_ffi::test", tracing::Level::ERROR) {
+            return; // RUST_LOG filters out this target.
+        }
         tracing::error!(target: "zerobus_ffi::test", "l32-unset");
         assert!(printed("l32-unset"));
         let a = LogSink::new(None);
