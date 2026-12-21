@@ -129,9 +129,13 @@ Flush and close cover only ingests that have an offset when they start. Call clo
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
 
-For an IPC-only stream, pending operations still run after free, and the stream runs with them, headers-provider and token callbacks included, until the last one completes. Without a `free_user_data` hook, keep `user_data` valid until then. For a C Data stream, free
-aborts them: pending operations fail, except an ingest that already queued its batch, which
-still reports its offset. Do not call any function on a handle concurrently with free. Already-scheduled work and its completion callbacks may continue. The header describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the stream
+runs with them, headers-provider and token callbacks included, until the last one
+completes. Without a `free_user_data` hook, keep `user_data` valid until then. For
+a C Data stream, free aborts them: pending operations fail, except an ingest that
+already queued its batch, which still reports its offset. Do not call any function on
+a handle concurrently with free. Already-scheduled work and its completion callbacks
+may continue. The header describes the C Data shutdown requirements.
 
 ## Cross-compilation
 
