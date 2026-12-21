@@ -48,7 +48,7 @@ def main():
         stream = builder.resume(STREAM_ID)
         logger.info("Resumed persistent stream %s. Committed offset at resume: %s", STREAM_ID, stream.resume_watermark)
     else:
-        if OFFSET_ID_SEED is not None:
+        if OFFSET_ID_SEED:
             builder.offset_id_seed(int(OFFSET_ID_SEED))
         stream = builder.build()
         logger.info("Created persistent stream %s. Save this ID to resume later.", stream.stream_id)

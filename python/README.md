@@ -531,7 +531,8 @@ stream = builder.offset_id_seed(1000).build()
 ```
 
 `seed` must be from 0 to 2^62. A value outside that range raises `ValueError`. `resume()` rejects
-the setting, even when `seed` is 0, because a resumed stream continues after its committed offset.
+the setting, even when `seed` is 0, because a resumed stream continues after its committed offset,
+so call `resume()` on a builder without it.
 The server must support seeds: a server without that support ignores a seed above 0, and the
 stream then fails on its first record. Like the rest of the persistent stream API, this is in
 development.
@@ -576,7 +577,7 @@ The builder has these setters: `table`, `oauth`, `headers_provider`,
 `resume_watermark`, and `is_closed`. Unlike `ZerobusStream`, it has no `ingest_record()`,
 no `*_nowait()` methods, and no `get_unacked_*()` methods.
 
-See `examples/sync_example_persistent.py` and `examples/async_example_persistent.py`. Both examples read the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
+See `examples/sync_example_persistent.py` and `examples/async_example_persistent.py`. Both examples read the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable. The sync example also reads `ZEROBUS_OFFSET_ID_SEED`, and uses it only when it creates a stream.
 
 ## Configuration
 

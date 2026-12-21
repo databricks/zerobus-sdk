@@ -293,7 +293,7 @@ class PersistentStream:
     def resume_watermark(self) -> Optional[int]:
         """The offset the server had committed when the stream opened, or ``None`` if nothing
         was committed yet. A new stream created with ``offset_id_seed`` above 0 reports
-        ``seed - 1``."""
+        ``offset_id_seed - 1``, and so does a resume before its first commit."""
         return self._inner.resume_watermark
 
     @property

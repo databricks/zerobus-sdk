@@ -194,7 +194,7 @@ class _PersistentStreamBuilderBase:
         ignores a seed above 0, and the stream then fails on its first record.
 
         ``resume()`` rejects this setting, even when ``seed`` is 0, because a resumed stream
-        continues after its committed offset.
+        continues after its committed offset, so call ``resume()`` on a builder without it.
 
         Args:
             seed: The offset of the first record, an integer from 0 to 2^62.
