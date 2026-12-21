@@ -35,42 +35,68 @@ cargo build -p zerobus-ffi --release --features eos
 ## Logging and threads
 
 `zerobus_set_log_callback` registers a process-wide log callback and minimum
-level. `min_level` accepts `ERROR` through `TRACE`, even when unregistering. Events
-at that level and more severe reach the callback; for example, WARN receives WARN
-and ERROR. It replaces stderr output while set; pass NULL to restore stderr output
-controlled by `RUST_LOG`. Clearing discards queued events; they are not written
-to stderr. Spans are not recorded while a callback is set, so after NULL, logs
-inside those spans print without span context, and `RUST_LOG` span filters do not
-match them. Only targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and
-their `::` descendants, reach the callback. `RUST_LOG` does not filter callback
-events. The callback runs on the `zerobus-ffi-log` thread. The queue holds 4096
+level. With a callback, `min_level` accepts `ERROR` through `TRACE`; a clear
+(NULL callback) ignores it. Events at that level and more severe reach the
+callback; for example, WARN receives WARN and ERROR. It replaces stderr output
+while set; pass NULL to restore stderr output controlled by `RUST_LOG`.
+Clearing discards queued events; they are not written to stderr. Spans are not
+recorded while a callback is set, so after NULL, logs inside those spans print
+without span context, and `RUST_LOG` span filters do not match them. Only
+targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
+descendants, reach the callback. `RUST_LOG` does not filter callback events.
+The callback runs on the `zerobus-ffi-log` thread. The queue holds 4096
 events; when full, new events are dropped. The count is reported as one WARN
 record delivered at every `min_level`, at most once per second.
 
+```c
+static void on_log(const CLogRecord *record, void *user_data) {
+    FILE *out = user_data;
+    /* target and message are valid only during this call. */
+    fprintf(out, "[%d] %s: %s\n", record->level, record->target, record->message);
+}
+
+CResult result = { .struct_size = sizeof(CResult) };
+if (!zerobus_set_log_callback(on_log, CLogLevel_INFO, stderr, NULL, &result)) {
+    fprintf(stderr, "log callback: %s\n", result.error_message);
+    zerobus_free_error_message(result.error_message);
+}
+
+/* Later: restore stderr output. The level is ignored. Without a hook, the
+   caller may release user_data after this call returns. */
+result = (CResult){ .struct_size = sizeof(CResult) };
+zerobus_set_log_callback(NULL, 0, NULL, NULL, &result);
+```
+
 The callback may call any SDK function, including `zerobus_set_log_callback`.
 Events emitted on the callback thread are not forwarded. The callback must not
-unwind or let an exception escape. Record strings are valid only during the call.
-Without a hook, the caller owns that registration's `user_data`. After a
-successful set or clear from another thread, the caller may free the old data.
-If called from the callback, keep the old data valid until that callback returns.
-With a hook, the FFI owns the data and calls the hook once after its registration
-is replaced or cleared and the last delivery ends. A set from the callback calls
-the hook after that callback returns. On failure, the hook runs for the passed
-`user_data` before this function returns. A clear also calls the hook for its
-passed `user_data` before returning. Passing the registered `user_data` and hook
-again, in a set, clear or failed call, keeps the data: the hook runs once, after
-the last registration that uses it ends. Hooks run on the replacing or clearing
-thread, on the forwarder thread after a callback set or while a delivery still
-holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
-The hook must not unwind or let an exception escape. Queued events
-go to the callback current at delivery. A successful call from another thread
-waits for a running callback; do not hold a lock that the callback takes while
-you call this function. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`
-for an invalid level and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global
-tracing subscriber is installed or the forwarder thread cannot start; both are
-non-retryable. If the
-host owns the `log` logger, registration still succeeds, but those logs stay
-with the host, and the SDK does not change the `log` maximum level.
+unwind or let an exception escape. Record strings are valid only during the
+call. Queued events go to the callback current at delivery.
+
+Rules for `user_data` and the `free_user_data` hook:
+
+- Without a hook, the caller owns the data. After a successful set or clear
+  from another thread, the caller may free the old data. From the callback,
+  keep the old data valid until that callback returns.
+- With a hook, the FFI owns the data. The hook runs once, after the
+  registration is replaced or cleared and the last delivery that uses it ends.
+  For a set from the callback, that is after the callback returns.
+- A failed call leaves the old registration unchanged and runs the hook for the
+  passed `user_data` before it returns. A clear does the same.
+- Passing a `user_data` and hook that are still in use, registered or held by a
+  running delivery, shares the data in a set, clear or failed call: the hook
+  runs once, after the last use ends.
+- The hook runs on the replacing or clearing thread, on the forwarder thread
+  when a delivery holds the data last, or on the caller's thread for a failure.
+  It must not unwind or let an exception escape.
+
+A successful call from another thread waits for a running callback; do not
+hold a lock that the callback takes while you call this function. Registration
+fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid level with a
+callback, and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing
+subscriber is installed or the forwarder thread cannot start; both are
+non-retryable. If the host owns the `log` logger, registration still succeeds,
+but those logs stay with the host, and the SDK does not change the `log`
+maximum level.
 
 ## Version checks
 

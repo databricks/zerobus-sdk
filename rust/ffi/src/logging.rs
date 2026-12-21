@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::fmt::{self, Debug, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
@@ -36,6 +36,9 @@ static LOG_BRIDGE: AtomicBool = AtomicBool::new(false);
 static FORWARDER: OnceLock<Forwarder> = OnceLock::new();
 static DELIVERY: Mutex<()> = Mutex::new(());
 static REGISTRATION: Mutex<Option<Arc<Registration>>> = Mutex::new(None);
+/// Pointer, hook and owner of each live hooked `user_data`, also one that only a
+/// running delivery still holds.
+static OWNERS: Mutex<Vec<(usize, usize, Weak<OwnedUserData>)>> = Mutex::new(Vec::new());
 
 thread_local! {
     static IS_FORWARDER: Cell<bool> = const { Cell::new(false) };
@@ -78,21 +81,23 @@ struct OwnedUserData {
     free: Option<extern "C" fn(*mut c_void)>,
 }
 
-/// Shares the registered data when the same pointer and hook come again, so the
-/// hook runs once, after the last registration that uses the data ends.
+/// Shares live data when the same pointer and hook come again, so the hook runs
+/// once, after the last registration or delivery that uses the data ends.
 fn owned_user_data(pointer: usize, free: Option<extern "C" fn(*mut c_void)>) -> Arc<OwnedUserData> {
-    let hook = free.map(|free| free as usize);
-    if hook.is_some() {
-        let registration = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(current) = registration.as_ref() {
-            if current.user_data.pointer == pointer
-                && current.user_data.free.map(|free| free as usize) == hook
-            {
-                return Arc::clone(&current.user_data);
-            }
-        }
-    }
-    Arc::new(OwnedUserData { pointer, free })
+    let Some(hook) = free.map(|free| free as usize) else {
+        return Arc::new(OwnedUserData { pointer, free });
+    };
+    let mut owners = OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+    owners.retain(|(_, _, owner)| owner.strong_count() > 0);
+    let shared = owners
+        .iter()
+        .filter(|(p, h, _)| (*p, *h) == (pointer, hook))
+        .find_map(|(_, _, owner)| owner.upgrade());
+    shared.unwrap_or_else(|| {
+        let owner = Arc::new(OwnedUserData { pointer, free });
+        owners.push((pointer, hook, Arc::downgrade(&owner)));
+        owner
+    })
 }
 
 impl Drop for OwnedUserData {
@@ -119,11 +124,46 @@ struct LogRecord {
     message: String,
 }
 
+#[cfg(not(test))]
+use std::io::stderr as stderr_writer;
+#[cfg(test)]
+use test_stderr::writer as stderr_writer;
+
+/// Writes to stderr and keeps a copy that tests read.
+#[cfg(test)]
+pub(crate) mod test_stderr {
+    use std::io::{self, Write};
+    use std::sync::Mutex;
+
+    pub(crate) static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+    pub(crate) struct Writer;
+
+    pub(crate) fn writer() -> Writer {
+        Writer
+    }
+
+    impl Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            CAPTURED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(buf);
+            io::stderr().write_all(buf)?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            io::stderr().flush()
+        }
+    }
+}
+
 pub(crate) fn init_logging() -> Result<(), &'static str> {
     INSTALL
         .get_or_init(|| {
             let stderr = tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
+                .with_writer(stderr_writer)
                 .log_internal_errors(true);
             let subscriber = tracing_subscriber::registry()
                 .with(RoutingLayer { stderr })
@@ -468,12 +508,12 @@ fn ensure_forwarder() -> Result<(), String> {
     Ok(())
 }
 
-/// Sets or clears the process-wide log callback. `min_level` must be ERROR through
-/// TRACE, also when `callback` is NULL. The callback receives events at `min_level`
-/// and more severe; WARN receives WARN and ERROR. While set, it replaces stderr
-/// output; NULL restores stderr output controlled by `RUST_LOG`. Clearing discards
-/// queued events; they are not written to stderr. Calling again replaces the
-/// callback, level and `user_data`.
+/// Sets or clears the process-wide log callback. With a callback, `min_level`
+/// must be ERROR through TRACE; a clear (NULL `callback`) ignores it. The callback
+/// receives events at `min_level` and more severe; WARN receives WARN and ERROR.
+/// While set, it replaces stderr output; NULL restores stderr output controlled
+/// by `RUST_LOG`. Clearing discards queued events; they are not written to
+/// stderr. Calling again replaces the callback, level and `user_data`.
 ///
 /// Targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
 /// descendants, reach the callback. `RUST_LOG` does not filter callback events.
@@ -487,27 +527,29 @@ fn ensure_forwarder() -> Result<(), String> {
 /// events are dropped and the count is reported as one WARN record delivered at
 /// every `min_level`, at most once per second.
 ///
-/// Without a hook, the caller owns that registration's `user_data`. After a
-/// successful set or clear from another thread, the caller may free the old data.
-/// If called from the callback, keep the old data valid until that callback
-/// returns. With a hook, the FFI owns the data and calls the hook once after its
-/// registration is replaced or cleared and the last delivery ends. A set from the
-/// callback calls the hook after that callback returns. On failure, the hook runs
-/// for the passed `user_data` before this function returns. A clear also calls the
-/// hook for its passed `user_data` before returning. Passing the registered
-/// `user_data` and hook again, in a set, clear or failed call, keeps the data: the
-/// hook runs once, after the last registration that uses it ends. Hooks run on the replacing or
-/// clearing thread, on the forwarder thread after a callback set or while a
-/// delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
-/// The hook must not unwind or let an exception escape.
-/// Queued events go to the callback current at delivery.
+/// `user_data` and the `free_user_data` hook:
+/// - Without a hook, the caller owns the data. After a successful set or clear
+///   from another thread, the caller may free the old data. From the callback,
+///   keep the old data valid until that callback returns.
+/// - With a hook, the FFI owns the data. The hook runs once, after the
+///   registration is replaced or cleared and the last delivery that uses it
+///   ends. For a set from the callback, that is after the callback returns.
+/// - A failed call leaves the old registration unchanged and runs the hook for
+///   the passed `user_data` before it returns. A clear does the same.
+/// - Passing a `user_data` and hook that are still in use, registered or held
+///   by a running delivery, shares the data in a set, clear or failed call: the
+///   hook runs once, after the last use ends.
+/// - The hook runs on the replacing or clearing thread, on the forwarder thread
+///   when a delivery holds the data last, or on the caller's thread for a
+///   failure. It must not unwind or let an exception escape.
 ///
-/// A successful call from another thread waits for a running callback; do not
-/// hold a lock that the callback takes while you call this function.
+/// Queued events go to the callback current at delivery. A successful call from
+/// another thread waits for a running callback; do not hold a lock that the
+/// callback takes while you call this function.
 ///
 /// Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
-/// invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
-/// subscriber is installed or the forwarder thread cannot start.
+/// invalid level with a callback; `ZEROBUS_ERROR_INVALID_STATE` when another global
+/// tracing subscriber is installed or the forwarder thread cannot start.
 #[no_mangle]
 pub extern "C" fn zerobus_set_log_callback(
     callback: CLogCallback,
@@ -522,7 +564,7 @@ pub extern "C" fn zerobus_set_log_callback(
         return false;
     }
     ffi_guard(result, false, move || {
-        if !(1..=5).contains(&min_level.0) {
+        if callback.is_some() && !(1..=5).contains(&min_level.0) {
             write_result(
                 result,
                 CResult::message(

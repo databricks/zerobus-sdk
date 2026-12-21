@@ -34,9 +34,9 @@ use crate::{
     ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS,
     ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
     ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
-    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
-    ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH,
-    ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
+    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
+    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
     ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
@@ -6006,6 +6006,10 @@ fn ffi_struct_size_matches_each_public_struct() {
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_AUTH),
         std::mem::size_of::<CStreamAuth>()
     );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
+        std::mem::size_of::<crate::logging::CLogRecord>()
+    );
 }
 
 #[test]
@@ -7848,7 +7852,6 @@ mod log_callback {
             zero,
             set_log(Some(record_log), 6, b.ptr(), None),
             set_log(Some(record_log), -1, b.ptr(), None),
-            set_log(None, 0, ptr::null_mut(), None),
         ] {
             assert!(
                 !outcome.ok
@@ -7863,6 +7866,59 @@ mod log_callback {
         a.sync("l8");
         assert_eq!(a.count("l8-m1"), 1);
         assert_eq!(b.count("l8-m1"), 0);
+        // A clear ignores the level.
+        assert_ok(&set_log(None, 0, ptr::null_mut(), None));
+    }
+
+    #[test]
+    fn log_callback_clear_and_same_user_data_from_callback_keeps_it() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let data = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let hook: Hook = {
+            let data = data.clone();
+            Box::new(move |message: &str| {
+                if message == "l31-m1" {
+                    let data = data.load(Ordering::SeqCst) as *mut c_void;
+                    let cleared = set_log(None, LEVEL_WARN, ptr::null_mut(), None);
+                    let set = set_log(Some(record_log), LEVEL_WARN, data, Some(free_log_user_data));
+                    let _ = tx.send(cleared.ok && set.ok);
+                }
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        data.store(a.ptr() as usize, Ordering::SeqCst);
+        register_with_free(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l31-m1");
+        assert!(rx.recv_timeout(WAIT).expect("callback must finish"));
+        // The delivery that held the old registration has ended.
+        a.sync("l31");
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn log_callback_absent_or_cleared_prints_events_to_stderr() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let printed = |text: &str| {
+            let captured = crate::logging::test_stderr::CAPTURED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            String::from_utf8_lossy(&captured).contains(text)
+        };
+        // No callback is set; this clear only installs the subscriber.
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        tracing::error!(target: "zerobus_ffi::test", "l32-unset");
+        assert!(printed("l32-unset"));
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        a.sync("l32");
+        assert!(!printed("l32-sync"));
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        tracing::error!(target: "zerobus_ffi::test", "l32-cleared");
+        assert!(printed("l32-cleared"));
+        assert_eq!(a.count("l32-cleared"), 0);
     }
 
     // Counts forwarded flood events and the dropped events in drop reports.

@@ -251,6 +251,11 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_STREAM_AUTH 11
 
 /**
+ * `CLogRecord`.
+ */
+#define ZEROBUS_STRUCT_LOG_RECORD 12
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -2211,12 +2216,12 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
 
 /**
- * Sets or clears the process-wide log callback. `min_level` must be ERROR through
- * TRACE, also when `callback` is NULL. The callback receives events at `min_level`
- * and more severe; WARN receives WARN and ERROR. While set, it replaces stderr
- * output; NULL restores stderr output controlled by `RUST_LOG`. Clearing discards
- * queued events; they are not written to stderr. Calling again replaces the
- * callback, level and `user_data`.
+ * Sets or clears the process-wide log callback. With a callback, `min_level`
+ * must be ERROR through TRACE; a clear (NULL `callback`) ignores it. The callback
+ * receives events at `min_level` and more severe; WARN receives WARN and ERROR.
+ * While set, it replaces stderr output; NULL restores stderr output controlled
+ * by `RUST_LOG`. Clearing discards queued events; they are not written to
+ * stderr. Calling again replaces the callback, level and `user_data`.
  *
  * Targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
  * descendants, reach the callback. `RUST_LOG` does not filter callback events.
@@ -2230,27 +2235,29 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * events are dropped and the count is reported as one WARN record delivered at
  * every `min_level`, at most once per second.
  *
- * Without a hook, the caller owns that registration's `user_data`. After a
- * successful set or clear from another thread, the caller may free the old data.
- * If called from the callback, keep the old data valid until that callback
- * returns. With a hook, the FFI owns the data and calls the hook once after its
- * registration is replaced or cleared and the last delivery ends. A set from the
- * callback calls the hook after that callback returns. On failure, the hook runs
- * for the passed `user_data` before this function returns. A clear also calls the
- * hook for its passed `user_data` before returning. Passing the registered
- * `user_data` and hook again, in a set, clear or failed call, keeps the data: the
- * hook runs once, after the last registration that uses it ends. Hooks run on the replacing or
- * clearing thread, on the forwarder thread after a callback set or while a
- * delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
- * The hook must not unwind or let an exception escape.
- * Queued events go to the callback current at delivery.
+ * `user_data` and the `free_user_data` hook:
+ * - Without a hook, the caller owns the data. After a successful set or clear
+ *   from another thread, the caller may free the old data. From the callback,
+ *   keep the old data valid until that callback returns.
+ * - With a hook, the FFI owns the data. The hook runs once, after the
+ *   registration is replaced or cleared and the last delivery that uses it
+ *   ends. For a set from the callback, that is after the callback returns.
+ * - A failed call leaves the old registration unchanged and runs the hook for
+ *   the passed `user_data` before it returns. A clear does the same.
+ * - Passing a `user_data` and hook that are still in use, registered or held
+ *   by a running delivery, shares the data in a set, clear or failed call: the
+ *   hook runs once, after the last use ends.
+ * - The hook runs on the replacing or clearing thread, on the forwarder thread
+ *   when a delivery holds the data last, or on the caller's thread for a
+ *   failure. It must not unwind or let an exception escape.
  *
- * A successful call from another thread waits for a running callback; do not
- * hold a lock that the callback takes while you call this function.
+ * Queued events go to the callback current at delivery. A successful call from
+ * another thread waits for a running callback; do not hold a lock that the
+ * callback takes while you call this function.
  *
  * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
- * invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
- * subscriber is installed or the forwarder thread cannot start.
+ * invalid level with a callback; `ZEROBUS_ERROR_INVALID_STATE` when another global
+ * tracing subscriber is installed or the forwarder thread cannot start.
  */
 bool zerobus_set_log_callback(CLogCallback callback,
                               CLogLevel min_level,
