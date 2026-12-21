@@ -318,6 +318,9 @@
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
+- Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
+  of the SDK's native worker threads while they run, so a provider must not wait on
+  SDK calls such as `ZerobusSdk.GetToken`: they can deadlock or fail.
 
 ### Internal Changes
 

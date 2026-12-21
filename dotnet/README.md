@@ -649,7 +649,7 @@ A provider that implements only `GetHeaders()` needs no change.
 While either method runs, it holds one of the SDK's native worker threads (one per
 CPU core), so a slow fetch can delay other streams. Do not wait on SDK calls, such as
 `ZerobusSdk.GetToken` or a stream method, inside the provider: they need a free worker
-and can deadlock.
+and can deadlock or fail.
 See [`examples/JsonHeadersProvider`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonHeadersProvider) for a runnable version.
 
 ```csharp
