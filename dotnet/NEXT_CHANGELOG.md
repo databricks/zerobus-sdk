@@ -102,9 +102,9 @@
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
   overloads, and their `Async` versions, that take `TableProperties` and a
   `StreamAuth`. JSON rejects a descriptor; protobuf requires a non-empty
-  descriptor. A `CreateStream` call that passes `null` for both the client ID
-  and the secret now selects the `StreamAuth` overload, so its
-  `ArgumentNullException` names `auth`.
+  descriptor. A `CreateStream` or `CreateStreamAsync` call that passes `null`
+  for both the client ID and the secret now selects the `StreamAuth` overload,
+  so its `ArgumentNullException` names `auth`.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview) for
   personal access token authentication. The NuGet native library is built with
   the `pat-auth` feature.
