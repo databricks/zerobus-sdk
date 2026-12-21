@@ -57,14 +57,17 @@ static void on_log(const CLogRecord *record, void *user_data) {
 
 CResult result = { .struct_size = sizeof(CResult) };
 if (!zerobus_set_log_callback(on_log, CLogLevel_INFO, stderr, NULL, &result)) {
-    fprintf(stderr, "log callback: %s\n", result.error_message);
+    fprintf(stderr, "Log callback failed: %s\n", result.error_message ? result.error_message : "unknown error");
     zerobus_free_error_message(result.error_message);
 }
 
 /* Later: restore stderr output. The level is ignored. Without a hook, the
    caller may release user_data after this call returns. */
 result = (CResult){ .struct_size = sizeof(CResult) };
-zerobus_set_log_callback(NULL, 0, NULL, NULL, &result);
+if (!zerobus_set_log_callback(NULL, 0, NULL, NULL, &result)) {
+    fprintf(stderr, "Log callback clear failed: %s\n", result.error_message ? result.error_message : "unknown error");
+    zerobus_free_error_message(result.error_message);
+}
 ```
 
 The callback may call any SDK function, including `zerobus_set_log_callback`.
