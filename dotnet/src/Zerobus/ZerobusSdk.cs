@@ -84,7 +84,11 @@ public sealed class ZerobusSdk : IDisposable
     /// owns the callback. If two load contexts each load this SDK, the last
     /// call in either one wins. When a collectible load context unloads, the
     /// SDK in it unsets the callback if that copy set a factory, also when
-    /// another load context set one later.
+    /// another load context set one later. After this load context starts
+    /// unloading, a non-null factory throws <see cref="InvalidOperationException"/>.
+    /// The unload handler subscribes on the first SetLoggerFactory call. An unload
+    /// that started before that call is not replayed; call
+    /// <c>SetLoggerFactory(null)</c> yourself in that case.
     /// </para>
     /// <para>
     /// The call waits for a running log call. Do not call it while you hold a
@@ -125,7 +129,8 @@ public sealed class ZerobusSdk : IDisposable
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// Called from inside a logging provider callback.
+    /// Called from a logging provider callback or level probe, or a non-null
+    /// factory is set after this load context starts unloading.
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Non-retryable: the loaded native library has another ABI version, or the

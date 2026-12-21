@@ -717,16 +717,26 @@ to stderr, filtered by the `RUST_LOG` environment variable. To route those event
 into your own `Microsoft.Extensions.Logging` pipeline, call
 `ZerobusSdk.SetLoggerFactory`. The SDK brings only
 Microsoft.Extensions.Logging.Abstractions. This example also needs the
-Microsoft.Extensions.Logging and Microsoft.Extensions.Logging.Console packages:
+Microsoft.Extensions.Logging.Console package:
 
 ```csharp
+using Databricks.Zerobus;
 using Microsoft.Extensions.Logging;
 
-var factory = LoggerFactory.Create(b => b
+using var factory = LoggerFactory.Create(b => b
     .AddConsole()
     .AddFilter("Databricks.Zerobus", LogLevel.Information));
 
 ZerobusSdk.SetLoggerFactory(factory);
+try
+{
+    // Create SDK and streams here. Ingest in a loop, then flush.
+}
+finally
+{
+    ZerobusSdk.SetLoggerFactory(null);
+}
+// The factory is disposed after the callback is cleared.
 ```
 
 Call it once at startup. The setting is process-wide; the last call wins.
@@ -777,7 +787,11 @@ Error. Two consequences:
 - One `AssemblyLoadContext` per process owns the callback. If two load
   contexts each load this SDK, the last call in either one wins. When a
   collectible load context unloads, the SDK in it unsets the callback if that
-  copy set a factory, also when another load context set one later.
+  copy set a factory, also when another load context set one later. After the
+  load context starts unloading, a non-null factory throws
+  `InvalidOperationException`. The unload handler subscribes on the first
+  `SetLoggerFactory` call. An unload that started before that call is not
+  replayed; call `SetLoggerFactory(null)` yourself in that case.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
 - `SetLoggerFactory` throws a non-retryable `ZerobusException` when the loaded

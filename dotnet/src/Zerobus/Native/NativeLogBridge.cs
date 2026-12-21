@@ -26,6 +26,12 @@ namespace Databricks.Zerobus.Native;
 /// is put back.
 /// </para>
 /// <para>
+/// After this load context starts unloading, a non-null factory throws
+/// InvalidOperationException. The unload handler subscribes on the first
+/// SetLoggerFactory call. An unload that started before that call is not
+/// replayed; call SetLoggerFactory(null) yourself in that case.
+/// </para>
+/// <para>
 /// The native side delivers records on one thread (zerobus-ffi-log) through a
 /// bounded queue (4096). The trampoline never throws across the native
 /// boundary; a throwing provider or trace listener only loses that record.
@@ -48,6 +54,12 @@ internal static unsafe class NativeLogBridge
     private static readonly object s_lock = new();
     private static Registration? s_registration;
     private static bool s_unloadHandlerRegistered;
+    // Written with a volatile write before UnsetOnUnload takes s_lock; the
+    // setter reads it under s_lock.
+    private static bool s_unloading;
+
+    [ThreadStatic]
+    private static bool s_inProbe;
 
     /// <summary>
     /// True while a trampoline runs on this thread. Logging providers must not
@@ -78,16 +90,20 @@ internal static unsafe class NativeLogBridge
     /// behavior contract.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    /// Called from inside a logging provider callback.
+    /// Called from a logging provider callback or level probe, or a non-null
+    /// factory is set after this load context starts unloading.
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Non-retryable: the loaded native library has another ABI version, the
     /// native set failed, or the library does not export
     /// zerobus_set_log_callback.
     /// </exception>
-    internal static void SetLoggerFactory(ILoggerFactory? loggerFactory)
+    internal static void SetLoggerFactory(ILoggerFactory? loggerFactory) =>
+        SetLoggerFactoryCore(loggerFactory, allowProbeReentry: false);
+
+    private static void SetLoggerFactoryCore(ILoggerFactory? loggerFactory, bool allowProbeReentry)
     {
-        if (s_inCallback)
+        if (s_inCallback || (s_inProbe && !allowProbeReentry))
         {
             throw new InvalidOperationException(
                 "ZerobusSdk.SetLoggerFactory must not be called from a logging provider. Call it from application code instead.");
@@ -102,12 +118,23 @@ internal static unsafe class NativeLogBridge
 
         lock (s_lock)
         {
-            var old = Volatile.Read(ref s_registration);
+            ThrowIfUnloading(loggerFactory);
 
             // The probe runs before any swap, so a throwing probe leaves the
-            // registration unchanged.
-            var minLevel = loggerFactory is null ? CLogLevel.Error : ComputeMinLevel(loggerFactory);
+            // registration unchanged. Providers cannot reenter the setter.
+            var minLevel = CLogLevel.Error;
+            if (loggerFactory is not null)
+            {
+                s_inProbe = true;
+                try { minLevel = ComputeMinLevel(loggerFactory); }
+                finally { s_inProbe = false; }
+            }
 
+            // A provider can start unloading on this thread during the probe.
+            // The unload handler can then reenter this lock and clear the old
+            // registration, so read it only after the probe finishes.
+            ThrowIfUnloading(loggerFactory);
+            var old = Volatile.Read(ref s_registration);
             Volatile.Write(ref s_registration, loggerFactory is null ? null : new Registration(loggerFactory));
 
             CResult result;
@@ -138,30 +165,28 @@ internal static unsafe class NativeLogBridge
         }
     }
 
-    /// <summary>
-    /// Test-only seam around the ABI check (Debug builds only; Release calls
-    /// <see cref="NativeMethods.EnsureFfiAbi"/> directly). Tests may replace it
-    /// with a failing <see cref="FfiAbiGuard"/>; tests must restore the default
-    /// in finally.
-    /// </summary>
-#if DEBUG
-    internal static Action AbiCheckHook { get; set; } = NativeMethods.EnsureFfiAbi;
-#else
-    private static void AbiCheckHook() => NativeMethods.EnsureFfiAbi();
-#endif
+    private static void ThrowIfUnloading(ILoggerFactory? loggerFactory)
+    {
+        if (Volatile.Read(ref s_unloading) && loggerFactory is not null)
+        {
+            throw new InvalidOperationException(
+                "The SDK's load context is unloading, so no new logger factory can be registered.");
+        }
+    }
 
     /// <summary>
-    /// Test-only seam around the native set call (Debug builds only; Release
-    /// calls the P/Invoke directly). The default performs the real P/Invoke.
-    /// Tests may replace it to record arguments, return a failed
-    /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
-    /// tests must restore the default in finally.
+    /// Test seam around the ABI check in all build configurations. The default
+    /// calls <see cref="NativeMethods.EnsureFfiAbi"/>. Tests must restore it in finally.
     /// </summary>
-#if DEBUG
+    internal static Action AbiCheckHook { get; set; } = NativeMethods.EnsureFfiAbi;
+
+    /// <summary>
+    /// Test seam around the native set in all build configurations. The default
+    /// performs the real P/Invoke. Tests may record arguments, return a failed
+    /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
+    /// tests must restore it in finally.
+    /// </summary>
     internal static Func<IntPtr, int, CResult> NativeSetHook { get; set; } = RealNativeSet;
-#else
-    private static CResult NativeSetHook(IntPtr callback, int minLevel) => RealNativeSet(callback, minLevel);
-#endif
 
     private static CResult RealNativeSet(IntPtr callback, int minLevel)
     {
@@ -364,16 +389,34 @@ internal static unsafe class NativeLogBridge
     /// </summary>
     internal static void UnsetOnUnload()
     {
-        if (Volatile.Read(ref s_registration) is null)
+        Volatile.Write(ref s_unloading, true);
+
+        // From inside a log callback, a setter on another thread can hold
+        // s_lock while the native set waits for this callback to return, so
+        // never wait on s_lock here. The native set would also throw.
+        if (s_inCallback)
             return;
 
         try
         {
-            SetLoggerFactory(null);
+            lock (s_lock)
+            {
+                if (Volatile.Read(ref s_registration) is not null)
+                    SetLoggerFactoryCore(null, allowProbeReentry: true);
+            }
         }
         catch
         {
             // An unload must not throw; stderr output stays as it is.
+        }
+    }
+
+    /// <summary>Tests must reset the unload state in finally.</summary>
+    internal static void ResetUnloadStateForTests()
+    {
+        lock (s_lock)
+        {
+            Volatile.Write(ref s_unloading, false);
         }
     }
 }

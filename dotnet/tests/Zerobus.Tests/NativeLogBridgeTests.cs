@@ -203,8 +203,6 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".probe", LogLevel.Information, "message")));
     });
 
-#if DEBUG
-    // The native-set hook exists only in Debug builds.
     [Test]
     public void SetAndUnset_PassCallbackThenNullToNative() => WithCleanup(() =>
     {
@@ -279,21 +277,68 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".abi", LogLevel.Information, "message")));
     });
 
-    [Test]
-    public void Unload_UnsetsOnlyWhenThisCopyHasARegistration() => WithCleanup(() =>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Unload_UnsetsOnlyWhenThisCopyHasARegistration(bool registered) => WithCleanup(() =>
     {
         var calls = new List<IntPtr>();
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
-        ZerobusSdk.SetLoggerFactory(null);
+        ZerobusSdk.SetLoggerFactory(registered ? new StubLoggerFactory() : null);
         calls.Clear();
         NativeLogBridge.UnsetOnUnload();
+        NativeLogBridge.UnsetOnUnload();
+        Assert.That(calls, Is.EqualTo(registered ? new[] { IntPtr.Zero } : Array.Empty<IntPtr>()));
+    });
+
+    [Test]
+    public void Unload_DuringAbiCheckRejectsNewFactory() => WithCleanup(() =>
+    {
+        var calls = new List<IntPtr>();
+        NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
+        NativeLogBridge.AbiCheckHook = NativeLogBridge.UnsetOnUnload;
+        var ex = Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+        Assert.That(ex!.Message, Is.EqualTo(
+            "The SDK's load context is unloading, so no new logger factory can be registered."));
         Assert.That(calls, Is.Empty);
-        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
-        calls.Clear();
-        NativeLogBridge.UnsetOnUnload();
+    });
+
+    [Test]
+    public void Unload_DuringProbeClearsOldFactoryAndRejectsNewFactory() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var calls = new List<IntPtr>();
+        NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
+        var second = new StubLoggerFactory((_, _) => { NativeLogBridge.UnsetOnUnload(); return true; });
+        Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(second));
         Assert.That(calls, Is.EqualTo(new[] { IntPtr.Zero }));
+        Invoke(CLogLevel.Info, "unloaded", "message");
+        Assert.That(first.Entries, Is.Empty);
+        Assert.That(second.Entries, Is.Empty);
+    });
+
+    [Test]
+    public void Unload_AllowsExplicitNullSet() => WithCleanup(() =>
+    {
         NativeLogBridge.UnsetOnUnload();
-        Assert.That(calls, Has.Count.EqualTo(1));
+        var calls = new List<IntPtr>();
+        NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
+        Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(null));
+        Assert.That(calls, Is.EqualTo(new[] { IntPtr.Zero }));
+    });
+
+    [Test]
+    public void Probe_RejectsSetterAndKeepsRegistration() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var second = new StubLoggerFactory((_, _) => { ZerobusSdk.SetLoggerFactory(null); return true; });
+        var ex = Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(second));
+        Assert.That(ex!.Message, Is.EqualTo(
+            "ZerobusSdk.SetLoggerFactory must not be called from a logging provider. Call it from application code instead."));
+        Invoke(CLogLevel.Info, "reentry", "message");
+        Assert.That(first.Entries, Does.Contain((Core + ".reentry", LogLevel.Information, "message")));
+        Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(first));
     });
 
     [Test]
@@ -331,22 +376,18 @@ public class NativeLogBridgeTests
         Invoke(CLogLevel.Info, "throwing", "message");
         Assert.That(first.Entries, Does.Contain((Core + ".throwing", LogLevel.Information, "message")));
     });
-#endif
 
     private static void WithCleanup(Action action)
     {
-#if DEBUG
         var hook = NativeLogBridge.NativeSetHook;
         var abiCheck = NativeLogBridge.AbiCheckHook;
-#endif
         try { action(); }
         finally
         {
-#if DEBUG
             NativeLogBridge.NativeSetHook = hook;
             NativeLogBridge.AbiCheckHook = abiCheck;
-#endif
-            ZerobusSdk.SetLoggerFactory(null);
+            try { ZerobusSdk.SetLoggerFactory(null); }
+            finally { NativeLogBridge.ResetUnloadStateForTests(); }
         }
     }
 

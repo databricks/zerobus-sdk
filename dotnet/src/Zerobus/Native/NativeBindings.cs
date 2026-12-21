@@ -765,8 +765,8 @@ internal static partial class NativeMethods
 
     /// <summary>
     /// Sets or clears the process-wide log callback. <paramref name="minLevel"/>
-    /// must be a CLogLevel value (1-5), also when <paramref name="callback"/> is
-    /// NULL. <paramref name="freeUserData"/> is a <c>void (*)(void*)</c> hook
+    /// must be a CLogLevel value (1-5) when <paramref name="callback"/> is non-NULL;
+    /// clearing ignores it. <paramref name="freeUserData"/> is a <c>void (*)(void*)</c> hook
     /// for <paramref name="userData"/>, or NULL when the caller keeps it.
     /// Returns false and fills <paramref name="result"/> on failure.
     /// </summary>
