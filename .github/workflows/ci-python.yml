@@ -36,7 +36,9 @@ jobs:
           - os: windows-server-latest
             runner: { group: databricks-protected-runner-group, labels: windows-server-latest }
             pyVersion: '3.14'
-    runs-on: ${{ matrix.runner }}
+    runs-on:
+      group: ${{ matrix.runner.group }}
+      labels: ${{ matrix.runner.labels }}
     defaults:
       run:
         working-directory: python
@@ -55,8 +57,24 @@ jobs:
         run: git fetch --prune --unshallow || true
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.os != 'Linux' || matrix.pyVersion != '3.9'
         with:
           python-version: ${{ matrix.pyVersion }}
+
+      # setup-python has no Python 3.9 build for Ubuntu 26.04.
+      - uses: astral-sh/setup-uv@b75a909f75acd358c2196fb9a5f1299a9a8868a4 # v6.7.0
+        if: runner.os == 'Linux' && matrix.pyVersion == '3.9'
+        with:
+          version: '0.13.5'
+          enable-cache: false
+      - name: Install Python 3.9
+        if: runner.os == 'Linux' && matrix.pyVersion == '3.9'
+        env:
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/uv-python
+        run: |
+          uv python install --no-bin 3.9
+          python_path="$(uv python find --managed-python 3.9)"
+          dirname "$python_path" >> "$GITHUB_PATH"
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
@@ -111,7 +129,6 @@ jobs:
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/configure-pip.sh"
 
-      # Install every supported version; the last one is the default `python`.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: |
@@ -120,7 +137,19 @@ jobs:
             3.12
             3.13
             3.14
-            3.9
+      # setup-python has no Python 3.9 build for Ubuntu 26.04.
+      - uses: astral-sh/setup-uv@b75a909f75acd358c2196fb9a5f1299a9a8868a4 # v6.7.0
+        with:
+          version: '0.13.5'
+          enable-cache: false
+      - name: Install Python 3.9
+        env:
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/uv-python
+        run: |
+          uv python install --no-bin 3.9
+          python_path="$(uv python find --managed-python 3.9)"
+          "$python_path" -m venv "$RUNNER_TEMP/python39-venv"
+          echo "$RUNNER_TEMP/python39-venv/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
       - name: Copy root LICENSE for maturin
