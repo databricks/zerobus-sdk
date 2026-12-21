@@ -158,19 +158,60 @@ public class StreamAuthOwnershipTests
         Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
     }
 
+    [TestCase(false, 0)]
+    [TestCase(true, 0)]
+    [TestCase(false, -8)]
+    [TestCase(true, -8)]
+    public void CreateStream_SmallerNativeSize_RejectsBeforeAllocating(bool useAsync, int delta)
+    {
+        var managedSize = Marshal.SizeOf<CStreamAuth>();
+        var nativeSize = delta == 0 ? 0 : managedSize + delta;
+        var (ex, reachedNativeCall, provider) = CreateWithNativeStreamAuthSize((nuint)nativeSize, useAsync);
+        var found = nativeSize == 0
+            ? "it has no CStreamAuth"
+            : $"expected CStreamAuth size of at least {managedSize}, found {nativeSize}";
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex.IsRetryable, Is.False);
+            Assert.That(ex.RawMessage, Is.EqualTo(
+                $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version."));
+            Assert.That(reachedNativeCall, Is.False);
+            Assert.That(provider.CallCount, Is.Zero);
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+            Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+            Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
-    public void CreateStream_SizeMismatch_RejectsBeforeAllocating(bool useAsync)
+    public void CreateStream_LargerNativeSize_ReachesNativeCall(bool useAsync)
+    {
+        var nativeSize = (nuint)Marshal.SizeOf<CStreamAuth>() + 8;
+        var (ex, reachedNativeCall, provider) = CreateWithNativeStreamAuthSize(nativeSize, useAsync);
+        Assert.Multiple(() =>
+        {
+            Assert.That(reachedNativeCall, Is.True);
+            Assert.That(ex.RawMessage, Does.Not.Contain("incompatible"));
+            Assert.That(provider.CallCount, Is.Zero);
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+            Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+            Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
+        });
+    }
+
+    // A NULL SDK also fails in the FFI after it frees the handle, so only the
+    // hook shows whether the size check stopped the create.
+    private static (ZerobusException Error, bool ReachedNativeCall, CountingProvider Provider)
+        CreateWithNativeStreamAuthSize(nuint nativeSize, bool useAsync)
     {
         var provider = new CountingProvider();
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var reachedNativeCall = false;
         try
         {
-            // A NULL SDK also fails in the FFI after it frees the handle, so
-            // only the hook shows that the size check stopped the create.
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
-            NativeInterop.StreamAuthSizeOverrideForTest = (nuint)Marshal.SizeOf<CStreamAuth>() + 8;
+            NativeInterop.StreamAuthSizeOverrideForTest = nativeSize;
             var auth = StreamAuth.Headers(provider);
             var table = new TableProperties("table", [1]);
             ZerobusException? ex;
@@ -183,17 +224,7 @@ public class StreamAuthOwnershipTests
             {
                 ex = Assert.Throws<ZerobusException>(() => sdk.CreateStream(table, auth));
             }
-            Assert.Multiple(() =>
-            {
-                Assert.That(ex!.IsRetryable, Is.False);
-                Assert.That(ex.RawMessage, Is.EqualTo(
-                    $"The loaded zerobus_ffi native library is incompatible: expected CStreamAuth size {Marshal.SizeOf<CStreamAuth>()}, found {Marshal.SizeOf<CStreamAuth>() + 8}. Install the native library that matches this SDK version."));
-                Assert.That(reachedNativeCall, Is.False);
-                Assert.That(provider.CallCount, Is.Zero);
-                Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
-                Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
-                Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
-            });
+            return (ex!, reachedNativeCall, provider);
         }
         finally
         {
@@ -201,6 +232,7 @@ public class StreamAuthOwnershipTests
             NativeInterop.BeforeStreamAuthCreateCallForTest = null;
         }
     }
+
     [TestCase("genericName", false, "tableProperties")]
     [TestCase("genericName", true, "tableProperties")]
     [TestCase("table", false, "tableProperties")]

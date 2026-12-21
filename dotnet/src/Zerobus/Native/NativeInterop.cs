@@ -602,7 +602,8 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
-    // A library with another CStreamAuth layout would read the wrong fields.
+    // A library without CStreamAuth, or with a smaller one, cannot read every
+    // field this SDK sets. A larger one reads the fields it adds as zero.
     private static void CheckStreamAuthSize()
     {
 #if DEBUG
@@ -610,10 +611,13 @@ internal static class NativeInterop
 #else
         var nativeSize = NativeStreamAuthSize.Value;
 #endif
-        if (nativeSize != StreamAuthSize)
+        if (nativeSize < StreamAuthSize)
         {
+            var found = nativeSize == 0
+                ? "it has no CStreamAuth"
+                : $"expected CStreamAuth size of at least {StreamAuthSize}, found {nativeSize}";
             throw new ZerobusException(
-                $"The loaded zerobus_ffi native library is incompatible: expected CStreamAuth size {StreamAuthSize}, found {nativeSize}. Install the native library that matches this SDK version.",
+                $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version.",
                 isRetryable: false);
         }
     }
