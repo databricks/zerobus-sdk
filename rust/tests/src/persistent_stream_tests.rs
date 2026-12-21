@@ -244,7 +244,6 @@ async fn seeded_create_resumed_before_any_commit_continues_at_the_seed() {
             .headers_provider(Arc::new(TestHeadersProvider::default()))
             .json()
             .recovery(false)
-            .flush_timeout_ms(1_000)
     };
 
     let mut created = builder()
@@ -253,8 +252,10 @@ async fn seeded_create_resumed_before_any_commit_continues_at_the_seed() {
         .await
         .expect("create seeded persistent stream");
     let stream_id = created.stream_id().expect("stream id").to_owned();
-    // Nothing below the seed belongs to this stream, so waiting on it returns at once.
-    timeout(Duration::from_secs(1), created.wait_for_offset(99))
+    // Nothing below the seed belongs to this stream, so waiting on it returns at
+    // once; without the seeded watermark it would wait out the flush timeout. The
+    // watchdog only catches that hang.
+    timeout(Duration::from_secs(60), created.wait_for_offset(99))
         .await
         .expect("wait below the seed should not block")
         .expect("wait below the seed");

@@ -1866,12 +1866,14 @@ Configure ordinary gRPC streams with `ack_callback`; configure gRPC mux streams 
 
 *(Requires `features = ["eos"]`; in development.)*
 
-Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. Two methods open a stream:
+Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. It also has a setter of its own:
 
 ```rust
 pub fn offset_id_seed(self, seed: OffsetId) -> Self
 ```
 Sets the offset of the first record of a new stream; without it, `build()` starts at 0. `seed` must be from 0 to 2^62. Only `build()` uses it: `build()` and `validate()` fail with `ZerobusError::InvalidArgument` for a seed outside that range, and `resume()` for any seed. The last call wins.
+
+Two methods open a stream:
 
 ```rust
 pub async fn build(self) -> ZerobusResult<PersistentStream>
