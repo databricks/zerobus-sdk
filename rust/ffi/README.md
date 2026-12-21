@@ -123,11 +123,12 @@ fails, read `zerobus_arrow_stream_get_unacked_batches` before free. Flush and cl
 only ingests that have an offset when they start, so call close only after every other
 call on the handle has returned or called back.
 
-For an IPC-only stream, pending operations still run after free, and the stream runs with
-them, headers-provider and token callbacks included, until the last one completes. Without
-a `free_user_data` hook, keep `user_data` valid until then. For a C Data stream, free
+For an IPC-only stream, pending operations still run after free. For a C Data stream, free
 aborts them: pending operations fail, except an ingest that already queued its batch, which
 still reports its offset. Do not call any function on a handle concurrently with free. Already-scheduled work and its completion callbacks may continue. The header describes the C Data shutdown requirements.
+
+An IPC-only stream runs until its last pending operation completes, headers-provider and
+token callbacks included. Without a `free_user_data` hook, keep `user_data` valid until then.
 
 ## Cross-compilation
 
