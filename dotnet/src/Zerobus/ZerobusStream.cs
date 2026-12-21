@@ -655,7 +655,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
             throw new ZerobusException("The source stream is already claimed for recreation.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, -1);
+                isRetryable: false, ZerobusErrorCode.InvalidState, null);
     }
 
     internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);

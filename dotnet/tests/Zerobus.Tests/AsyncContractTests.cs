@@ -306,7 +306,7 @@ public class AsyncContractTests
         var provider = new Provider();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => (kind, format) switch
         {
             ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth, null, cts.Token),
@@ -323,7 +323,7 @@ public class AsyncContractTests
             ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token", null, cts.Token),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var parameter = format == "untyped" ? "tableProperties" : "tableName";
         var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
@@ -340,7 +340,7 @@ public class AsyncContractTests
         var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
             "auth" => sdk.CreateStreamAsync(tableProperties, StreamAuth.OAuth("id", "secret"), options, cts.Token),
@@ -349,7 +349,7 @@ public class AsyncContractTests
             "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options, cts.Token),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
@@ -366,7 +366,7 @@ public class AsyncContractTests
         var provider = new Provider();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
             "auth" => sdk.CreateStreamAsync(tableProperties, auth, null, cts.Token),
@@ -375,7 +375,7 @@ public class AsyncContractTests
             "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", null, cts.Token),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var task = Call();
         Assert.That(task.IsCanceled, Is.True);
     }
