@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
+    AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
@@ -80,13 +80,83 @@ pub struct CZerobusStream {
     _private: [u8; 0],
 }
 
-// Result type for FFI calls
+/// No error.
+pub const ZEROBUS_ERROR_NONE: i32 = 0;
+/// Channel creation failed.
+pub const ZEROBUS_ERROR_CHANNEL_CREATION: i32 = 1;
+/// Stream creation failed.
+pub const ZEROBUS_ERROR_CREATE_STREAM: i32 = 2;
+/// TLS connection failed.
+pub const ZEROBUS_ERROR_TLS_CONNECTION: i32 = 3;
+/// The Zerobus endpoint is invalid.
+pub const ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT: i32 = 4;
+/// The table name is invalid.
+pub const ZEROBUS_ERROR_INVALID_TABLE_NAME: i32 = 5;
+/// The workspace URL is invalid.
+pub const ZEROBUS_ERROR_INVALID_UC_ENDPOINT: i32 = 6;
+/// The workspace token is invalid.
+pub const ZEROBUS_ERROR_INVALID_UC_TOKEN: i32 = 7;
+/// The stream is closed.
+pub const ZEROBUS_ERROR_STREAM_CLOSED: i32 = 8;
+/// An argument is invalid.
+pub const ZEROBUS_ERROR_INVALID_ARGUMENT: i32 = 9;
+/// The schema is invalid.
+pub const ZEROBUS_ERROR_INVALID_SCHEMA: i32 = 10;
+/// The server response was unexpected.
+pub const ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE: i32 = 11;
+/// The stream state is invalid.
+pub const ZEROBUS_ERROR_INVALID_STATE: i32 = 12;
+/// A connection timed out.
+pub const ZEROBUS_ERROR_CONNECTION_TIMEOUT: i32 = 13;
+/// Token fetch failed.
+pub const ZEROBUS_ERROR_TOKEN_FETCH: i32 = 14;
+/// The token endpoint is temporarily unavailable.
+pub const ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE: i32 = 15;
+/// Schema fetch failed.
+pub const ZEROBUS_ERROR_SCHEMA_FETCH: i32 = 16;
+/// Unary ingest failed.
+pub const ZEROBUS_ERROR_UNARY_INGEST: i32 = 17;
+/// A required pointer or handle is invalid.
+pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
+/// The FFI caught a panic.
+pub const ZEROBUS_ERROR_PANIC: i32 = 19;
+/// Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
+/// Reserved for blocking calls in multiplexed ack callbacks; unused.
+pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
+/// An error kind with no code in this library.
+pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
+
+/// Result of an FFI call. Zero-initialize it and set `struct_size` to
+/// `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`
+/// and the maximum is 4096 bytes. Larger sizes up to the maximum are accepted;
+/// fields are written and remaining bytes zeroed. A size outside that range
+/// fails without writing; owned callback data is still freed.
+/// Async callbacks receive the end of the last field the library writes in
+/// `struct_size`; read a field only if `struct_size` covers its end.
 #[repr(C)]
 pub struct CResult {
+    pub struct_size: usize,
     pub success: bool,
     pub error_message: *mut c_char,
     pub is_retryable: bool,
+    /// Stable `ZEROBUS_ERROR_*` value; values may be added and are never reused.
+    /// Treat unrecognized values as `ZEROBUS_ERROR_UNKNOWN`.
+    pub error_code: i32,
+    /// Standard gRPC status (0-16) for CREATE_STREAM, STREAM_CLOSED, or
+    /// UNARY_INGEST; -1 for other errors or when no status is available.
+    pub grpc_code: i32,
 }
+
+/// Smallest `struct_size` accepted for `CResult`: the end of `grpc_code`.
+/// Never changes, even when fields are appended.
+pub(crate) const CRESULT_MIN_SIZE: usize =
+    offset_of!(CResult, grpc_code) + std::mem::size_of::<i32>();
+
+/// End of the last `CResult` field this library writes; today the same value
+/// as `CRESULT_MIN_SIZE`. Raise this (not the minimum) when appending a field,
+/// and pass it as `fields_end` to `write_sized_struct`.
+pub(crate) const CRESULT_FIELDS_END: usize = CRESULT_MIN_SIZE;
 
 /// Represents a single record (either Proto or JSON)
 ///
@@ -108,23 +178,111 @@ pub struct CRecordArray {
 }
 
 impl CResult {
+    /// Base for library-provided results: all fields zeroed and `struct_size`
+    /// at `CRESULT_FIELDS_END`, the end of the last field the library writes.
+    /// Padding is not part of the contract: a caller reads a field only when
+    /// the callback's `struct_size` covers the field's end.
+    pub(crate) fn zeroed() -> Self {
+        let mut result: Self = unsafe { std::mem::zeroed() };
+        result.struct_size = CRESULT_FIELDS_END;
+        result
+    }
+
+    pub(crate) fn message(message: &str, is_retryable: bool, error_code: i32) -> Self {
+        CResult {
+            success: false,
+            error_message: CString::new(message)
+                .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
+                .into_raw(),
+            is_retryable,
+            error_code,
+            grpc_code: -1,
+            ..Self::zeroed()
+        }
+    }
+
     pub(crate) fn success() -> Self {
         CResult {
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            error_code: ZEROBUS_ERROR_NONE,
+            grpc_code: -1,
+            ..Self::zeroed()
         }
+    }
+
+    /// Error for the check of one input: an invalid argument becomes
+    /// `ZEROBUS_ERROR_INVALID_POINTER` when that input is NULL. Call it at the
+    /// check that failed, so a NULL input elsewhere can't change the code.
+    pub(crate) fn input_error(err: ZerobusError, is_null: bool) -> Self {
+        let mut result = Self::error(err);
+        if result.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT {
+            result.error_code = input_error_code(is_null);
+        }
+        result
     }
 
     pub(crate) fn error(err: ZerobusError) -> Self {
         let is_retryable = err.is_retryable();
+        let error_code = match &err {
+            ZerobusError::ChannelCreationError(_) => ZEROBUS_ERROR_CHANNEL_CREATION,
+            ZerobusError::CreateStreamError(_) => ZEROBUS_ERROR_CREATE_STREAM,
+            ZerobusError::FailedToEstablishTlsConnectionError => ZEROBUS_ERROR_TLS_CONNECTION,
+            ZerobusError::InvalidZerobusEndpointError(_) => ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
+            ZerobusError::InvalidTableName(_) => ZEROBUS_ERROR_INVALID_TABLE_NAME,
+            ZerobusError::InvalidUCEndpointError(_) => ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
+            ZerobusError::InvalidUCTokenError(_) => ZEROBUS_ERROR_INVALID_UC_TOKEN,
+            ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
+            ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
+            ZerobusError::UnexpectedStreamResponseError(_) => {
+                ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE
+            }
+            ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
+            ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
+            ZerobusError::TokenFetchError(_) => ZEROBUS_ERROR_TOKEN_FETCH,
+            ZerobusError::TokenTemporarilyUnavailable { .. } => {
+                ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+            }
+            ZerobusError::SchemaFetchError { .. } => ZEROBUS_ERROR_SCHEMA_FETCH,
+            ZerobusError::UnaryIngestError(_) => ZEROBUS_ERROR_UNARY_INGEST,
+            _ => ZEROBUS_ERROR_UNKNOWN,
+        };
+        let grpc_code = match &err {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status) => match status.code() {
+                GrpcCode::Ok => 0,
+                GrpcCode::Cancelled => 1,
+                GrpcCode::Unknown => 2,
+                GrpcCode::InvalidArgument => 3,
+                GrpcCode::DeadlineExceeded => 4,
+                GrpcCode::NotFound => 5,
+                GrpcCode::AlreadyExists => 6,
+                GrpcCode::PermissionDenied => 7,
+                GrpcCode::ResourceExhausted => 8,
+                GrpcCode::FailedPrecondition => 9,
+                GrpcCode::Aborted => 10,
+                GrpcCode::OutOfRange => 11,
+                GrpcCode::Unimplemented => 12,
+                GrpcCode::Internal => 13,
+                GrpcCode::Unavailable => 14,
+                GrpcCode::DataLoss => 15,
+                GrpcCode::Unauthenticated => 16,
+                _ => 2, // Future gRPC codes map to UNKNOWN.
+            },
+            _ => -1,
+        };
         let message = CString::new(err.to_string())
             .unwrap_or_else(|_| CString::new("Unknown error").unwrap());
-
         CResult {
             success: false,
             error_message: message.into_raw(),
             is_retryable,
+            error_code,
+            grpc_code,
+            ..Self::zeroed()
         }
     }
 }
@@ -138,12 +296,14 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 ///
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
-/// before changing fields. New fields are only appended. A library reads the
-/// first `struct_size` bytes. A `struct_size` smaller than the end of
+/// before changing fields. New fields are only appended. An appended field
+/// must start at or after the previous `sizeof`. A library reads the first
+/// `struct_size` bytes. A `struct_size` smaller than the end of
 /// `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
 /// struct with non-zero bytes this library does not know, makes stream
-/// creation fail with a non-retryable error. Every `bool` field must hold 0
-/// or 1.
+/// creation fail with a non-retryable error. A struct from an older header (at
+/// least the minimum) gets defaults for the fields it does not cover. Every
+/// `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
@@ -194,11 +354,26 @@ pub struct CStreamConfigurationOptions {
         ),
     >,
     pub ack_user_data: *mut std::ffi::c_void,
+    /// When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
+    pub has_max_ingest_payload_bytes: bool,
+    /// Maximum total encoded record bytes per ingest call, for JSON and proto
+    /// records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+    /// A larger ingest call fails with a non-retryable error before any send;
+    /// the `_nowait` calls drop such a record without reporting it. A value
+    /// above the default passes this check, but the server rejects a request
+    /// above 10 MiB.
+    pub max_ingest_payload_bytes: u64,
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an
 // opaque user_data pointer whose synchronization remains the caller's contract.
 unsafe impl Send for CStreamConfigurationOptions {}
+
+// The new bool must sit right after the original layout, not in its tail padding.
+const _: () = assert!(
+    std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+        == STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+);
 
 // Helper to convert C string to Rust String
 pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'static str> {
@@ -211,12 +386,20 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
         .map_err(|_| "Invalid UTF-8 string")
 }
 
+/// Read a required C string. A failure carries its own error code:
+/// `ZEROBUS_ERROR_INVALID_POINTER` for NULL, else invalid argument.
+pub(crate) unsafe fn required_c_str(c_str: *const c_char) -> Result<String, CResult> {
+    c_str_to_string(c_str).map_err(|e| {
+        CResult::input_error(
+            ZerobusError::InvalidArgument(e.to_string()),
+            c_str.is_null(),
+        )
+    })
+}
+
 /// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end
-/// of `ack_user_data`, its last field when `struct_size` was added. Keep this
-/// value when appending a field, give the new field a default in
-/// `default_stream_configuration_options`, which fills fields a smaller
-/// caller struct does not cover, and add a new `bool` field to the
-/// `bool_fields` list in `read_stream_configuration_options`.
+/// of `ack_user_data`, its last field when `struct_size` was added. Never
+/// changes, even when fields are appended.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
@@ -224,6 +407,23 @@ pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
 // The struct and README docs name this size for 64-bit targets.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
+
+/// End of the last `CStreamConfigurationOptions` field this library writes.
+/// When appending a field, raise this to its end (not the minimum). Give the
+/// new field a default in `default_stream_configuration_options`, which fills
+/// fields a smaller caller struct does not cover. A new `bool` field also goes
+/// in the `bool_fields` list in `read_stream_configuration_options`. An
+/// appended field must start at or after the previous `sizeof`, and the struct
+/// must not end in tail padding (add an explicit reserved field instead), so
+/// `struct_size` tells the layouts apart.
+pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
+    std::mem::offset_of!(CStreamConfigurationOptions, max_ingest_payload_bytes)
+        + std::mem::size_of::<u64>();
+
+// The struct ends at its last field, with no tail padding.
+const _: () = assert!(
+    std::mem::size_of::<CStreamConfigurationOptions>() == STREAM_CONFIGURATION_OPTIONS_FIELDS_END
+);
 
 /// Returns the default stream options that `zerobus_get_default_config` writes.
 pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {
@@ -245,6 +445,8 @@ pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOpti
         ack_on_ack: None,
         ack_on_error: None,
         ack_user_data: ptr::null_mut(),
+        has_max_ingest_payload_bytes: false,
+        max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES as u64,
     }
 }
 
@@ -258,6 +460,28 @@ impl CStreamConfigurationOptions {
                 usize::MAX
             ))
         })
+    }
+
+    /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or
+    /// `None` to keep the core default.
+    pub(crate) fn max_ingest_payload_bytes_usize(&self) -> ZerobusResult<Option<usize>> {
+        if !self.has_max_ingest_payload_bytes {
+            return Ok(None);
+        }
+        if self.max_ingest_payload_bytes == 0 {
+            return Err(ZerobusError::InvalidArgument(
+                "max_ingest_payload_bytes must be at least 1".to_string(),
+            ));
+        }
+        usize::try_from(self.max_ingest_payload_bytes)
+            .map(Some)
+            .map_err(|_| {
+                ZerobusError::InvalidArgument(format!(
+                    "max_ingest_payload_bytes {} exceeds the maximum {}",
+                    self.max_ingest_payload_bytes,
+                    usize::MAX
+                ))
+            })
     }
 }
 
@@ -293,6 +517,10 @@ pub(crate) unsafe fn read_stream_configuration_options(
                 offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
                 "has_callback_max_wait_time_ms",
             ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
+                "has_max_ingest_payload_bytes",
+            ),
         ],
     )
     .map(Some)
@@ -321,7 +549,7 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
     bool_fields: &[(usize, &str)],
 ) -> ZerobusResult<T> {
     let full_size = std::mem::size_of::<T>();
-    let given = ptr::read(ptr.cast::<usize>());
+    let given = ptr::read_unaligned(ptr.cast::<usize>());
     if given < min_size {
         return Err(ZerobusError::InvalidArgument(format!(
             "{name}.struct_size is {given}; the minimum is {min_size}"
@@ -364,15 +592,21 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
 
 /// Writes `value` into a caller struct whose first field is `uintptr_t
 /// struct_size`, leaving that field as the caller set it. Writes the first
-/// `min(struct_size, size_of::<T>())` bytes and zeroes the rest of
-/// `struct_size`, so a newer caller struct passes the unknown-bytes check.
+/// `min(struct_size, fields_end)` bytes and zeroes the rest of `struct_size`.
+/// Grow `fields_end` when appending fields; keep `min_size` unchanged.
 /// Touches nothing past `struct_size`. Returns false and writes nothing when
 /// `out` is NULL or `struct_size` is below `min_size` or above 4096 bytes.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. A non-null `out` must
-/// point to at least `struct_size` writable bytes.
-pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: &T) -> bool {
+/// point to at least `struct_size` writable bytes. `fields_end` must be between
+/// `size_of::<usize>()` and `size_of::<T>()`, inclusive.
+pub(crate) unsafe fn write_sized_struct<T>(
+    out: *mut T,
+    min_size: usize,
+    fields_end: usize,
+    value: &T,
+) -> bool {
     if out.is_null() {
         return false;
     }
@@ -381,7 +615,7 @@ pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: 
         return false;
     }
     let header = std::mem::size_of::<usize>();
-    let len = given.min(std::mem::size_of::<T>());
+    let len = given.min(fields_end);
     ptr::copy_nonoverlapping(
         (value as *const T).cast::<u8>().add(header),
         out.cast::<u8>().add(header),
@@ -421,14 +655,25 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
 
 /// A single header key-value pair for C FFI.
 ///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 /// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+/// Values for keys ending in `-bin` must be standard base64 text, padded or
+/// unpadded. The SDK decodes them; raw binary values are not supported.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
     pub value: *mut c_char,
 }
 
-/// A collection of headers returned from the headers provider callback.
+/// A collection of headers filled by the headers provider callback.
+///
+/// The SDK zeroes this buffer and sets `struct_size` to its size before the
+/// callback. Write only fields fully covered by that size. Set `struct_size`
+/// to the size written, at most the supplied size; leaving it unchanged means
+/// the whole supplied buffer was written. The minimum is the end of
+/// `error_message`. An invalid returned size fails the call with a
+/// non-retryable error; cleanup uses only complete fields covered by that size,
+/// capped at the supplied buffer size.
 ///
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
@@ -438,22 +683,27 @@ pub struct CHeader {
 ///
 /// `headers` must come from `zerobus_alloc_header_array`, and `error_message`
 /// from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
-/// SDK takes ownership of the whole `CHeaders` and frees it after each call, so
-/// the callback must not free it or return static or shared memory.
+/// SDK owns and frees these contents after each call, not the struct itself.
+/// The callback must not free them or use static or shared memory.
 #[repr(C)]
 pub struct CHeaders {
+    pub struct_size: usize,
     pub headers: *mut CHeader,
     pub count: usize,
     pub error_message: *mut c_char,
 }
 
+/// Smallest accepted size: the end of `error_message`. Never changes.
+pub(crate) const CHEADERS_MIN_SIZE: usize =
+    offset_of!(CHeaders, error_message) + std::mem::size_of::<*mut c_char>();
+
 /// Function pointer type for the headers provider callback.
-/// The callback should return a CHeaders struct.
+/// Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
 /// retries when recovery is enabled.
-/// The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
-pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
+pub type HeadersProviderCallback =
+    extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
 ///
@@ -467,6 +717,125 @@ pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_voi
 /// May run on an internal SDK thread (a tokio worker, not necessarily the
 /// thread that created the stream), so it must be safe to call from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
+
+/// Authentication kind for `CStreamAuth`. Zero is not a valid kind.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CStreamAuthKind(pub u32);
+
+impl CStreamAuthKind {
+    /// Authenticate with a headers callback.
+    pub const HEADERS_PROVIDER: CStreamAuthKind = CStreamAuthKind(1);
+    /// Authenticate with OAuth client credentials.
+    pub const OAUTH: CStreamAuthKind = CStreamAuthKind(2);
+    /// Authenticate with a personal access token (Private Preview).
+    #[cfg(feature = "pat-auth")]
+    pub const PAT: CStreamAuthKind = CStreamAuthKind(3);
+    /// Authenticate with an external IdP token.
+    pub const FEDERATED: CStreamAuthKind = CStreamAuthKind(4);
+}
+
+/// Stream authentication. Zero the struct, including padding, and set
+/// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
+/// The minimum accepted size is the end of `cache_identity` (80 bytes on
+/// 64-bit targets). Sizes below that minimum or above 4096 are rejected.
+/// Unknown trailing bytes must be zero.
+///
+/// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
+/// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
+/// rejects `headers_callback`, `client_id`, `client_secret`,
+/// `idp_token_callback`, and `cache_identity`. FEDERATED uses
+/// `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
+/// `client_id` selects account federation. It rejects `headers_callback`,
+/// `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+/// A null `CStreamAuth` pointer or a null required field fails with
+/// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+/// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+///
+/// A null struct, or one with a size below the minimum or above 4096, leaves
+/// `user_data` with the caller. Otherwise, the FFI takes it when
+/// `free_user_data` is set, even if another size or field check rejects the
+/// struct. The hook runs exactly once: at once if no callback owner takes
+/// `user_data`; otherwise after the last owner drops and its callbacks return,
+/// which can be after a failed create returns. Without
+/// the hook, the caller must keep `user_data` alive until all callbacks finish.
+/// Callbacks and the free hook may run on internal threads, must be thread-safe,
+/// and must not unwind across the C boundary.
+/// Strings and the struct need only remain valid until the create call returns.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CStreamAuth {
+    pub struct_size: usize,
+    pub kind: CStreamAuthKind,
+    /// Required for HEADERS_PROVIDER; follows `HeadersProviderCallback`.
+    pub headers_callback:
+        Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>,
+    pub user_data: *mut std::ffi::c_void,
+    pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    /// Required for OAUTH; optional federation client ID for FEDERATED.
+    pub client_id: *const c_char,
+    /// Required for OAUTH.
+    pub client_secret: *const c_char,
+    /// Required for PAT.
+    pub token: *const c_char,
+    /// Required for FEDERATED; follows `IdpTokenSupplierCallback`.
+    pub idp_token_callback: Option<
+        extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut crate::federated::CIdpToken),
+    >,
+    /// A stable, non-empty id for one logical federated identity. For account-level
+    /// federation, streams on the same SDK that write the same table with the same id
+    /// share one exchanged token, and two ids never share one. Workload identity
+    /// federation caches by `client_id` instead.
+    /// Never derive it from a pointer, which can be reused.
+    pub cache_identity: *const c_char,
+}
+
+/// Smallest `struct_size` accepted for `CStreamAuth`: the end of
+/// `cache_identity`, its last field in the first version. Never changes,
+/// even when fields are appended.
+pub(crate) const C_STREAM_AUTH_MIN_SIZE: usize =
+    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>();
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(C_STREAM_AUTH_MIN_SIZE == 80);
+
+pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
+pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
+    "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
+    "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
+    "CStreamAuth sets fields this library does not support; zero them or use a newer library";
+
+/// Copies `*auth` and rejects nonzero unknown trailing bytes.
+///
+/// # Safety
+/// A non-null `auth` must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_stream_auth(
+    auth: *const CStreamAuth,
+) -> Result<CStreamAuth, &'static str> {
+    if auth.is_null() {
+        return Err(NULL_STREAM_AUTH);
+    }
+    // Zero is valid for every field, including nullable callbacks.
+    read_sized_struct(
+        auth,
+        C_STREAM_AUTH_MIN_SIZE,
+        std::mem::zeroed(),
+        "CStreamAuth",
+        &[],
+    )
+    .map_err(|_| {
+        let size = ptr::read_unaligned(auth.cast::<usize>());
+        if size < C_STREAM_AUTH_MIN_SIZE {
+            STREAM_AUTH_TOO_SMALL
+        } else if size > MAX_STRUCT_SIZE {
+            STREAM_AUTH_TOO_LARGE
+        } else {
+            STREAM_AUTH_UNKNOWN_FIELDS
+        }
+    })
+}
 
 /// Function pointer type for async stream creation completion.
 ///
@@ -561,11 +930,37 @@ impl HeadersProvider for CallbackHeadersProvider {
             ));
         }
 
-        // Call the callback synchronously.
-        let c_headers = (self.callback)(self.user_data);
+        // Call the callback synchronously with a zeroed, library-owned buffer.
+        let buffer_size = std::mem::size_of::<CHeaders>();
+        let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
+        c_headers.struct_size = buffer_size;
+        (self.callback)(self.user_data, &mut c_headers);
 
         // Release the lock before processing
         self.in_use.store(false, Ordering::SeqCst);
+
+        // Do not use read_sized_struct here: an oversize value must not make
+        // us read past the buffer we actually gave to the callback.
+        let returned_size = c_headers.struct_size;
+        if !(CHEADERS_MIN_SIZE..=buffer_size).contains(&returned_size) {
+            zerobus_free_headers(&mut c_headers);
+            return Err(ZerobusError::InvalidArgument(format!(
+                "Headers provider error: CHeaders.struct_size is {returned_size}; \
+                 expected {CHEADERS_MIN_SIZE}..={buffer_size}"
+            )));
+        }
+
+        // Discard any bytes the callback did not claim to write. When fields
+        // are appended, a partially covered field must also keep its default.
+        unsafe {
+            ptr::write_bytes(
+                (&mut c_headers as *mut CHeaders)
+                    .cast::<u8>()
+                    .add(returned_size),
+                0,
+                buffer_size - returned_size,
+            );
+        }
 
         // Check for error
         if !c_headers.error_message.is_null() {
@@ -574,7 +969,7 @@ impl HeadersProvider for CallbackHeadersProvider {
                     .to_string_lossy()
                     .into_owned()
             };
-            zerobus_free_headers(c_headers);
+            zerobus_free_headers(&mut c_headers);
             // A message from `zerobus_alloc_retryable_error_message` carries the
             // marker prefix and reports a temporary failure; strip the marker
             // and surface it as a retryable error.
@@ -613,7 +1008,7 @@ impl HeadersProvider for CallbackHeadersProvider {
                     })
             };
             if let Some(problem) = problem {
-                zerobus_free_headers(c_headers);
+                zerobus_free_headers(&mut c_headers);
                 return Err(ZerobusError::InvalidArgument(format!(
                     "Headers provider error: callback returned {problem}; \
                      return a header array from zerobus_alloc_header_array \
@@ -640,13 +1035,13 @@ impl HeadersProvider for CallbackHeadersProvider {
             }
         }
 
-        zerobus_free_headers(c_headers);
+        zerobus_free_headers(&mut c_headers);
         Ok(headers)
     }
 }
 
 /// Allocate a zeroed `CHeader` array of `count` elements for a headers callback
-/// to populate and return in a `CHeaders`.
+/// to store in the `CHeaders` it fills.
 ///
 /// Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
 /// `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,
@@ -727,27 +1122,43 @@ pub extern "C" fn zerobus_alloc_retryable_error_message(
     }
 }
 
-/// Free headers returned from callback
+/// Free the contents of `headers`, not the caller-owned struct. Null is a no-op.
+/// Read only complete fields covered by `struct_size`, capped at this library's
+/// struct size even if the reported size is invalid. Without a complete count,
+/// the array itself is freed but its elements cannot be identified and are leaked.
+/// The caller must supply valid pointers in each covered field.
 #[no_mangle]
-pub extern "C" fn zerobus_free_headers(headers: CHeaders) {
+pub extern "C" fn zerobus_free_headers(headers: *mut CHeaders) {
     ffi_guard(ptr::null_mut(), (), move || {
-        if !headers.headers.is_null() {
-            unsafe {
-                let headers_slice = std::slice::from_raw_parts_mut(headers.headers, headers.count);
-                for header in headers_slice {
-                    if !header.key.is_null() {
-                        let _ = CString::from_raw(header.key);
-                    }
-                    if !header.value.is_null() {
-                        let _ = CString::from_raw(header.value);
-                    }
-                }
-                libc::free(headers.headers as *mut std::ffi::c_void);
-            }
+        if headers.is_null() {
+            return;
         }
-        if !headers.error_message.is_null() {
-            unsafe {
-                let _ = CString::from_raw(headers.error_message);
+        unsafe {
+            let size = ptr::read(headers.cast::<usize>()).min(std::mem::size_of::<CHeaders>());
+            let headers_end = offset_of!(CHeaders, headers) + std::mem::size_of::<*mut CHeader>();
+            let count_end = offset_of!(CHeaders, count) + std::mem::size_of::<usize>();
+            if size >= headers_end {
+                let array = (*headers).headers;
+                if !array.is_null() {
+                    let count = if size >= count_end {
+                        (*headers).count
+                    } else {
+                        0
+                    };
+                    let headers_slice = std::slice::from_raw_parts_mut(array, count);
+                    for header in headers_slice {
+                        if !header.key.is_null() {
+                            let _ = CString::from_raw(header.key);
+                        }
+                        if !header.value.is_null() {
+                            let _ = CString::from_raw(header.value);
+                        }
+                    }
+                    libc::free(array as *mut std::ffi::c_void);
+                }
+            }
+            if size >= CHEADERS_MIN_SIZE && !(*headers).error_message.is_null() {
+                let _ = CString::from_raw((*headers).error_message);
             }
         }
     })
@@ -1054,36 +1465,69 @@ pub(crate) fn validate_stream_ptr_mut<'a>(
     unsafe { Ok(&mut *(stream as *mut ZerobusStream)) }
 }
 
-/// Helper to write error result
-pub(crate) fn write_error_result(result: *mut CResult, message: &str, is_retryable: bool) {
-    if !result.is_null() {
-        unsafe {
-            // Free any message left by a prior write before overwriting. This closes a
-            // leak on the panic path: a guarded body can populate `result` via
-            // `write_error_result` and then panic, after which `ffi_guard`'s panic arm
-            // writes again. Callers pass a zero-initialized `CResult` (error_message
-            // NULL), so the first write frees nothing.
-            if !(*result).error_message.is_null() {
-                drop(CString::from_raw((*result).error_message));
-            }
-            *result = CResult {
-                success: false,
-                error_message: CString::new(message)
-                    .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
-                    .into_raw(),
-                is_retryable,
-            };
-        }
+/// True when a non-null result can hold the ABI's mandatory fields and its
+/// `struct_size` is at most `MAX_STRUCT_SIZE`, the cap `write_sized_struct` uses.
+pub(crate) fn result_size_valid(result: *mut CResult) -> bool {
+    result.is_null() || {
+        let given = unsafe { ptr::read(result.cast::<usize>()) };
+        (CRESULT_MIN_SIZE..=MAX_STRUCT_SIZE).contains(&given)
     }
 }
 
-/// Helper to write success result
-pub(crate) fn write_success_result(result: *mut CResult) {
-    if !result.is_null() {
-        unsafe {
-            *result = CResult::success();
+/// Write a result, or free its message if no result was requested.
+pub(crate) fn write_result(result: *mut CResult, value: CResult) {
+    if result.is_null() {
+        if !value.error_message.is_null() {
+            unsafe {
+                drop(CString::from_raw(value.error_message));
+            }
         }
+        return;
     }
+    unsafe {
+        write_sized_struct(result, CRESULT_MIN_SIZE, CRESULT_FIELDS_END, &value);
+    }
+}
+
+/// Write a message with an explicit error code.
+pub(crate) fn write_error_code(
+    result: *mut CResult,
+    message: &str,
+    is_retryable: bool,
+    error_code: i32,
+) {
+    if !result.is_null() && result_size_valid(result) {
+        unsafe {
+            // A panic after a previous write must not leak the previous message.
+            if !(*result).error_message.is_null() {
+                drop(CString::from_raw((*result).error_message));
+            }
+        }
+        write_result(result, CResult::message(message, is_retryable, error_code));
+    }
+}
+
+/// Classify a null input pointer separately from invalid input.
+pub(crate) fn input_error_code(is_null: bool) -> i32 {
+    if is_null {
+        ZEROBUS_ERROR_INVALID_POINTER
+    } else {
+        ZEROBUS_ERROR_INVALID_ARGUMENT
+    }
+}
+
+/// Write an invalid-argument error.
+pub(crate) fn write_invalid_argument(result: *mut CResult, message: &str, is_retryable: bool) {
+    write_error_code(
+        result,
+        message,
+        is_retryable,
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+    );
+}
+
+pub(crate) fn write_success_result(result: *mut CResult) {
+    write_result(result, CResult::success());
 }
 
 /// Best-effort human-readable message extracted from a caught panic payload.
@@ -1101,13 +1545,23 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// `extern "C"` boundary. On a caught panic it writes a non-retryable error to
 /// `result` and returns `sentinel`, the function's normal failure value. Pass a
 /// null `result` for entry points that have no `CResult` out-parameter.
+/// A result whose `struct_size` is below `CRESULT_MIN_SIZE` or above
+/// `MAX_STRUCT_SIZE` returns the sentinel without running or writing.
 pub(crate) fn ffi_guard<R>(result: *mut CResult, sentinel: R, body: impl FnOnce() -> R) -> R {
+    if !result_size_valid(result) {
+        return sentinel;
+    }
     // AssertUnwindSafe is sound here: on a caught panic the call is abandoned
     // and the sentinel returned, so partially-updated state is never observed.
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
         Err(payload) => {
-            write_error_result(result, &panic_message(payload.as_ref()), false);
+            write_error_code(
+                result,
+                &panic_message(payload.as_ref()),
+                false,
+                ZEROBUS_ERROR_PANIC,
+            );
             sentinel
         }
     }

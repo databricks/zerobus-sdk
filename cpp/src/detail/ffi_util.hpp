@@ -28,7 +28,7 @@ inline const char* checked_c_str(const std::string& s, const char* what) {
 }
 
 // The wrapper and header must be updated together on ABI breaks.
-constexpr std::uint32_t kExpectedFfiAbiVersion = 2;
+constexpr std::uint32_t kExpectedFfiAbiVersion = 5;
 static_assert(kExpectedFfiAbiVersion == ZEROBUS_FFI_ABI_VERSION,
               "C++ wrapper and FFI header ABI versions differ");
 
@@ -61,7 +61,7 @@ inline void ensure_ffi_abi() {
 /// freed (via `zerobus_free_error_message`) before throwing.
 class ResultGuard {
  public:
-  ResultGuard() : result_{} {}
+  ResultGuard() : result_{} { result_.struct_size = sizeof(result_); }
 
   ~ResultGuard() {
     // Defensive: if the message was set but never consumed (e.g. the caller

@@ -343,6 +343,12 @@ impl Supervisor {
                     // failure is accepted below, that failure becomes the next trigger.
                     let recovery_error = error.clone();
 
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(notify) =
+                        self.test_hooks.recovery_backoff_started.lock().await.take()
+                    {
+                        notify.notify_one();
+                    }
                     let close_during_backoff = tokio::select! {
                         biased;
                         request = self.close.wait_for_request(&mut close_rx) => request.is_some(),
@@ -350,6 +356,12 @@ impl Supervisor {
                     };
                     if close_during_backoff {
                         return self.finish(Err(recovery_error)).await;
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(notify) =
+                        self.test_hooks.recovery_backoff_elapsed.lock().await.take()
+                    {
+                        notify.notify_one();
                     }
                     if matches!(self.close.state(), CloseState::Finalized(_)) {
                         return self.finalized_result();

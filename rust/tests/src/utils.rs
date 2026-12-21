@@ -72,6 +72,34 @@ pub async fn run_with_paused_time_watchdog<F: std::future::Future>(future: F) ->
     output
 }
 
+/// Keeps virtual time fixed during real I/O; the timeout only detects a hung test.
+pub async fn run_with_paused_time_watchdog_timeout<F: std::future::Future>(
+    future: F,
+    timeout: std::time::Duration,
+) -> F::Output {
+    let keep_clock_active = tokio::spawn(std::future::poll_fn(|cx| {
+        cx.waker().wake_by_ref();
+        std::task::Poll::<()>::Pending
+    }));
+    let (watchdog_tx, watchdog_rx) = tokio::sync::oneshot::channel();
+    let (_cancel_tx, cancel_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if matches!(
+            cancel_rx.recv_timeout(timeout),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            let _ = watchdog_tx.send(());
+        }
+    });
+
+    let output = tokio::select! {
+        output = future => output,
+        _ = watchdog_rx => panic!("operation exceeded the {timeout:?} wall-clock watchdog"),
+    };
+    keep_clock_active.abort();
+    output
+}
+
 #[derive(Default)]
 pub struct TestHeadersProvider {}
 

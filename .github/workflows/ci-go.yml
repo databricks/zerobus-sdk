@@ -174,10 +174,13 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
       - name: Build Rust FFI
-        run: make build-rust
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make build-rust
 
       - name: Build Go SDK
         run: make build-go
+
+      - name: Build Rust FFI tests
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make test-rust TEST_ARGS=--no-run
 
       - name: Run tests
         run: make test

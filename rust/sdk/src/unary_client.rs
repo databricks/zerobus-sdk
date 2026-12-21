@@ -9,8 +9,12 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(feature = "test-hooks")]
+use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(feature = "test-hooks")]
+use tokio::sync::{oneshot, Notify};
 use tracing::{debug, instrument, warn};
 
 use crate::backoff::retry_with_delays;
@@ -39,6 +43,9 @@ pub(crate) struct UnaryOptions {
 #[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct UnaryIngestResult {}
+
+#[cfg(feature = "test-hooks")]
+type RetryBackoffNotifications = (Arc<Notify>, Arc<Notify>, oneshot::Sender<ZerobusError>);
 
 /// A client that ingests JSON records into one table without opening a stream.
 ///
@@ -82,6 +89,8 @@ pub struct UnaryClient {
     /// only the token that call was served.
     headers_provider_factory: HeadersProviderFactory,
     options: UnaryOptions,
+    #[cfg(feature = "test-hooks")]
+    retry_backoff_notifications: Mutex<Option<RetryBackoffNotifications>>,
 }
 
 impl fmt::Debug for UnaryClient {
@@ -104,7 +113,23 @@ impl UnaryClient {
             table_name,
             headers_provider_factory,
             options,
+            #[cfg(feature = "test-hooks")]
+            retry_backoff_notifications: Mutex::new(None),
         }
+    }
+
+    /// Test-only: observes the next retry's error and its backoff starting and ending.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn arm_retry_backoff_notifications(
+        &self,
+    ) -> (Arc<Notify>, Arc<Notify>, oneshot::Receiver<ZerobusError>) {
+        let started = Arc::new(Notify::new());
+        let ended = Arc::new(Notify::new());
+        let (error_tx, error_rx) = oneshot::channel();
+        *self.retry_backoff_notifications.lock().unwrap() =
+            Some((Arc::clone(&started), Arc::clone(&ended), error_tx));
+        (started, ended, error_rx)
     }
 
     /// Sends a single record; the same as [`ingest_records`](Self::ingest_records)
@@ -240,8 +265,14 @@ impl UnaryClient {
         } else {
             1
         };
+        #[cfg(feature = "test-hooks")]
+        let backoff_ended = Mutex::new(None::<Arc<Notify>>);
         let mut attempts = 0u32;
         let attempt = || {
+            #[cfg(feature = "test-hooks")]
+            if let Some(ended) = backoff_ended.lock().unwrap().take() {
+                ended.notify_one();
+            }
             attempts += 1;
             let attempt_no = attempts;
             async move {
@@ -260,7 +291,21 @@ impl UnaryClient {
             }
         };
         let should_retry = |e: &ZerobusError| {
-            should_retry_initial_connection(e, options.recovery, &mut auth_retry_available)
+            let retry =
+                should_retry_initial_connection(e, options.recovery, &mut auth_retry_available);
+            #[cfg(feature = "test-hooks")]
+            if retry {
+                if let Some((started, ended, error_tx)) =
+                    self.retry_backoff_notifications.lock().unwrap().take()
+                {
+                    let _ = error_tx.send(e.clone());
+                    *backoff_ended.lock().unwrap() = Some(ended);
+                    // No await separates this signal from arming the retry sleep,
+                    // or the end signal above from its completion.
+                    started.notify_one();
+                }
+            }
+            retry
         };
         retry_with_delays(
             options.recovery_backoff_ms,

@@ -29,6 +29,11 @@
   seed above 0 reports `seed - 1` as its `resume_watermark()`. A server without
   seed support ignores a seed above 0, and the stream then fails on its first
   record.
+- Added `ArrowSchemaOptions::omit_columns_with_defaults` (`arrow-flight` feature).
+  When set, `arrow_schema_from_uc_columns_with_options` and
+  `arrow_schema_from_uc_schema_with_options` leave out top-level columns that have a
+  column `DEFAULT` value, so the server can fill the default for them. The default is
+  `false`, so existing callers see no change; it may become `true` in a future release.
 
 ### Bug Fixes
 
@@ -39,6 +44,12 @@
   SDK value, not ignored.
 
 ### Internal Changes
+
+- Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal
+  cause. It is backed by two internal getters, `ZerobusStream::published_error()` and the
+  Arrow stream's `terminal_error()`, that return the cause if the stream failed on its own.
+  Both getters are `#[doc(hidden)]` and for the bindings only, not user API. The native ABI
+  is now 7; release a `jni/v*` build from this source before the next Java release.
 
 ### Breaking Changes
 

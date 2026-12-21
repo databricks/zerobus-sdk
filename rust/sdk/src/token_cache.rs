@@ -178,6 +178,30 @@ impl TokenCache {
         }
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn shorten_federated_token_lifetime(
+        &self,
+        cache_identity: &str,
+        table_name: &str,
+        max_remaining: Duration,
+    ) -> Result<(), &'static str> {
+        let key = TokenKey::with_scheme(AuthScheme::Federated, cache_identity, "", table_name);
+        let slot = self.entries.lock().await.get(&key).cloned();
+        let slot = slot.ok_or("cached token not found")?;
+        let mut guard = slot.token.lock().await;
+        let cached = guard.as_mut().ok_or("cached token not found")?;
+        cached.expires_at = cached.expires_at.min(Instant::now() + max_remaining);
+        if cached.is_expired()
+            || cached.generation <= slot.rejected_generation.load(Ordering::SeqCst)
+        {
+            return Err("cached token is not valid for proactive refresh");
+        }
+        if !self.needs_refresh(cached) {
+            return Err("cached token is not due for proactive refresh");
+        }
+        Ok(())
+    }
+
     /// Returns a valid token, leaving a proactive refresh unbounded. Used where
     /// there is no stream-setup budget to bound by, such as the standalone
     /// `OAuthHeadersProvider::new`. Callers with a setup deadline use
@@ -599,6 +623,25 @@ impl TokenCache {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl crate::ZerobusSdk {
+    /// Test-only hook: shortens an account-level token's lifetime, preserving its
+    /// original TTL and generation. Requires the token to remain valid and refresh-due.
+    #[doc(hidden)]
+    pub async fn test_shorten_federated_token_lifetime(
+        &self,
+        supplier_identity: &str,
+        table_name: &str,
+        max_remaining: Duration,
+    ) -> Result<(), &'static str> {
+        let cache_identity =
+            crate::headers_provider::account_level_cache_identity(supplier_identity);
+        self.token_cache
+            .shorten_federated_token_lifetime(&cache_identity, table_name, max_remaining)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,6 +687,99 @@ mod tests {
         cached.expires_at = Instant::now() + remaining;
         cached.original_ttl = Duration::from_secs(3600);
         cached.refresh_retry_at = None;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_hook_shortens_only_the_matching_federated_token_expiry() {
+        let cache = TokenCache::new(true, DEFAULT_REFRESH_BUFFER);
+        let (_, generation) = cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |_| async {
+                Ok(fetched("cached", Some(3600)))
+            })
+            .await
+            .unwrap();
+        let key = TokenKey::with_scheme(AuthScheme::Federated, "fed-al:identity", "", "c.s.t");
+        let slot = cache.entries.lock().await.get(&key).cloned().unwrap();
+        let expiry = slot.token.lock().await.as_ref().unwrap().expires_at;
+
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime("other", "c.s.t", Duration::from_secs(120))
+                .await,
+            Err("cached token not found")
+        );
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "other",
+                    Duration::from_secs(120)
+                )
+                .await,
+            Err("cached token not found")
+        );
+        assert_eq!(slot.token.lock().await.as_ref().unwrap().expires_at, expiry);
+        assert!(!cache.needs_refresh(slot.token.lock().await.as_ref().unwrap()));
+
+        cache
+            .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::from_secs(120))
+            .await
+            .unwrap();
+        {
+            let guard = slot.token.lock().await;
+            let cached = guard.as_ref().unwrap();
+            assert_eq!(cached.expires_at, Instant::now() + Duration::from_secs(120));
+            assert_eq!(cached.original_ttl, Duration::from_secs(3600));
+            assert_eq!(cached.generation, generation);
+            assert_eq!(cached.value, "cached");
+            assert_eq!(cached.refresh_retry_at, None);
+            assert_eq!(slot.rejected_generation.load(Ordering::SeqCst), 0);
+            assert!(!cached.is_expired());
+            assert!(cache.needs_refresh(cached));
+        }
+        cache
+            .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::from_secs(240))
+            .await
+            .unwrap();
+        assert_eq!(
+            slot.token.lock().await.as_ref().unwrap().expires_at,
+            Instant::now() + Duration::from_secs(120)
+        );
+        let (_, refreshed_generation) = cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |reason| async move {
+                assert!(matches!(reason, MintReason::Refresh));
+                Ok(fetched("refreshed", Some(3600)))
+            })
+            .await
+            .unwrap();
+        assert!(refreshed_generation > generation);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_hook_rejects_tokens_outside_proactive_refresh_window() {
+        let cache = TokenCache::new(true, DEFAULT_REFRESH_BUFFER);
+        cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |_| async {
+                Ok(fetched("cached", Some(3600)))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "c.s.t",
+                    Duration::from_secs(3600)
+                )
+                .await,
+            Err("cached token is not due for proactive refresh")
+        );
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::ZERO)
+                .await,
+            Err("cached token is not valid for proactive refresh")
+        );
     }
 
     #[tokio::test]

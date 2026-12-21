@@ -10,6 +10,7 @@ package zerobus
 
 #include <stdlib.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -18,9 +19,12 @@ typedef struct CZerobusSdk { uint8_t _private[0]; } CZerobusSdk;
 
 // Result type (identical layout to CResult in ffi.go).
 typedef struct CResult {
+    uintptr_t struct_size;
     bool success;
     char *error_message;
     bool is_retryable;
+    int32_t error_code;
+    int32_t grpc_code;
 } CResult;
 
 // Header types used by the headers-provider callback (same as ffi.go).
@@ -30,21 +34,29 @@ typedef struct CHeader {
 } CHeader;
 
 typedef struct CHeaders {
+    uintptr_t struct_size;
     CHeader *headers;
     uintptr_t count;
     char *error_message;
 } CHeaders;
 
-typedef CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, CHeaders *out);
 typedef void (*HeadersProviderFreeCallback)(void *user_data);
 
 // Arrow stream opaque handle.
 typedef struct CArrowStream { uint8_t _private[0]; } CArrowStream;
 
 // Arrow stream configuration options.
-// ipc_compression: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+#define ZEROBUS_ARROW_COMPRESSION_NONE -1
+#define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
+#define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
+#define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
+#define ZEROBUS_ARROW_DICTIONARY_HYDRATE 0
+#define ZEROBUS_ARROW_DICTIONARY_RESEND 1
+#define ZEROBUS_ARROW_DICTIONARY_DELTA 2
 typedef struct CArrowStreamConfigurationOptions {
-    uintptr_t max_inflight_batches;
+    uintptr_t struct_size;
+    uint64_t  max_inflight_batches;
     bool      recovery;
     uint64_t  recovery_timeout_ms;
     uint64_t  recovery_backoff_ms;
@@ -53,7 +65,10 @@ typedef struct CArrowStreamConfigurationOptions {
     uint64_t  flush_timeout_ms;
     uint64_t  connection_timeout_ms;
     int32_t   ipc_compression;
-    int64_t   stream_paused_max_wait_time_ms;
+    bool      has_stream_paused_max_wait_time_ms;
+    uint64_t  stream_paused_max_wait_time_ms;
+    int32_t   dictionary_handling;
+    uint32_t  reserved0;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.
@@ -71,16 +86,26 @@ extern void goFreeHeadersProvider(uintptr_t handle);
 // C callback wrapper for arrow streams — calls the same Go function as the
 // regular stream callback. We define it here as a static so it exists in this
 // translation unit without conflicting with ffi.go's cHeadersCallback.
-static CHeaders cArrowHeadersCallback(void *userData) {
-    CHeader   *headers = NULL;
-    uintptr_t  count   = 0;
-    char      *error   = NULL;
+static void cArrowHeadersCallback(void *userData, CHeaders *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CHeaders)) size = sizeof(CHeaders);
+    out->struct_size = size;
+    // The original fields are required; later fields may be absent.
+    if (size < offsetof(CHeaders, error_message) + sizeof(out->error_message)) return;
+    CHeader *headers = NULL;
+    uintptr_t count = 0;
+    char *error = NULL;
     goGetHeaders((uintptr_t)userData, &headers, &count, &error);
-    CHeaders result;
-    result.headers       = headers;
-    result.count         = count;
-    result.error_message = error;
-    return result;
+    out->headers = headers;
+    out->count = count;
+    out->error_message = error;
+}
+
+// Invoke the bridge with an integer handle for package tests.
+static void testArrowHeadersCallback(uintptr_t handle, CHeaders *out) {
+    cArrowHeadersCallback((void *)handle, out);
 }
 
 // Same as ffi.go's cFreeHeadersProvider; a distinct static keeps this
@@ -113,33 +138,48 @@ extern CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(
 
 // External-IdP token federation (see ffi.go for the callback contract).
 typedef struct CIdpToken {
+    uintptr_t struct_size;
     char *token;
     char *error_message;
     bool is_retryable;
+    uint8_t reserved0[7];
 } CIdpToken;
 
-typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+typedef void (*IdpTokenSupplierCallback)(void *user_data, CIdpToken *out);
 
-// Struct kinds for the structs mirrored above; values must match zerobus.h.
+// Struct kinds for the C structs mirrored in this preamble; values must match
+// zerobus.h.
 #define ZEROBUS_STRUCT_RESULT 1
 #define ZEROBUS_STRUCT_HEADER 5
 #define ZEROBUS_STRUCT_HEADERS 6
 #define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
 #define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
+#define ZEROBUS_STRUCT_STREAM_AUTH 11
 extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *isRetryable);
 extern void goFreeIdpTokenSupplier(uintptr_t handle);
 
 // Distinct statics from ffi.go's so the two translation units do not conflict.
-static CIdpToken cArrowIdpTokenCallback(void *userData) {
-    CIdpToken result;
-    result.token = NULL;
-    result.error_message = NULL;
-    result.is_retryable = false;
-    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
-    return result;
+static void cArrowIdpTokenCallback(void *userData, CIdpToken *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CIdpToken)) size = sizeof(CIdpToken);
+    out->struct_size = size;
+    if (size < offsetof(CIdpToken, is_retryable) + sizeof(out->is_retryable)) return;
+    char *token = NULL, *error = NULL;
+    bool retryable = false;
+    goGetIdpToken((uintptr_t)userData, &token, &error, &retryable);
+    out->token = token;
+    out->error_message = error;
+    out->is_retryable = retryable;
+}
+
+// Invoke the IdP token bridge with an integer handle for package tests.
+static void testArrowIdpTokenCallback(uintptr_t handle, CIdpToken *out) {
+    cArrowIdpTokenCallback((void *)handle, out);
 }
 
 static void cArrowFreeIdpTokenSupplier(void *userData) {
@@ -207,8 +247,17 @@ import (
 	"unsafe"
 )
 
-// ffiArrowMirrorStructSizes returns the compile-time sizes of the Arrow C
-// structs mirrored in arrow_ffi.go's cgo preamble, keyed by their
+// These package-test helpers call the actual C bridges.
+func ffiTestArrowHeadersCallback(handle uintptr, out unsafe.Pointer) {
+	C.testArrowHeadersCallback(C.uintptr_t(handle), (*C.CHeaders)(out))
+}
+
+func ffiTestArrowIdpTokenCallback(handle uintptr, out unsafe.Pointer) {
+	C.testArrowIdpTokenCallback(C.uintptr_t(handle), (*C.CIdpToken)(out))
+}
+
+// ffiArrowMirrorStructSizes returns the compile-time sizes of the C structs
+// mirrored in arrow_ffi.go's cgo preamble, keyed by their
 // ZEROBUS_STRUCT_* kind. The mirror-size test compares them with what the
 // native library reports, so a preamble drift fails instead of corrupting the
 // native call.
@@ -283,33 +332,36 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 		connTimeout = d.ConnectionTimeoutMs
 	}
 	// Map Go IPCCompressionType to the C wire values: -1=None, 0=LZ4, 1=Zstd.
-	var ipcCompression int32
+	var ipcCompression C.int32_t
 	switch opts.IPCCompression {
 	case IPCCompressionNone:
-		ipcCompression = -1
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_NONE
 	case IPCCompressionLZ4Frame:
-		ipcCompression = 0
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME
 	default: // IPCCompressionDefault, IPCCompressionZstd
-		ipcCompression = 1
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_ZSTD
 	}
 
-	// Map Go stream_paused_max_wait_time_ms: nil → -1 (wait full server duration).
-	var streamPausedMaxWait int64 = -1
+	var streamPausedMaxWait C.uint64_t
+	var hasStreamPausedMaxWait C.bool
 	if opts.StreamPausedMaxWaitTimeMs != nil {
-		streamPausedMaxWait = int64(*opts.StreamPausedMaxWaitTimeMs)
+		streamPausedMaxWait = C.uint64_t(*opts.StreamPausedMaxWaitTimeMs)
+		hasStreamPausedMaxWait = true
 	}
 
 	return C.CArrowStreamConfigurationOptions{
-		max_inflight_batches:           C.uintptr_t(maxInflight),
-		recovery:                       C.bool(recovery),
-		recovery_timeout_ms:            C.uint64_t(recoveryTimeout),
-		recovery_backoff_ms:            C.uint64_t(recoveryBackoff),
-		recovery_retries:               C.uint32_t(recoveryRetries),
-		server_lack_of_ack_timeout_ms:  C.uint64_t(serverAckTimeout),
-		flush_timeout_ms:               C.uint64_t(flushTimeout),
-		connection_timeout_ms:          C.uint64_t(connTimeout),
-		ipc_compression:                C.int32_t(ipcCompression),
-		stream_paused_max_wait_time_ms: C.int64_t(streamPausedMaxWait),
+		struct_size:                        C.sizeof_CArrowStreamConfigurationOptions,
+		max_inflight_batches:               C.uint64_t(maxInflight),
+		recovery:                           C.bool(recovery),
+		recovery_timeout_ms:                C.uint64_t(recoveryTimeout),
+		recovery_backoff_ms:                C.uint64_t(recoveryBackoff),
+		recovery_retries:                   C.uint32_t(recoveryRetries),
+		server_lack_of_ack_timeout_ms:      C.uint64_t(serverAckTimeout),
+		flush_timeout_ms:                   C.uint64_t(flushTimeout),
+		connection_timeout_ms:              C.uint64_t(connTimeout),
+		ipc_compression:                    ipcCompression,
+		has_stream_paused_max_wait_time_ms: hasStreamPausedMaxWait,
+		stream_paused_max_wait_time_ms:     streamPausedMaxWait,
 	}
 }
 
@@ -336,7 +388,7 @@ func sdkCreateArrowStream(
 	pinner.Pin(cSchema)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_create_arrow_stream(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -375,7 +427,7 @@ func sdkCreateArrowStreamWithHeadersProvider(
 	handle := newHeadersProviderHandle(headersProvider)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createArrowStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -421,7 +473,7 @@ func sdkCreateArrowStreamWithFederatedToken(
 	pinner.Pin(cSchema)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createArrowStreamWithFederatedToken(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -462,7 +514,7 @@ func arrowStreamIngestBatch(streamPtr unsafe.Pointer, ipcBytes []byte) (int64, e
 	cBytes := (*C.uint8_t)(unsafe.SliceData(ipcBytes))
 	pinner.Pin(cBytes)
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_arrow_stream_ingest_batch(
 		(*C.CArrowStream)(streamPtr),
 		cBytes,
@@ -477,7 +529,7 @@ func arrowStreamIngestBatch(streamPtr unsafe.Pointer, ipcBytes []byte) (int64, e
 
 // arrowStreamWaitForOffset blocks until the server acknowledges the given offset.
 func arrowStreamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_wait_for_offset(
 		(*C.CArrowStream)(streamPtr),
 		C.int64_t(offset),
@@ -491,7 +543,7 @@ func arrowStreamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
 
 // arrowStreamFlush flushes all pending batches and waits for acknowledgment.
 func arrowStreamFlush(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_flush((*C.CArrowStream)(streamPtr), &cres)
 	if !ok {
 		return arrowFfiResult(cres)
@@ -501,7 +553,7 @@ func arrowStreamFlush(streamPtr unsafe.Pointer) error {
 
 // arrowStreamClose gracefully closes the stream.
 func arrowStreamClose(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_close((*C.CArrowStream)(streamPtr), &cres)
 	if !ok {
 		return arrowFfiResult(cres)
@@ -512,7 +564,7 @@ func arrowStreamClose(streamPtr unsafe.Pointer) error {
 // arrowStreamGetUnackedBatches retrieves unacknowledged batches as Arrow IPC bytes.
 // Each []byte is a self-contained IPC stream (schema + one record batch).
 func arrowStreamGetUnackedBatches(streamPtr unsafe.Pointer) ([][]byte, error) {
-	var cres C.CResult
+	cres := newCResult()
 	cArray := C.zerobus_arrow_stream_get_unacked_batches((*C.CArrowStream)(streamPtr), &cres)
 
 	if err := arrowFfiResult(cres); err != nil {

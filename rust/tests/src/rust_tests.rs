@@ -9,9 +9,9 @@ use databricks_zerobus_ingest_sdk::{
 use tracing::info;
 use utils::{
     advance_tokio_time_near_instant_limit, create_test_descriptor_proto,
-    run_with_paused_time_watchdog, setup_tracing, BinaryHeadersProvider, CountingHeadersProvider,
-    HangingInvalidationHeadersProvider, TableNameOnlyHeadersProvider, TestCallback,
-    TestHeadersProvider,
+    run_with_paused_time_watchdog, run_with_paused_time_watchdog_timeout, setup_tracing,
+    BinaryHeadersProvider, CountingHeadersProvider, HangingInvalidationHeadersProvider,
+    TableNameOnlyHeadersProvider, TestCallback, TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
 use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
@@ -378,11 +378,17 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
-    extern "C" fn ffi_empty_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
-        zerobus_ffi::CHeaders {
-            headers: std::ptr::null_mut(),
-            count: 0,
-            error_message: std::ptr::null_mut(),
+    extern "C" fn ffi_empty_headers(
+        _user_data: *mut std::ffi::c_void,
+        out: *mut zerobus_ffi::CHeaders,
+    ) {
+        unsafe {
+            *out = zerobus_ffi::CHeaders {
+                struct_size: std::mem::size_of::<zerobus_ffi::CHeaders>(),
+                headers: std::ptr::null_mut(),
+                count: 0,
+                error_message: std::ptr::null_mut(),
+            };
         }
     }
 
@@ -486,6 +492,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 finished: finished_tx,
             }));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -583,6 +592,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -666,6 +678,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         tokio::task::spawn_blocking(move || {
             let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -776,6 +791,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         tokio::task::spawn_blocking(move || {
             let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -864,6 +882,104 @@ mod stream_initialization_and_basic_lifecycle_tests {
         .await
     }
 
+    // The payload limit in the C options reaches the stream: a record one byte
+    // over it is rejected, and a record of exactly the limit is acked.
+    #[tokio::test]
+    async fn test_ffi_max_ingest_payload_bytes_limits_ingest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free, zerobus_stream_free,
+            zerobus_stream_ingest_json_record, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_payload_limit".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let too_large = CString::new(r#"{"id":1234567890}"#).unwrap();
+            let at_limit = CString::new(r#"{"id":123456789}"#).unwrap();
+            assert_eq!(
+                (too_large.as_bytes().len(), at_limit.as_bytes().len()),
+                (17, 16)
+            );
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            options.has_max_ingest_payload_bytes = true;
+            options.max_ingest_payload_bytes = 16;
+            let stream = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                ffi_empty_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            if stream.is_null() {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create: {error:?}"));
+            }
+
+            let offset = zerobus_stream_ingest_json_record(stream, too_large.as_ptr(), &mut result);
+            let (success, retryable, code) =
+                (result.success, result.is_retryable, result.error_code);
+            let message = take_ffi_result_error(&mut result).unwrap_or_default();
+            assert_eq!(offset, -1);
+            assert_eq!(
+                (success, retryable, code),
+                (false, false, zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT)
+            );
+            assert!(
+                message.contains(
+                    "Ingest payload too large: 17 bytes exceeds the configured limit of 16 bytes"
+                ),
+                "{message}"
+            );
+            // The next offset must still be zero: the rejected call queued nothing.
+            let outcome = ffi_ingest_flush_close(stream, &at_limit, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        Ok(())
+    }
+
     // Drives the C ABI against the mock server: the token handed to the FFI entry
     // point is the bearer token the server sees, and the handle ingests and flushes.
     #[tokio::test]
@@ -898,6 +1014,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -921,6 +1040,16 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 zerobus_sdk_free(sdk);
                 return Err(format!("create: {error:?}"));
             }
+            result.struct_size = 0;
+            use zerobus_ffi::zerobus_stream_ingest_json_record as ingest_json_single;
+            use zerobus_ffi::zerobus_stream_ingest_json_records as ingest_json_batch;
+            let single = ingest_json_single(stream, record.as_ptr(), &mut result);
+            let records = [record.as_ptr()];
+            let batch = ingest_json_batch(stream, records.as_ptr(), records.len(), &mut result);
+            assert_eq!((single, batch), (-1, -1));
+            assert_eq!(result.struct_size, 0);
+            result.struct_size = std::mem::size_of::<CResult>();
+            // The next offset must still be zero: both rejected calls queued nothing.
             let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
 
             zerobus_stream_free(stream);
@@ -977,6 +1106,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1073,11 +1205,14 @@ mod stream_initialization_and_basic_lifecycle_tests {
         ));
     }
 
-    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
-        zerobus_ffi::CHeaders {
-            headers: std::ptr::null_mut(),
-            count: 0,
-            error_message: std::ptr::null_mut(),
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut zerobus_ffi::CHeaders) {
+        unsafe {
+            *out = zerobus_ffi::CHeaders {
+                struct_size: std::mem::size_of::<zerobus_ffi::CHeaders>(),
+                headers: std::ptr::null_mut(),
+                count: 0,
+                error_message: std::ptr::null_mut(),
+            };
         }
     }
 
@@ -1110,6 +1245,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1227,6 +1365,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1348,6 +1489,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         let table = CString::new(TABLE_NAME).unwrap();
         let mut result = CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
             success: false,
             error_message: std::ptr::null_mut(),
             is_retryable: false,
@@ -1409,6 +1553,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let caller = std::thread::spawn(move || {
             let stream = stream_address as *mut CZerobusStream;
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -1538,6 +1685,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let table = CString::new(TABLE_NAME).unwrap();
                 let token = CString::new("dapi-test-token").unwrap();
                 let mut result = CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,
@@ -1785,47 +1935,53 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_retriable_error_without_recovery_during_stream_creation(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_retriable_error_without_recovery_during_stream_creation");
-
         let (mock_server, server_url) = start_mock_server().await?;
-
         mock_server
             .inject_responses(
                 TABLE_NAME,
-                vec![MockResponse::Error {
-                    status: tonic::Status::unavailable("Retriable error"),
-                    delay_ms: 0,
-                }],
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Retriable error"),
+                        delay_ms: 0,
+                    };
+                    2
+                ],
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
-
-        let start_time = std::time::Instant::now();
-
-        let result = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(false)
-            .recovery_timeout_ms(200)
-            .recovery_backoff_ms(200)
-            .build()
-            .await;
-        let duration = start_time.elapsed();
-        assert!(result.is_err());
-        assert!(duration.as_millis() <= 300);
-        Ok(())
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let error = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .recovery(false)
+                    .recovery_timeout_ms(60_000)
+                    .recovery_backoff_ms(0)
+                    .build()
+                    .await
+                    .err()
+                    .expect("the injected open must fail");
+                let ZerobusError::CreateStreamError(status) = error else {
+                    panic!("unexpected error: {error:?}");
+                };
+                assert_eq!(status.code(), GrpcCode::Unavailable);
+                assert_eq!(status.message(), "Retriable error");
+                assert_eq!(mock_server.get_create_requests().await.len(), 1);
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -4287,18 +4443,14 @@ mod concurrency_and_race_condition_tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_flush_with_concurrent_ingestion() -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_flush_with_concurrent_ingestion");
-
         const RECORDS_BEFORE_FLUSH: usize = 10;
         const RECORDS_DURING_FLUSH: usize = 5;
         const TOTAL_RECORDS: usize = RECORDS_BEFORE_FLUSH + RECORDS_DURING_FLUSH;
-        const ACK_DELAY_MS: u64 = 500;
-
         let (mock_server, server_url) = start_mock_server().await?;
-
+        let target_ack = Arc::new(grpc::MockResponseGate::new());
+        let later_ack = Arc::new(grpc::MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_NAME,
@@ -4307,85 +4459,85 @@ mod concurrency_and_race_condition_tests {
                         stream_id: "test_stream_flush_concurrent".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: (RECORDS_BEFORE_FLUSH - 1) as i64,
-                        delay_ms: ACK_DELAY_MS,
+                        gate: Arc::clone(&target_ack),
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: (TOTAL_RECORDS - 1) as i64,
-                        delay_ms: 0,
+                        gate: Arc::clone(&later_ack),
                     },
                 ],
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
-        let stream = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(TOTAL_RECORDS + 5)
-            .build()
-            .await?;
-        let stream = Arc::new(stream);
-
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
-        let ingester_stream = Arc::clone(&stream);
-        let ingester_barrier = Arc::clone(&barrier);
-
-        let ingester_task = tokio::spawn(async move {
-            let mut futures = Vec::new();
-            ingester_barrier.wait().await;
-            for _ in 0..RECORDS_DURING_FLUSH {
-                if let Ok(future) = ingester_stream
-                    .ingest_record_offset(b"ingester data".to_vec())
-                    .await
-                {
-                    futures.push(future);
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .max_inflight_requests(TOTAL_RECORDS + 5)
+                    .build()
+                    .await?;
+                for expected in 0..RECORDS_BEFORE_FLUSH {
+                    assert_eq!(
+                        stream
+                            .ingest_record_offset(b"before flush".to_vec())
+                            .await?,
+                        expected as i64
+                    );
                 }
-            }
-            futures
-        });
-
-        let mut flusher_futures = Vec::new();
-        for _ in 0..RECORDS_BEFORE_FLUSH {
-            flusher_futures.push(
+                target_ack.wait_until_entered().await;
+                let flush = stream.flush();
+                tokio::pin!(flush);
+                // The first poll captures flush's target synchronously, before its first await.
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "flush completed before its target ACK"
+                );
+                for expected in RECORDS_BEFORE_FLUSH..TOTAL_RECORDS {
+                    assert_eq!(
+                        stream
+                            .ingest_record_offset(b"during flush".to_vec())
+                            .await?,
+                        expected as i64
+                    );
+                }
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "concurrent ingestion must not release flush"
+                );
+                target_ack.release();
+                later_ack.wait_until_entered().await;
                 stream
-                    .ingest_record_offset(b"flusher data".to_vec())
-                    .await?,
-            );
-        }
+                    .wait_for_offset((RECORDS_BEFORE_FLUSH - 1) as i64)
+                    .await?;
+                let std::task::Poll::Ready(result) = futures::poll!(&mut flush) else {
+                    panic!("flush waited for records ingested after it");
+                };
+                result?;
 
-        barrier.wait().await;
-
-        let flush_start_time = std::time::Instant::now();
-        stream.flush().await?;
-        let flush_duration = flush_start_time.elapsed();
-
-        assert!(
-            flush_duration.as_millis() >= ACK_DELAY_MS as u128,
-            "Flush should wait for the delayed ACK."
-        );
-        assert!(
-            flush_duration.as_millis() < ACK_DELAY_MS as u128 + 200,
-            "Flush should not wait significantly longer than the ACK delay."
-        );
-
-        let mut all_futures = flusher_futures;
-        all_futures.extend(ingester_task.await?);
-
-        for (i, future) in all_futures.into_iter().enumerate() {
-            stream.wait_for_offset(future).await?;
-            assert_eq!(future, i as i64);
-        }
-
-        assert_eq!(mock_server.get_write_count().await, TOTAL_RECORDS as u64);
-        Ok(())
+                let drain = stream.flush();
+                tokio::pin!(drain);
+                assert!(
+                    futures::poll!(&mut drain).is_pending(),
+                    "the first flush must not acknowledge later records"
+                );
+                later_ack.release();
+                drain.await?;
+                assert_eq!(mock_server.get_write_count().await, TOTAL_RECORDS as u64);
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -4984,7 +5136,7 @@ mod failure_scenarios_tests {
                 calls: AtomicUsize,
             }
 
-            extern "C" fn scripted_headers(user_data: *mut c_void) -> CHeaders {
+            extern "C" fn scripted_headers(user_data: *mut c_void, out: *mut CHeaders) {
                 let script = unsafe { &*(user_data as *const CallbackScript) };
                 let step = script
                     .steps
@@ -4993,19 +5145,30 @@ mod failure_scenarios_tests {
                     // A call past the script fails permanently, so the call-count
                     // assert catches an extra callback.
                     .unwrap_or(Step::Plain);
-                CHeaders {
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: match step {
-                        Step::Ok => ptr::null_mut(),
-                        Step::Marked => zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
-                        Step::Plain => zerobus_alloc_cstring(b"boom".as_ptr(), 4),
-                    },
+                unsafe {
+                    std::ptr::write(
+                        out,
+                        CHeaders {
+                            struct_size: std::mem::size_of::<CHeaders>(),
+                            headers: ptr::null_mut(),
+                            count: 0,
+                            error_message: match step {
+                                Step::Ok => ptr::null_mut(),
+                                Step::Marked => {
+                                    zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4)
+                                }
+                                Step::Plain => zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+                            },
+                        },
+                    )
                 }
             }
 
             fn empty_result() -> CResult {
                 CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,
@@ -5789,16 +5952,17 @@ mod failure_scenarios_tests {
             Ok(())
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_recovery_after_server_unresponsiveness(
         ) -> Result<(), Box<dyn std::error::Error>> {
-            setup_tracing();
-            info!("Starting test_recovery_after_server_unresponsiveness");
+            use zerobus_test_support::databricks::zerobus::{
+                ingest_record_request::Record, IngestRecordRequest,
+            };
 
             const ACK_TIMEOUT_MS: u64 = 100;
-
             let (mock_server, server_url) = start_mock_server().await?;
-
+            let stalled_ack = Arc::new(grpc::MockResponseGate::new());
+            let replay_ack = Arc::new(grpc::MockResponseGate::new());
             mock_server
                 .inject_responses(
                     TABLE_NAME,
@@ -5807,54 +5971,99 @@ mod failure_scenarios_tests {
                             stream_id: "test_stream_unresponsive".to_string(),
                             delay_ms: 0,
                         },
+                        MockResponse::GatedRecordAck {
+                            ack_up_to_offset: 4,
+                            gate: Arc::clone(&stalled_ack),
+                        },
                         MockResponse::CreateStream {
                             stream_id: "test_stream_recovered".to_string(),
                             delay_ms: 0,
                         },
-                        MockResponse::RecordAck {
+                        MockResponse::GatedRecordAck {
                             ack_up_to_offset: 4,
-                            delay_ms: 0,
+                            gate: Arc::clone(&replay_ack),
                         },
                     ],
                 )
                 .await;
 
-            let sdk = ZerobusSdk::builder()
-                .endpoint(server_url.clone())
-                .unity_catalog_url("https://mock-uc.com")
-                .tls_config(Arc::new(NoTlsConfig))
-                .build()?;
-
-            let stream = sdk
-                .stream_builder()
-                .table(TABLE_NAME)
-                .headers_provider(Arc::new(TestHeadersProvider::default()))
-                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-                .max_inflight_requests(100)
-                .recovery(true)
-                .server_lack_of_ack_timeout_ms(ACK_TIMEOUT_MS)
-                .recovery_timeout_ms(5000)
-                .recovery_backoff_ms(100)
-                .build()
-                .await?;
-            assert_eq!(stream.stream_type, StreamType::Ephemeral);
-
-            for i in 0..5 {
-                let payload = format!("test-record-{}", i).into_bytes();
-                let _ack_future = stream.ingest_record_offset(payload).await?;
-            }
-            stream.flush().await?;
-            let write_count = mock_server.get_write_count().await;
-            let max_offset = mock_server.get_max_offset_sent().await;
-            assert_eq!(write_count, 5, "Expected 5 writes, got {}", write_count);
-
-            assert_eq!(
-                max_offset, 4,
-                "Expected max offset of 4 (records 0-4), got {}",
-                max_offset
-            );
-
-            Ok(())
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let sdk = ZerobusSdk::builder()
+                        .endpoint(server_url)
+                        .unity_catalog_url("https://mock-uc.com")
+                        .tls_config(Arc::new(NoTlsConfig))
+                        .build()?;
+                    let provider = Arc::new(CountingHeadersProvider::default());
+                    let stream = sdk
+                        .stream_builder()
+                        .table(TABLE_NAME)
+                        .headers_provider(provider.clone())
+                        .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                        .recovery(true)
+                        .server_lack_of_ack_timeout_ms(ACK_TIMEOUT_MS)
+                        .recovery_backoff_ms(0)
+                        .build()
+                        .await?;
+                    assert_eq!(stream.stream_type, StreamType::Ephemeral);
+                    for i in 0..5 {
+                        stream
+                            .ingest_record_offset(format!("test-record-{i}").into_bytes())
+                            .await?;
+                    }
+                    stalled_ack.wait_until_entered().await;
+                    let flush = stream.flush();
+                    tokio::pin!(flush);
+                    tokio::time::advance(std::time::Duration::from_millis(ACK_TIMEOUT_MS - 1))
+                        .await;
+                    tokio::task::yield_now().await;
+                    assert!(futures::poll!(&mut flush).is_pending());
+                    assert_eq!(
+                        provider
+                            .get_headers_calls
+                            .load(std::sync::atomic::Ordering::SeqCst),
+                        1
+                    );
+                    tokio::time::advance(std::time::Duration::from_millis(2)).await;
+                    tokio::task::yield_now().await;
+                    tokio::select! {
+                        result = &mut flush => {
+                            panic!("ACK timeout must recover, got {result:?}");
+                        }
+                        _ = replay_ack.wait_until_entered() => {}
+                    }
+                    assert_eq!(mock_server.get_create_requests().await.len(), 2);
+                    assert_eq!(
+                        provider
+                            .get_headers_calls
+                            .load(std::sync::atomic::Ordering::SeqCst),
+                        2
+                    );
+                    let records: Vec<_> = (0..5)
+                        .map(|i| IngestRecordRequest {
+                            offset_id: Some(i),
+                            record: Some(Record::ProtoEncodedRecord(
+                                format!("test-record-{i}").into_bytes(),
+                            )),
+                        })
+                        .collect();
+                    assert_eq!(
+                        mock_server.get_ingest_record_requests_by_stream().await,
+                        vec![records.clone(), records]
+                    );
+                    assert_eq!(mock_server.get_write_count().await, 10);
+                    assert_eq!(mock_server.get_max_offset_sent().await, 4);
+                    assert!(
+                        futures::poll!(&mut flush).is_pending(),
+                        "reconnect alone is not durable"
+                    );
+                    replay_ack.release();
+                    flush.await?;
+                    Ok(())
+                },
+                std::time::Duration::from_secs(60),
+            )
+            .await
         }
 
         #[tokio::test]
@@ -6382,13 +6591,10 @@ mod graceful_close_tests {
         assert_graceful_close_waits_for_server_duration(None).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_immediate_recovery_on_close_signal() -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_immediate_recovery_on_close_signal");
-
         let (mock_server, server_url) = start_mock_server().await?;
-
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_NAME,
@@ -6397,13 +6603,13 @@ mod graceful_close_tests {
                         stream_id: "test_stream_immediate".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 2,
-                        delay_ms: 0,
+                        gate: Arc::clone(&ack_gate),
                     },
                     MockResponse::CloseStreamSignal {
                         duration_seconds: 2,
-                        delay_ms: 100,
+                        delay_ms: 0,
                     },
                     MockResponse::CreateStream {
                         stream_id: "test_stream_recovered".to_string(),
@@ -6417,46 +6623,46 @@ mod graceful_close_tests {
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
-
-        let stream = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(true)
-            .stream_paused_max_wait_time_ms(Some(0))
-            .build()
-            .await?;
-
-        for i in 0..3 {
-            let payload = format!("record-{}", i).into_bytes();
-            let _ack = stream.ingest_record_offset(payload).await?;
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-
-        let start_time = std::time::Instant::now();
-        let payload = "record-4".to_string().into_bytes();
-        let _ack = stream.ingest_record_offset(payload).await?;
-
-        stream.flush().await?;
-        let elapsed = start_time.elapsed();
-
-        // Should recover immediately, not wait for server's 2 seconds.
-        assert!(
-            elapsed.as_millis() < 500,
-            "Expected immediate recovery (<500ms), but took {}ms",
-            elapsed.as_millis()
-        );
-        assert_eq!(mock_server.get_write_count().await, 5);
-
-        Ok(())
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .recovery(true)
+                    .stream_paused_max_wait_time_ms(Some(0))
+                    .build()
+                    .await?;
+                for i in 0..3 {
+                    stream
+                        .ingest_record_offset(format!("record-{i}").into_bytes())
+                        .await?;
+                }
+                ack_gate.wait_until_entered().await;
+                assert_eq!(mock_server.get_create_requests().await.len(), 1);
+                ack_gate.release();
+                stream.flush().await?;
+                stream
+                    .ingest_record_offset(b"triggers close".to_vec())
+                    .await?;
+                stream.flush().await?;
+                assert_eq!(
+                    mock_server.get_create_requests().await.len(),
+                    2,
+                    "immediate mode must reconnect with the server grace clock frozen"
+                );
+                assert_eq!(mock_server.get_write_count().await, 5);
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     /// The server acknowledges the second record only after the client half-closes.
@@ -6726,16 +6932,15 @@ mod graceful_close_tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_client_max_less_than_server() -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_client_max_less_than_server");
+        use zerobus_test_support::databricks::zerobus::{
+            ingest_record_request::Record, IngestRecordRequest,
+        };
 
-        const SERVER_DURATION_SECONDS: i64 = 5;
-        const CLIENT_MAX_WAIT_MS: u64 = 1000;
-
+        const CLIENT_MAX_WAIT_MS: u64 = 1_000;
         let (mock_server, server_url) = start_mock_server().await?;
-
+        let replay_ack = Arc::new(grpc::MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_NAME,
@@ -6744,75 +6949,114 @@ mod graceful_close_tests {
                         stream_id: "test_stream_client_less".to_string(),
                         delay_ms: 0,
                     },
+                    MockResponse::CloseStreamSignal {
+                        duration_seconds: 5,
+                        delay_ms: 0,
+                    },
                     MockResponse::RecordAck {
                         ack_up_to_offset: 2,
                         delay_ms: 0,
                     },
-                    MockResponse::CloseStreamSignal {
-                        duration_seconds: SERVER_DURATION_SECONDS,
+                    // The old stream leaves records 3 and 4 unacknowledged.
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 5,
                         delay_ms: 0,
                     },
                     MockResponse::CreateStream {
                         stream_id: "test_stream_recovered".to_string(),
-                        delay_ms: 1000,
-                    },
-                    MockResponse::RecordAck {
-                        ack_up_to_offset: 1,
                         delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 1,
+                        gate: Arc::clone(&replay_ack),
                     },
                 ],
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .recovery(true)
+                    .stream_paused_max_wait_time_ms(Some(CLIENT_MAX_WAIT_MS))
+                    .build()
+                    .await?;
+                let teardown_notify = stream.receiver_teardown_notify();
+                let teardown = teardown_notify.notified();
+                tokio::pin!(teardown);
+                for i in 0..4 {
+                    stream
+                        .ingest_record_offset(format!("record-{i}").into_bytes())
+                        .await?;
+                }
+                // This ACK follows the close signal, so the client's grace timer is armed.
+                stream.wait_for_offset(2).await?;
+                stream
+                    .ingest_record_offset(b"post-signal-record".to_vec())
+                    .await?;
+                while mock_server.get_write_count().await < 5 {
+                    tokio::task::yield_now().await;
+                }
+                let flush = stream.flush();
+                tokio::pin!(flush);
+                tokio::time::advance(std::time::Duration::from_millis(CLIENT_MAX_WAIT_MS - 1))
+                    .await;
+                tokio::task::yield_now().await;
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "flush completed before recovery"
+                );
+                assert!(
+                    futures::poll!(&mut teardown).is_pending(),
+                    "recovery began before the client grace limit"
+                );
+                tokio::time::advance(std::time::Duration::from_millis(2)).await;
+                tokio::task::yield_now().await;
+                assert!(
+                    futures::poll!(&mut teardown).is_ready(),
+                    "recovery waited beyond the client grace limit"
+                );
 
-        let stream = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(true)
-            .server_lack_of_ack_timeout_ms(5000)
-            .stream_paused_max_wait_time_ms(Some(CLIENT_MAX_WAIT_MS))
-            .build()
-            .await?;
-
-        for i in 0..4 {
-            let payload = format!("record-{}", i).into_bytes();
-            let _ack = stream.ingest_record_offset(payload).await?;
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        let start_time = std::time::Instant::now();
-        let payload = b"post-signal-record".to_vec();
-        let _ack = stream.ingest_record_offset(payload).await?;
-
-        stream.flush().await?;
-        let elapsed = start_time.elapsed();
-
-        assert!(
-            elapsed.as_millis() >= CLIENT_MAX_WAIT_MS as u128 - 200,
-            "Expected to wait at least {}ms, but only waited {}ms",
-            CLIENT_MAX_WAIT_MS - 200,
-            elapsed.as_millis()
-        );
-        assert!(
-            elapsed.as_millis() < (SERVER_DURATION_SECONDS as u64 * 1000) as u128,
-            "Expected to wait less than {}ms (server duration), but waited {}ms",
-            SERVER_DURATION_SECONDS * 1000,
-            elapsed.as_millis()
-        );
-
-        // 5 writes to first stream (records 0-3 + post-signal) + 2 resent to second stream (records 3 and post-signal unacked).
-        assert_eq!(mock_server.get_write_count().await, 7);
-
-        Ok(())
+                replay_ack.wait_until_entered().await;
+                let record = |offset, payload: Vec<u8>| IngestRecordRequest {
+                    offset_id: Some(offset),
+                    record: Some(Record::ProtoEncodedRecord(payload)),
+                };
+                let mut original: Vec<_> = (0..4)
+                    .map(|i| record(i, format!("record-{i}").into_bytes()))
+                    .collect();
+                original.push(record(4, b"post-signal-record".to_vec()));
+                assert_eq!(
+                    mock_server.get_ingest_record_requests_by_stream().await,
+                    vec![
+                        original,
+                        vec![
+                            record(0, b"record-3".to_vec()),
+                            record(1, b"post-signal-record".to_vec()),
+                        ]
+                    ]
+                );
+                assert_eq!(mock_server.get_write_count().await, 7);
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "flush must wait for the replay ACK"
+                );
+                replay_ack.release();
+                flush.await?;
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test(start_paused = true)]
@@ -6820,13 +7064,14 @@ mod graceful_close_tests {
         assert_graceful_close_waits_for_server_duration(Some(2_000)).await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_early_recovery_all_acks_received() -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_early_recovery_all_acks_received");
+        use zerobus_test_support::databricks::zerobus::{
+            ingest_record_request::Record, IngestRecordRequest,
+        };
 
         let (mock_server, server_url) = start_mock_server().await?;
-
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_NAME,
@@ -6840,52 +7085,92 @@ mod graceful_close_tests {
                         delay_ms: 0,
                     },
                     MockResponse::RecordAck {
+                        ack_up_to_offset: 1,
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 2,
-                        delay_ms: 200,
+                        gate: Arc::clone(&ack_gate),
                     },
                     MockResponse::CreateStream {
                         stream_id: "test_stream_recovered".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
                         delay_ms: 0,
                     },
                 ],
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
-
-        let stream = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(true)
-            .stream_paused_max_wait_time_ms(Some(2000))
-            .build()
-            .await?;
-
-        for i in 0..3 {
-            let payload = format!("record-{}", i).into_bytes();
-            let _ack = stream.ingest_record_offset(payload).await?;
-        }
-
-        let start_time = std::time::Instant::now();
-        stream.flush().await?;
-        let elapsed = start_time.elapsed();
-
-        // Should complete around 200ms (when acks arrive), not wait for full 2000ms.
-        assert!(
-            elapsed.as_millis() >= 150 && elapsed.as_millis() < 1000,
-            "Expected early recovery around 200ms, but took {}ms",
-            elapsed.as_millis()
-        );
-        assert_eq!(mock_server.get_write_count().await, 3);
-
-        Ok(())
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .recovery(true)
+                    .stream_paused_max_wait_time_ms(Some(2_000))
+                    .build()
+                    .await?;
+                let teardown_notify = stream.receiver_teardown_notify();
+                let teardown = teardown_notify.notified();
+                tokio::pin!(teardown);
+                for i in 0..3 {
+                    stream
+                        .ingest_record_offset(format!("record-{i}").into_bytes())
+                        .await?;
+                }
+                // This ACK follows the close signal on the response stream.
+                stream.wait_for_offset(1).await?;
+                ack_gate.wait_until_entered().await;
+                let flush = stream.flush();
+                tokio::pin!(flush);
+                assert!(futures::poll!(&mut flush).is_pending());
+                tokio::time::advance(std::time::Duration::from_millis(200)).await;
+                assert_eq!(
+                    mock_server.get_create_requests().await.len(),
+                    1,
+                    "recovery must wait for the final in-flight ACK"
+                );
+                assert!(
+                    futures::poll!(&mut teardown).is_pending(),
+                    "recovery began before the final in-flight ACK"
+                );
+                ack_gate.release();
+                teardown.await;
+                flush.await?;
+                while mock_server.get_create_requests().await.len() < 2 {
+                    tokio::task::yield_now().await;
+                }
+                let marker = stream
+                    .ingest_record_offset(b"replacement marker".to_vec())
+                    .await?;
+                stream.wait_for_offset(marker).await?;
+                assert_eq!(mock_server.get_create_requests().await.len(), 2);
+                assert_eq!(mock_server.get_write_count().await, 4);
+                let records = mock_server.get_ingest_record_requests_by_stream().await;
+                assert_eq!(records.len(), 2);
+                assert_eq!(records[0].len(), 3);
+                assert_eq!(
+                    records[1],
+                    vec![IngestRecordRequest {
+                        offset_id: Some(0),
+                        record: Some(Record::ProtoEncodedRecord(b"replacement marker".to_vec())),
+                    }]
+                );
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -8430,8 +8715,7 @@ mod create_retries_tests {
         Ok(())
     }
 
-    /// `test_retriable_error_without_recovery_during_stream_creation` covers the same
-    /// default with a timing bound; this pins the attempt count.
+    /// Pins the unset `create_retries` default even with an explicit recovery retry budget.
     #[tokio::test]
     async fn test_recovery_disabled_unset_create_retries_makes_one_attempt(
     ) -> Result<(), Box<dyn std::error::Error>> {

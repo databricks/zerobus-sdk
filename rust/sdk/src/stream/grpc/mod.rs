@@ -157,6 +157,8 @@ pub struct ZerobusStream {
     /// Resolved message descriptor for building dynamic-proto records, supplied by
     /// the builder. `None` for JSON and compiled-proto streams.
     dynamic_message_descriptor: Option<MessageDescriptor>,
+    #[cfg(feature = "test-hooks")]
+    receiver_teardown: Arc<tokio::sync::Notify>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -304,6 +306,8 @@ impl ZerobusStream {
             (None, None)
         };
 
+        #[cfg(feature = "test-hooks")]
+        let receiver_teardown = Arc::new(tokio::sync::Notify::new());
         let supervisor_task = tokio::task::spawn(Self::supervisor_task(
             channel,
             table_properties.clone(),
@@ -322,6 +326,8 @@ impl ZerobusStream {
             server_error_tx,
             cancellation_token.clone(),
             callback_tx.clone(),
+            #[cfg(feature = "test-hooks")]
+            Arc::clone(&receiver_teardown),
         ));
         let initialization_guard = StreamInitializationGuard::new(
             cancellation_token.clone(),
@@ -387,9 +393,18 @@ impl ZerobusStream {
             callback_handler_task,
             callback_cancellation_token,
             dynamic_message_descriptor,
+            #[cfg(feature = "test-hooks")]
+            receiver_teardown,
         };
 
         Ok(stream)
+    }
+
+    /// Test-only: observes receiver teardown before it drains final acknowledgments.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn receiver_teardown_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.receiver_teardown)
     }
 
     /// The [`MessageDescriptor`] for this stream's schema, for building records

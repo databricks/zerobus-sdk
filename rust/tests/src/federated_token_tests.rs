@@ -21,7 +21,7 @@ use databricks_zerobus_ingest_sdk::{
 
 use futures::future::join_all;
 use mock_oauth::{start_mock_oauth_server, MockOAuthServer, MockTokenResponse, RecordedRequest};
-use utils::setup_tracing;
+use utils::{run_with_paused_time_watchdog_timeout, setup_tracing};
 use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockZerobusServer};
 
 const TABLE_NAME: &str = "catalog.schema.orders";
@@ -656,45 +656,60 @@ mod lifecycle_tests {
         assert_eq!(oauth.mint_count(), 2);
     }
 
-    // Real time: the exchange is real socket I/O (see oauth_token_tests).
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hung_refresh_falls_back_to_the_cached_token() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // A 6s token enters its 3s refresh window after 4s, leaving ~2s of life,
-        // more than the 500ms refresh cap (recovery_timeout_ms / 2).
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("dbx-token-0").with_expires_in(Some("6")),
-                MockTokenResponse::Hang,
-            ])
-            .await;
-        accept_streams(&grpc, TABLE_NAME, 2).await;
-        let sdk = build_sdk(grpc_url, uc_url);
-        let supplier = CountingSupplier::jwts("hung");
-        // The cold first stream keeps the default timeout, because a cold
-        // exchange can take over a second on a loaded CI runner.
-        let started = tokio::time::Instant::now();
-        federated_stream(&sdk, TABLE_NAME, &supplier.supplier, None)
-            .await
-            .expect("first stream");
-        // Age the token from its mint start, so a slow first build can't use up
-        // its life.
-        tokio::time::sleep_until(started + Duration::from_secs(4)).await;
-        sdk.stream_builder()
-            .table(TABLE_NAME)
-            .federated_auth(supplier.supplier.clone(), None)
-            .json()
-            .recovery(false)
-            .recovery_timeout_ms(1000)
-            .build()
-            .await
-            .expect("a hung refresh must fall back to the cached token");
-
-        assert_eq!(supplier.calls(), 2, "the refresh must call the supplier");
-        assert_eq!(oauth.mint_count(), 2, "the refresh must reach the endpoint");
-        assert_eq!(stream_bearers(&grpc).await, ["dbx-token-0", "dbx-token-0"]);
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let refresh_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("dbx-token-0").with_expires_in(Some("6")),
+                        MockTokenResponse::Hang.signalling(&refresh_armed),
+                    ])
+                    .await;
+                accept_streams(&grpc, TABLE_NAME, 2).await;
+                let sdk = build_sdk(grpc_url, uc_url);
+                let supplier = CountingSupplier::jwts("hung");
+                federated_stream(&sdk, TABLE_NAME, &supplier.supplier, None)
+                    .await
+                    .expect("first stream");
+                assert_eq!(supplier.calls(), 1);
+                assert_eq!(oauth.mint_count(), 1);
+                tokio::time::advance(Duration::from_secs(4)).await;
+                let build = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .federated_auth(supplier.supplier.clone(), None)
+                    .json()
+                    .recovery(false)
+                    .recovery_timeout_ms(1000)
+                    .build();
+                tokio::pin!(build);
+                let drive = async {
+                    refresh_armed.notified().await;
+                    tokio::time::advance(Duration::from_millis(499)).await;
+                };
+                tokio::select! {
+                    _ = &mut build => panic!("hung refresh ended before its half-budget"),
+                    () = drive => {}
+                }
+                assert!(futures::poll!(&mut build).is_pending());
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let stream = build
+                    .await
+                    .expect("the half-budget must leave time for cached-token stream creation");
+                assert_eq!(supplier.calls(), 2, "the refresh must call the supplier");
+                assert_eq!(oauth.mint_count(), 2, "the refresh must reach the endpoint");
+                assert_eq!(stream_bearers(&grpc).await, ["dbx-token-0", "dbx-token-0"]);
+                assert_eq!(grpc.get_create_requests().await.len(), 2);
+                drop(stream);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]

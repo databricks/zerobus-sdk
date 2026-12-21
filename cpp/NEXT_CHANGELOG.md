@@ -98,10 +98,18 @@
 
 ### Internal Changes
 
-- Tracks the FFI's growable `CStreamConfigurationOptions`: the SDK sets
-  `struct_size`, passes `max_inflight_requests` as `std::uint64_t`, reads the
-  defaults through the out-param `zerobus_get_default_config`, and expects
-  native ABI version 2. No API or behavior change.
+- Initialize the result size and update the headers callback for native ABI 5;
+  no API or behavior change.
+- Builds against the grown option structs of native ABI 5: the payload limit
+  fields in `CStreamConfigurationOptions` and `dictionary_handling` in
+  `CArrowStreamConfigurationOptions` keep their FFI defaults. No API or
+  behavior change.
+
+- Tracks the FFI's growable `CStreamConfigurationOptions` and
+  `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes
+  `max_inflight_batches` as `std::uint64_t`, reads Arrow defaults through the
+  out-param `zerobus_arrow_get_default_config`, and expects native ABI version
+  5. No API or behavior change.
 
 ### Breaking Changes
 
