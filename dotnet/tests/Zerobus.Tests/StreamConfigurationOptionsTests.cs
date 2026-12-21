@@ -157,4 +157,78 @@ public class StreamConfigurationOptionsTests
 
         Assert.That(a, Is.Not.EqualTo(b));
     }
+
+#pragma warning disable ZEROBUS0001 // Verify the deprecated millisecond aliases.
+    [Test]
+    public void MillisecondAliases_Set_SetTimeSpanProperties()
+    {
+        var options = new StreamConfigurationOptions
+        {
+            RecoveryTimeoutMs = 1_500,
+            RecoveryBackoffMs = 0,
+            ServerLackOfAckTimeoutMs = 60_000,
+            FlushTimeoutMs = 300_000,
+            StreamPausedMaxWaitTimeMs = 5_000,
+        };
+
+        Assert.That(options.RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(1_500)));
+        Assert.That(options.RecoveryBackoff, Is.EqualTo(TimeSpan.Zero));
+        Assert.That(options.ServerLackOfAckTimeout, Is.EqualTo(TimeSpan.FromSeconds(60)));
+        Assert.That(options.FlushTimeout, Is.EqualTo(TimeSpan.FromMinutes(5)));
+        Assert.That(options.StreamPausedMaxWaitTime, Is.EqualTo(TimeSpan.FromSeconds(5)));
+    }
+
+    [Test]
+    public void MillisecondAliases_Get_ReadTimeSpanPropertiesInWholeMilliseconds()
+    {
+        var defaults = StreamConfigurationOptions.Default;
+        var options = new StreamConfigurationOptions
+        {
+            RecoveryTimeout = TimeSpan.FromTicks(19_999),
+            FlushTimeout = TimeSpan.FromMilliseconds(-5),
+        };
+
+        Assert.That(defaults.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
+        Assert.That(defaults.RecoveryBackoffMs, Is.EqualTo(2_000UL));
+        Assert.That(defaults.ServerLackOfAckTimeoutMs, Is.EqualTo(60_000UL));
+        Assert.That(defaults.FlushTimeoutMs, Is.EqualTo(300_000UL));
+        Assert.That(defaults.StreamPausedMaxWaitTimeMs, Is.Null);
+        Assert.That(options.RecoveryTimeoutMs, Is.EqualTo(1UL));
+        Assert.That(options.FlushTimeoutMs, Is.EqualTo(0UL));
+    }
+
+    [Test]
+    public void MillisecondAliases_BothForms_LastAssignmentWins()
+    {
+        var aliasLast = StreamConfigurationOptions.Default with
+        {
+            FlushTimeout = TimeSpan.FromSeconds(1),
+            FlushTimeoutMs = 2_000,
+        };
+        var timeSpanLast = StreamConfigurationOptions.Default with
+        {
+            FlushTimeoutMs = 2_000,
+            FlushTimeout = TimeSpan.FromSeconds(1),
+        };
+        var cleared = StreamConfigurationOptions.Default with { RecoveryTimeoutMs = null };
+
+        Assert.That(aliasLast.FlushTimeout, Is.EqualTo(TimeSpan.FromSeconds(2)));
+        Assert.That(timeSpanLast.FlushTimeout, Is.EqualTo(TimeSpan.FromSeconds(1)));
+        Assert.That(cleared.RecoveryTimeout, Is.Null);
+    }
+
+    [Test]
+    public void MillisecondAliases_AboveTimeSpanMax_ThrowsArgumentOutOfRange()
+    {
+        var max = (ulong)(TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond);
+
+        var atMax = new StreamConfigurationOptions { FlushTimeoutMs = max };
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(
+            () => _ = new StreamConfigurationOptions { FlushTimeoutMs = max + 1 });
+
+        Assert.That(atMax.FlushTimeoutMs, Is.EqualTo(max));
+        Assert.That(ex!.ParamName, Is.EqualTo("FlushTimeoutMs"));
+        Assert.That(ex.ActualValue, Is.EqualTo(max + 1));
+    }
+#pragma warning restore ZEROBUS0001
 }

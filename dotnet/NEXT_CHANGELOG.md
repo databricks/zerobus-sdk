@@ -4,20 +4,10 @@
 
 ### Breaking Changes
 
-- Stream duration options now use `TimeSpan?` and have new names. Replace a
-  millisecond value `x` as follows:
-
-  | Old property | New assignment |
-  | --- | --- |
-  | `RecoveryTimeoutMs` | `RecoveryTimeout = TimeSpan.FromMilliseconds(x)` |
-  | `RecoveryBackoffMs` | `RecoveryBackoff = TimeSpan.FromMilliseconds(x)` |
-  | `ServerLackOfAckTimeoutMs` | `ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(x)` |
-  | `FlushTimeoutMs` | `FlushTimeout = TimeSpan.FromMilliseconds(x)` |
-  | `StreamPausedMaxWaitTimeMs` | `StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(x)` |
-
-  Keep `null` for the native default. Values are truncated to whole milliseconds;
-  a positive value below 1 ms becomes zero. Stream creation rejects negative
-  durations with `ArgumentOutOfRangeException`.
+- The millisecond stream options (`RecoveryTimeoutMs` and the others listed under
+  Deprecations) reject a value above 922,337,203,685,477, the milliseconds in
+  `TimeSpan.MaxValue`, with `ArgumentOutOfRangeException` when set. Before, the
+  value went to the native library. Use a value within that limit.
 
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
   4,294,967,295. Before, stream creation failed with a non-retryable
@@ -119,6 +109,23 @@
   window close to the previous one, lower `RecoveryRetries`.
 
 ### Deprecations
+
+- The millisecond stream options are deprecated and will be removed in 2.0.0. They
+  now read and set the new `TimeSpan?` properties and raise compiler warning
+  `ZEROBUS0001`. Replace a millisecond value `x` as follows:
+
+  | Old property | New assignment |
+  | --- | --- |
+  | `RecoveryTimeoutMs` | `RecoveryTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `RecoveryBackoffMs` | `RecoveryBackoff = TimeSpan.FromMilliseconds(x)` |
+  | `ServerLackOfAckTimeoutMs` | `ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `FlushTimeoutMs` | `FlushTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `StreamPausedMaxWaitTimeMs` | `StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(x)` |
+
+  Keep `null` for the native default. If both forms are set, the last assignment
+  wins. `TimeSpan` values are truncated to whole milliseconds; a positive value
+  below 1 ms becomes zero. Stream creation rejects negative durations with
+  `ArgumentOutOfRangeException`.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
@@ -269,4 +276,4 @@
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
-  (`TimeSpan?`), which replace the `*Ms` properties.
+  (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.

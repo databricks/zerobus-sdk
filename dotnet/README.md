@@ -677,6 +677,8 @@ Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative and are truncated to whole milliseconds. A positive value below
 one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
 time to wait. An operation that completes without waiting can still succeed.
+The 0.1 millisecond properties, such as `RecoveryTimeoutMs`, still work as
+deprecated aliases until 2.0.0; see Deprecations in [NEXT_CHANGELOG.md](NEXT_CHANGELOG.md).
 
 Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
 value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.
