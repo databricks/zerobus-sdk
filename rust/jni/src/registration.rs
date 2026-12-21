@@ -110,6 +110,8 @@ type AbiInstanceCreatePersistent = for<'local> extern "system" fn(
     JObject<'local>,
     jint,
     JString<'local>,
+    jlong,
+    jboolean,
 ) -> JObject<'local>;
 type AbiInstanceCreateArrow = for<'local> extern "system" fn(
     JNIEnv<'local>,
@@ -272,7 +274,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         instance_method!("ZerobusSdk", "nativeCreateStreamWithHeadersProvider", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithHeadersProvider, AbiInstanceCreateStreamWithHeaders),
         instance_method!("ZerobusSdk", "nativeCreateStreamWithFederatedAuth", "(JLjava/lang/String;[BLjava/lang/String;L$SDK_PACKAGE$/IdpTokenSupplier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithFederatedAuth, AbiInstanceCreateStreamFederated),
         instance_method!("ZerobusSdk", "nativeCreateStreamWithPat", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithPat, AbiInstanceCreateStreamPat),
-        instance_method!("ZerobusSdk", "nativeCreatePersistentStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;ILjava/lang/String;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersistentStream, AbiInstanceCreatePersistent),
+        instance_method!("ZerobusSdk", "nativeCreatePersistentStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;ILjava/lang/String;JZ)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersistentStream, AbiInstanceCreatePersistent),
         instance_method!("ZerobusSdk", "nativeCreateArrowStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStream, AbiInstanceCreateArrow),
         instance_method!("ZerobusSdk", "nativeCreateArrowStreamWithHeadersProvider", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithHeadersProvider, AbiInstanceCreateArrowWithHeaders),
         instance_method!("ZerobusSdk", "nativeCreateArrowStreamWithFederatedAuth", "(JLjava/lang/String;[BL$SDK_PACKAGE$/IdpTokenSupplier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithFederatedAuth, AbiInstanceCreateArrowFederated),

@@ -163,6 +163,42 @@ public class PersistentStreamBuilderTest {
     assertSame(callback, options.getNewAckCallback().get());
   }
 
+  // ==================== Offset ID seed ====================
+
+  @Test
+  void offsetIdSeedAcceptsTheRangeEndpoints() {
+    assertDoesNotThrow(() -> builder().offsetIdSeed(0));
+    assertDoesNotThrow(() -> builder().offsetIdSeed(1L << 62));
+  }
+
+  @Test
+  void offsetIdSeedRejectsValuesOutsideTheRange() {
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> builder().offsetIdSeed(-1));
+    assertEquals("offsetIdSeed must be from 0 to 2^62, got -1", ex.getMessage());
+    assertThrows(IllegalArgumentException.class, () -> builder().offsetIdSeed(Long.MIN_VALUE));
+    assertThrows(IllegalArgumentException.class, () -> builder().offsetIdSeed((1L << 62) + 1));
+    assertThrows(IllegalArgumentException.class, () -> builder().offsetIdSeed(Long.MAX_VALUE));
+  }
+
+  @Test
+  void resumeRejectsAnOffsetIdSeedEvenZeroBeforeTheSdk() {
+    // The SDK is null, so reaching it would throw NullPointerException instead.
+    PersistentStreamBuilder.PersistentJsonStreamBuilder json =
+        builder().table("cat.sch.tbl").oauth("id", "secret").offsetIdSeed(0).json();
+    IllegalStateException jsonEx =
+        assertThrows(IllegalStateException.class, () -> json.resume("sid"));
+    assertTrue(jsonEx.getMessage().contains("applies only to build()"));
+
+    PersistentStreamBuilder.PersistentProtoStreamBuilder proto =
+        builder()
+            .table("cat.sch.tbl")
+            .oauth("id", "secret")
+            .offsetIdSeed(7)
+            .compiledProto(DescriptorProto.getDefaultInstance());
+    assertThrows(IllegalStateException.class, () -> proto.resume("sid"));
+  }
+
   // ==================== Routing ====================
 
   @Test
@@ -186,6 +222,7 @@ public class PersistentStreamBuilderTest {
             eq("json-secret"),
             eq(null),
             opts.capture(),
+            eq(null),
             eq(null));
     assertEquals(4242, opts.getValue().maxInflightRecords());
     verifyNoMoreInteractions(sdk);
@@ -211,6 +248,7 @@ public class PersistentStreamBuilderTest {
             eq(null),
             eq(provider),
             any(StreamConfigurationOptions.class),
+            eq(null),
             eq("stream-42"));
     verifyNoMoreInteractions(sdk);
   }
@@ -240,6 +278,7 @@ public class PersistentStreamBuilderTest {
             eq("proto-secret"),
             eq(null),
             opts.capture(),
+            eq(null),
             eq(null));
     verify(sdk)
         .createPersistentProtoStreamInternal(
@@ -249,8 +288,53 @@ public class PersistentStreamBuilderTest {
             eq("proto-secret"),
             eq(null),
             any(StreamConfigurationOptions.class),
+            eq(null),
             eq("stream-7"));
     assertFalse(opts.getValue().recovery());
+    verifyNoMoreInteractions(sdk);
+  }
+
+  @Test
+  void seededBuildRoutesTheSeedToTheSdk() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+
+    // A seed of 0 is an explicit value, so it must reach the SDK as 0, not as null.
+    new PersistentStreamBuilder(sdk)
+        .table("cat.sch.json")
+        .oauth("json-id", "json-secret")
+        .offsetIdSeed(0)
+        .json()
+        .build();
+
+    verify(sdk)
+        .createPersistentJsonStreamInternal(
+            eq("cat.sch.json"),
+            eq("json-id"),
+            eq("json-secret"),
+            eq(null),
+            any(StreamConfigurationOptions.class),
+            eq(0L),
+            eq(null));
+
+    DescriptorProto descriptor = DescriptorProto.newBuilder().setName("Msg").build();
+    new PersistentStreamBuilder(sdk)
+        .table("cat.sch.proto")
+        .oauth("proto-id", "proto-secret")
+        .offsetIdSeed(7)
+        .compiledProto(descriptor)
+        .build();
+
+    verify(sdk)
+        .createPersistentProtoStreamInternal(
+            eq("cat.sch.proto"),
+            eq(descriptor),
+            eq("proto-id"),
+            eq("proto-secret"),
+            eq(null),
+            any(StreamConfigurationOptions.class),
+            eq(7L),
+            eq(null));
     verifyNoMoreInteractions(sdk);
   }
 }
