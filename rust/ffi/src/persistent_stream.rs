@@ -128,8 +128,7 @@ fn apply_persistent_options<'a>(
         Some(bytes) => builder.max_ingest_payload_bytes(bytes),
         None => builder,
     };
-    // Only a set flag reaches the builder: the same options also open a resume,
-    // which rejects any seed, even 0.
+    // A resume never gets here with a seed: open_persistent_stream rejects it first.
     let builder = match c.offset_id_seed() {
         Some(seed) => builder.offset_id_seed(seed),
         None => builder,
@@ -178,6 +177,18 @@ async fn open_persistent_stream(
     request: PersistentOpenRequest,
     auth: PersistentAuth,
 ) -> ZerobusResult<*mut CZerobusPersistentStream> {
+    // Checked here, not left to the core's resume(), whose message names build(),
+    // which the bindings do not expose.
+    if request.resume_stream_id.is_some()
+        && request
+            .options
+            .as_ref()
+            .is_some_and(|c| c.offset_id_seed().is_some())
+    {
+        return Err(invalid_argument(
+            "has_offset_id_seed must be false on a resume: a resumed stream continues after its committed offset",
+        ));
+    }
     let record_type = request
         .options
         .as_ref()

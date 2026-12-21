@@ -700,7 +700,7 @@ Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithH
 
 `StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
 
-To number a new stream from an offset your records already use, set `OffsetIDSeed` on the options passed to a create call. The first record then gets that offset, and `ResumeWatermark()` returns the seed minus one:
+To number a new stream from an offset your records already use, set `OffsetIDSeed` on the options passed to a create call. The first record then gets that offset, and `ResumeWatermark()` returns the seed minus one. Offsets advance per ingest call, not per record: a batch from `IngestRecordsOffset` takes one offset for all its records. To replay by your source's numbers, send one record per `IngestRecordOffset` call, or keep your own map from batch offsets to source positions.
 
 ```go
 seed := int64(1000)
@@ -714,7 +714,7 @@ stream, err := sdk.CreatePersistentStream(tableProps, clientID, clientSecret, op
 
 `OffsetIDSeed` accepts 0 to 2^62; a value outside that range is an error. Only the two persistent create calls honor it. Every other create call, including `CreateStreamWithFederatedToken` and `CreateStreamWithPersonalAccessToken`, and both resume calls, return an error when it is set, because a resumed stream continues at its committed offset. Clear it before you reuse the options for a resume. A server without seed support ignores a seed above 0, and the stream then fails on its first record.
 
-A seed of 0 is the default: the stream has no watermark and its first record gets offset 0.
+A seed of 0 numbers the stream as nil does: no watermark, and the first record gets offset 0. It still counts as set, so the resume calls and the other create calls reject it.
 
 A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
 

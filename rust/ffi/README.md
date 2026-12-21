@@ -150,7 +150,7 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
-`offset_id_seed` sets the offset of the first record of a new stream. When
+`offset_id_seed` sets the offset of the first record of a new stream. Offsets advance per ingest call, not per record: a batch from `zerobus_persistent_stream_ingest_*_records` takes one offset for all its records. To replay by your source's numbers, send one record per `zerobus_persistent_stream_ingest_*_record` call, or keep your own map from batch offsets to source positions. When
 `has_offset_id_seed` is false, the first record gets offset 0. When it is true,
 `offset_id_seed` must be from 0 to 2^62, or the create fails with a non-retryable
 `ZEROBUS_ERROR_INVALID_ARGUMENT`. A seed above 0 makes the resume watermark

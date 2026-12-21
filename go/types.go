@@ -69,9 +69,10 @@ type StreamConfigurationOptions struct {
 	// Offset of the first record of a new persistent stream, from 0 to 2^62.
 	// Only CreatePersistentStream and CreatePersistentStreamWithHeadersProvider
 	// honor it. nil keeps the default, which numbers the first record 0. A seed
-	// above 0 makes ResumeWatermark() return OffsetIDSeed - 1. Every other create
-	// call, and both resume calls, return an error when it is set, as does a value
-	// outside 0 to 2^62.
+	// above 0 makes ResumeWatermark() return OffsetIDSeed - 1. Offsets advance per
+	// ingest call, not per record: a batch from IngestRecordsOffset takes one offset
+	// for all its records. Every other create call, and both resume calls, return an
+	// error when it is set, as does a value outside 0 to 2^62.
 	// Default: nil
 	OffsetIDSeed *int64
 }

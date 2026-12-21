@@ -390,7 +390,7 @@ func TestPersistentOffsetIDSeedOnResumeFails(t *testing.T) {
 		_, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
 			persistentTableProps(), id, &TestHeadersProvider{}, seedOpts(seed),
 		)
-		if err == nil || !strings.Contains(err.Error(), "offset_id_seed applies only to build()") {
+		if err == nil || !strings.Contains(err.Error(), "has_offset_id_seed must be false on a resume") {
 			t.Fatalf("resume with seed %d: err = %v; want a seed error", seed, err)
 		}
 	}

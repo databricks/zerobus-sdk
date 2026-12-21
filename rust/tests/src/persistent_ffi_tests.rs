@@ -432,7 +432,7 @@ fn offset_id_seed_on_resume_fails_and_leaves_the_stream_resumable() {
         let message = take_error(&mut resume_result).expect("error message");
         assert_eq!(code, ZEROBUS_ERROR_INVALID_ARGUMENT);
         assert!(
-            message.contains("offset_id_seed applies only to build()"),
+            message.contains("has_offset_id_seed must be false on a resume"),
             "{message}"
         );
     }

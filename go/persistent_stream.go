@@ -216,8 +216,9 @@ func (st *ZerobusPersistentStream) StreamID() string {
 	return st.streamID
 }
 
-// ResumeWatermark returns the offset this stream numbers from, and whether one
-// exists. On a resume it is the committed offset when the stream opened. On a
+// ResumeWatermark returns the last offset before this stream's first new offset,
+// and whether one exists. On a resume it is the committed offset when the stream
+// opened. On a
 // create with OffsetIDSeed above 0 it is OffsetIDSeed - 1, also on a resume
 // before the first commit of that stream. Otherwise the bool is false. A stream
 // with watermark W assigns offsets starting at W+1. The value does not change as
