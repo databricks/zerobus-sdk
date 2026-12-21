@@ -51,11 +51,11 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl)
             .DisableTls()
             .Build();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         using var stream = useDeprecatedCreate
             ? sdk.CreateJsonStream(TestTableName, "id", "secret", CreateDefaultOptions())
             : sdk.CreateJsonStream(TestTableName, StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         stream.IngestRecord("{\"message\":\"oauth\"}");
         stream.Flush();
 

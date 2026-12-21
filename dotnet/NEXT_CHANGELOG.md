@@ -64,7 +64,7 @@
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
   old functions will be removed in 2.0.0. The `[Obsolete]` attribute raises compiler
-  warning CS0618. Builds that treat warnings as errors must migrate or suppress the
+  warning ZEROBUS0001. Builds that treat warnings as errors must migrate or suppress the
   warning for these calls.
   Migration: Keep the same stream type and options. For OAuth, keep the create
   call and replace `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`.
@@ -82,6 +82,10 @@
   }
   stream.Flush();
   ```
+
+  `StreamAuth.OAuth` throws `ArgumentException` for an empty client ID or secret. The
+  old OAuth creates accept an empty value and fail later in the create with a
+  `ZerobusException`.
 
 ### Bug Fixes
 

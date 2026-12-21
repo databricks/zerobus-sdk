@@ -15,9 +15,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         var ex = Assert.Throws<ArgumentNullException>(() => sdk.CreateStream(null!, "id", "secret"));
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
 
@@ -27,9 +27,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateStreamAsync(null!, "id", "secret"));
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
 
@@ -42,9 +42,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ArgumentNullException>(() =>
         {
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
             sdk.CreateStream(new TableProperties("test_table"), null!, "secret");
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         });
     }
 
@@ -57,9 +57,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ArgumentNullException>(async () =>
         {
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
             await sdk.CreateStreamAsync(new TableProperties("test_table"), null!, "secret");
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         });
     }
 
@@ -72,9 +72,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ArgumentNullException>(() =>
         {
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
             sdk.CreateStream(new TableProperties("test_table"), "id", null!);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         });
     }
 
@@ -87,9 +87,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ArgumentNullException>(async () =>
         {
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
             await sdk.CreateStreamAsync(new TableProperties("test_table"), "id", null!);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         });
     }
 
@@ -113,9 +113,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, provider, options);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         Assert.That(stream, Is.Not.Null);
         var observedHeaders = fixture.MockServer.GetLastRequestHeaders(TestTableName);
@@ -135,11 +135,24 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             MockResponses.CreateStreamResponse("test_stream_async_success"),
         ]);
 
+        var provider = new CountingHeadersProvider(new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer callback_token",
+            ["x-databricks-zerobus-table-name"] = TestTableName,
+            ["x-test-callback-header"] = "headers-bridge-path",
+        });
         using var sdk = CreateDefaultSdk(fixture);
-#pragma warning disable CS0618
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(CreateTableProperties(), new TestHeadersProvider(), CreateDefaultOptions());
-#pragma warning restore CS0618
+#pragma warning disable ZEROBUS0001
+        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(CreateTableProperties(), provider, CreateDefaultOptions());
+#pragma warning restore ZEROBUS0001
+
         Assert.That(stream, Is.Not.Null);
+        var observedHeaders = fixture.MockServer.GetLastRequestHeaders(TestTableName);
+        Assert.Multiple(() =>
+        {
+            Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer callback_token"));
+            Assert.That(observedHeaders, Does.ContainKey("x-test-callback-header").WithValue("headers-bridge-path"));
+        });
     }
 
     [TestCase("generic", false)]
@@ -168,33 +181,33 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         switch (format)
         {
             case "generic":
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
                 using (var stream = useAsync
                     ? await sdk.CreateStreamAsync(CreateTableProperties(), clientId, clientSecret, options)
                     : sdk.CreateStream(CreateTableProperties(), clientId, clientSecret, options))
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
                 {
                     stream.IngestRecord("proto-payload"u8.ToArray());
                     stream.Flush();
                 }
                 break;
             case "json":
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
                 using (var stream = useAsync
                     ? await sdk.CreateJsonStreamAsync(TestTableName, clientId, clientSecret, options)
                     : sdk.CreateJsonStream(TestTableName, clientId, clientSecret, options))
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
                 {
                     stream.IngestRecord("{\"message\":\"json\"}");
                     stream.Flush();
                 }
                 break;
             case "proto":
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
                 using (var stream = useAsync
                     ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, jsonOptions)
                     : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, jsonOptions))
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
                 {
                     stream.IngestRecord("proto-payload"u8.ToArray());
                     stream.Flush();
@@ -221,12 +234,12 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         using var stream = sdk.CreateJsonStreamWithHeadersProvider(
             TestTableName,
             new TestHeadersProvider(),
             options);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         var offset = stream.IngestRecord("{\"message\":\"json\"}");
         stream.WaitForOffset(offset);
@@ -248,12 +261,12 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         await using var stream = await sdk.CreateJsonStreamWithHeadersProviderAsync(
             TestTableName,
             new TestHeadersProvider(),
             options);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         var offset = await stream.IngestRecordAsync("{\"message\":\"json\"}");
         await stream.WaitForOffsetAsync(offset);
@@ -275,13 +288,13 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         using var stream = sdk.CreateProtoStreamWithHeadersProvider(
             TestTableName,
             TestDescriptor.CreateTestDescriptorProto(),
             new TestHeadersProvider(),
             options);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         var offset = stream.IngestRecord("proto-payload"u8.ToArray());
         stream.WaitForOffset(offset);
@@ -303,13 +316,13 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         await using var stream = await sdk.CreateProtoStreamWithHeadersProviderAsync(
             TestTableName,
             TestDescriptor.CreateTestDescriptorProto(),
             new TestHeadersProvider(),
             options);
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         var offset = await stream.IngestRecordAsync("proto-payload"u8.ToArray());
         await stream.WaitForOffsetAsync(offset);
