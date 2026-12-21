@@ -29,7 +29,7 @@ import (
 )
 
 // version identifies this SDK in the gRPC user-agent header.
-const version = "0.1.0"
+const version = "0.2.0"
 
 // userAgentPrefix is sent on every request.
 const userAgentPrefix = "zerobus-sdk-go-purego/" + version
