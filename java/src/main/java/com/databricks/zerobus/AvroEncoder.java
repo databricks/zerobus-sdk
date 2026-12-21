@@ -28,6 +28,10 @@ import org.apache.avro.io.EncoderFactory;
  * java.math.BigDecimal}, and uuids as {@link java.util.UUID} (or any of these as their raw
  * underlying primitive).
  *
+ * <p>For a multi-branch union, the branch chosen for an untagged scalar is implementation-defined
+ * and may differ from other Zerobus SDKs; supply the value as the branch's exact Avro type to make
+ * the choice deterministic.
+ *
  * <p>Not thread-safe: one encoder belongs to a single stream.
  */
 final class AvroEncoder {

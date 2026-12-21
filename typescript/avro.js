@@ -5,6 +5,15 @@
 // Internal Avro object encoding for the Zerobus TypeScript SDK. Not part of the public
 // API — `wrapper.js` uses it, and tests require it directly. `avsc` is an optional
 // dependency, loaded lazily on the first object encode (a bytes-only stream never loads it).
+//
+// For a multi-branch union, the branch chosen for an untagged scalar is implementation-defined
+// and may differ from other Zerobus SDKs. When no two branches take the same JS type, the value's
+// type picks it — `5` -> `int`, `5n` -> `long`; otherwise (e.g. `["float","double"]` or
+// `["long","int","double"]`) avsc wraps the whole union, so every value takes the wrapped form
+// like `{ long: 5n }`. A logical branch (`date`, `decimal`, `uuid`, `timestamp-*`) isn't counted
+// in that wrap decision, so a value it and another branch both accept throws `ambiguous
+// conversion` (e.g. a `'YYYY-MM-DD'` string on `["string", {int, date}]`); pass a pre-encoded
+// datum for the non-logical branch.
 
 let _avsc = null;
 function requireAvsc() {

@@ -158,6 +158,10 @@ impl ZerobusStream {
     fn encode_prepared(&self, prepared: PreparedInput) -> ZerobusResult<EncodedRecord> {
         match prepared {
             PreparedInput::Ready(record) => Ok(record),
+            // For a multi-branch union, the branch for an untagged scalar is
+            // implementation-defined and may differ from other Zerobus SDKs. `resolve` picks it
+            // from the inner value's variant, so select it with that variant (`AvroValue::Int(5)`
+            // vs `AvroValue::Long(5)`); the index in `AvroValue::Union(idx, ..)` does not force it.
             #[cfg(feature = "avro")]
             PreparedInput::AvroObject(value) => {
                 if self.options.record_type != crate::RecordType::Avro {

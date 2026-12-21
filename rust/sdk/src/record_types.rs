@@ -113,7 +113,9 @@ impl From<JsonString> for EncodedRecord {
 
 /// Wrapper for a pre-encoded Avro binary datum (Beta).
 ///
-/// Encode against the stream's writer schema yourself; pass the raw bytes.
+/// Encode against the stream's writer schema yourself; pass the raw bytes. They must be a bare
+/// Avro binary datum (the Avro binary-encoding spec) — not an Avro container file, single-object
+/// encoding, or Confluent/schema-registry-framed bytes; these are not accepted and not detected.
 #[cfg(feature = "avro")]
 pub struct AvroBytes(pub Vec<u8>);
 
@@ -193,6 +195,13 @@ impl<T: serde::Serialize> From<JsonValue<T>> for EncodedRecord {
 /// re-exported); the stream encodes it against the declared writer schema. `AvroValue`
 /// can represent any Avro type, including unions, `fixed`, `decimal`, and logical types.
 /// For data you have already encoded, use [`AvroBytes`](crate::AvroBytes).
+///
+/// For a multi-branch union, which branch an untagged value is written to is implementation-defined
+/// and can differ across SDKs; the branch follows the inner variant (e.g. `AvroValue::Int` vs
+/// `AvroValue::Long`), so pick the variant you want. A record value goes to the first record
+/// branch it resolves against, and fields that branch lacks are dropped, so a value built for a
+/// later branch can land in an earlier one; for a union of records, encode the datum yourself and
+/// pass [`AvroBytes`](crate::AvroBytes).
 ///
 /// # Examples
 ///
