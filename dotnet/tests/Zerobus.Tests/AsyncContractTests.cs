@@ -109,7 +109,7 @@ public class AsyncContractTests
             RecoveryTimeout = TimeSpan.FromTicks(-1),
         };
         var table = new TableProperties("table");
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         object Call() => (kind, format, useAsync) switch
         {
             ("auth", "untyped", false) => sdk.CreateStream(table, auth, options),
@@ -138,7 +138,7 @@ public class AsyncContractTests
             ("pat", "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [1], "token", options),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo(
             $"RecoveryTimeout must be non-negative. (Parameter 'options'){Environment.NewLine}Actual value was {TimeSpan.FromTicks(-1)}."));
