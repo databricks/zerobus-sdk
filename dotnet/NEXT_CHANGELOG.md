@@ -267,3 +267,6 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
+  `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
+  (`TimeSpan?`), which replace the `*Ms` properties.
