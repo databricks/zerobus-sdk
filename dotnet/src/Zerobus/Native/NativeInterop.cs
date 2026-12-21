@@ -958,9 +958,10 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
             fixed (IntPtr* pointers = ptrs)
@@ -1011,7 +1012,7 @@ internal static class NativeInterop
         {
             unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
+        var callbackHandle = default(GCHandle);
 
         var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
             ? stackalloc IntPtr[records.Length]
@@ -1024,11 +1025,13 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
+            callbackHandle = GCHandle.Alloc(callback);
             unsafe
             {
                 fixed (IntPtr* pointers = ptrs)
@@ -1096,9 +1099,10 @@ internal static class NativeInterop
             for (var i = 0; i < records.Length; i++)
             {
                 // Encode with null terminator
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
@@ -1149,7 +1153,7 @@ internal static class NativeInterop
         {
             unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
+        var callbackHandle = default(GCHandle);
 
         var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
             ? stackalloc IntPtr[records.Length]
@@ -1159,13 +1163,15 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
 
+            callbackHandle = GCHandle.Alloc(callback);
             unsafe
             {
                 fixed (IntPtr* pointers = ptrs)
@@ -1207,6 +1213,9 @@ internal static class NativeInterop
 
         return tcs.Task;
     }
+
+    private static ArgumentException NullBatchRecord(int index) =>
+        new($"Batch record at index {index} is null.", "records");
 
     /// <summary>
     /// Waits for a specific offset to be acknowledged.

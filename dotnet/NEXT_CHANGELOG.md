@@ -12,8 +12,20 @@
 - Async methods now throw argument and disposed-state errors at the call.
   Move argument and state error handlers around the method call, including typed
   async creates and recreates. `ZerobusException` is reported through the returned
-  task, including failures that were previously thrown at the call. Await the task
-  inside the error handler for operational failures.
+  task. Await the task inside the error handler for operational failures.
+  Sync creates now throw the same types as their async versions. A
+  `TableProperties` with a `null` `TableName` throws `ArgumentNullException` in
+  `CreateStream(tableProperties, clientId, clientSecret)`,
+  `CreateStreamWithHeadersProvider` and `CreateStreamWithPersonalAccessToken`.
+  `CreateJsonStream(tableName, clientId, clientSecret)`,
+  `CreateProtoStream(tableName, descriptorProto, clientId, clientSecret)`,
+  `CreateJsonStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProvider`
+  throw `ObjectDisposedException` on a disposed SDK. Both threw
+  `ZerobusException` before.
+- A `null` record in a JSON or protobuf batch now throws `ArgumentException`
+  naming its index, instead of `ArgumentNullException` (JSON) or
+  `NullReferenceException` (protobuf). The async batch methods no longer leak
+  their callback handle when this happens.
 
 ### New Features and Improvements
 

@@ -149,6 +149,51 @@ public class AsyncContractTests
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((string[])null!));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((byte[][])null!));
     }
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("pat")]
+    public void CreateSync_NullTableName_ThrowsArgumentNullException(string kind)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var tableProperties = new TableProperties(null!);
+#pragma warning disable CS0618
+        void Call()
+        {
+            switch (kind)
+            {
+                case "oauth": sdk.CreateStream(tableProperties, "id", "secret"); break;
+                case "headers": sdk.CreateStreamWithHeadersProvider(tableProperties, new Provider()); break;
+                case "pat": sdk.CreateStreamWithPersonalAccessToken(tableProperties, "token"); break;
+            }
+        }
+#pragma warning restore CS0618
+        var ex = Assert.Throws<ArgumentNullException>(Call);
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+    }
+
+    [TestCase("oauth", "json")]
+    [TestCase("oauth", "proto")]
+    [TestCase("headers", "json")]
+    [TestCase("headers", "proto")]
+    public void CreateTypedSync_Disposed_ThrowsObjectDisposedException(string kind, string format)
+    {
+        var sdk = new ZerobusSdk(IntPtr.Zero);
+        sdk.Dispose();
+#pragma warning disable CS0618
+        void Call()
+        {
+            switch (kind, format)
+            {
+                case ("oauth", "json"): sdk.CreateJsonStream("table", "id", "secret"); break;
+                case ("oauth", "proto"): sdk.CreateProtoStream("table", [1], "id", "secret"); break;
+                case ("headers", "json"): sdk.CreateJsonStreamWithHeadersProvider("table", new Provider()); break;
+                case ("headers", "proto"): sdk.CreateProtoStreamWithHeadersProvider("table", [1], new Provider()); break;
+            }
+        }
+#pragma warning restore CS0618
+        Assert.Throws<ObjectDisposedException>(Call);
+    }
+
     [Test]
     public void AsyncStreamOperations_Disposed_ThrowAtCall()
     {

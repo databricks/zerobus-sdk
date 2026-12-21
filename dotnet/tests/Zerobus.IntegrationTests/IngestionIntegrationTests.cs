@@ -56,6 +56,45 @@ public class IngestionIntegrationTests : IntegrationTestBase
         Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
     }
 
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task NullBatchRecordThrowsArgumentExceptionAtCall(bool json, bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("null_batch_record"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        var options = CreateDefaultOptions();
+        ArgumentException? ex;
+
+        if (json)
+        {
+            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            string[] records = ["{\"id\":1}", null!];
+            ex = useAsync
+                ? Assert.Throws<ArgumentException>(() => _ = stream.IngestRecordsAsync(records))
+                : Assert.Throws<ArgumentException>(() => stream.IngestRecords(records));
+            await stream.FlushAsync();
+        }
+        else
+        {
+            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            byte[][] records = ["record 1"u8.ToArray(), null!];
+            ex = useAsync
+                ? Assert.Throws<ArgumentException>(() => _ = stream.IngestRecordsAsync(records))
+                : Assert.Throws<ArgumentException>(() => stream.IngestRecords(records));
+            await stream.FlushAsync();
+        }
+
+        Assert.That(ex!.Message, Is.EqualTo("Batch record at index 1 is null. (Parameter 'records')"));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
     [Test]
     public async Task JsonBatchReturnsOffsets()
     {

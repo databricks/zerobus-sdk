@@ -35,6 +35,7 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">A record in the batch is null; thrown at the call.</exception>
     public Task<long?> IngestRecordsAsync(string[] records)
     {
         return InnerStream.IngestRecordsAsync(records);
