@@ -2247,13 +2247,15 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * - Passing a `user_data` and hook that are still in use, registered or held
  *   by a running delivery, shares the data in a set, clear or failed call: the
  *   hook runs once, after the last use ends.
+ * - The FFI shares data only for the same pointer and hook. Do not pass data
+ *   whose hook may still run with another hook or without a hook.
  * - The hook runs on the replacing or clearing thread, on the forwarder thread
  *   when a delivery holds the data last, or on the caller's thread for a
  *   failure. It must not unwind or let an exception escape.
  *
  * Queued events go to the callback current at delivery. A successful call from
- * another thread waits for a running callback; do not hold a lock that the
- * callback takes while you call this function.
+ * another thread waits for a running callback or a hook on the forwarder
+ * thread; do not hold a lock that either takes while you call this function.
  *
  * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
  * invalid level with a callback; `ZEROBUS_ERROR_INVALID_STATE` when another global
