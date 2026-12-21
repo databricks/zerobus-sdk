@@ -70,6 +70,18 @@
   front. A multiplexed Arrow stream checks each lane's share of `max_inflight_batches` in
   `validate()`, before any lane opens.
 
+- Avro (`avro` feature): accept spec-valid minimal-width two's-complement `bytes` for a
+  `bytes`-backed `decimal` field; they are sign-extended to the width the declared precision needs
+  instead of being rejected. This reaches a decimal field directly, a decimal as a union's only
+  non-null branch, and a union's unique `bytes`-backed `decimal`; a minimal-width value nested in a
+  record that itself sits in a union with two or more non-null branches is still left to `resolve`,
+  which rejects it (pass full-width `bytes` there).
+- Avro (`avro` feature): an omitted field with a non-ASCII string default on a `fixed` type (or a
+  union whose first branch is `fixed`) now encodes the default as code-point bytes per the Avro
+  spec. Before, apache-avro resolved it as UTF-8, whose byte length did not match the fixed size,
+  so the record failed to encode. Inside a record that is a branch of a union with two or more
+  non-null branches the default is left to `resolve`, since adding it could move the branch.
+
 ### Documentation
 
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
@@ -97,6 +109,18 @@
   snapshot for native bindings.
 
 ### Breaking Changes
+
+- Avro (`avro` feature): a string written to a `decimal` field is now rejected, in a union too,
+  whenever the value resolves to the `decimal` branch; the `AvroValue::Union` tag does not choose
+  the branch. Before, apache-avro stored the string's characters as the unscaled integer, silently
+  corrupting the value. Migration: pass the unscaled value as `AvroValue::Decimal`, or
+  `AvroValue::Bytes` for a `bytes`-backed `decimal` in a wider union.
+- Avro (`avro` feature): an omitted field with a non-ASCII string default on a `bytes` type (or a
+  union whose first branch is `bytes`) now encodes the default as code-point bytes (Avro maps code
+  points 0-255 to byte values), so a default with a code point from U+0080 to U+00FF stores
+  different bytes than before. Inside a record that is a branch of a union with two or more non-null
+  branches the default is still left to `resolve`, since adding it could move the branch. Migration:
+  send the old bytes explicitly, for example `AvroValue::Bytes(vec![0xC3, 0xBF])` for `"ÿ"`.
 
 ### Deprecations
 

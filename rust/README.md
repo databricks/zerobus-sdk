@@ -1030,6 +1030,15 @@ stream.flush().await?; // wait once for all pending acknowledgments
 `AvroValue` is `apache_avro`'s value type (re-exported), so it can represent any Avro
 type — unions, `fixed`, `decimal`, and logical types included. See
 [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro).
+A string on a `decimal` field is rejected (pass `AvroValue::Decimal` or `AvroValue::Bytes`); in a
+union this applies whenever the value resolves to the `decimal` branch — the `AvroValue::Union` tag
+does not choose the branch. In a union with both a `fixed`-backed and a `bytes`-backed `decimal`,
+prefer `AvroValue::Bytes`: it resolves to the `bytes`-backed branch by kind, whereas an
+`AvroValue::Decimal` can also match the `fixed`-backed branch. A minimal-width `AvroValue::Bytes` on
+a `bytes`-backed `decimal` is widened for you; a short `AvroValue::Decimal` is rejected. Inside a
+record that is a branch of a union with two or more non-null branches, the pass leaves the value to
+`resolve` — a minimal-width decimal is not widened and a non-ASCII default is not materialized there
+(pass full-width bytes and set the field explicitly).
 Avro can also be multiplexed by calling `.multiplexed(n)` after `.avro(schema)`;
 all managed sub-streams use the same writer schema. See the
 [`avro_multiplexed`](examples/avro/multiplexed.rs) example.

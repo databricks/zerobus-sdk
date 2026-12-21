@@ -53,6 +53,8 @@ use proto::databricks;
 #[cfg(doctest)]
 struct GeneratedProtoIsPrivate;
 
+#[cfg(feature = "avro")]
+mod avro_prepare;
 mod backoff;
 mod builder;
 mod callbacks;
@@ -167,6 +169,46 @@ pub enum StreamType {
 pub(crate) struct AvroSchema {
     pub(crate) json: String,
     pub(crate) parsed: apache_avro::Schema,
+    /// Whether the schema has a decimal, or a string default on a `bytes`/`fixed` field, that the
+    /// encode pre-pass might rewrite. When false, records resolve directly with no per-record
+    /// pre-pass (the common case).
+    pub(crate) needs_prepare: bool,
+    /// Named types for `Ref` resolution in the pre-pass, owned so they don't borrow `parsed`.
+    /// Empty unless `needs_prepare`. Built once per stream.
+    pub(crate) names: std::collections::HashMap<apache_avro::schema::Name, apache_avro::Schema>,
+}
+
+#[cfg(feature = "avro")]
+impl AvroSchema {
+    /// Builds the schema and the encode pre-pass metadata once (the schema is fixed for the
+    /// stream's life, so this is kept off the per-record path).
+    pub(crate) fn new(json: String, parsed: apache_avro::Schema) -> Self {
+        let (needs_prepare, names) = crate::avro_prepare::precompute(&parsed);
+        Self {
+            json,
+            parsed,
+            needs_prepare,
+            names,
+        }
+    }
+
+    /// Encodes an Avro object value to a bare datum. Runs the pre-pass only when the schema needs
+    /// it (the common case resolves directly), then resolves and writes against the writer schema.
+    pub(crate) fn encode(&self, value: apache_avro::types::Value) -> crate::ZerobusResult<Vec<u8>> {
+        let value = if self.needs_prepare {
+            crate::avro_prepare::prepare(value, &self.parsed, &self.names)?
+        } else {
+            value
+        };
+        value
+            .resolve(&self.parsed)
+            .and_then(|resolved| {
+                apache_avro::writer::datum::GenericDatumWriter::builder(&self.parsed)
+                    .build()?
+                    .write_value_to_vec(resolved)
+            })
+            .map_err(|e| crate::ZerobusError::AvroEncodingError(e.to_string()))
+    }
 }
 
 /// The properties of the table to ingest to.

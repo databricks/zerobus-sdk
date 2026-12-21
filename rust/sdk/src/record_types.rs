@@ -203,6 +203,16 @@ impl<T: serde::Serialize> From<JsonValue<T>> for EncodedRecord {
 /// later branch can land in an earlier one; for a union of records, encode the datum yourself and
 /// pass [`AvroBytes`](crate::AvroBytes).
 ///
+/// A `decimal` field takes the unscaled value as `AvroValue::Decimal` or `AvroValue::Bytes`. For a
+/// `bytes`-backed `decimal`, `AvroValue::Bytes` may be minimal-width two's-complement; an
+/// `AvroValue::Decimal` must already be as wide as the precision needs. A string is rejected on a
+/// `decimal` field, in a union too, whenever the value resolves to the `decimal` branch — the
+/// `AvroValue::Union` tag does not choose the branch. In a union with both a `fixed`-backed and a
+/// `bytes`-backed `decimal`, prefer `AvroValue::Bytes`: it resolves to the `bytes`-backed branch by
+/// kind, whereas an `AvroValue::Decimal` can also match the `fixed`-backed branch. Inside a record
+/// that is a branch of a union with two or more non-null branches, the value is left to `resolve`: a
+/// minimal-width decimal is not widened and a non-ASCII default is not materialized there.
+///
 /// # Examples
 ///
 /// ```no_run
