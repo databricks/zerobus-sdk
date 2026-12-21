@@ -31,6 +31,17 @@
   non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
   See `examples/json/pat.cpp`.
 
+- Added `SdkBuilder::producer_id`, which sets a producer id: the name of the
+  application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `build()` trims the id, then throws
+  `ZerobusException` if it is longer than 128 bytes or holds a byte outside
+  ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws if a
+  producer id is set and the application name is not ASCII. A `user-agent` from
+  a headers provider must be ASCII: the SDK does not check it, and the server
+  drops a non-ASCII `user-agent`. A blank value means no producer id, and the
+  last call wins.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -140,3 +151,4 @@
   overload (Private Preview). Both are declared in every build; without
   `-DZEROBUS_PAT_AUTH=ON` the overload throws a non-retryable
   `ZerobusException` that names the option.
+- Added `SdkBuilder::producer_id`.

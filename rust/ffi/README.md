@@ -417,6 +417,31 @@ Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 This does not apply to Arrow or persistent stream handles.
 
+### Producer id
+
+To send a producer id, the name of the application or component that writes the
+data, set it on the builder. Unlike `zerobus_sdk_builder_application_name`,
+which names the client software and its version (for example `my-app/1.0`),
+the producer id is a stable name for the writer, with no version:
+
+```c
+CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+zerobus_sdk_builder_producer_id(builder, "orders-writer");
+```
+
+The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
+after the SDK prefix and before any application name.
+`zerobus_sdk_builder_build` fails if the id is not valid UTF-8. It trims the id,
+then fails if it is longer than 128 bytes or holds a byte other than an ASCII
+letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is
+set and the application name is not ASCII. A `user-agent` from a headers
+provider must be ASCII: the SDK does not check it, and the server drops a
+non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
+means no producer id, and the last call wins. A null `value` is a no-op and
+keeps the earlier id. A `user-agent` value returned by a
+`HeadersProviderCallback` is sent before the SDK value in the same header.
+
 ### Results
 
 Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each

@@ -75,6 +75,24 @@ class SdkBuilder {
   SdkBuilder& sdk_identifier(const std::string& value);
   /// Append an application identifier to the `user-agent` header.
   SdkBuilder& application_name(const std::string& value);
+  /// Set a producer id: the name of the application or component that writes
+  /// the data. Unlike `application_name()`, which names the client software
+  /// and its version (for example `my-app/1.0`), the producer id is a stable
+  /// name for the writer, with no version. It is sent as a `producer/<id>`
+  /// token in the `user-agent` header, right after the SDK prefix and before
+  /// the application name. With the default SDK prefix, the SDK value is
+  /// `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. A blank
+  /// value means no producer id, and the last call wins. `build()` trims the
+  /// id, then throws `ZerobusException` if it is longer than 128 bytes or holds
+  /// a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``.
+  /// `build()` also throws if a producer id is set and the application name is
+  /// not ASCII. A `user-agent` from a headers provider must be ASCII: the SDK
+  /// does not check it, and the server drops a non-ASCII `user-agent`. If it
+  /// holds a `producer/` token, the server uses that token, not the one set
+  /// with `producer_id(...)`. A `user-agent` from a `HeadersProvider` is sent
+  /// before the SDK value.
+  /// Throws `ZerobusException` on an embedded NUL.
+  SdkBuilder& producer_id(const std::string& value);
   /// Give each JSON/protobuf stream a dedicated gRPC connection (default:
   /// true). Pass false to share one connection across streams.
   SdkBuilder& connection_per_stream(bool enabled);

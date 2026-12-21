@@ -386,6 +386,8 @@ typedef struct CResult {
 
 /**
  * Function pointer type for the headers provider callback.
+ * A `user-agent` value returned by a `HeadersProviderCallback` is sent before
+ * the SDK value in the same header.
  * Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
@@ -1018,11 +1020,31 @@ void zerobus_sdk_builder_unity_catalog_url(struct CZerobusSdkBuilder *builder, c
 void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Appends an application identifier to the `user-agent` header. Wire value
- * becomes `<sdk_identifier> <application_name>`. Null and empty values are
- * no-ops.
+ * Appends an application identifier to the `user-agent` header. The SDK value
+ * becomes `<sdk_identifier>[ producer/<id>][ <application_name>]`. Null and
+ * empty values are no-ops.
  */
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
+
+/**
+ * Sets a producer id: the name of the application or component that writes
+ * the data. Unlike `zerobus_sdk_builder_application_name`, which names the
+ * client software and its version (for example `my-app/1.0`), the producer id
+ * is a stable name for the writer, with no version. It is sent as a
+ * `producer/<id>` token in the `user-agent` header, right after the SDK prefix:
+ * `<sdk_identifier>[ producer/<id>][ <application_name>]`.
+ * `zerobus_sdk_builder_build` fails if it is not valid UTF-8. It trims the id,
+ * treats a blank value as no producer id, then fails if it is longer than 128
+ * bytes or holds a byte other than an ASCII letter, digit or one of
+ * ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is set and the
+ * application name is not ASCII. A `user-agent` from a headers provider must
+ * be ASCII: the SDK does not check it, and the server drops a non-ASCII
+ * `user-agent`. If it holds a `producer/` token, the server uses that token,
+ * not the one set with `zerobus_sdk_builder_producer_id`. The last call wins.
+ * A `user-agent` from a headers provider is sent before the SDK value in the
+ * same header. Null is a no-op.
+ */
+void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
  * Controls whether each JSON/protobuf stream receives a dedicated gRPC

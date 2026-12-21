@@ -44,6 +44,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _unityCatalogUrl;
     private string? _sdkIdentifier;
     private string? _applicationName;
+    private string? _producerId;
     private bool? _connectionPerStream;
     private bool _disableTls;
     private int _consumed;  // 0 = live, 1 = consumed/disposed
@@ -107,6 +108,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <summary>
     /// Appends an application name to the <c>User-Agent</c> header.
     /// Useful for identifying which application is sending data in server-side logs.
+    /// With the default SDK prefix, the SDK value has the form
+    /// <c>zerobus-sdk-dotnet/&lt;version&gt;[ producer/&lt;id&gt;][ &lt;application name&gt;]</c>.
     /// </summary>
     /// <param name="applicationName">The application name.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -117,6 +120,45 @@ public sealed class ZerobusSdkBuilder : IDisposable
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(applicationName);
         _applicationName = applicationName;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets a producer id: the name of the application or component that writes
+    /// the data. Unlike <see cref="ApplicationName"/>, which names the client
+    /// software and its version (for example <c>my-app/1.0</c>), the producer
+    /// id is a stable name for the writer, with no version. It is sent as a
+    /// <c>producer/&lt;id&gt;</c> token in the
+    /// <c>User-Agent</c> header, right after the SDK prefix and before the
+    /// application name. With the default SDK prefix, the SDK value has the form
+    /// <c>zerobus-sdk-dotnet/&lt;version&gt;[ producer/&lt;id&gt;][ &lt;application name&gt;]</c>.
+    /// The value is trimmed; a blank value means no
+    /// producer id, and the last call wins.
+    /// A <c>User-Agent</c> returned by a headers provider is sent before the
+    /// SDK value in the same header.
+    /// </summary>
+    /// <param name="producerId">
+    /// The producer id. After trimming, at most 128 bytes of ASCII letters,
+    /// digits and <c>!#$%&amp;'*+-.^_`|~/</c>; otherwise <see cref="Build"/>
+    /// throws a non-retryable <see cref="ZerobusException"/>. <see cref="Build"/>
+    /// also throws it if a producer id is set and the application name is not
+    /// ASCII. A <c>User-Agent</c> from a headers provider must be ASCII: the
+    /// SDK does not check it, and the server drops a non-ASCII
+    /// <c>User-Agent</c>. If it holds a <c>producer/</c> token, the server uses
+    /// that token, not the one set with <c>ProducerId</c>.
+    /// </param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="producerId"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="producerId"/> contains a NUL character.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder ProducerId(string producerId)
+    {
+        ThrowIfConsumed();
+        ArgumentNullException.ThrowIfNull(producerId);
+        // The native string marshaler would cut the value at a NUL.
+        if (producerId.Contains('\0'))
+            throw new ArgumentException("Producer id must not contain a NUL character.", nameof(producerId));
+        _producerId = producerId;
         return this;
     }
 
@@ -177,6 +219,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 string.IsNullOrWhiteSpace(_sdkIdentifier) ? SdkVersion.DefaultSdkIdentifier : _sdkIdentifier);
             if (_applicationName is not null)
                 NativeMethods.SdkBuilderApplicationName(builderPtr, _applicationName);
+            if (_producerId is not null)
+                NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
             if (_disableTls)

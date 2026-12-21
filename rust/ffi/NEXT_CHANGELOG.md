@@ -86,6 +86,18 @@
   The refresh buffer defaults to 300000 ms; the actual refresh lead time is
   capped at half the cached token's lifetime.
 
+- Added `zerobus_sdk_builder_producer_id`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `zerobus_sdk_builder_build` fails if the id is
+  not valid UTF-8. It trims the id, then fails if it is longer than 128 bytes or
+  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. It also
+  fails if a producer id is set and the application name is not ASCII. A
+  `user-agent` from a headers provider must be ASCII: the SDK does not check
+  it, and the server drops a non-ASCII `user-agent`. A blank value means no
+  producer id, and the last call wins. A null value is a no-op and keeps the
+  earlier id.
+
 ### Bug Fixes
 
 - Blocking gRPC stream operations keep the stream alive after taking their
@@ -313,3 +325,4 @@
   `uint32_t reserved0` field after it must be 0; another value fails stream
   creation with a non-retryable error. The struct ends at `reserved0`, with no
   tail padding.
+- Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.

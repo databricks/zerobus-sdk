@@ -698,6 +698,8 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
     offset_of!(CHeaders, error_message) + std::mem::size_of::<*mut c_char>();
 
 /// Function pointer type for the headers provider callback.
+/// A `user-agent` value returned by a `HeadersProviderCallback` is sent before
+/// the SDK value in the same header.
 /// Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK

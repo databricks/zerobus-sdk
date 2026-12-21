@@ -104,21 +104,39 @@ multiplexing is recommended there to reduce connection overhead.
 #### User agent
 
 Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
-header. To append an application identifier for server-side attribution, call
-`ApplicationName`:
+header. To add a producer id and an application identifier for server-side
+attribution, call `ProducerId` and `ApplicationName`:
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
+    .ProducerId("orders-writer")
     .ApplicationName("my-app/1.0")
     .Build();
 ```
 
-The wire value starts with `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
+With the default SDK prefix, the SDK value has the form
+`zerobus-sdk-dotnet/<version>[ producer/<id>][ <application name>]`. By convention,
 application names use `<product>/<version>`. `SdkIdentifier` replaces the
 `zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
 empty or whitespace-only `SdkIdentifier` keeps the default.
+
+`ProducerId(id)` sets a producer id, the name of the application or component
+that writes the data. Unlike `ApplicationName`, which names the client software
+and its version (for example `my-app/1.0`), the producer id is a stable name for
+the writer, with no version. The SDK sends it as a `producer/<id>` token in the
+`User-Agent` header, right after the SDK prefix and before the application name.
+`Build()` trims the id, then throws a non-retryable `ZerobusException` if it is
+longer than 128 bytes or holds a byte other than an ASCII letter, digit or one
+of ``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and
+the application name is not ASCII. A `User-Agent` from a headers provider must
+be ASCII: the SDK does not check it, and the server drops a non-ASCII
+`User-Agent`. If it holds a `producer/` token, the server uses that token, not
+the one set with `ProducerId(...)`. A blank value means no producer id, and the
+last call wins. A NUL character throws `ArgumentException`. A `User-Agent` value
+returned by an `IHeadersProvider` is sent before the SDK value in the same
+header.
 
 #### `CreateJsonStream`
 
@@ -459,7 +477,7 @@ stream.Close();
 
 ### `IHeadersProvider`
 
-Interface for custom authentication.
+Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header. A `User-Agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `User-Agent`. If it holds a `producer/` token, the server uses that token, not the one set with `ProducerId(...)`.
 
 ```csharp
 public class CustomHeadersProvider : IHeadersProvider

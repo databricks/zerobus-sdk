@@ -25,6 +25,18 @@
   `zerobus_sdk_create_stream_with_pat_async` entry points. See the new
   `examples/JsonPat` example.
 
+- Added `ZerobusSdkBuilder.ProducerId(string)`, which sets a producer id: the
+  name of the application or component that writes the data. The SDK sends it as
+  a `producer/<id>` token in the `User-Agent` header, after the SDK prefix and
+  before the application name. `Build()` trims the id, then throws a
+  non-retryable `ZerobusException` if it is longer than 128 bytes or holds a
+  byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also
+  throws it if a producer id is set and the application name is not ASCII. A
+  `User-Agent` from a headers provider must be ASCII: the SDK does not check
+  it, and the server drops a non-ASCII `User-Agent`. A blank value means no
+  producer id, and the last call wins. A NUL character throws
+  `ArgumentException`.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
@@ -152,3 +164,4 @@
   `CreateProtoStreamWithPersonalAccessToken`, each with an `Async` variant
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
+- Added `ZerobusSdkBuilder.ProducerId(string)`.
