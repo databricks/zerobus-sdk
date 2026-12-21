@@ -1479,7 +1479,8 @@ mod ffi_async_tests {
         let recorder = unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) };
         recorder.calls.fetch_add(1, Ordering::SeqCst);
         let sender = recorder.sender.clone();
-        std::mem::forget(recorder); // Ownership returns to the caller for the next callback.
+        // Ownership returns to the caller for the next callback.
+        std::mem::forget(recorder);
         copy_outcome(
             ArrowAsyncValue::Offset(offset),
             unsafe { &*result },
@@ -1495,7 +1496,8 @@ mod ffi_async_tests {
         let recorder = unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) };
         recorder.calls.fetch_add(1, Ordering::SeqCst);
         let sender = recorder.sender.clone();
-        std::mem::forget(recorder); // Ownership returns to the caller for the next callback.
+        // Ownership returns to the caller for the next callback.
+        std::mem::forget(recorder);
         copy_outcome(ArrowAsyncValue::Bool(value), unsafe { &*result }, &sender);
     }
 
