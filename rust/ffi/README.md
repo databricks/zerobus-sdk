@@ -150,6 +150,15 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
+`offset_id_seed` sets the offset of the first record of a new stream. When
+`has_offset_id_seed` is false, the first record gets offset 0. When it is true,
+`offset_id_seed` must be from 0 to 2^62, or the create fails with a non-retryable
+`ZEROBUS_ERROR_INVALID_ARGUMENT`. A seed above 0 makes the resume watermark
+`offset_id_seed - 1`. A resume with `has_offset_id_seed` set, and an ephemeral
+stream create with it set, also fail with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+A server without seed support ignores a seed above 0, and the stream then fails
+on its first record.
+
 ### Choosing an auth mode
 
 Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and

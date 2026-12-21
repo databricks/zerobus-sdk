@@ -319,6 +319,10 @@ fn test_read_stream_options_min_size_gets_payload_defaults() {
         std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
         1u8,
     );
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, has_offset_id_seed),
+        1u8,
+    );
     let read = unsafe { read_stream_configuration_options(buf.as_options()) }
         .unwrap()
         .unwrap();
@@ -326,6 +330,11 @@ fn test_read_stream_options_min_size_gets_payload_defaults() {
     assert!(
         !read.has_max_ingest_payload_bytes,
         "a field past struct_size keeps the default"
+    );
+    assert_eq!(
+        read.offset_id_seed(),
+        None,
+        "a seed flag past struct_size keeps the default"
     );
     assert_eq!(
         read.max_ingest_payload_bytes,
@@ -465,6 +474,7 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
         "has_stream_paused_max_wait_time_ms",
         "has_callback_max_wait_time_ms",
         "has_max_ingest_payload_bytes",
+        "has_offset_id_seed",
     ] {
         let offset = match field {
             "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
@@ -474,6 +484,9 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
             ),
             "has_max_ingest_payload_bytes" => {
                 std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+            }
+            "has_offset_id_seed" => {
+                std::mem::offset_of!(CStreamConfigurationOptions, has_offset_id_seed)
             }
             _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
         };
@@ -643,6 +656,68 @@ fn test_create_stream_zero_max_ingest_payload_bytes_rejected() {
     );
     assert!(stream.is_null());
     assert_create_invalid_argument(&mut result, "max_ingest_payload_bytes must be at least 1");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_stream_offset_id_seed_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_offset_id_seed = true;
+    options.offset_id_seed = 5;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(
+        &mut result,
+        "offset_id_seed applies only to persistent streams",
+    );
+    zerobus_sdk_free(sdk);
+}
+
+#[cfg(feature = "eos")]
+#[test]
+fn test_create_persistent_stream_offset_id_seed_out_of_range_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    for seed in [-1i64, (1i64 << 62) + 1] {
+        let mut options = default_config();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        options.recovery = false;
+        options.has_offset_id_seed = true;
+        options.offset_id_seed = seed;
+        let mut result = presumed_success_result();
+        let stream = crate::zerobus_sdk_create_persistent_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            credential.as_ptr(),
+            credential.as_ptr(),
+            ptr::null(),
+            &options,
+            &mut result,
+        );
+        assert!(stream.is_null());
+        assert_create_invalid_argument(
+            &mut result,
+            &format!("offset_id_seed must be from 0 to 2^62, got {seed}"),
+        );
+    }
     zerobus_sdk_free(sdk);
 }
 

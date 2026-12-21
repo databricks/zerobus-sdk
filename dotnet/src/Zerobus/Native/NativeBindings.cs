@@ -108,6 +108,12 @@ internal struct CStreamConfigurationOptions
     public bool HasMaxIngestPayloadBytes;
 
     public ulong MaxIngestPayloadBytes;
+
+    // Not exposed in .NET yet; present so the mirror matches the native size that NativeAbiTests checks.
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasOffsetIdSeed;
+
+    public long OffsetIdSeed;
 }
 
 /// <summary>

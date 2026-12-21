@@ -566,6 +566,20 @@ typedef struct CStreamConfigurationOptions {
    * above 10 MiB.
    */
   uint64_t max_ingest_payload_bytes;
+  /**
+   * When false, a new persistent stream numbers its first record 0. Only a
+   * persistent create honors a set flag: on an ephemeral create, or on a
+   * resume, it fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+   */
+  bool has_offset_id_seed;
+  /**
+   * Offset of the first record of a new persistent stream, from 0 to 2^62.
+   * Read only when `has_offset_id_seed` is true. A seed above 0 makes the
+   * stream's resume watermark `offset_id_seed - 1`. A server without seed
+   * support ignores a seed above 0, and the stream then fails on its first
+   * record.
+   */
+  int64_t offset_id_seed;
 } CStreamConfigurationOptions;
 
 /**
@@ -1969,8 +1983,10 @@ const char *zerobus_persistent_stream_id(struct CZerobusPersistentStream *stream
 /**
  * Writes the resume watermark to `out` and returns true when one exists.
  *
- * The watermark is the committed offset when the stream opened. A new stream
- * has none, so the function returns false. A resumed stream numbers its next
+ * On a resume, the watermark is the committed offset when the stream opened.
+ * On a create with `offset_id_seed` above 0, it is `offset_id_seed - 1`, also
+ * on a resume before the first commit of that stream. Otherwise the stream has
+ * no watermark and the function returns false. A stream numbers its next
  * offsets from watermark + 1. Returns false if `stream` or `out` is NULL.
  */
 bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream *stream,

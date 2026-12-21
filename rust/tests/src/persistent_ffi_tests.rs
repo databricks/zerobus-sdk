@@ -333,6 +333,127 @@ fn max_ingest_payload_bytes_limits_ingest() {
     assert_eq!(env.committed_offset(&stream_id), Some(0));
 }
 
+/// Sets the offset seed on `opts`, the way a C caller does with the flag.
+fn with_offset_id_seed(
+    mut opts: CStreamConfigurationOptions,
+    seed: i64,
+) -> CStreamConfigurationOptions {
+    opts.has_offset_id_seed = true;
+    opts.offset_id_seed = seed;
+    opts
+}
+
+#[test]
+fn offset_id_seed_numbers_a_new_stream_from_the_seed() {
+    let env = Env::new();
+    let opts = with_offset_id_seed(options(RECORD_TYPE_JSON), 5);
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+    let stream_id = env.stream_id(stream);
+
+    let mut watermark = -1i64;
+    assert!(zerobus_persistent_stream_resume_watermark(
+        stream,
+        &mut watermark
+    ));
+    assert_eq!(watermark, 4, "a seeded create reports seed - 1");
+
+    assert_eq!(
+        ingest_json(stream, r#"{"id":1}"#),
+        5,
+        "first record gets the seed"
+    );
+    assert_eq!(ingest_json(stream, r#"{"id":2}"#), 6);
+    flush(stream);
+    close_and_free(stream);
+    assert_eq!(env.committed_offset(&stream_id), Some(6));
+}
+
+#[test]
+fn offset_id_seed_at_the_bounds_is_accepted() {
+    // (seed, expected watermark): a seed of 0 is the default and leaves no watermark.
+    for (seed, watermark) in [(0i64, None), (1i64 << 62, Some((1i64 << 62) - 1))] {
+        let env = Env::new();
+        let opts = with_offset_id_seed(options(RECORD_TYPE_JSON), seed);
+        let mut result = new_result();
+        let stream = env.create(&opts, None, ptr::null(), &mut result);
+        assert!(
+            !stream.is_null(),
+            "seed {seed}: {:?}",
+            take_error(&mut result)
+        );
+        let mut got = -1i64;
+        let has = zerobus_persistent_stream_resume_watermark(stream, &mut got);
+        assert_eq!(has.then_some(got), watermark, "seed {seed}");
+        assert_eq!(ingest_json(stream, r#"{"id":1}"#), seed);
+        close_and_free(stream);
+    }
+}
+
+#[test]
+fn offset_id_seed_is_ignored_without_the_flag() {
+    let env = Env::new();
+    let mut opts = options(RECORD_TYPE_JSON);
+    // A value with the flag clear must not reach the core, so the stream starts at 0.
+    opts.offset_id_seed = 7;
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+    let mut watermark = -1i64;
+    assert!(!zerobus_persistent_stream_resume_watermark(
+        stream,
+        &mut watermark
+    ));
+    assert_eq!(ingest_json(stream, r#"{"id":1}"#), 0);
+    close_and_free(stream);
+}
+
+#[test]
+fn offset_id_seed_on_resume_fails_and_leaves_the_stream_resumable() {
+    let env = Env::new();
+    let opts = options(RECORD_TYPE_JSON);
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+    let stream_id = env.stream_id(stream);
+    assert_eq!(ingest_json(stream, r#"{"id":1}"#), 0);
+    flush(stream);
+    close_and_free(stream);
+
+    let resume_id = CString::new(stream_id.clone()).unwrap();
+    // Zero is still a seed: the core's resume rejects any seed that is set.
+    for seed in [0i64, 3] {
+        let with_seed = with_offset_id_seed(options(RECORD_TYPE_JSON), seed);
+        let mut resume_result = new_result();
+        let resumed = env.create(&with_seed, None, resume_id.as_ptr(), &mut resume_result);
+        assert!(resumed.is_null(), "resume with seed {seed} must fail");
+        let code = resume_result.error_code;
+        let message = take_error(&mut resume_result).expect("error message");
+        assert_eq!(code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(
+            message.contains("offset_id_seed applies only to build()"),
+            "{message}"
+        );
+    }
+
+    // The failed resumes never connected, so a plain resume still continues at the watermark.
+    let mut resume_result = new_result();
+    let resumed = env.create(
+        &options(RECORD_TYPE_JSON),
+        None,
+        resume_id.as_ptr(),
+        &mut resume_result,
+    );
+    assert!(
+        !resumed.is_null(),
+        "resume: {:?}",
+        take_error(&mut resume_result)
+    );
+    assert_eq!(ingest_json(resumed, r#"{"id":2}"#), 1);
+    close_and_free(resumed);
+}
+
 #[test]
 fn proto_without_descriptor_is_rejected() {
     let env = Env::new();

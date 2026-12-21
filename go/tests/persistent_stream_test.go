@@ -343,3 +343,101 @@ func TestPersistentFreedSDKFails(t *testing.T) {
 		t.Fatal("create on a freed SDK must fail")
 	}
 }
+
+// seedOpts returns persistentJSONOpts with OffsetIDSeed set to seed.
+func seedOpts(seed int64) *zerobus.StreamConfigurationOptions {
+	opts := persistentJSONOpts()
+	opts.OffsetIDSeed = &seed
+	return opts
+}
+
+func TestPersistentOffsetIDSeedNumbersFromSeed(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, seedOpts(5))
+	defer stream.Close()
+
+	watermark, ok := stream.ResumeWatermark()
+	if !ok || watermark != 4 {
+		t.Fatalf("ResumeWatermark = %d (ok=%v); want 4 for seed 5", watermark, ok)
+	}
+
+	first, err := stream.IngestRecordOffset(`{"id":1}`)
+	if err != nil || first != 5 {
+		t.Fatalf("first ingest: offset=%d err=%v; want 5", first, err)
+	}
+	second, err := stream.IngestRecordOffset(`{"id":2}`)
+	if err != nil || second != 6 {
+		t.Fatalf("second ingest: offset=%d err=%v; want 6", second, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if got, _ := env.grpc.PersistentCommittedOffset(stream.StreamID()); got != 6 {
+		t.Fatalf("committed offset = %d; want 6", got)
+	}
+}
+
+func TestPersistentOffsetIDSeedOnResumeFails(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+	id := stream.StreamID()
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Zero is still a seed, so resume rejects it too.
+	for _, seed := range []int64{0, 3} {
+		_, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+			persistentTableProps(), id, &TestHeadersProvider{}, seedOpts(seed),
+		)
+		if err == nil || !strings.Contains(err.Error(), "offset_id_seed applies only to build()") {
+			t.Fatalf("resume with seed %d: err = %v; want a seed error", seed, err)
+		}
+	}
+
+	resumed, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+		persistentTableProps(), id, &TestHeadersProvider{}, persistentJSONOpts(),
+	)
+	if err != nil {
+		t.Fatalf("resume without a seed after the failed attempts: %v", err)
+	}
+	defer resumed.Close()
+}
+
+func TestPersistentOffsetIDSeedRejectedForEphemeralStream(t *testing.T) {
+	env := newPersistentEnv(t)
+	_, err := env.sdk.CreateStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, seedOpts(5),
+	)
+	if err == nil || !strings.Contains(err.Error(), "offset_id_seed applies only to persistent streams") {
+		t.Fatalf("ephemeral create with a seed: err = %v; want a persistent-only error", err)
+	}
+}
+
+func TestPersistentOffsetIDSeedSurvivesCrashBeforeFirstCommit(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, seedOpts(5))
+	id := stream.StreamID()
+	// Close without ingesting: nothing has committed, so the watermark must
+	// come from the seed alone.
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resumed, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+		persistentTableProps(), id, &TestHeadersProvider{}, persistentJSONOpts(),
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer resumed.Close()
+
+	watermark, ok := resumed.ResumeWatermark()
+	if !ok || watermark != 4 {
+		t.Fatalf("ResumeWatermark = %d (ok=%v); want 4, seed - 1", watermark, ok)
+	}
+	offset, err := resumed.IngestRecordOffset(`{"id":1}`)
+	if err != nil || offset != 5 {
+		t.Fatalf("first ingest after resume: offset=%d err=%v; want 5", offset, err)
+	}
+}

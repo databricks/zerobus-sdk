@@ -128,6 +128,12 @@ fn apply_persistent_options<'a>(
         Some(bytes) => builder.max_ingest_payload_bytes(bytes),
         None => builder,
     };
+    // Only a set flag reaches the builder: the same options also open a resume,
+    // which rejects any seed, even 0.
+    let builder = match c.offset_id_seed() {
+        Some(seed) => builder.offset_id_seed(seed),
+        None => builder,
+    };
 
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
@@ -847,8 +853,10 @@ pub extern "C" fn zerobus_persistent_stream_id(
 
 /// Writes the resume watermark to `out` and returns true when one exists.
 ///
-/// The watermark is the committed offset when the stream opened. A new stream
-/// has none, so the function returns false. A resumed stream numbers its next
+/// On a resume, the watermark is the committed offset when the stream opened.
+/// On a create with `offset_id_seed` above 0, it is `offset_id_seed - 1`, also
+/// on a resume before the first commit of that stream. Otherwise the stream has
+/// no watermark and the function returns false. A stream numbers its next
 /// offsets from watermark + 1. Returns false if `stream` or `out` is NULL.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_resume_watermark(

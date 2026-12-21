@@ -47,6 +47,11 @@ fn apply_c_stream_options<'a>(
         Some(bytes) => builder.max_ingest_payload_bytes(bytes),
         None => builder,
     };
+    if c.offset_id_seed().is_some() {
+        return Err(ZerobusError::InvalidArgument(
+            "offset_id_seed applies only to persistent streams".to_string(),
+        ));
+    }
 
     // Register the ack callback only when the caller supplied a function pointer.
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {

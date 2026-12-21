@@ -54,7 +54,8 @@ func newPersistentStream(ptr unsafe.Pointer) *ZerobusPersistentStream {
 //   - clientSecret: OAuth client secret
 //   - options: Stream configuration options (nil for defaults). Set RecordType to
 //     RecordTypeJson for JSON records. StreamPausedMaxWaitTimeMs has no effect on a
-//     persistent stream: the SDK ignores it and logs a warning.
+//     persistent stream: the SDK ignores it and logs a warning. OffsetIDSeed sets the
+//     offset of the first record; see StreamConfigurationOptions.OffsetIDSeed.
 //
 // Example:
 //
@@ -108,7 +109,8 @@ func (s *ZerobusSdk) CreatePersistentStream(
 //   - streamID: The stream ID from ZerobusPersistentStream.StreamID; must not be empty
 //   - clientID: OAuth client ID
 //   - clientSecret: OAuth client secret
-//   - options: Stream configuration options (nil for defaults)
+//   - options: Stream configuration options (nil for defaults). OffsetIDSeed must be
+//     nil: a resumed stream continues at its committed offset, and a set value fails.
 //
 // Example:
 //
@@ -214,10 +216,12 @@ func (st *ZerobusPersistentStream) StreamID() string {
 	return st.streamID
 }
 
-// ResumeWatermark returns the offset the server had committed when this stream
-// opened, and whether one exists. A new stream has no watermark, so the bool is
-// false. A stream resumed from watermark W assigns offsets starting at W+1.
-// The value does not change as records are acknowledged.
+// ResumeWatermark returns the offset this stream numbers from, and whether one
+// exists. On a resume it is the committed offset when the stream opened. On a
+// create with OffsetIDSeed above 0 it is OffsetIDSeed - 1, also on a resume
+// before the first commit of that stream. Otherwise the bool is false. A stream
+// with watermark W assigns offsets starting at W+1. The value does not change as
+// records are acknowledged.
 func (st *ZerobusPersistentStream) ResumeWatermark() (int64, bool) {
 	return st.resumeWatermark, st.hasResumeWatermark
 }

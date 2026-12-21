@@ -255,3 +255,20 @@ func TestZerobusError(t *testing.T) {
 		t.Errorf("Expected 'ZerobusError: permanent error', got '%s'", errStr2)
 	}
 }
+
+// TestConvertConfigToCMapsOffsetIDSeedPresence checks that a nil OffsetIDSeed
+// clears the presence flag, so the native side keeps the default. A set value,
+// including zero, sets the flag and passes the value.
+func TestConvertConfigToCMapsOffsetIDSeedPresence(t *testing.T) {
+	if c := convertConfigToC(DefaultStreamConfigurationOptions()); c.has_offset_id_seed {
+		t.Fatal("nil OffsetIDSeed must leave has_offset_id_seed false")
+	}
+	for _, seed := range []int64{0, 5} {
+		opts := DefaultStreamConfigurationOptions()
+		opts.OffsetIDSeed = &seed
+		c := convertConfigToC(opts)
+		if !c.has_offset_id_seed || int64(c.offset_id_seed) != seed {
+			t.Fatalf("seed %d: has=%v value=%d", seed, c.has_offset_id_seed, c.offset_id_seed)
+		}
+	}
+}

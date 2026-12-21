@@ -303,6 +303,12 @@
   for an unknown kind. The `zerobus.h` change is additive.
 - Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
   accepted values of `CStreamConfigurationOptions.record_type`.
+- Added `has_offset_id_seed` and `offset_id_seed` at the end of
+  `CStreamConfigurationOptions` (persistent streams, `eos` feature). The flag
+  and value set the offset of the first record of a new persistent stream; see
+  the Persistent streams section of the README. The `zerobus.h` change is
+  additive, and the ABI version is unchanged. A resume or an ephemeral create
+  with the flag set fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 - Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
   and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
   `CArrowStreamConfigurationOptions.ipc_compression`.
