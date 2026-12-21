@@ -9,6 +9,7 @@ use a local gRPC endpoint that rejects stream-open requests to count attempts.
 import asyncio
 import inspect
 import json
+import re
 
 import pytest
 
@@ -140,10 +141,11 @@ class TestBuilderValidation:
         builder.create_retries(0)
         builder._native_args()  # the native settings object accepts the value
 
-    @pytest.mark.parametrize("bad", ["3", 1.5, True, False])
-    def test_create_retries_rejects_wrong_type(self, sdk, bad):
-        with pytest.raises(TypeError, match="create_retries must be an int"):
-            sdk.persistent_stream_builder().create_retries(bad)
+    @pytest.mark.parametrize("setter", ["create_retries", "offset_id_seed"])
+    @pytest.mark.parametrize("bad", ["3", 1.5, True, False, None])
+    def test_int_setters_reject_wrong_type(self, sdk, setter, bad):
+        with pytest.raises(TypeError, match=f"{setter} must be an int"):
+            getattr(sdk.persistent_stream_builder(), setter)(bad)
 
     def test_callback_max_wait_time_accepts_none(self, sdk):
         assert sdk.persistent_stream_builder().callback_max_wait_time_ms(None) is not None
@@ -284,8 +286,61 @@ class TestCreateRetriesAttempts:
         assert self._first_open_attempts(mode, configure, resume) == expected
 
 
+class TestOffsetIdSeed:
+    """`offset_id_seed` is forwarded only when set, and only `build()` may use it.
+
+    An unset seed must not reach the core: the resume cases of TestValidConfiguration and
+    TestCreateRetriesAttempts would then fail before connecting.
+    """
+
+    @pytest.mark.parametrize("seed", [0, 1, 100, 2**62])
+    def test_setter_accepts_range_and_returns_builder(self, sdk, seed):
+        builder = sdk.persistent_stream_builder().table("c.s.t").oauth("id", "secret").json()
+        assert builder.offset_id_seed(seed) is builder
+        assert builder._settings["offset_id_seed"] == seed
+        builder._native_args()
+
+    @pytest.mark.parametrize("bad", [-1, 2**62 + 1, 2**70])
+    def test_setter_rejects_out_of_range(self, sdk, bad):
+        with pytest.raises(ValueError, match=re.escape(f"offset_id_seed must be from 0 to 2^62, got {bad}")):
+            sdk.persistent_stream_builder().offset_id_seed(bad)
+
+    @pytest.mark.parametrize("seed", [0, 5])
+    def test_resume_rejects_any_seed(self, mode, seed):
+        # The Rust core rejects before connecting, so the refused port is never reached.
+        sdk_cls = sync if mode == "sync" else aio
+        sdk = sdk_cls.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+        builder = sdk.persistent_stream_builder().table("c.s.t").oauth("id", "secret").json().offset_id_seed(seed)
+        with pytest.raises(core.NonRetriableException, match="applies only to build"):
+            _open(mode, lambda: builder.resume("stream-1"))
+
+    def test_build_with_seed_reaches_network(self, mode):
+        # A seeded create passes validation alongside every other setter and reaches the
+        # network; the refused port fails the open with the plain class, not a subclass.
+        sdk_cls = sync if mode == "sync" else aio
+        sdk = sdk_cls.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+        builder = TestValidConfiguration._configured(sdk.persistent_stream_builder(), "headers_provider")
+        builder.offset_id_seed(100)
+        with pytest.raises(core.ZerobusException) as info:
+            _open(mode, builder.build)
+        assert type(info.value) is core.ZerobusException
+
+
 class TestNativeValidation:
     """Checks the native layer enforces the same rules if called directly."""
+
+    def test_rejects_out_of_range_seed_before_connecting(self):
+        props = core.TableProperties("c.s.t")
+        settings = core.PersistentStreamSettings(client_id="id", client_secret="secret", offset_id_seed=2**62 + 1)
+        sdk = core.sync.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+        with pytest.raises(
+            core.NonRetriableException, match=re.escape(f"offset_id_seed must be from 0 to 2^62, got {2**62 + 1}")
+        ):
+            sdk.open_persistent_stream(props, settings)
+
+    def test_rejects_seed_outside_i64_without_panicking(self):
+        with pytest.raises(OverflowError):
+            core.PersistentStreamSettings(client_id="id", client_secret="secret", offset_id_seed=2**70)
 
     def test_avro_is_rejected(self):
         schema = json.dumps({"type": "record", "name": "R", "fields": [{"name": "a", "type": "string"}]})

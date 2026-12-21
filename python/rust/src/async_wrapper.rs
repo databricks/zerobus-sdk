@@ -330,7 +330,8 @@ impl PersistentStream {
     }
 
     /// The offset the server had committed when the stream opened, or `None` if nothing was
-    /// committed yet (always `None` for a new stream).
+    /// committed yet. A new stream created with an `offset_id_seed` above 0 reports
+    /// `offset_id_seed - 1`, and so does a resume before its first commit.
     #[getter]
     fn resume_watermark(&self) -> Option<i64> {
         self.resume_watermark

@@ -10,8 +10,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use databricks_zerobus_ingest_sdk::{
-    AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, PersistentStream,
-    PersistentStreamBuilder, ZerobusSdk as RustSdk,
+    AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, OffsetId,
+    PersistentStream, PersistentStreamBuilder, ZerobusSdk as RustSdk,
 };
 
 use crate::auth::HeadersProviderWrapper;
@@ -41,6 +41,8 @@ pub struct PersistentStreamSettings {
     /// own flag.
     callback_max_wait_time_ms_set: bool,
     callback_max_wait_time_ms: Option<u64>,
+    /// `None` unless set: the Rust `resume()` rejects any seed, even 0.
+    offset_id_seed: Option<OffsetId>,
 }
 
 #[pymethods]
@@ -63,6 +65,7 @@ impl PersistentStreamSettings {
         ack_callback = None,
         callback_max_wait_time_ms_set = false,
         callback_max_wait_time_ms = None,
+        offset_id_seed = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -82,6 +85,7 @@ impl PersistentStreamSettings {
         ack_callback: Option<Py<AckCallback>>,
         callback_max_wait_time_ms_set: bool,
         callback_max_wait_time_ms: Option<u64>,
+        offset_id_seed: Option<OffsetId>,
     ) -> Self {
         Self {
             client_id,
@@ -100,6 +104,7 @@ impl PersistentStreamSettings {
             ack_callback,
             callback_max_wait_time_ms_set,
             callback_max_wait_time_ms,
+            offset_id_seed,
         }
     }
 }
@@ -130,6 +135,7 @@ pub(crate) struct PersistentConfig {
     max_ingest_payload_bytes: Option<usize>,
     ack_callback: Option<Arc<dyn RustAckCallback>>,
     callback_max_wait_time_ms: Option<Option<u64>>,
+    offset_id_seed: Option<OffsetId>,
 }
 
 impl PersistentConfig {
@@ -187,6 +193,7 @@ impl PersistentConfig {
             callback_max_wait_time_ms: settings
                 .callback_max_wait_time_ms_set
                 .then_some(settings.callback_max_wait_time_ms),
+            offset_id_seed: settings.offset_id_seed,
         })
     }
 
@@ -242,6 +249,9 @@ impl PersistentConfig {
         }
         if let Some(v) = self.callback_max_wait_time_ms {
             b = b.callback_max_wait_time_ms(v);
+        }
+        if let Some(seed) = self.offset_id_seed {
+            b = b.offset_id_seed(seed);
         }
         b
     }

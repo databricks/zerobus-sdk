@@ -19,6 +19,7 @@ from zerobus.sdk.shared.auth import PersonalAccessToken, _require_non_empty_toke
 
 _MAX_U32 = 2**32 - 1
 _MAX_I64 = 2**63 - 1
+_MAX_OFFSET_ID_SEED = 2**62
 
 
 def _int_in_range(name: str, value: int, maximum: int = _MAX_I64, minimum: int = 0) -> int:
@@ -180,6 +181,33 @@ class _PersistentStreamBuilderBase:
         if not 0 <= n <= _MAX_U32:
             raise ValueError(f"create_retries must be an integer between 0 and {_MAX_U32}")
         self._settings["create_retries"] = n
+        return self
+
+    def offset_id_seed(self, seed: int):
+        """Set the offset of the first record of a new stream. Applies only to ``build()``.
+
+        Without it, a new stream numbers its ingest calls from 0. With it, the first ingest
+        call gets offset ``seed`` and each later call the next offset, so the offsets can
+        follow a gap-free numbering your source already has; a batch from
+        ``ingest_records_offset()`` takes one offset for all its records. A seed above 0 makes
+        ``resume_watermark`` ``seed - 1`` on the new stream. A server without seed support
+        ignores a seed above 0, and the stream then fails on its first record.
+
+        ``resume()`` rejects this setting, even when ``seed`` is 0, because a resumed stream
+        continues after its committed offset, so call ``resume()`` on a builder without it.
+
+        Args:
+            seed: The offset of the first record, an integer from 0 to 2^62.
+
+        Raises:
+            TypeError: If ``seed`` is not an ``int`` (a ``bool`` is not accepted).
+            ValueError: If ``seed`` is outside 0 to 2^62.
+        """
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise TypeError("offset_id_seed must be an int")
+        if not 0 <= seed <= _MAX_OFFSET_ID_SEED:
+            raise ValueError(f"offset_id_seed must be from 0 to 2^62, got {seed}")
+        self._settings["offset_id_seed"] = seed
         return self
 
     def server_lack_of_ack_timeout_ms(self, ms: int):
