@@ -34,3 +34,6 @@ coverage.xml
 # Misc
 *.backups
 
+
+# Stream ID saved by the persistent stream examples
+persistent-stream-id.txt

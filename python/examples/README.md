@@ -45,7 +45,7 @@ python examples/sync_example_proto.py     # Protobuf
 python examples/sync_example_json.py      # JSON
 python examples/sync_example_avro.py      # Avro
 python examples/sync_example_arrow.py     # Arrow Flight
-python examples/sync_example_persistent.py # Persistent stream (set ZEROBUS_PERSISTENT_STREAM_ID to resume)
+python examples/sync_example_persistent.py # Persistent stream (run again to resume it)
 python examples/sync_example_pat.py       # Personal access token auth (set DATABRICKS_TOKEN)
 
 # Asynchronous examples (non-blocking I/O)
@@ -53,7 +53,7 @@ python examples/async_example_proto.py    # Protobuf
 python examples/async_example_json.py     # JSON
 python examples/async_example_avro.py     # Avro
 python examples/async_example_arrow.py    # Arrow Flight
-python examples/async_example_persistent.py # Persistent stream (set ZEROBUS_PERSISTENT_STREAM_ID to resume)
+python examples/async_example_persistent.py # Persistent stream (run again to resume it)
 ```
 
 ## Examples Overview
@@ -100,9 +100,10 @@ stream.flush()
 **Files:** `sync_example_persistent.py`, `async_example_persistent.py`
 
 Creates a persistent (Eos) stream, or resumes one, and ingests JSON records. On the first
-run, leave `ZEROBUS_PERSISTENT_STREAM_ID` unset. The example prints the new `stream_id`. Save
-it, then set `ZEROBUS_PERSISTENT_STREAM_ID` to that value on a later run to resume the same
-stream. Delivery into Delta stays exactly-once.
+run, the example creates a stream and saves its `stream_id` to `persistent-stream-id.txt`
+(or the path in `ZEROBUS_STREAM_ID_FILE`) before it ingests any record. On a later run, it
+resumes that stream and sends only the records after `resume_watermark`, so no record is
+written twice. Set `ZEROBUS_PERSISTENT_STREAM_ID` to resume a specific stream instead.
 
 #### JSON
 **Files:** `sync_example_json.py`, `async_example_json.py`
