@@ -727,11 +727,13 @@ With recovery enabled, the SDK retries transient errors while retries remain.
 After retries are exhausted, or when recovery is disabled, a failed stream
 continues to return its cause. When `IsRetryable` is `true` and recovery cannot
 continue, call `stream.Close()` first, then `sdk.RecreateStream(stream)` to
-re-queue unacknowledged records before continuing. A `Flush()` that runs past
-`FlushTimeout` leaves the stream open, and `RecreateStream` rejects an open
-stream with `InvalidState`. `Close()` can also throw; catch that exception so
-the recreate still runs. A non-retryable error needs a fix to the input or the
-configuration first.
+re-queue unacknowledged records. Then resume at the `IngestRecord` call that
+threw: that record was never queued, so `RecreateStream` does not replay it.
+After a failed `Flush()`, every record is already queued, so resend none. A
+`Flush()` that runs past `FlushTimeout` leaves the stream open, and
+`RecreateStream` rejects an open stream with `InvalidState`. `Close()` can also
+throw; catch that exception so the recreate still runs. A non-retryable error
+needs a fix to the input or the configuration first.
 
 `GrpcCode` is the gRPC status code (0–16), set only for `CreateStream` and
 `StreamClosed` errors; it is `null` otherwise. A `GrpcCode` of 0 (OK) means the

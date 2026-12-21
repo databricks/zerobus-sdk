@@ -286,7 +286,7 @@ public class NativeInteropTests
     }
 
     [Test]
-    public void ToException_GrpcUnavailable_PassesThrough()
+    public void ToException_NoGrpcStatus_ReportsNull()
     {
         var result = new CResult { ErrorCode = 9, GrpcCode = -1 };
 
