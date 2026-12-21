@@ -5,6 +5,10 @@
 //! provide it through `ZEROBUS_PERSISTENT_STREAM_ID` on later runs to resume
 //! from the server's last committed offset.
 //!
+//! To start a new stream at an offset other than 0, set `ZEROBUS_OFFSET_ID_SEED`
+//! on the first run. Only the create uses it; a resume continues after the
+//! committed offset.
+//!
 //! Each run writes new records. Their ids continue after the last committed
 //! offset, so you can tell the rows of each run apart in the table.
 //!
@@ -41,6 +45,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             builder.resume(stream_id).await?
         }
         Err(env::VarError::NotPresent) => {
+            // A seed applies only to a new stream; resume() rejects it.
+            let builder = match env::var("ZEROBUS_OFFSET_ID_SEED") {
+                Ok(seed) => builder.offset_id_seed(seed.parse()?),
+                Err(env::VarError::NotPresent) => builder,
+                Err(error) => return Err(error.into()),
+            };
             let stream = builder.build().await?;
             println!(
                 "Created persistent stream {}. Save this ID to resume later.",
@@ -51,9 +61,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Err(error) => return Err(error.into()),
     };
 
-    // Every ingest call uses one offset. A new stream starts at offset 0. A resumed
-    // stream continues after the committed offset. The record id is the offset plus
-    // one, so each run writes rows with new ids.
+    // Every ingest call uses one offset. A new stream starts at offset 0, or at
+    // ZEROBUS_OFFSET_ID_SEED. A resumed stream continues after the committed offset.
+    // The record id is the offset plus one, so each run writes rows with new ids.
     let first_offset = stream
         .resume_watermark()
         .map_or(0, |watermark| watermark + 1);

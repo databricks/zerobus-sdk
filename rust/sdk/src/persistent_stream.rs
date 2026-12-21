@@ -61,12 +61,14 @@ impl PersistentStream {
         self.inner.stream_id.as_deref()
     }
 
-    /// The offset the server had durably committed when this stream was opened.
+    /// The offset before the first record this stream numbers, captured when it
+    /// opened.
     ///
-    /// This is a snapshot captured at create/resume time; it does not advance as
-    /// records are acknowledged. Records ingested after a resume are assigned
-    /// offsets starting at `resume_watermark + 1`. Returns `None` for a freshly
-    /// created stream (nothing committed yet).
+    /// On a resume, the offset the server had committed. On a create with
+    /// [`offset_id_seed`](crate::PersistentStreamBuilder::offset_id_seed) above 0,
+    /// `seed - 1`, which a resume before the first commit also returns; `None`
+    /// otherwise. New records get offsets from `resume_watermark + 1` (0 when
+    /// `None`). It does not advance as records are acknowledged.
     pub fn resume_watermark(&self) -> Option<OffsetId> {
         self.inner.last_committed_offset
     }

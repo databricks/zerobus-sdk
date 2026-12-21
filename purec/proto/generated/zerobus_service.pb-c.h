@@ -384,10 +384,18 @@ struct  _Databricks__Zerobus__CreatePersistentStreamRequest
    * Creation parameters shared with ephemeral streams.
    */
   Databricks__Zerobus__CreateIngestStreamRequest *create_stream;
+  /*
+   * Offset of the first record of the stream. Optional; if unset, the stream
+   * starts at offset 0. Each later record must carry the next offset, as
+   * without a seed. Must be from 0 to 2^62. If it is above 0, a resume before
+   * the first commit returns last_committed_offset = offset_id_seed - 1.
+   */
+  protobuf_c_boolean has_offset_id_seed;
+  int64_t offset_id_seed;
 };
 #define DATABRICKS__ZEROBUS__CREATE_PERSISTENT_STREAM_REQUEST__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&databricks__zerobus__create_persistent_stream_request__descriptor) \
-    , NULL }
+    , NULL, 0, 0 }
 
 
 typedef enum {
@@ -438,7 +446,9 @@ struct  _Databricks__Zerobus__ResumeIngestStreamResponse
   ProtobufCMessage base;
   /*
    * Resume watermark: resume sending from last_committed_offset + 1.
-   * Absent means nothing has been committed yet (resume from 0).
+   * Absent means nothing has been committed yet (resume from 0). A stream
+   * created with offset_id_seed above 0 reports offset_id_seed - 1 until its
+   * first commit.
    */
   protobuf_c_boolean has_last_committed_offset;
   int64_t last_committed_offset;

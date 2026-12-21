@@ -25,10 +25,10 @@ impl ZerobusStream {
     /// promises.
     ///
     /// `initial_last_acked_offset` is the wire offset already acknowledged when
-    /// this session starts: `-1` for a fresh stream (ephemeral, or a new
-    /// persistent create), or the resume watermark for a persistent resume so
-    /// the ack-counting below aligns with the durable wire offsets the server
-    /// reports.
+    /// this session starts: `-1` for a fresh stream (ephemeral, or a persistent
+    /// create without a seed), or the open's watermark for a persistent resume
+    /// or seeded create (`seed - 1`) so the ack-counting below aligns with the
+    /// durable wire offsets the server reports.
     ///
     /// `half_close_token` stops the sender. The receiver cancels it to half-close the
     /// request stream before it reads the final acks.

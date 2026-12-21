@@ -6,7 +6,9 @@
 //! persistent stream:
 //!
 //! - [`build`](PersistentStreamBuilder::build) opens a brand-new persistent
-//!   stream; the server mints its durable identity.
+//!   stream; the server mints its durable identity. Its first record gets
+//!   offset 0, or the offset set with
+//!   [`offset_id_seed`](PersistentStreamBuilder::offset_id_seed).
 //! - [`resume`](PersistentStreamBuilder::resume) reconnects to an existing one
 //!   by `stream_id`, continuing offset generation past the committed offset.
 //!
@@ -40,7 +42,10 @@ use crate::builder::StreamBuilder;
 use crate::callbacks::AckCallback;
 use crate::client_warnings::record_stream_creation;
 use crate::headers_provider::HeadersProvider;
-use crate::{PersistentStream, ZerobusResult, ZerobusStream};
+use crate::{OffsetId, PersistentStream, ZerobusError, ZerobusResult, ZerobusStream};
+
+/// The largest offset the server lets a persistent stream start at.
+const MAX_OFFSET_ID_SEED: OffsetId = 1 << 62;
 
 /// A fluent builder for creating or resuming persistent (Eos) streams.
 ///
@@ -56,12 +61,16 @@ use crate::{PersistentStream, ZerobusResult, ZerobusStream};
 #[must_use = "a PersistentStreamBuilder does nothing until `.build()` or `.resume()` is called"]
 pub struct PersistentStreamBuilder<'a> {
     inner: StreamBuilder<'a>,
+    offset_id_seed: Option<OffsetId>,
 }
 
 #[allow(clippy::result_large_err)]
 impl<'a> PersistentStreamBuilder<'a> {
     pub(crate) fn new(inner: StreamBuilder<'a>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            offset_id_seed: None,
+        }
     }
 
     /// Set the fully-qualified Unity Catalog table name (e.g., `"catalog.schema.table"`).
@@ -210,11 +219,43 @@ impl<'a> PersistentStreamBuilder<'a> {
         self
     }
 
+    /// Set the offset of the first record of a new stream. Without it,
+    /// [`build`](Self::build) starts at 0.
+    ///
+    /// Each `ingest_record_offset()` or `ingest_records_offset()` call takes the
+    /// next offset from `seed` on, so offsets can follow a gap-free numbering the
+    /// source already has. A seed above 0 makes
+    /// [`resume_watermark`](PersistentStream::resume_watermark) `seed - 1`, as a
+    /// [`resume`](Self::resume) before the first commit returns.
+    ///
+    /// `seed` must be from 0 to 2^62. Before connecting, `build()` and
+    /// [`validate`](Self::validate) fail with [`ZerobusError::InvalidArgument`]
+    /// for another value, and `resume()` for any value. The last call wins. A
+    /// server without seed support ignores a seed above 0, and the stream then
+    /// fails on its first record.
+    pub fn offset_id_seed(mut self, seed: OffsetId) -> Self {
+        self.offset_id_seed = Some(seed);
+        self
+    }
+
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are set.
+    /// Returns `Ok(())` if table name, authentication, and format are set, and
+    /// an [`offset_id_seed`](Self::offset_id_seed), if set, is in range.
     pub fn validate(&self) -> ZerobusResult<()> {
-        self.inner.validate()
+        self.inner.validate()?;
+        self.validate_offset_id_seed()
+    }
+
+    fn validate_offset_id_seed(&self) -> ZerobusResult<()> {
+        match self.offset_id_seed {
+            Some(seed) if !(0..=MAX_OFFSET_ID_SEED).contains(&seed) => {
+                Err(ZerobusError::InvalidArgument(format!(
+                    "offset_id_seed must be from 0 to 2^62, got {seed}"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Build and open a new persistent (Eos) stream.
@@ -223,8 +264,10 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// [`PersistentStream::stream_id`]; persist it to reconnect later with
     /// [`resume`](Self::resume) and continue without rewriting committed records.
     ///
-    /// Returns an error if table name, authentication, or format has not been set.
+    /// Returns an error if table name, authentication, or format has not been set,
+    /// or if an [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
     pub async fn build(self) -> ZerobusResult<PersistentStream> {
+        self.validate_offset_id_seed()?;
         self.open(None).await
     }
 
@@ -234,12 +277,21 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// continuing offset generation past the server's committed offset. The
     /// table and record format must match those the stream was created with.
     ///
-    /// Returns an error if table name, authentication, or format has not been set.
+    /// Returns an error if table name, authentication, or format has not been set,
+    /// or if an [`offset_id_seed`](Self::offset_id_seed) is set.
     pub async fn resume(self, stream_id: impl Into<String>) -> ZerobusResult<PersistentStream> {
+        if self.offset_id_seed.is_some() {
+            return Err(ZerobusError::InvalidArgument(
+                "offset_id_seed applies only to build(): a resumed stream continues after its \
+                 committed offset"
+                    .to_string(),
+            ));
+        }
         self.open(Some(stream_id.into())).await
     }
 
     async fn open(self, resume_stream_id: Option<String>) -> ZerobusResult<PersistentStream> {
+        let offset_id_seed = self.offset_id_seed;
         let GrpcStreamParts {
             channel,
             table_properties,
@@ -252,6 +304,7 @@ impl<'a> PersistentStreamBuilder<'a> {
             headers_provider,
             config,
             resume_stream_id,
+            offset_id_seed,
         )
         .await?;
         record_stream_creation(stream.table_properties.table_name.as_str());
@@ -300,6 +353,70 @@ mod create_retries_tests {
             .expect("options are valid");
         assert_eq!(parts.config.create_retries, None);
         assert_eq!(parts.config.effective_create_retries(), 2);
+    }
+}
+
+#[cfg(test)]
+mod offset_id_seed_tests {
+    use crate::builder::stream_builder::tests::test_sdk;
+    use crate::ZerobusError;
+
+    fn assert_invalid_argument<T>(result: crate::ZerobusResult<T>, expected: &str) {
+        match result {
+            Err(ZerobusError::InvalidArgument(message)) => assert_eq!(message, expected),
+            Err(other) => panic!("expected InvalidArgument, got {other:?}"),
+            Ok(_) => panic!("expected InvalidArgument, got Ok"),
+        }
+    }
+
+    #[tokio::test]
+    async fn out_of_range_seed_rejected_before_connecting() {
+        let sdk = test_sdk();
+        for seed in [-1, i64::MIN, (1 << 62) + 1, i64::MAX] {
+            let builder = || {
+                sdk.persistent_stream_builder()
+                    .table("t")
+                    .oauth("a", "b")
+                    .json()
+                    .offset_id_seed(seed)
+            };
+            assert_invalid_argument(
+                builder().validate(),
+                &format!("offset_id_seed must be from 0 to 2^62, got {seed}"),
+            );
+            let result = sdk
+                .persistent_stream_builder()
+                .table("t")
+                .oauth("a", "b")
+                .json()
+                .offset_id_seed(seed)
+                .build()
+                .await;
+            assert_invalid_argument(
+                result,
+                &format!("offset_id_seed must be from 0 to 2^62, got {seed}"),
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_with_seed_rejected_before_connecting() {
+        let sdk = test_sdk();
+        for seed in [0, 7] {
+            let result = sdk
+                .persistent_stream_builder()
+                .table("t")
+                .oauth("a", "b")
+                .json()
+                .offset_id_seed(seed)
+                .resume("stream-id")
+                .await;
+            assert_invalid_argument(
+                result,
+                "offset_id_seed applies only to build(): a resumed stream continues after its \
+                 committed offset",
+            );
+        }
     }
 }
 

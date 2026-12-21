@@ -293,6 +293,12 @@ message CreatePersistentStreamRequest {
   // Reserved for a future client-supplied stream name.
   reserved "stream_name";
   reserved 2;
+
+  // Offset of the first record of the stream. Optional; if unset, the stream
+  // starts at offset 0. Each later record must carry the next offset, as
+  // without a seed. Must be from 0 to 2^62. If it is above 0, a resume before
+  // the first commit returns last_committed_offset = offset_id_seed - 1.
+  optional int64 offset_id_seed = 3;
 }
 
 // IN DEVELOPMENT: may change or be removed.
@@ -323,7 +329,9 @@ message ResumeIngestStreamRequest {
 // IN DEVELOPMENT: may change or be removed.
 message ResumeIngestStreamResponse {
   // Resume watermark: resume sending from last_committed_offset + 1.
-  // Absent means nothing has been committed yet (resume from 0).
+  // Absent means nothing has been committed yet (resume from 0). A stream
+  // created with offset_id_seed above 0 reports offset_id_seed - 1 until its
+  // first commit.
   optional int64 last_committed_offset = 1;
 }
 

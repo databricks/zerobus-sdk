@@ -30,8 +30,8 @@ use crate::{
 };
 
 /// What the supervisor reports back to the constructor once the stream is
-/// first opened: the server-assigned identity and, for a persistent resume, the
-/// committed-offset watermark the caller uses to reseed its offset generator.
+/// first opened: the server-assigned identity and, for a persistent resume or
+/// seeded create, the watermark the caller uses to reseed its offset generator.
 pub(super) struct StreamInitInfo {
     pub(super) stream_id: String,
     pub(super) last_committed_offset: Option<OffsetId>,
@@ -281,9 +281,15 @@ impl ZerobusStream {
                 }
                 initial_stream_creation = false;
                 // A persistent stream recovers by resuming its now-known id, not
-                // by creating a fresh stream on every reconnect.
-                if let GrpcConnectionMode::Persistent { resume_stream_id } = &mut kind {
+                // by creating a fresh stream on every reconnect, so the seed,
+                // which only a create sends, is dropped.
+                if let GrpcConnectionMode::Persistent {
+                    resume_stream_id,
+                    offset_id_seed,
+                } = &mut kind
+                {
                     *resume_stream_id = Some(stream_id.clone());
+                    *offset_id_seed = None;
                 }
                 info!(stream_id = %stream_id, "Successfully created stream");
             } else {

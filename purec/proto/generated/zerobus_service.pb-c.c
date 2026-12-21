@@ -1495,7 +1495,7 @@ const ProtobufCMessageDescriptor databricks__zerobus__ephemeral_stream_response_
   (ProtobufCMessageInit) databricks__zerobus__ephemeral_stream_response__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor databricks__zerobus__create_persistent_stream_request__field_descriptors[1] =
+static const ProtobufCFieldDescriptor databricks__zerobus__create_persistent_stream_request__field_descriptors[2] =
 {
   {
     "create_stream",
@@ -1509,14 +1509,28 @@ static const ProtobufCFieldDescriptor databricks__zerobus__create_persistent_str
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "offset_id_seed",
+    3,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_INT64,
+    offsetof(Databricks__Zerobus__CreatePersistentStreamRequest, has_offset_id_seed),
+    offsetof(Databricks__Zerobus__CreatePersistentStreamRequest, offset_id_seed),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned databricks__zerobus__create_persistent_stream_request__field_indices_by_name[] = {
   0,   /* field[0] = create_stream */
+  1,   /* field[1] = offset_id_seed */
 };
-static const ProtobufCIntRange databricks__zerobus__create_persistent_stream_request__number_ranges[1 + 1] =
+static const ProtobufCIntRange databricks__zerobus__create_persistent_stream_request__number_ranges[2 + 1] =
 {
   { 1, 0 },
-  { 0, 1 }
+  { 3, 1 },
+  { 0, 2 }
 };
 const ProtobufCMessageDescriptor databricks__zerobus__create_persistent_stream_request__descriptor =
 {
@@ -1526,10 +1540,10 @@ const ProtobufCMessageDescriptor databricks__zerobus__create_persistent_stream_r
   "Databricks__Zerobus__CreatePersistentStreamRequest",
   "databricks.zerobus",
   sizeof(Databricks__Zerobus__CreatePersistentStreamRequest),
-  1,
+  2,
   databricks__zerobus__create_persistent_stream_request__field_descriptors,
   databricks__zerobus__create_persistent_stream_request__field_indices_by_name,
-  1,  databricks__zerobus__create_persistent_stream_request__number_ranges,
+  2,  databricks__zerobus__create_persistent_stream_request__number_ranges,
   (ProtobufCMessageInit) databricks__zerobus__create_persistent_stream_request__init,
   NULL,NULL,NULL    /* reserved[123] */
 };

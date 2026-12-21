@@ -20,12 +20,12 @@ use super::transport::{
 use crate::databricks::zerobus::zerobus_client::ZerobusClient;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::grpc_metadata_from_headers;
-use crate::RecordType;
 use crate::{HeadersProvider, TableProperties, ZerobusError, ZerobusResult};
+use crate::{OffsetId, RecordType};
 
 /// A freshly opened stream connection: the outbound sink, the inbound response
-/// stream, the server-assigned `stream_id`, and (persistent resume only) the
-/// committed-offset watermark to resume from.
+/// stream, the server-assigned `stream_id`, and (persistent resume or seeded
+/// create only) the watermark to continue from.
 pub(super) struct StreamConnection {
     pub(super) sink: OutboundSink,
     pub(super) inbound: InboundStream,
@@ -164,20 +164,28 @@ impl super::ZerobusStream {
                 }),
                 _ => Err(Self::mismatched_open_response()),
             },
-            GrpcConnectionMode::Persistent { resume_stream_id } => {
-                Self::validate_persistent_open_response(resume_stream_id.as_deref(), opened)
-            }
+            GrpcConnectionMode::Persistent {
+                resume_stream_id,
+                offset_id_seed,
+            } => Self::validate_persistent_open_response(
+                resume_stream_id.as_deref(),
+                *offset_id_seed,
+                opened,
+            ),
         }
     }
 
     fn validate_persistent_open_response(
         resume_stream_id: Option<&str>,
+        offset_id_seed: Option<OffsetId>,
         opened: Opened,
     ) -> ZerobusResult<StreamInitInfo> {
         match (resume_stream_id, opened) {
+            // A stream created at seed `s` starts as if `s - 1` were committed,
+            // which is also what a resume before its first commit returns.
             (None, Opened::Created { stream_id }) => Ok(StreamInitInfo {
                 stream_id,
-                last_committed_offset: None,
+                last_committed_offset: offset_id_seed.filter(|seed| *seed > 0).map(|seed| seed - 1),
             }),
             (
                 Some(stream_id),
@@ -246,6 +254,7 @@ mod tests {
     fn persistent_create_accepts_create_response() {
         let kind = GrpcConnectionMode::Persistent {
             resume_stream_id: None,
+            offset_id_seed: None,
         };
         let opened = Opened::Created {
             stream_id: "created-id".to_string(),
@@ -256,9 +265,25 @@ mod tests {
     }
 
     #[test]
+    fn persistent_create_with_seed_starts_after_seed_minus_one() {
+        for (seed, expected) in [(Some(0), None), (Some(1), Some(0)), (Some(42), Some(41))] {
+            let kind = GrpcConnectionMode::Persistent {
+                resume_stream_id: None,
+                offset_id_seed: seed,
+            };
+            let opened = Opened::Created {
+                stream_id: "created-id".to_string(),
+            };
+            let init = ZerobusStream::validate_open_response(&kind, opened).unwrap();
+            assert_eq!(init.last_committed_offset, expected, "seed {seed:?}");
+        }
+    }
+
+    #[test]
     fn persistent_resume_accepts_resume_response() {
         let kind = GrpcConnectionMode::Persistent {
             resume_stream_id: Some("stream-id".to_string()),
+            offset_id_seed: None,
         };
         let opened = Opened::Resumed {
             last_committed_offset: Some(3),
@@ -272,6 +297,7 @@ mod tests {
     fn persistent_create_rejects_resume_response() {
         let kind = GrpcConnectionMode::Persistent {
             resume_stream_id: None,
+            offset_id_seed: None,
         };
         let opened = Opened::Resumed {
             last_committed_offset: Some(3),
@@ -283,6 +309,7 @@ mod tests {
     fn persistent_resume_rejects_create_response() {
         let kind = GrpcConnectionMode::Persistent {
             resume_stream_id: Some("stream-id".to_string()),
+            offset_id_seed: None,
         };
         let opened = Opened::Created {
             stream_id: "other-id".to_string(),

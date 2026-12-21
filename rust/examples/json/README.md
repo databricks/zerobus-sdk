@@ -183,9 +183,21 @@ ZEROBUS_PERSISTENT_STREAM_ID=<stream-id> \
   cargo run -p rust-examples-json --example json_persistent
 ```
 
+To start a new stream at an offset other than 0, set `ZEROBUS_OFFSET_ID_SEED`
+on the first run. The SDK accepts 0 to 2^62, but this example writes the offset
+plus one into the `id INT` column of the example table, so keep the seed below
+2^31 - 2. The example uses the seed only when it creates a stream; a resume
+continues after the committed offset:
+
+```bash
+ZEROBUS_OFFSET_ID_SEED=1000 cargo run -p rust-examples-json --example json_persistent
+```
+
 The example queues records in a loop and calls `flush()` once afterward. Each run
-writes new records. The record ids continue after the last committed offset: the
-first run writes ids 1 and 2, and the next run writes ids 3 and 4. Its final
+writes new records. The record ids continue after the last committed offset:
+without a seed, the first run writes ids 1 and 2, and the next run writes ids 3
+and 4. With `ZEROBUS_OFFSET_ID_SEED=1000`, the first run writes ids 1001 and
+1002. Its final
 `close()` ends only the current connection; the durable stream remains available
 for another resume.
 
