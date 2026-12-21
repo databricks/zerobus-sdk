@@ -9,7 +9,7 @@ namespace Databricks.Zerobus;
 /// Records can be ingested concurrently and will be acknowledged asynchronously.
 /// </summary>
 /// <remarks>See <see cref="TypedZerobusStream"/> for stream lifecycle guidance.</remarks>
-[Obsolete("Use JsonZerobusStream or ProtoZerobusStream. This type will be removed in 2.0.0.")]
+[Obsolete("Use JsonZerobusStream or ProtoZerobusStream. This type will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
 public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;

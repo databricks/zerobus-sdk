@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -81,6 +81,27 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
         {
             _ = sdk.CreateStreamWithPersonalAccessTokenAsync(null!, TestToken);
         });
+    }
+
+    [Test]
+    public async Task CreateStreamWithPersonalAccessToken_NullTableName_ThrowsArgumentNullException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        using var sdk = CreateDefaultSdk(fixture);
+        var table = new TableProperties(null!, TestDescriptor.CreateTestDescriptorProto());
+
+        var syncError = Assert.Throws<ArgumentNullException>(() =>
+        {
+            sdk.CreateStreamWithPersonalAccessToken(table, TestToken);
+        });
+        var asyncError = Assert.Throws<ArgumentNullException>(() =>
+        {
+            _ = sdk.CreateStreamWithPersonalAccessTokenAsync(table, TestToken);
+        });
+
+        Assert.That(syncError!.ParamName, Is.EqualTo("tableProperties"));
+        Assert.That(asyncError!.ParamName, Is.EqualTo("tableProperties"));
     }
 
     [Test]
@@ -520,4 +541,4 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
     }
 }
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

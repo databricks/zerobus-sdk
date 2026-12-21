@@ -214,6 +214,13 @@
   `RecreateStream[Async](ZerobusStream)` are deprecated.
   Use `JsonZerobusStream` or `ProtoZerobusStream`, the matching typed create,
   and the typed recreate overload. They will be removed in 2.0.0.
+  The untyped `CreateStream[Async]` that takes a `StreamAuth` and
+  `CreateStreamWithPersonalAccessToken[Async]` are new in this release and ship
+  deprecated. Use `CreateJsonStream[Async]` or `CreateProtoStream[Async]` with the
+  same `StreamAuth`, and `CreateJsonStreamWithPersonalAccessToken[Async]` or
+  `CreateProtoStreamWithPersonalAccessToken[Async]`.
+- Every deprecated member raises compiler warning `ZEROBUS0001`, so
+  `#pragma warning disable ZEROBUS0001` suppresses only these warnings.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the

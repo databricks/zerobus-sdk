@@ -1548,10 +1548,10 @@ internal static class NativeInterop
         config.CreateRetries = options.CreateRetries.GetValueOrDefault();
         config.ServerLackOfAckTimeoutMs = ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
         config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
-#pragma warning disable CS0618 // Preserve the record type for legacy untyped creates.
+#pragma warning disable ZEROBUS0001 // Preserve the record type for legacy untyped creates.
         if (options.RecordType != RecordType.Unspecified)
             config.RecordType = (int)options.RecordType;
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         if (options.StreamPausedMaxWaitTime.HasValue)
         {

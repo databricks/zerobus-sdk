@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -124,4 +124,4 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
     }
 }
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

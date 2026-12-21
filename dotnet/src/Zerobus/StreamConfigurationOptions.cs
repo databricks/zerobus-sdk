@@ -96,7 +96,7 @@ public sealed record StreamConfigurationOptions
     /// set this automatically.
     /// Default: <see cref="Zerobus.RecordType.Proto"/>.
     /// </summary>
-    [Obsolete("The typed CreateJsonStream and CreateProtoStream set the record type. This property will be removed in 2.0.0.")]
+    [Obsolete("The typed CreateJsonStream and CreateProtoStream set the record type. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public RecordType RecordType { get; init; } = RecordType.Proto;
 
     /// <summary>

@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Internal implementation uses the deprecated untyped stream.
+#pragma warning disable ZEROBUS0001 // Internal implementation uses the deprecated untyped stream.
 namespace Databricks.Zerobus;
 
 /// <summary>
@@ -97,4 +97,4 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         return _innerStream.DisposeAsync();
     }
 }
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

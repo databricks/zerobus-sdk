@@ -92,9 +92,9 @@ public class NativeInteropTests
             RecoveryRetries = 3,
             ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(1000),
             FlushTimeout = TimeSpan.FromMilliseconds(2000),
-#pragma warning disable CS0618 // Verify legacy record type conversion.
+#pragma warning disable ZEROBUS0001 // Verify legacy record type conversion.
             RecordType = RecordType.Json,
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
             StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(500),
         };
 

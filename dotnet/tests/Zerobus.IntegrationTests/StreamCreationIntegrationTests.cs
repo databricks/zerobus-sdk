@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Diagnostics;
 using System.Text;
 using Grpc.Core;
@@ -603,4 +603,4 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
     }
 }
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

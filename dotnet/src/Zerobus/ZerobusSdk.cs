@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Internal implementation uses the deprecated untyped stream.
+#pragma warning disable ZEROBUS0001 // Internal implementation uses the deprecated untyped stream.
 using Databricks.Zerobus.Native;
 using Microsoft.Extensions.Logging;
 
@@ -377,6 +377,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             clientSecret,
             ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
 
         return new ZerobusStream(streamPtr);
     }
@@ -399,6 +400,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 clientSecret,
                 ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
         return new ZerobusStream(streamPtr);
@@ -695,6 +697,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 bridge.FreeCallback,
                 ref nativeOpts);
             GC.KeepAlive(this);
+            GC.KeepAlive(tableProperties);
         }
         catch
         {
@@ -735,6 +738,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 bridge.FreeCallback,
                 nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
@@ -788,7 +792,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     ///     token);
     /// </code>
     /// </example>
-    [Obsolete("Use CreateJsonStreamWithPersonalAccessToken or CreateProtoStreamWithPersonalAccessToken. This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStreamWithPersonalAccessToken or CreateProtoStreamWithPersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStreamWithPersonalAccessToken(
         TableProperties tableProperties,
         string token,
@@ -797,6 +801,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
 
         return CreateStreamWithPersonalAccessTokenCore(tableProperties, token, options);
     }
@@ -837,7 +842,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
-    [Obsolete("Use CreateJsonStreamWithPersonalAccessTokenAsync or CreateProtoStreamWithPersonalAccessTokenAsync. This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStreamWithPersonalAccessTokenAsync or CreateProtoStreamWithPersonalAccessTokenAsync. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ZerobusStream> CreateStreamWithPersonalAccessTokenAsync(
         TableProperties tableProperties,
         string token,
@@ -1066,6 +1071,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             token,
             ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
 
         return new ZerobusStream(streamPtr);
     }
@@ -1086,6 +1092,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 token,
                 ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
         return new ZerobusStream(streamPtr);
@@ -1134,7 +1141,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use CreateJsonStream or CreateProtoStream.</remarks>
-    [Obsolete("Use CreateJsonStream or CreateProtoStream. This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStream or CreateProtoStream. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1178,7 +1185,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use CreateJsonStreamAsync or CreateProtoStreamAsync.</remarks>
-    [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync. This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1377,6 +1384,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             auth,
             ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
 
         return new ZerobusStream(streamPtr);
     }
@@ -1398,6 +1406,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             ref nativeOpts);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
 
         return new ZerobusStream(streamPtr);
     }
@@ -1422,13 +1431,13 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// using var recreated = sdk.RecreateStream(stream);
     /// </code>
     /// </para>
+    /// <para>Deprecated; removed in 2.0.0. Use the typed RecreateStream overloads.</para>
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Recreation failed, or another recreate of the same source is running (InvalidState).</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so sending them again can duplicate them.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
-    /// <remarks>Deprecated; removed in 2.0.0. Use the typed RecreateStream overloads.</remarks>
-    [Obsolete("Use the typed RecreateStream overloads. This method will be removed in 2.0.0.")]
+    [Obsolete("Use the typed RecreateStream overloads. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream RecreateStream(ZerobusStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -1467,7 +1476,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">Canceled before native scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. Once scheduled, cancellation is ignored.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use the typed RecreateStreamAsync overloads.</remarks>
-    [Obsolete("Use the typed RecreateStreamAsync overloads. This method will be removed in 2.0.0.")]
+    [Obsolete("Use the typed RecreateStreamAsync overloads. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -1727,4 +1736,4 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     ~ZerobusSdk() => Free();
 }
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

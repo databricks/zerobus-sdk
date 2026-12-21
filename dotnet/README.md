@@ -95,6 +95,9 @@ matching create methods, and the typed `RecreateStream` overloads. Pass
 `TableProperties` to typed creates. A protobuf table needs a non-empty descriptor;
 a JSON table must not have one.
 
+For the other breaking changes and their migration steps, see Breaking Changes in
+[NEXT_CHANGELOG.md](NEXT_CHANGELOG.md).
+
 ## API Reference
 
 ### `ZerobusSdk`

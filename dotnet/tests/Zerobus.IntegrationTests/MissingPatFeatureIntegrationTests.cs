@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
@@ -132,4 +132,4 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
     }
 }
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001

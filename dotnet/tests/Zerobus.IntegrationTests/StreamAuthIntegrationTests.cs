@@ -1,4 +1,4 @@
-#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Text;
 using Databricks.Zerobus.Native;
 using Grpc.Core;
@@ -359,4 +359,4 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
 }
 #endif
 
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
