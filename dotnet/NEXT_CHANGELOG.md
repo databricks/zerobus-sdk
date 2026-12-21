@@ -219,14 +219,14 @@
   deprecated. Use `CreateJsonStream[Async]` or `CreateProtoStream[Async]` with the
   same `StreamAuth`, and `CreateJsonStreamWithPersonalAccessToken[Async]` or
   `CreateProtoStreamWithPersonalAccessToken[Async]`.
+
 - Every deprecated member raises compiler warning `ZEROBUS0001`, so
   `#pragma warning disable ZEROBUS0001` suppresses only these warnings.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
-  old functions will be removed in 2.0.0. The `[Obsolete]` attribute raises compiler
-  warning ZEROBUS0001. Builds that treat warnings as errors must migrate or suppress the
-  warning for these calls.
+  old functions will be removed in 2.0.0. Builds that treat warnings as errors must
+  migrate or suppress `ZEROBUS0001` for these calls.
   Migration: Keep the same record format and options. For OAuth, use the typed
   JSON or protobuf create and replace
   `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`. Pass

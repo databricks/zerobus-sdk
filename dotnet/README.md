@@ -93,7 +93,8 @@ null descriptor. Setting `DescriptorProto` to empty memory in an initializer or
 will be removed in 2.0.0. Use `JsonZerobusStream` or `ProtoZerobusStream`, their
 matching create methods, and the typed `RecreateStream` overloads. Pass
 `TableProperties` to typed creates. A protobuf table needs a non-empty descriptor;
-a JSON table must not have one.
+a JSON table must not have one. The deprecated members raise compiler warning
+`ZEROBUS0001`.
 
 For the other breaking changes and their migration steps, see Breaking Changes in
 [NEXT_CHANGELOG.md](NEXT_CHANGELOG.md).
