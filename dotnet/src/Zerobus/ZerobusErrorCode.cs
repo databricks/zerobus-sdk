@@ -39,7 +39,7 @@ public enum ZerobusErrorCode
     /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>
     InvalidArgument = 9,
 
-    /// <summary>Reported by Arrow Flight streams only; gRPC streams report a rejected schema as <see cref="CreateStream"/> or <see cref="InvalidArgument"/>.</summary>
+    /// <summary>Not reported by this SDK, which has no Arrow Flight streams; a rejected schema reports <see cref="CreateStream"/> or <see cref="InvalidArgument"/>.</summary>
     InvalidSchema = 10,
 
     /// <summary>The server response was unexpected.</summary>
