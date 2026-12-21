@@ -99,7 +99,9 @@ func startUserAgentTestServer(t *testing.T) (*MockZerobusServer, string) {
 	return mockServer, serverURL
 }
 
-func assertGoUserAgent(t *testing.T, userAgent, applicationName string) {
+// assertGoUserAgent checks that userAgent has a Go SDK field and that the
+// fields right after it are afterSDK, in order.
+func assertGoUserAgent(t *testing.T, userAgent string, afterSDK ...string) {
 	t.Helper()
 
 	const sdkPrefix = "zerobus-sdk-go/"
@@ -119,9 +121,11 @@ func assertGoUserAgent(t *testing.T, userAgent, applicationName string) {
 	if sdkFieldIndex == -1 {
 		t.Fatalf("expected Go SDK user-agent, got %q", userAgent)
 	}
-	if applicationName != "" &&
-		(sdkFieldIndex+1 >= len(fields) || fields[sdkFieldIndex+1] != applicationName) {
-		t.Fatalf("expected application name %q immediately after Go SDK user-agent, got %q", applicationName, userAgent)
+	for i, want := range afterSDK {
+		j := sdkFieldIndex + 1 + i
+		if j >= len(fields) || fields[j] != want {
+			t.Fatalf("expected %q immediately after Go SDK user-agent, got %q", afterSDK, userAgent)
+		}
 	}
 	if strings.Contains(userAgent, "zerobus-sdk-rs/") {
 		t.Fatalf("user-agent must not advertise the Rust SDK: %q", userAgent)
@@ -133,7 +137,7 @@ func TestDefaultUserAgentIdentifiesGoSdk(t *testing.T) {
 
 	openStreamForUserAgent(t, serverURL)
 
-	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "")
+	assertGoUserAgent(t, mockServer.GetLastUserAgent())
 }
 
 func TestApplicationNameIsAppendedToUserAgent(t *testing.T) {
@@ -148,6 +152,19 @@ func TestApplicationNameIsAppendedToUserAgent(t *testing.T) {
 	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "my-app/1.0")
 }
 
+func TestProducerIDGoesBeforeApplicationNameInUserAgent(t *testing.T) {
+	mockServer, serverURL := startUserAgentTestServer(t)
+
+	openStreamForUserAgent(
+		t,
+		serverURL,
+		zerobus.WithProducerID("team/app-1"),
+		zerobus.WithApplicationName("my-app/1.0"),
+	)
+
+	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "producer/team/app-1", "my-app/1.0")
+}
+
 func TestEmptyApplicationNameIsIgnored(t *testing.T) {
 	mockServer, serverURL := startUserAgentTestServer(t)
 
@@ -157,7 +174,7 @@ func TestEmptyApplicationNameIsIgnored(t *testing.T) {
 		zerobus.WithApplicationName("   "),
 	)
 
-	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "")
+	assertGoUserAgent(t, mockServer.GetLastUserAgent())
 }
 
 func TestArrowDefaultUserAgentIdentifiesGoSdk(t *testing.T) {
@@ -169,7 +186,7 @@ func TestArrowDefaultUserAgentIdentifiesGoSdk(t *testing.T) {
 
 	openArrowStreamForUserAgent(t, serverURL)
 
-	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "")
+	assertGoUserAgent(t, mockServer.GetLastUserAgent())
 }
 
 func TestArrowApplicationNameIsAppendedToUserAgent(t *testing.T) {
@@ -186,4 +203,21 @@ func TestArrowApplicationNameIsAppendedToUserAgent(t *testing.T) {
 	)
 
 	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "my-app/1.0")
+}
+
+func TestArrowProducerIDGoesBeforeApplicationNameInUserAgent(t *testing.T) {
+	mockServer, serverURL, stop, err := StartMockArrowServer()
+	if err != nil {
+		t.Fatalf("failed to start Arrow mock server: %v", err)
+	}
+	t.Cleanup(stop)
+
+	openArrowStreamForUserAgent(
+		t,
+		serverURL,
+		zerobus.WithProducerID("team/app-1"),
+		zerobus.WithApplicationName("my-app/1.0"),
+	)
+
+	assertGoUserAgent(t, mockServer.GetLastUserAgent(), "producer/team/app-1", "my-app/1.0")
 }

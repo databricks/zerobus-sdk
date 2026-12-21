@@ -16,7 +16,9 @@ Examples are organized by data format and ingestion pattern:
 | Arrow Flight | Arrow IPC        | Batch (RecordBatch) | `examples/arrow/main.go`        |
 
 Every example uses `WithApplicationName` to append an application identifier
-to the SDK's HTTP user-agent header.
+to the SDK's HTTP user-agent header. The JSON single example also uses
+`WithProducerID`: a stable name for the writer, sent as a `producer/<id>`
+token in the user-agent.
 
 The JSON PAT example authenticates with a Databricks personal access token
 (Private Preview; requires server-side enablement). The SDK's PAT API, and this

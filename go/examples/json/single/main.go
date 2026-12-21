@@ -20,10 +20,12 @@ func main() {
 	}
 
 	// WithApplicationName is optional. It appends an application identifier to
-	// the Go SDK user-agent sent to Zerobus.
+	// the Go SDK user-agent sent to Zerobus. WithProducerID is optional too. It
+	// sets a stable name for the writer, sent as a producer/<id> token.
 	sdk, err := zerobus.NewZerobusSdkWithOptions(
 		serverEndpoint,
 		workspaceURL,
+		zerobus.WithProducerID("orders-writer"),
 		zerobus.WithApplicationName("my-app/1.0"),
 	)
 	if err != nil {
