@@ -27,7 +27,7 @@ public class AsyncContractTests
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.OAuth("id", "secret");
         var provider = new Provider();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => (kind, format) switch
         {
             ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth),
@@ -44,7 +44,7 @@ public class AsyncContractTests
             ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token"),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var parameter = format == "untyped" ? "tableProperties" : "tableName";
         var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
@@ -58,7 +58,7 @@ public class AsyncContractTests
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var tableProperties = new TableProperties("table", [1]);
         var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
             "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", options),
@@ -66,7 +66,7 @@ public class AsyncContractTests
             "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
 
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
@@ -80,7 +80,7 @@ public class AsyncContractTests
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.OAuth("id", "secret");
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
             "auth" => sdk.CreateProtoStreamAsync("table", [], auth),
@@ -89,7 +89,7 @@ public class AsyncContractTests
             "pat" => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [], "token"),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams. (Parameter 'tableProperties')"));
     }
@@ -156,7 +156,7 @@ public class AsyncContractTests
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var tableProperties = new TableProperties(null!);
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         void Call()
         {
             switch (kind)
@@ -166,7 +166,7 @@ public class AsyncContractTests
                 case "pat": sdk.CreateStreamWithPersonalAccessToken(tableProperties, "token"); break;
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentNullException>(Call);
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
@@ -179,7 +179,7 @@ public class AsyncContractTests
     {
         var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
-#pragma warning disable CS0618
+#pragma warning disable ZEROBUS0001
         void Call()
         {
             switch (kind, format)
@@ -190,7 +190,7 @@ public class AsyncContractTests
                 case ("headers", "proto"): sdk.CreateProtoStreamWithHeadersProvider("table", [1], new Provider()); break;
             }
         }
-#pragma warning restore CS0618
+#pragma warning restore ZEROBUS0001
         Assert.Throws<ObjectDisposedException>(Call);
     }
 
