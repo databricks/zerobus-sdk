@@ -8,7 +8,6 @@ use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use arrow_ipc::{reader::StreamReader, writer::IpcWriteOptions, CompressionType, MetadataVersion};
-use bytes::Bytes;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Duration, Instant};
 use tracing::debug;
@@ -226,10 +225,11 @@ pub(super) fn rebuild_pending_for_replay(
     (replay, cumulative_records)
 }
 
-/// Deserialises Arrow IPC stream bytes into a [`RecordBatch`].
+/// Deserialises Arrow IPC stream bytes into a [`RecordBatch`]; the decoded batch
+/// owns its buffers.
 #[allow(clippy::result_large_err)]
-pub(super) fn materialize_ipc(bytes: &Bytes) -> ZerobusResult<RecordBatch> {
-    let mut reader = StreamReader::try_new(Cursor::new(bytes.as_ref()), None).map_err(|e| {
+pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
+    let mut reader = StreamReader::try_new(Cursor::new(bytes), None).map_err(|e| {
         ZerobusError::InvalidArgument(format!("IPC: invalid Arrow IPC stream: {e}"))
     })?;
     let batch = match reader.next() {

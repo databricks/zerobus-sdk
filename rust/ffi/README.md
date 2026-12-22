@@ -101,6 +101,31 @@ columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
+Arrow ingestion also has callback-based asynchronous forms:
+`zerobus_arrow_stream_ingest_batch_async` and `zerobus_arrow_stream_ingest_c_data_async`. A
+successfully scheduled operation invokes its callback once. An invalid result size
+or stream, or a scheduling panic, returns false without a callback; an invalid result
+size is not written. The IPC form also returns false for null, empty or malformed IPC,
+a schema mismatch, or an empty batch. The C Data form returns false for invalid C Data;
+its schema mismatch and empty batch arrive in the callback, like later ingest errors. IPC
+is decoded, and C Data is imported, before return, so the caller can then release the IPC
+bytes. Calls run concurrently, so offsets can follow a different order than the calls. A
+callback offset means the batch is queued, not durable. Callbacks run on SDK runtime
+threads; hand blocking FFI work, such as flush, close or wait, to another thread. Arrow
+free is permitted from a completion callback under its documented restrictions.
+
+`max_inflight_batches` bounds admitted batches, not scheduled calls. Each async call decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or imported data until admission. Bound your scheduling window: for example, wait for callbacks and flush every N batches before scheduling more.
+
+Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
+every ingest callback has run, then call `zerobus_arrow_stream_close`, then free. If close
+fails, read `zerobus_arrow_stream_get_unacked_batches` before free. Flush and close cover
+only ingests that have an offset when they start, so call close only after every other
+call on the handle has returned or called back.
+
+For an IPC-only stream, pending operations still run after free, and the stream runs with them, headers-provider and token callbacks included, until the last one completes. Without a `free_user_data` hook, keep `user_data` valid until then. For a C Data stream, free
+aborts them: pending operations fail, except an ingest that already queued its batch, which
+still reports its offset. Do not call any function on a handle concurrently with free. Already-scheduled work and its completion callbacks may continue. The header describes the C Data shutdown requirements.
+
 ## Cross-compilation
 
 ```bash
@@ -424,7 +449,8 @@ not call close while such a task may still run. These rules should go away
 with https://github.com/databricks/zerobus-sdk/issues/1129.
 Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
-This does not apply to Arrow or persistent stream handles.
+The free rules here do not apply to Arrow or persistent stream handles; the
+close rule applies to Arrow streams too.
 
 ### Producer id
 

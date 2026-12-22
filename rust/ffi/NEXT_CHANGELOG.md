@@ -21,6 +21,13 @@
   (`eos`, in development). PAT requires the `pat-auth` feature; federated
   authentication is not supported.
 
+- Added `zerobus_arrow_stream_ingest_batch_async` and
+  `zerobus_arrow_stream_ingest_c_data_async` for callback-based Arrow ingestion.
+  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call decodes
+  IPC bytes or imports C Data before the capacity wait and retains the batch
+  until admission. Bound the scheduling window, for example by waiting for callbacks
+  and flushing every N batches.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -173,6 +180,9 @@
 
 ### Internal Changes
 
+- Arrow IPC ingest (blocking and async) decodes from the caller's bytes with no
+  full-batch copy; async validates once. `zerobus.h` doc text only; no ABI change.
+
 - `zerobus_stream_get_unacked_records` and its async variant now report an error
   through `CResult` for a record type the C API cannot represent, since the Rust
   SDK's record enums are now `#[non_exhaustive]`
@@ -180,6 +190,14 @@
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
 
 ### Behavior Changes
+
+- Already scheduled async Arrow operations keep the stream alive after
+  `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
+  streams, free aborts them. Free drops unacknowledged batches for both kinds. To
+  keep the data, wait for every ingest callback, then call
+  `zerobus_arrow_stream_close`, then free; if close fails, read
+  `zerobus_arrow_stream_get_unacked_batches` first. Do not race free with a
+  blocking call or with scheduling an operation.
 
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable
@@ -275,6 +293,9 @@
   `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
   (`eos`, under `ZEROBUS_EOS`). Persistent PAT authentication requires the
   `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+
+- Added `zerobus_arrow_stream_ingest_batch_async` and
+  `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

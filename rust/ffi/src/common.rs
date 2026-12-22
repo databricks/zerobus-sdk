@@ -877,7 +877,9 @@ pub type CreateStreamAsyncCallback = extern "C" fn(
 /// Function pointer type for async offset-returning operations.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
-/// any error text during the callback if you need to retain it.
+/// any error text during the callback if you need to retain it. Callbacks run on an SDK
+/// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
+/// function is permitted from a completion callback under its documented restrictions.
 pub type OffsetAsyncCallback =
     extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
 
@@ -1554,7 +1556,7 @@ pub(crate) fn write_success_result(result: *mut CResult) {
 }
 
 /// Best-effort human-readable message extracted from a caught panic payload.
-fn panic_message(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&'static str>() {
         format!("Rust panic caught at FFI boundary: {s}")
     } else if let Some(s) = payload.downcast_ref::<String>() {
