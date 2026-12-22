@@ -4,11 +4,6 @@
 
 ### Breaking Changes
 
-- The millisecond stream options (`RecoveryTimeoutMs` and the others listed under
-  Deprecations) reject a value above 922,337,203,685,477, the milliseconds in
-  `TimeSpan.MaxValue`, with `ArgumentOutOfRangeException` when set. Before, the
-  value went to the native library. Use a value within that limit.
-
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
   4,294,967,295. Before, stream creation failed with a non-retryable
   `ZerobusException`; now `ArgumentOutOfRangeException` is thrown at the call.

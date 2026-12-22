@@ -22,6 +22,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
 var options = StreamConfigurationOptions.Default with
 {
     MaxInflightRequests = 50_000,
+    FlushTimeout = TimeSpan.FromMinutes(1),
 };
 
 // Create JSON stream.

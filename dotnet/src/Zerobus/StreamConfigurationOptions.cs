@@ -97,16 +97,15 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     /// <remarks>
     /// <c>null</c> means the native default. A negative <see cref="TimeSpan"/> reads as 0.
-    /// If both properties are set, the last assignment wins.
+    /// If both properties are set, the last assignment wins. A value above 922,337,203,685,477,
+    /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
+    /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// The value is above 922,337,203,685,477, the milliseconds in <see cref="TimeSpan.MaxValue"/>.
-    /// </exception>
     [Obsolete("Use RecoveryTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ulong? RecoveryTimeoutMs
     {
         get => ToMilliseconds(RecoveryTimeout);
-        init => RecoveryTimeout = FromMilliseconds(value, nameof(RecoveryTimeoutMs));
+        init => RecoveryTimeout = FromMilliseconds(value);
     }
 
     /// <summary>
@@ -115,16 +114,15 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     /// <remarks>
     /// <c>null</c> means the native default. A negative <see cref="TimeSpan"/> reads as 0.
-    /// If both properties are set, the last assignment wins.
+    /// If both properties are set, the last assignment wins. A value above 922,337,203,685,477,
+    /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
+    /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// The value is above 922,337,203,685,477, the milliseconds in <see cref="TimeSpan.MaxValue"/>.
-    /// </exception>
     [Obsolete("Use RecoveryBackoff. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ulong? RecoveryBackoffMs
     {
         get => ToMilliseconds(RecoveryBackoff);
-        init => RecoveryBackoff = FromMilliseconds(value, nameof(RecoveryBackoffMs));
+        init => RecoveryBackoff = FromMilliseconds(value);
     }
 
     /// <summary>
@@ -133,16 +131,15 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     /// <remarks>
     /// <c>null</c> means the native default. A negative <see cref="TimeSpan"/> reads as 0.
-    /// If both properties are set, the last assignment wins.
+    /// If both properties are set, the last assignment wins. A value above 922,337,203,685,477,
+    /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
+    /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// The value is above 922,337,203,685,477, the milliseconds in <see cref="TimeSpan.MaxValue"/>.
-    /// </exception>
     [Obsolete("Use ServerLackOfAckTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ulong? ServerLackOfAckTimeoutMs
     {
         get => ToMilliseconds(ServerLackOfAckTimeout);
-        init => ServerLackOfAckTimeout = FromMilliseconds(value, nameof(ServerLackOfAckTimeoutMs));
+        init => ServerLackOfAckTimeout = FromMilliseconds(value);
     }
 
     /// <summary>
@@ -151,16 +148,15 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     /// <remarks>
     /// <c>null</c> means the native default. A negative <see cref="TimeSpan"/> reads as 0.
-    /// If both properties are set, the last assignment wins.
+    /// If both properties are set, the last assignment wins. A value above 922,337,203,685,477,
+    /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
+    /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// The value is above 922,337,203,685,477, the milliseconds in <see cref="TimeSpan.MaxValue"/>.
-    /// </exception>
     [Obsolete("Use FlushTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ulong? FlushTimeoutMs
     {
         get => ToMilliseconds(FlushTimeout);
-        init => FlushTimeout = FromMilliseconds(value, nameof(FlushTimeoutMs));
+        init => FlushTimeout = FromMilliseconds(value);
     }
 
     /// <summary>
@@ -169,16 +165,15 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     /// <remarks>
     /// <c>null</c> means the native default. A negative <see cref="TimeSpan"/> reads as 0.
-    /// If both properties are set, the last assignment wins.
+    /// If both properties are set, the last assignment wins. A value above 922,337,203,685,477,
+    /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
+    /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// The value is above 922,337,203,685,477, the milliseconds in <see cref="TimeSpan.MaxValue"/>.
-    /// </exception>
     [Obsolete("Use StreamPausedMaxWaitTime. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ulong? StreamPausedMaxWaitTimeMs
     {
         get => ToMilliseconds(StreamPausedMaxWaitTime);
-        init => StreamPausedMaxWaitTime = FromMilliseconds(value, nameof(StreamPausedMaxWaitTimeMs));
+        init => StreamPausedMaxWaitTime = FromMilliseconds(value);
     }
 
     /// <summary>
@@ -201,13 +196,13 @@ public sealed record StreamConfigurationOptions
     private static ulong? ToMilliseconds(TimeSpan? value) =>
         value is { } span ? (ulong)Math.Max(span.Ticks / TimeSpan.TicksPerMillisecond, 0) : null;
 
-    private static TimeSpan? FromMilliseconds(ulong? value, string propertyName)
+    // Clamps instead of throwing: 0.1 code may set ulong.MaxValue to mean "no timeout".
+    private static TimeSpan? FromMilliseconds(ulong? value)
     {
         if (value is not { } milliseconds)
             return null;
         if (milliseconds > MaxMilliseconds)
-            throw new ArgumentOutOfRangeException(
-                propertyName, milliseconds, $"{propertyName} must not exceed {MaxMilliseconds}.");
+            return TimeSpan.MaxValue;
         return TimeSpan.FromTicks((long)milliseconds * TimeSpan.TicksPerMillisecond);
     }
 }

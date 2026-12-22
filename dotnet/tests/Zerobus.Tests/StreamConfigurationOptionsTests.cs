@@ -217,18 +217,35 @@ public class StreamConfigurationOptionsTests
         Assert.That(cleared.RecoveryTimeout, Is.Null);
     }
 
-    [Test]
-    public void MillisecondAliases_AboveTimeSpanMax_ThrowsArgumentOutOfRange()
+    [TestCase(922_337_203_685_478UL)]
+    [TestCase(ulong.MaxValue)]
+    public void MillisecondAliases_AboveTimeSpanMax_ClampToTimeSpanMax(ulong value)
     {
         var max = (ulong)(TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond);
+        var options = new StreamConfigurationOptions
+        {
+            RecoveryTimeoutMs = value,
+            RecoveryBackoffMs = value,
+            ServerLackOfAckTimeoutMs = value,
+            FlushTimeoutMs = value,
+            StreamPausedMaxWaitTimeMs = value,
+        };
 
+        var spans = new[]
+        {
+            options.RecoveryTimeout, options.RecoveryBackoff, options.ServerLackOfAckTimeout,
+            options.FlushTimeout, options.StreamPausedMaxWaitTime,
+        };
+        var milliseconds = new[]
+        {
+            options.RecoveryTimeoutMs, options.RecoveryBackoffMs, options.ServerLackOfAckTimeoutMs,
+            options.FlushTimeoutMs, options.StreamPausedMaxWaitTimeMs,
+        };
+
+        Assert.That(spans, Is.All.EqualTo(TimeSpan.MaxValue));
+        Assert.That(milliseconds, Is.All.EqualTo(max));
         var atMax = new StreamConfigurationOptions { FlushTimeoutMs = max };
-        var ex = Assert.Throws<ArgumentOutOfRangeException>(
-            () => _ = new StreamConfigurationOptions { FlushTimeoutMs = max + 1 });
-
         Assert.That(atMax.FlushTimeoutMs, Is.EqualTo(max));
-        Assert.That(ex!.ParamName, Is.EqualTo("FlushTimeoutMs"));
-        Assert.That(ex.ActualValue, Is.EqualTo(max + 1));
     }
 #pragma warning restore ZEROBUS0001
 }
