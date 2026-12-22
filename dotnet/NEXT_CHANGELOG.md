@@ -17,14 +17,14 @@
   `TableProperties` with a `null` `TableName` throws `ArgumentNullException` in
   `CreateStream(tableProperties, clientId, clientSecret)`,
   `CreateStreamWithHeadersProvider` and `CreateStreamWithPersonalAccessToken`.
-  It also throws `ArgumentNullException` at the call in
-  `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
-  `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
-  `ZerobusException` before.
   `CreateJsonStream(tableName, clientId, clientSecret)`,
   `CreateProtoStream(tableName, descriptorProto, clientId, clientSecret)`,
   `CreateJsonStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProvider`
-  throw `ObjectDisposedException` on a disposed SDK. Both threw
+  throw `ObjectDisposedException` on a disposed SDK. These sync creates threw
+  `ZerobusException` before. A `null` `TableName` also throws
+  `ArgumentNullException` at the call in
+  `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
+  `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
 - A `null` record in a JSON or protobuf batch now throws `ArgumentException`
   naming its index, instead of `ArgumentNullException` (JSON) or
