@@ -1,7 +1,9 @@
 // Simple example: JSON ingestion with an async headers provider. Optimized for readability, not throughput.
 //
 // The provider reads a bearer token from a file on each call, for example a token that
-// another process refreshes. Set ZEROBUS_TOKEN_FILE to the path of that file.
+// another process refreshes. Set ZEROBUS_TOKEN_FILE to the path of that file. The
+// refresher must replace the file atomically (write a temp file, then rename it over
+// this path), so a read never sees a partial token.
 using Databricks.Zerobus;
 
 // Get configuration from environment.
@@ -90,9 +92,10 @@ sealed class FileTokenHeadersProvider(string tokenFile, string tableName) : IHea
         {
             token = (await File.ReadAllTextAsync(tokenFile, timeout.Token).ConfigureAwait(false)).Trim();
         }
-        catch (IOException ex)
+        catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
         {
-            // The file may be mid-rewrite; let the SDK retry.
+            // For example, another process holds the file open; let the SDK retry.
+            // A missing file is a configuration error and is not retried.
             throw new ZerobusException($"Could not read the token file: {ex.Message}", isRetryable: true);
         }
         return new Dictionary<string, string>

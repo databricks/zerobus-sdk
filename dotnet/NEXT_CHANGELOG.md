@@ -162,8 +162,9 @@
   window close to the previous one, lower `RecoveryRetries`.
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
   handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods wait synchronously for a running `RecreateStream` to finish, but not for
-  `RecreateStreamAsync` once it has scheduled its native work. They are safe to
+  methods wait synchronously for a `RecreateStream` that has started its native
+  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
+  native work. They are safe to
   call more than once. After disposal, SDK calls throw `ObjectDisposedException`.
   Use `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a

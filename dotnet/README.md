@@ -96,9 +96,9 @@ Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`,
 frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
 are running. An async create counts as returned when the method returns its task: a create
 still pending at disposal completes as usual. A recreate waiting for its source stream to
-close is still running until its task completes. Both methods wait synchronously for a running
-`RecreateStream` to finish; they do not wait for `RecreateStreamAsync` once it has scheduled
-its native work. Streams created before disposal keep working. A new stream, or
+close is still running until its task completes. Both methods wait synchronously for a
+`RecreateStream` that has started its native recreate to finish; they do not wait for
+`RecreateStreamAsync` once it has scheduled its native work. Streams created before disposal keep working. A new stream, or
 `RecreateStream`, after disposal throws `ObjectDisposedException`.
 
 ```csharp
