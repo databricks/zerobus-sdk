@@ -1001,7 +1001,8 @@ dotnet/
 │       ├── Zerobus.csproj
 │       ├── ZerobusSdk.cs                      # SDK entry point (IDisposable)
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
-│       ├── ZerobusException.cs                # Error type with IsRetryable
+│       ├── ZerobusException.cs                # Error type with ErrorCode and GrpcCode
+│       ├── ZerobusErrorCode.cs                # Stable error kinds
 │       ├── IHeadersProvider.cs                # Custom auth interface
 │       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum

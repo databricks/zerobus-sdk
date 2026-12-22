@@ -102,6 +102,7 @@ internal static class NativeInterop
     // that unwritten gRPC value as OK on a failed call.
     private static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
     {
+        // Native code values come from ZEROBUS_ERROR_* in rust/ffi/zerobus.h.
         var code = errorCode switch
         {
             1 => ZerobusErrorCode.ChannelCreation,

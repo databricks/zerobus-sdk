@@ -33,7 +33,7 @@ public enum ZerobusErrorCode
     /// <summary>The workspace token is invalid.</summary>
     InvalidUcToken = 7,
 
-    /// <summary>The server or transport ended the stream, or a flush or wait timed out; see <see cref="ZerobusException.GrpcCode"/>. An ingest after <c>Close()</c> reports <see cref="InvalidState"/>.</summary>
+    /// <summary>The server or transport ended the stream, or a flush or wait timed out; see <see cref="ZerobusException.GrpcCode"/>.</summary>
     StreamClosed = 8,
 
     /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>

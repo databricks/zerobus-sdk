@@ -157,8 +157,10 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         stream.Close();
 
-        Assert.That(() => stream.IngestRecord("test record data"u8.ToArray()),
-            Throws.InstanceOf<ZerobusException>().With.Property("IsRetryable").False);
+        var ex = Assert.Throws<ZerobusException>(() => stream.IngestRecord("test record data"u8.ToArray()));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.GrpcCode, Is.Null);
     }
 
     [Test]
@@ -183,6 +185,8 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
             await stream.IngestRecordAsync("test record data"u8.ToArray());
         });
         Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.GrpcCode, Is.Null);
     }
 
     [Test]
@@ -611,7 +615,10 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var failedPayload = "failed-before-flush"u8.ToArray();
         _ = stream.IngestRecord(failedPayload);
 
-        Assert.That(() => stream.Flush(), Throws.InstanceOf<ZerobusException>());
+        var ex = Assert.Throws<ZerobusException>(() => stream.Flush());
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+        // The mock ends an ingest error with an Internal gRPC status.
+        Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.Internal));
 
         var unacked = stream.GetUnackedRecords();
         Assert.That(unacked, Has.Length.EqualTo(1));
