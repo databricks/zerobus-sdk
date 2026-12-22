@@ -141,7 +141,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
-    /// <exception cref="ArgumentException">Thrown if a record in the batch is null.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if the batch or a record in it is null.</exception>
     /// <example>
     /// <code>
     /// string[] records =
@@ -162,8 +162,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">A record in the batch is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
     public Task<long?> IngestRecordsAsync(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
@@ -181,7 +180,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
-    /// <exception cref="ArgumentException">Thrown if a record in the batch is null.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if the batch or a record in it is null.</exception>
     public long? IngestRecords(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
@@ -191,8 +190,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">A record in the batch is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
     public Task<long?> IngestRecordsAsync(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
