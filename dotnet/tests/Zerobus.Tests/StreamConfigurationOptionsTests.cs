@@ -260,7 +260,7 @@ public class StreamConfigurationOptionsTests
     public void MillisecondAliases_AreObsoleteWithOwnDiagnosticId()
     {
         var actual = typeof(StreamConfigurationOptions).GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(property => property.GetCustomAttribute<ObsoleteAttribute>() != null)
+            .Where(property => property.Name.EndsWith("Ms") && property.GetCustomAttribute<ObsoleteAttribute>() != null)
             .Select(property => property.Name).ToArray();
         string[] replacements = ["RecoveryTimeout", "RecoveryBackoff", "ServerLackOfAckTimeout", "FlushTimeout", "StreamPausedMaxWaitTime"];
         Assert.That(actual, Is.EquivalentTo(replacements.Select(name => name + "Ms")));

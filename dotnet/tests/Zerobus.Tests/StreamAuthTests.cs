@@ -156,6 +156,7 @@ public class StreamAuthTests
         var recordTypeObsolete = typeof(StreamConfigurationOptions).GetProperty(nameof(StreamConfigurationOptions.RecordType))!.GetCustomAttribute<ObsoleteAttribute>();
         Assert.That(recordTypeObsolete, Is.Not.Null);
         Assert.That(recordTypeObsolete!.IsError, Is.False);
+        Assert.That(recordTypeObsolete.DiagnosticId, Is.EqualTo("ZEROBUS0001"));
         Assert.That(recordTypeObsolete.Message, Is.EqualTo("The typed CreateJsonStream and CreateProtoStream set the record type. This property will be removed in 2.0.0."));
         foreach (var name in new[] { "CreateStream", "CreateStreamAsync", "CreateStreamWithPersonalAccessToken", "CreateStreamWithPersonalAccessTokenAsync", "RecreateStream", "RecreateStreamAsync" })
         {

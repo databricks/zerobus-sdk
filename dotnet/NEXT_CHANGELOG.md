@@ -208,22 +208,20 @@
   `TimeSpan.FromMilliseconds` throws `OverflowException` for it.
 
 - `StreamConfigurationOptions.RecordType` is deprecated and will be removed in
-  2.0.0. Typed JSON and protobuf creates set the record type automatically.
+  2.0.0. Typed JSON and protobuf creates set the record type automatically. It
+  raises compiler warning `ZEROBUS0001`.
 
 - `ZerobusStream`, `CreateStream[Async]`,
   `CreateStreamWithPersonalAccessToken[Async]`, and
   `RecreateStream[Async](ZerobusStream)` are deprecated.
   Use `JsonZerobusStream` or `ProtoZerobusStream`, the matching typed create,
-  and the typed recreate overload. They will be removed in 2.0.0.
+  and the typed recreate overload. They will be removed in 2.0.0 and raise
+  compiler warning `ZEROBUS0001`.
   The untyped `CreateStream[Async]` that takes a `StreamAuth` and
   `CreateStreamWithPersonalAccessToken[Async]` are new in this release and ship
   deprecated. Use `CreateJsonStream[Async]` or `CreateProtoStream[Async]` with the
   same `StreamAuth`, and `CreateJsonStreamWithPersonalAccessToken[Async]` or
   `CreateProtoStreamWithPersonalAccessToken[Async]`.
-
-- The millisecond `*Ms` aliases raise compiler warning `ZEROBUS0002`. Every other
-  deprecated member raises `ZEROBUS0001`. `#pragma warning disable` with one of
-  these IDs suppresses only that group of warnings.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
