@@ -221,8 +221,9 @@
   same `StreamAuth`, and `CreateJsonStreamWithPersonalAccessToken[Async]` or
   `CreateProtoStreamWithPersonalAccessToken[Async]`.
 
-- Every deprecated member raises compiler warning `ZEROBUS0001`, so
-  `#pragma warning disable ZEROBUS0001` suppresses only these warnings.
+- The millisecond `*Ms` aliases raise compiler warning `ZEROBUS0002`. Every other
+  deprecated member raises `ZEROBUS0001`. `#pragma warning disable` with one of
+  these IDs suppresses only that group of warnings.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
