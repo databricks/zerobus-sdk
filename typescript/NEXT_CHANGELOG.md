@@ -17,6 +17,19 @@
   check it, and the server drops a non-ASCII `user-agent`. The default
   `user-agent` is unchanged.
 
+- `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions` gain
+  `createRetries`, which sets the number of retries of the first open of the stream
+  independently of recovery. An explicit value retries the first open up to that many
+  times even when `recovery` is false, while reconnects of a lost stream still follow
+  `recoveryRetries` when recovery is enabled. Previously, turning off first-open retries
+  meant `recoveryRetries: 0` (which also removes reconnect retries) or `recovery: false`
+  (no reconnects). Leaving `createRetries` unset keeps the current behavior: the first
+  open follows `recoveryRetries` when `recovery` is true and makes a single attempt
+  when it is false. The value must be an integer from 0 to 4294967295 inclusive;
+  otherwise the create call rejects with an invalid-argument error. It applies to
+  `createStream`, `createStreamWithPersonalAccessToken`, and `createArrowStream`, and to
+  the matching `recreate*` calls.
+
 ### Bug Fixes
 
 ### Documentation
@@ -36,3 +49,6 @@
 ### API Changes
 
 - `ZerobusSdkOptions` gains `producerId`.
+- `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions` gain an optional
+  `createRetries?: number` field. Values outside the integer range 0–4294967295
+  cause stream creation to reject with an invalid-argument error.
