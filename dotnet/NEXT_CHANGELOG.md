@@ -120,7 +120,9 @@
   Keep `null` for the native default. If both forms are set, the last assignment
   wins. `TimeSpan` values are truncated to whole milliseconds; a positive value
   below 1 ms becomes zero. Stream creation rejects negative durations with
-  `ArgumentOutOfRangeException`.
+  `ArgumentOutOfRangeException`. A millisecond value above 922,337,203,685,477,
+  the milliseconds in `TimeSpan.MaxValue`, sets `TimeSpan.MaxValue` and reads
+  back as 922,337,203,685,477.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the

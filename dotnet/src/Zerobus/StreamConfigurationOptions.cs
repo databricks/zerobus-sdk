@@ -196,7 +196,7 @@ public sealed record StreamConfigurationOptions
     private static ulong? ToMilliseconds(TimeSpan? value) =>
         value is { } span ? (ulong)Math.Max(span.Ticks / TimeSpan.TicksPerMillisecond, 0) : null;
 
-    // Clamps instead of throwing: 0.1 code may set ulong.MaxValue to mean "no timeout".
+    // Clamps: 0.1 code may set ulong.MaxValue to mean "no timeout".
     private static TimeSpan? FromMilliseconds(ulong? value)
     {
         if (value is not { } milliseconds)
