@@ -680,6 +680,9 @@ time to wait. An operation that completes without waiting can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
 deprecated aliases until 2.0.0. To migrate, replace `RecoveryTimeoutMs = x`
 with `RecoveryTimeout = TimeSpan.FromMilliseconds(x)`, and likewise for the others.
+For a value above `TimeSpan.MaxValue`, for example `ulong.MaxValue` for no
+timeout, use `TimeSpan.MaxValue`, because `TimeSpan.FromMilliseconds` throws
+`OverflowException` for it.
 
 Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
 value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.

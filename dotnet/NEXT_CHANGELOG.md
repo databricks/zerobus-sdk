@@ -122,7 +122,9 @@
   below 1 ms becomes zero. Stream creation rejects negative durations with
   `ArgumentOutOfRangeException`. A millisecond value above 922,337,203,685,477,
   the milliseconds in `TimeSpan.MaxValue`, sets `TimeSpan.MaxValue` and reads
-  back as 922,337,203,685,477.
+  back as 922,337,203,685,477. To migrate such a value, for example
+  `ulong.MaxValue` for no timeout, use `TimeSpan.MaxValue`, because
+  `TimeSpan.FromMilliseconds` throws `OverflowException` for it.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
