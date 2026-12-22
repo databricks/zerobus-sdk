@@ -14,29 +14,9 @@ namespace Databricks.Zerobus.Native;
 /// Bridges the process-wide FFI log callback to an <see cref="ILoggerFactory"/>.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The FFI holds one callback per process, so the factory is process-wide too.
-/// The registration object (<see cref="Registration"/>) is immutable and
-/// published with a volatile write; each callback invocation reads
-/// it once, so a running callback never mixes old and new factories.
-/// </para>
-/// <para>
-/// <see cref="SetLoggerFactory"/> serializes setters with a lock held over the
-/// swap and the native set. If the native set fails, the previous registration
-/// is put back.
-/// </para>
-/// <para>
-/// After this load context starts unloading, a non-null factory throws
-/// InvalidOperationException. The unload handler subscribes on the first
-/// SetLoggerFactory call. An unload that started before that call is not
-/// replayed; call SetLoggerFactory(null) yourself in that case. While a
-/// registration is set, a strong handle to it keeps the load context alive.
-/// </para>
-/// <para>
-/// The native side delivers records on one thread (zerobus-ffi-log) through a
-/// bounded queue (4096). The trampoline never throws across the native
-/// boundary; a throwing provider or trace listener only loses that record.
-/// </para>
+/// The factory is process-wide. Setters serialize the swap and restore the old
+/// registration on failure. Each callback reads one immutable registration.
+/// See the README logging section for delivery and lifetime rules.
 /// </remarks>
 internal static unsafe class NativeLogBridge
 {
@@ -121,7 +101,11 @@ internal static unsafe class NativeLogBridge
         // Same check as Build and GetToken: reject a library with another ABI
         // before the first other native call. It throws before any swap, so
         // the registration stays unchanged.
+#if DEBUG
         AbiCheckHook();
+#else
+        NativeMethods.EnsureFfiAbi();
+#endif
 
         lock (s_lock)
         {
@@ -147,7 +131,11 @@ internal static unsafe class NativeLogBridge
             CResult result;
             try
             {
+#if DEBUG
                 result = NativeSetHook(loggerFactory is null ? IntPtr.Zero : (IntPtr)NativeCallback, minLevel);
+#else
+                result = RealNativeSet(loggerFactory is null ? IntPtr.Zero : (IntPtr)NativeCallback, minLevel);
+#endif
             }
             catch (EntryPointNotFoundException ex)
             {
@@ -188,6 +176,7 @@ internal static unsafe class NativeLogBridge
             s_keepAlive = GCHandle.Alloc(registration);
     }
 
+#if DEBUG
     /// <summary>For tests: the registration the keep-alive handle holds, or <c>null</c>.</summary>
     internal static object? KeepAliveTargetForTests
     {
@@ -202,6 +191,7 @@ internal static unsafe class NativeLogBridge
 
     /// <summary>For tests: the current registration, or <c>null</c>.</summary>
     internal static object? RegistrationForTests => Volatile.Read(ref s_registration);
+#endif
 
     private static void ThrowIfUnloading(ILoggerFactory? loggerFactory)
     {
@@ -212,19 +202,13 @@ internal static unsafe class NativeLogBridge
         }
     }
 
-    /// <summary>
-    /// Test seam around the ABI check in all build configurations. The default
-    /// calls <see cref="NativeMethods.EnsureFfiAbi"/>. Tests must restore it in finally.
-    /// </summary>
+#if DEBUG
+    /// <summary>Test seam for the ABI check. Tests must restore it in finally.</summary>
     internal static Action AbiCheckHook { get; set; } = NativeMethods.EnsureFfiAbi;
 
-    /// <summary>
-    /// Test seam around the native set in all build configurations. The default
-    /// performs the real P/Invoke. Tests may record arguments, return a failed
-    /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
-    /// tests must restore it in finally.
-    /// </summary>
+    /// <summary>Test seam for the native set. Tests must restore it in finally.</summary>
     internal static Func<IntPtr, int, CResult> NativeSetHook { get; set; } = RealNativeSet;
+#endif
 
     private static CResult RealNativeSet(IntPtr callback, int minLevel)
     {
@@ -454,6 +438,7 @@ internal static unsafe class NativeLogBridge
         }
     }
 
+#if DEBUG
     /// <summary>Tests must reset the unload state in finally.</summary>
     internal static void ResetUnloadStateForTests()
     {
@@ -462,4 +447,5 @@ internal static unsafe class NativeLogBridge
             Volatile.Write(ref s_unloading, false);
         }
     }
+#endif
 }

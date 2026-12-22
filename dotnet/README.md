@@ -715,9 +715,10 @@ task (or value task for `DisposeAsync`).
 The Rust core logs through the native `log`/`tracing` stack. By default it writes
 to stderr, filtered by the `RUST_LOG` environment variable. To route those events
 into your own `Microsoft.Extensions.Logging` pipeline, call
-`ZerobusSdk.SetLoggerFactory`. The SDK brings only
-Microsoft.Extensions.Logging.Abstractions. This example also needs the
-Microsoft.Extensions.Logging.Console package:
+`ZerobusSdk.SetLoggerFactory`. While a factory is set, native stderr output is
+off and `RUST_LOG` has no effect. The SDK brings no logging provider, only
+Microsoft.Extensions.Logging.Abstractions and its dependencies. This example
+also needs the Microsoft.Extensions.Logging.Console package:
 
 ```csharp
 using Databricks.Zerobus;
@@ -759,6 +760,9 @@ categories.
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
 
+Debug or Trace on the Zerobus root categories emits a native event per ingest
+call and reduces throughput. Use Information or higher in production.
+
 The native minimum level is probed once, at set time, on the two root categories
 (`Databricks.Zerobus.Core` and `Databricks.Zerobus.Native`); the most verbose
 enabled level wins. If no level is enabled, the callback still registers at
@@ -797,12 +801,12 @@ Error. Two consequences:
   still runs.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
-- `SetLoggerFactory` throws a non-retryable `ZerobusException` when the loaded
-  native library has another ABI version or the native set fails. Two causes
-  are permanent for the process: another Rust library in the process already
-  installed a global `tracing` subscriber, or the loaded native library is too
-  old to export `zerobus_set_log_callback`. Other native set failures, for
-  example a log thread that could not start, can pass on a later call.
+- `SetLoggerFactory` throws `ZerobusException` with `IsRetryable = false` when
+  the loaded native library has another ABI version or the native set fails.
+  An ABI mismatch, an existing global `tracing` subscriber, or a native library
+  too old to export `zerobus_set_log_callback` cannot succeed on a later call
+  in the same process. Other native set failures, for example a log thread
+  that could not start, may succeed on a new call.
 
 To stop routing, pass `null`:
 

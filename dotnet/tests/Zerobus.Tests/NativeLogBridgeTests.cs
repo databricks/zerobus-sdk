@@ -88,6 +88,34 @@ public class NativeLogBridgeTests
     });
 
     [Test]
+    public unsafe void Callback_ShortRecordDropsWithoutTrace() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        var listener = new CountingThrowingTraceListener(throws: false);
+        ZerobusSdk.SetLoggerFactory(factory);
+        Trace.Listeners.Add(listener);
+        try
+        {
+            Invoke(size: (nuint)(sizeof(CLogRecord) - 1));
+            Assert.That(factory.Entries, Is.Empty);
+            Assert.That(listener.Count, Is.Zero);
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+    });
+
+    [Test]
+    public void Callback_NullTargetAndMessageUseDefaults() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+        Invoke(target: null, message: null);
+        Assert.That(factory.Entries, Is.EqualTo(new[] { (Native, LogLevel.Information, string.Empty) }));
+    });
+
+    [Test]
     public void Callback_PassesNativeTextAsArgumentNotTemplate() => WithCleanup(() =>
     {
         var factory = new StubLoggerFactory();
@@ -126,7 +154,7 @@ public class NativeLogBridgeTests
             factory.ThrowCategory = Core + ".t5";
             factory.ThrowStage = stage;
             Invoke(CLogLevel.Info, "t5", "first");
-            Assert.That(listener.Count, Is.GreaterThanOrEqualTo(1));
+            Assert.That(listener.Count, Is.EqualTo(1));
             Invoke(CLogLevel.Info, "t5", "second");
             Assert.That(factory.Entries, Does.Contain((Core + ".t5", LogLevel.Information, "second")));
         }
@@ -203,6 +231,7 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".probe", LogLevel.Information, "message")));
     });
 
+#if DEBUG
     [Test]
     public void SetAndUnset_PassCallbackThenNullToNative() => WithCleanup(() =>
     {
@@ -438,32 +467,44 @@ public class NativeLogBridgeTests
         Assert.That(NativeLogBridge.KeepAliveTargetForTests, unsetSucceeds ? Is.Null : Is.SameAs(first));
     });
 
+#endif
+
     private static void WithCleanup(Action action)
     {
+#if DEBUG
         var hook = NativeLogBridge.NativeSetHook;
         var abiCheck = NativeLogBridge.AbiCheckHook;
+#endif
         try { action(); }
         finally
         {
+#if DEBUG
             NativeLogBridge.NativeSetHook = hook;
             NativeLogBridge.AbiCheckHook = abiCheck;
             try { ZerobusSdk.SetLoggerFactory(null); }
             finally { NativeLogBridge.ResetUnloadStateForTests(); }
+#else
+            ZerobusSdk.SetLoggerFactory(null);
+#endif
         }
     }
 
-    private static unsafe void Invoke(int level, string suffix, string message)
+    private static unsafe void Invoke(
+        int level = CLogLevel.Info,
+        string? target = "guard",
+        string? message = "message",
+        nuint? size = null)
     {
-        var target = Marshal.StringToCoTaskMemUTF8("databricks_zerobus_ingest_sdk::" + suffix);
-        var text = Marshal.StringToCoTaskMemUTF8(message);
+        var targetPtr = target is null ? IntPtr.Zero : Marshal.StringToCoTaskMemUTF8("databricks_zerobus_ingest_sdk::" + target);
+        var text = message is null ? IntPtr.Zero : Marshal.StringToCoTaskMemUTF8(message);
         try
         {
-            var record = new CLogRecord { StructSize = (nuint)sizeof(CLogRecord), Level = level, Target = target, Message = text };
+            var record = new CLogRecord { StructSize = size ?? (nuint)sizeof(CLogRecord), Level = level, Target = targetPtr, Message = text };
             NativeLogBridge.NativeCallback(&record, null);
         }
         finally
         {
-            Marshal.FreeCoTaskMem(target);
+            Marshal.FreeCoTaskMem(targetPtr);
             Marshal.FreeCoTaskMem(text);
         }
     }
