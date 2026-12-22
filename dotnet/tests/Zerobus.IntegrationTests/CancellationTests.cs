@@ -65,18 +65,20 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task IngestAsync_PreCanceledToken_CancelsWithoutWriting()
+    public async Task IngestAsync_PreCanceledToken_CancelsWithoutWriting([Values] bool json)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancelled_ingest")]);
         using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = await sdk.CreateStreamAsync(
-            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-
-        var task = stream.IngestRecordAsync("proto-payload"u8.ToArray(), cts.Token);
-
+        await using var stream = json
+            ? await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions())
+            : null;
+        await using var proto = json ? null : await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var task = json ? stream!.IngestRecordAsync("{\"id\": 1}", cts.Token)
+            : proto!.IngestRecordAsync("proto-payload"u8.ToArray(), cts.Token);
         Assert.That(task.IsCanceled, Is.True);
         Assert.CatchAsync<OperationCanceledException>(async () => await task);
         Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero,
@@ -84,25 +86,7 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task JsonIngestAsync_PreCanceledToken_CancelsWithoutWriting()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-            [MockResponses.CreateStreamResponse("cancelled_json_ingest")]);
-        using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions());
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-
-        var task = stream.IngestRecordAsync("{\"id\": 1}", cts.Token);
-
-        Assert.That(task.IsCanceled, Is.True);
-        Assert.CatchAsync<OperationCanceledException>(async () => await task);
-        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
-    }
-
-    [Test]
-    public async Task WaitForOffsetAsync_CancelWhileAckDelayed_WaiterStopsRecordStillDurable()
+    public async Task WaitOrFlushAsync_CancelWhileAckDelayed_RecordStillDurable([Values] bool flush)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -112,37 +96,38 @@ public class CancellationTests : IntegrationTestBase
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         var offset = await stream.IngestRecordAsync("proto-payload"u8.ToArray());
         using var cts = new CancellationTokenSource();
-
-        var waitTask = stream.WaitForOffsetAsync(offset, cts.Token);
+        var wait = flush ? stream.FlushAsync(cts.Token) : stream.WaitForOffsetAsync(offset, cts.Token);
         cts.Cancel();
-
-        // The wait stops; the ack still arrives after the mock delay, so the
-        // record becomes durable: a later wait completes without a duplicate.
-        Assert.CatchAsync<OperationCanceledException>(async () => await waitTask);
-        stream.WaitForOffset(offset);
+        Assert.CatchAsync<OperationCanceledException>(async () => await wait);
+        // The native operation continues and the record is acknowledged once.
+        if (flush) stream.Flush();
+        else stream.WaitForOffset(offset);
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
     }
 
     [Test]
-    public async Task FlushAsync_CancelWhileAckDelayed_WaiterStopsNativeFlushContinues()
+    public async Task CloseAsync_CanceledWaitingForSyncFlush_DoesNotStartClose()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-            [MockResponses.CreateStreamResponse("cancelled_flush"), MockResponses.RecordAckResponse(0, delayMs: 1000)]);
+            [MockResponses.CreateStreamResponse("close_lock"), MockResponses.RecordAckResponse(0, delayMs: 4000)]);
         using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = await sdk.CreateStreamAsync(
-            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
-        await stream.IngestRecordAsync("proto-payload"u8.ToArray());
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        var flush = Task.Run(stream.Flush);
+        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.CurrentReadCount > 0, TimeSpan.FromSeconds(3)), Is.True,
+            "sync flush must hold the read lock");
         using var cts = new CancellationTokenSource();
-
-        var flushTask = stream.FlushAsync(cts.Token);
+        var close = Task.Run(() => stream.CloseAsync(cts.Token));
+        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingWriteCount > 0, TimeSpan.FromSeconds(3)), Is.True,
+            "async close must wait for the write lock");
         cts.Cancel();
-
-        // The flush wait stops; the native flush continues and the record is
-        // acknowledged, so a later flush completes.
-        Assert.CatchAsync<OperationCanceledException>(async () => await flushTask);
-        stream.Flush();
-        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+        await flush.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.CatchAsync<OperationCanceledException>(async () => await close.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(typeof(ZerobusStream).GetField("_pendingClose", flags)!.GetValue(stream), Is.Null,
+            "cancellation while waiting for the lock must not start close");
     }
 
     [Test]

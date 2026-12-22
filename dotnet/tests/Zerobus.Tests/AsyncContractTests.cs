@@ -287,19 +287,10 @@ public class AsyncContractTests
         Assert.Throws<ObjectDisposedException>(() => _ = proto.GetUnackedRecordsAsync());
     }
 
-    [TestCase("auth", "untyped")]
-    [TestCase("auth", "json")]
-    [TestCase("auth", "proto")]
-    [TestCase("oauth", "untyped")]
-    [TestCase("oauth", "json")]
-    [TestCase("oauth", "proto")]
-    [TestCase("headers", "untyped")]
-    [TestCase("headers", "json")]
-    [TestCase("headers", "proto")]
-    [TestCase("pat", "untyped")]
-    [TestCase("pat", "json")]
-    [TestCase("pat", "proto")]
-    public void CreateAsync_PreCanceledToken_ValidationStillThrowsAtCall(string kind, string format)
+    [Test]
+    public void CreateAsync_PreCanceledToken_ValidationStillThrowsAtCall(
+        [Values("auth", "oauth", "headers", "pat")] string kind,
+        [Values("untyped", "json", "proto")] string format)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.OAuth("id", "secret");
