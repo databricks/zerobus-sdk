@@ -98,8 +98,9 @@ are running. An async create counts as returned when the method returns its task
 still pending at disposal completes as usual. A recreate waiting for its source stream to
 close is still running until its task completes. Both methods wait synchronously for a
 `RecreateStream` that has started its native recreate to finish; they do not wait for
-`RecreateStreamAsync` once it has scheduled its native work. Streams created before disposal keep working. A new stream, or
-`RecreateStream`, after disposal throws `ObjectDisposedException`.
+`RecreateStreamAsync` once it has scheduled its native work. Streams created before
+disposal keep working. A new stream, or `RecreateStream`, after disposal throws
+`ObjectDisposedException`.
 
 ```csharp
 await using var sdk = ZerobusSdk.CreateBuilder()
