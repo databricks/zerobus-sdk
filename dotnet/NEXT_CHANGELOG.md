@@ -26,10 +26,10 @@
   `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
   `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
-- A `null` record in a JSON or protobuf batch now throws `ArgumentException`
-  naming its index, instead of `ArgumentNullException` (JSON) or
-  `NullReferenceException` (protobuf). The async batch methods no longer leak
-  their callback handle when this happens.
+- A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
+  naming its index. Protobuf batches previously threw `NullReferenceException`.
+  Migration: catch `ArgumentNullException` for null protobuf records. Async
+  batch methods allocate their callback handle after record validation.
 
 ### New Features and Improvements
 

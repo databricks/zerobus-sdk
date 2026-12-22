@@ -212,7 +212,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </remarks>
     /// <param name="offset">
     /// The offset to wait for, as returned by <see cref="IngestRecord(string)"/> or
-    /// <see cref="IngestRecords(string[])"/>.
+    /// <see cref="IngestRecords(string[])"/>. An empty batch returns <c>null</c>
+    /// and has no offset to wait for.
     /// </param>
     /// <exception cref="ZerobusException">Thrown if the wait fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>

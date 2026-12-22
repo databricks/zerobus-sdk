@@ -1214,8 +1214,8 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
-    private static ArgumentException NullBatchRecord(int index) =>
-        new($"Batch record at index {index} is null.", "records");
+    private static ArgumentNullException NullBatchRecord(int index) =>
+        new ArgumentNullException("records", $"Batch record at index {index} is null.");
 
     /// <summary>
     /// Waits for a specific offset to be acknowledged.
