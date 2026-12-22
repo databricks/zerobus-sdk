@@ -101,7 +101,7 @@ public sealed record StreamConfigurationOptions
     /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
     /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    [Obsolete("Use RecoveryTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
+    [Obsolete("Use RecoveryTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0002")]
     public ulong? RecoveryTimeoutMs
     {
         get => ToMilliseconds(RecoveryTimeout);
@@ -118,7 +118,7 @@ public sealed record StreamConfigurationOptions
     /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
     /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    [Obsolete("Use RecoveryBackoff. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
+    [Obsolete("Use RecoveryBackoff. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0002")]
     public ulong? RecoveryBackoffMs
     {
         get => ToMilliseconds(RecoveryBackoff);
@@ -135,7 +135,7 @@ public sealed record StreamConfigurationOptions
     /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
     /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    [Obsolete("Use ServerLackOfAckTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
+    [Obsolete("Use ServerLackOfAckTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0002")]
     public ulong? ServerLackOfAckTimeoutMs
     {
         get => ToMilliseconds(ServerLackOfAckTimeout);
@@ -152,7 +152,7 @@ public sealed record StreamConfigurationOptions
     /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
     /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    [Obsolete("Use FlushTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
+    [Obsolete("Use FlushTimeout. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0002")]
     public ulong? FlushTimeoutMs
     {
         get => ToMilliseconds(FlushTimeout);
@@ -169,7 +169,7 @@ public sealed record StreamConfigurationOptions
     /// the milliseconds in <see cref="TimeSpan.MaxValue"/>, sets <see cref="TimeSpan.MaxValue"/>,
     /// so it reads back as 922,337,203,685,477.
     /// </remarks>
-    [Obsolete("Use StreamPausedMaxWaitTime. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
+    [Obsolete("Use StreamPausedMaxWaitTime. This property will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0002")]
     public ulong? StreamPausedMaxWaitTimeMs
     {
         get => ToMilliseconds(StreamPausedMaxWaitTime);

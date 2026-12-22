@@ -39,7 +39,7 @@ public class NativeInteropTests
         Assert.That(native.HasStreamPausedMaxWaitTimeMs, Is.True);
     }
 
-#pragma warning disable ZEROBUS0001 // Verify the deprecated millisecond aliases.
+#pragma warning disable ZEROBUS0002 // Verify the deprecated millisecond aliases.
     [Test]
     public void ConvertConfig_MillisecondAliases_PassMilliseconds()
     {
@@ -61,7 +61,7 @@ public class NativeInteropTests
         Assert.That(native.StreamPausedMaxWaitTimeMs, Is.EqualTo(0UL));
         Assert.That(native.HasStreamPausedMaxWaitTimeMs, Is.True);
     }
-#pragma warning restore ZEROBUS0001
+#pragma warning restore ZEROBUS0002
 
     [Test]
     public void ConvertConfig_NullOptions_SetsStructSizeToNativeStructSize()

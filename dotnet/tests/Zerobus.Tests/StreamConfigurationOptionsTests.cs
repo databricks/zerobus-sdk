@@ -1,3 +1,4 @@
+using System.Reflection;
 using Databricks.Zerobus;
 using NUnit.Framework;
 
@@ -158,7 +159,7 @@ public class StreamConfigurationOptionsTests
         Assert.That(a, Is.Not.EqualTo(b));
     }
 
-#pragma warning disable ZEROBUS0001 // Verify the deprecated millisecond aliases.
+#pragma warning disable ZEROBUS0002 // Verify the deprecated millisecond aliases.
     [Test]
     public void MillisecondAliases_Set_SetTimeSpanProperties()
     {
@@ -247,5 +248,24 @@ public class StreamConfigurationOptionsTests
         var atMax = new StreamConfigurationOptions { FlushTimeoutMs = max };
         Assert.That(atMax.FlushTimeoutMs, Is.EqualTo(max));
     }
-#pragma warning restore ZEROBUS0001
+#pragma warning restore ZEROBUS0002
+
+    [Test]
+    public void MillisecondAliases_AreObsoleteWithOwnDiagnosticId()
+    {
+        var actual = typeof(StreamConfigurationOptions).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(property => property.GetCustomAttribute<ObsoleteAttribute>() != null)
+            .Select(property => property.Name).ToArray();
+        string[] replacements = ["RecoveryTimeout", "RecoveryBackoff", "ServerLackOfAckTimeout", "FlushTimeout", "StreamPausedMaxWaitTime"];
+        Assert.That(actual, Is.EquivalentTo(replacements.Select(name => name + "Ms")));
+        foreach (var replacement in replacements)
+        {
+            var attribute = typeof(StreamConfigurationOptions).GetProperty(replacement + "Ms")!
+                .GetCustomAttribute<ObsoleteAttribute>()!;
+            Assert.That(attribute.IsError, Is.False);
+            Assert.That(attribute.DiagnosticId, Is.EqualTo("ZEROBUS0002"));
+            Assert.That(attribute.Message, Does.StartWith($"Use {replacement}."));
+            Assert.That(attribute.Message, Does.Contain("2.0.0"));
+        }
+    }
 }

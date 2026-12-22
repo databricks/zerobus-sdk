@@ -107,7 +107,7 @@
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
   now read and set the new `TimeSpan?` properties and raise compiler warning
-  `ZEROBUS0001`. Replace a millisecond value `x` as follows:
+  `ZEROBUS0002`. Replace a millisecond value `x` as follows:
 
   | Old property | New assignment |
   | --- | --- |
