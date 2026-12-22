@@ -421,6 +421,9 @@ public class AsyncContractTests
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((byte[])null!, cts.Token));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((string[])null!, cts.Token));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((byte[][])null!, cts.Token));
+        var record = Assert.Throws<ArgumentException>(() => _ = stream.IngestRecordsAsync(new[] { "{}", null! }, cts.Token));
+        Assert.That(record!.Message, Is.EqualTo("Batch record at index 1 is null. (Parameter 'records')"));
+        Assert.Throws<ArgumentException>(() => _ = stream.IngestRecordsAsync(new byte[][] { null! }, cts.Token));
     }
 
     [Test]

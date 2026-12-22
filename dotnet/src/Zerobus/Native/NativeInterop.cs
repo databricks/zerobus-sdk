@@ -1059,7 +1059,7 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                var record = records[i] ?? throw NullBatchRecord(i);
+                var record = records[i]!; // ThrowIfNullRecord ran at the call.
                 handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
                 lens[i] = (nuint)record.Length;
@@ -1197,7 +1197,7 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                var record = records[i] ?? throw NullBatchRecord(i);
+                var record = records[i]!; // ThrowIfNullRecord ran at the call.
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
                 Encoding.UTF8.GetBytes(record, utf8);
@@ -1248,8 +1248,15 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
-    private static ArgumentNullException NullBatchRecord(int index) =>
+    internal static ArgumentNullException NullBatchRecord(int index) =>
         new ArgumentNullException("records", $"Batch record at index {index} is null.");
+
+    /// <summary>Throws for the first null record; the async batch marshals rely on it.</summary>
+    internal static void ThrowIfNullRecord<T>(T[] records) where T : class
+    {
+        for (var i = 0; i < records.Length; i++)
+            if (records[i] is null) throw NullBatchRecord(i);
+    }
 
     /// <summary>
     /// Waits for a specific offset to be acknowledged.

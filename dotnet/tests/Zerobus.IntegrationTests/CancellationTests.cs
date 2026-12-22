@@ -13,10 +13,7 @@ public class CancellationTests : IntegrationTestBase
 {
     private static StreamAuth HeadersAuth() => StreamAuth.Headers(new TestHeadersProvider());
 
-    private static async Task WaitForActiveStreamsAsync(
-        MockZerobusServer server,
-        int expected,
-        string becauseMessage)
+    private static async Task WaitForActiveStreamsAsync(MockZerobusServer server, int expected, string becauseMessage)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
@@ -33,10 +30,7 @@ public class CancellationTests : IntegrationTestBase
     public async Task CreateAsync_PreCanceledToken_CancelsWithoutReachingServer()
     {
         await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("never_created"),
-        ]);
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("never_created")]);
         using var sdk = CreateDefaultSdk(fixture);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -54,9 +48,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_midflight", delayMs: 2000),
-        ]);
+            [MockResponses.CreateStreamResponse("cancelled_midflight", delayMs: 2000)]);
         using var sdk = CreateDefaultSdk(fixture);
         using var cts = new CancellationTokenSource();
 
@@ -76,10 +68,7 @@ public class CancellationTests : IntegrationTestBase
     public async Task IngestAsync_PreCanceledToken_CancelsWithoutWriting()
     {
         await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_ingest"),
-        ]);
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancelled_ingest")]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -99,9 +88,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_json_ingest"),
-        ]);
+            [MockResponses.CreateStreamResponse("cancelled_json_ingest")]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions());
         using var cts = new CancellationTokenSource();
@@ -119,10 +106,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_wait"),
-            MockResponses.RecordAckResponse(0, delayMs: 1000),
-        ]);
+            [MockResponses.CreateStreamResponse("cancelled_wait"), MockResponses.RecordAckResponse(0, delayMs: 1000)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -144,10 +128,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_flush"),
-            MockResponses.RecordAckResponse(0, delayMs: 1000),
-        ]);
+            [MockResponses.CreateStreamResponse("cancelled_flush"), MockResponses.RecordAckResponse(0, delayMs: 1000)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -170,10 +151,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("cancelled_close"),
-            MockResponses.RecordAckResponse(0, delayMs: 1000),
-        ]);
+            [MockResponses.CreateStreamResponse("cancelled_close"), MockResponses.RecordAckResponse(0, delayMs: 1000)]);
         using var sdk = CreateDefaultSdk(fixture);
         var stream = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -206,10 +184,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("async_dispose"),
-            MockResponses.RecordAckResponse(0, delayMs: 2000),
-        ]);
+            [MockResponses.CreateStreamResponse("async_dispose"), MockResponses.RecordAckResponse(0, delayMs: 2000)]);
         using var sdk = CreateDefaultSdk(fixture);
         var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
@@ -288,6 +263,7 @@ public class CancellationTests : IntegrationTestBase
                 : Assert.Throws<ZerobusException>(() => sdk.RecreateStream(source));
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.RawMessage, Is.EqualTo("The source stream is already claimed for recreation."));
             Assert.That(first.IsCompleted, Is.False, "the second recreate must fail without waiting for the first");
         }
         finally
@@ -332,10 +308,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("waiting_source"),
-            MockResponses.RecordAckResponse(0, delayMs: 2000),
-        ]);
+            [MockResponses.CreateStreamResponse("waiting_source"), MockResponses.RecordAckResponse(0, delayMs: 2000)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var source = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -393,10 +366,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("sync_close"),
-            MockResponses.RecordAckResponse(0, delayMs: 2000),
-        ]);
+            [MockResponses.CreateStreamResponse("sync_close"), MockResponses.RecordAckResponse(0, delayMs: 2000)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -460,14 +430,31 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task CloseAsync_Pending_CancelsCallsWaitingBehindIt()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.CreateStreamResponse("cancel_behind_close"), MockResponses.RecordAckResponse(0, delayMs: 3000)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        var close = stream.CloseAsync();
+        using var cts = new CancellationTokenSource();
+        Task[] behind = [stream.IngestRecordAsync("behind"u8.ToArray(), cts.Token), stream.FlushAsync(cts.Token)];
+        Assert.That(behind.Any(t => t.IsCompleted), Is.False, "the calls must wait for the pending close");
+        cts.Cancel();
+        foreach (var call in behind)
+            Assert.CatchAsync<OperationCanceledException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.That(close.IsCompleted, Is.False, "cancellation must not wait for the close");
+        await close.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
     public async Task CloseAsync_Retry_DropsFinishedWaits()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("close_retries"),
-            MockResponses.RecordAckResponse(0, delayMs: 2000),
-        ]);
+            [MockResponses.CreateStreamResponse("close_retries"), MockResponses.RecordAckResponse(0, delayMs: 2000)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
@@ -557,10 +544,7 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("failed_close"),
-            MockResponses.RecordAckResponse(0, delayMs: 3000),
-        ]);
+            [MockResponses.CreateStreamResponse("failed_close"), MockResponses.RecordAckResponse(0, delayMs: 3000)]);
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
         var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);

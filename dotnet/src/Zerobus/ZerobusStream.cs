@@ -112,12 +112,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<long>(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken),
-            cancellationToken);
+        return RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -140,12 +135,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<long>(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload), cancellationToken),
-            cancellationToken);
+        return RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload), cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -199,12 +189,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(records);
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<long?>(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken),
-            cancellationToken);
+        NativeInterop.ThrowIfNullRecord(records);
+        return RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken);
     }
 
     /// <summary>
@@ -238,12 +224,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(records);
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<long?>(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken),
-            cancellationToken);
+        NativeInterop.ThrowIfNullRecord(records);
+        return RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken);
     }
 
     // ── Acknowledgment / flush ───────────────────────────────────────────
@@ -280,12 +262,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset), cancellationToken),
-            cancellationToken);
+        return RunCancelableAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset), cancellationToken);
     }
 
     /// <summary>
@@ -319,12 +296,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(NativeInterop.StreamFlushAsync, cancellationToken),
-            cancellationToken);
+        return RunCancelableAsync(NativeInterop.StreamFlushAsync, cancellationToken);
     }
 
     // ── Unacknowledged records ───────────────────────────────────────────
@@ -376,12 +348,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ReadOnlyMemory<byte>[]>(cancellationToken);
-        return WithCancellation(
-            WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken),
-            cancellationToken);
+        return RunCancelableAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken);
     }
 
     // ── Close / Dispose ──────────────────────────────────────────────────
@@ -704,6 +671,27 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+    }
+
+    /// <summary>
+    /// Shared async body: throws at the call when disposed, starts no native work for a
+    /// canceled token, and passes the token to the close wait and the result wait.
+    /// </summary>
+    private Task<T> RunCancelableAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken);
+        return WithCancellation(WithReadLockAsync(call, cancellationToken), cancellationToken);
+    }
+
+    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken)"/>
+    private Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return WithCancellation(WithReadLockAsync(call, cancellationToken), cancellationToken);
     }
 
     /// <summary>
