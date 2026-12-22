@@ -394,6 +394,50 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".throwing", LogLevel.Information, "message")));
     });
 
+    [Test]
+    public void KeepAlive_HoldsCurrentRegistrationAndFreesOnClear() => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        var first = NativeLogBridge.RegistrationForTests;
+        Assert.That(first, Is.Not.Null);
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.SameAs(first));
+
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        var second = NativeLogBridge.RegistrationForTests;
+        Assert.That(second, Is.Not.SameAs(first));
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.SameAs(second));
+
+        ZerobusSdk.SetLoggerFactory(null);
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.Null);
+    });
+
+    [Test]
+    public void KeepAlive_FailedNativeSetOrClearKeepsOldHandle() => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        var first = NativeLogBridge.RegistrationForTests;
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = false, IsRetryable = false, ErrorCode = 12 };
+        Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.SameAs(first));
+        Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(null));
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.SameAs(first));
+    });
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void KeepAlive_UnloadFreesHandleOnlyAfterNativeUnset(bool unsetSucceeds) => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        var first = NativeLogBridge.RegistrationForTests;
+        if (!unsetSucceeds)
+            NativeLogBridge.NativeSetHook = (_, _) => throw new InvalidOperationException();
+        NativeLogBridge.UnsetOnUnload();
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, unsetSucceeds ? Is.Null : Is.SameAs(first));
+    });
+
     private static void WithCleanup(Action action)
     {
         var hook = NativeLogBridge.NativeSetHook;

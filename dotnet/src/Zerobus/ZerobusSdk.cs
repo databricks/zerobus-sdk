@@ -88,7 +88,9 @@ public sealed class ZerobusSdk : IDisposable
     /// unloading, a non-null factory throws <see cref="InvalidOperationException"/>.
     /// The unload handler subscribes on the first SetLoggerFactory call. An unload
     /// that started before that call is not replayed; call
-    /// <c>SetLoggerFactory(null)</c> yourself in that case.
+    /// <c>SetLoggerFactory(null)</c> yourself in that case. While a factory is set,
+    /// the SDK keeps its load context from being collected, so a missed unload
+    /// leaks the context instead of freeing code that the callback still runs.
     /// </para>
     /// <para>
     /// The call waits for a running log call. Do not call it while you hold a

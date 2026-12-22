@@ -791,7 +791,10 @@ Error. Two consequences:
   load context starts unloading, a non-null factory throws
   `InvalidOperationException`. The unload handler subscribes on the first
   `SetLoggerFactory` call. An unload that started before that call is not
-  replayed; call `SetLoggerFactory(null)` yourself in that case.
+  replayed; call `SetLoggerFactory(null)` yourself in that case. While a
+  factory is set, the SDK keeps its load context from being collected, so a
+  missed unload leaks the context instead of freeing code that the callback
+  still runs.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
 - `SetLoggerFactory` throws a non-retryable `ZerobusException` when the loaded

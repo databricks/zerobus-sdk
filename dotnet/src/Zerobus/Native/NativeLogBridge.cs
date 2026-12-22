@@ -29,7 +29,8 @@ namespace Databricks.Zerobus.Native;
 /// After this load context starts unloading, a non-null factory throws
 /// InvalidOperationException. The unload handler subscribes on the first
 /// SetLoggerFactory call. An unload that started before that call is not
-/// replayed; call SetLoggerFactory(null) yourself in that case.
+/// replayed; call SetLoggerFactory(null) yourself in that case. While a
+/// registration is set, a strong handle to it keeps the load context alive.
 /// </para>
 /// <para>
 /// The native side delivers records on one thread (zerobus-ffi-log) through a
@@ -53,6 +54,12 @@ internal static unsafe class NativeLogBridge
 
     private static readonly object s_lock = new();
     private static Registration? s_registration;
+    // A strong handle to the registered Registration, held while the native
+    // side has our callback. Registration is a type of this assembly, so the
+    // handle keeps a collectible load context alive. If its Unloading event
+    // is missed, the context leaks instead of being freed while native code
+    // still calls into it. Written only under s_lock.
+    private static GCHandle s_keepAlive;
     private static bool s_unloadHandlerRegistered;
     // Written with a volatile write before UnsetOnUnload takes s_lock; the
     // setter reads it under s_lock.
@@ -162,8 +169,39 @@ internal static unsafe class NativeLogBridge
                          ?? new ZerobusException("zerobus_set_log_callback failed", isRetryable: false);
                 throw ex;
             }
+
+            UpdateKeepAlive();
         }
     }
+
+    /// <summary>
+    /// Holds the current registration after a successful native set, or
+    /// frees the handle after a successful clear. Called under s_lock.
+    /// A failed set or clear keeps the old handle, since the native side
+    /// keeps the old callback.
+    /// </summary>
+    private static void UpdateKeepAlive()
+    {
+        if (s_keepAlive.IsAllocated)
+            s_keepAlive.Free();
+        if (Volatile.Read(ref s_registration) is { } registration)
+            s_keepAlive = GCHandle.Alloc(registration);
+    }
+
+    /// <summary>For tests: the registration the keep-alive handle holds, or <c>null</c>.</summary>
+    internal static object? KeepAliveTargetForTests
+    {
+        get
+        {
+            lock (s_lock)
+            {
+                return s_keepAlive.IsAllocated ? s_keepAlive.Target : null;
+            }
+        }
+    }
+
+    /// <summary>For tests: the current registration, or <c>null</c>.</summary>
+    internal static object? RegistrationForTests => Volatile.Read(ref s_registration);
 
     private static void ThrowIfUnloading(ILoggerFactory? loggerFactory)
     {
