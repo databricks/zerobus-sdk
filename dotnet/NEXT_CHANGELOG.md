@@ -62,7 +62,9 @@
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
   dependency on Microsoft.Extensions.Logging.Abstractions 8.0.3 or later, which
   brings Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2 or later.
-  Apps on older versions of these packages move up to these versions.
+  Apps on older versions of these packages move up to these versions. A project
+  that references either package directly at a lower version must raise it, or
+  restore fails with NU1605.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
