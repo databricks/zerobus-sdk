@@ -1446,7 +1446,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <remarks>
     /// <para>
     /// This method transfers ownership from <paramref name="stream"/> to the returned stream.
-    /// The input stream is disposed as part of recreation and cannot be used afterward.
+    /// On successful recreation, the input stream is disposed and cannot be used afterward.
     /// </para>
     /// <para>
     /// A later <see cref="IDisposable.Dispose"/> call on the original stream wrapper is a no-op,

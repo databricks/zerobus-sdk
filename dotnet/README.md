@@ -590,8 +590,8 @@ readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
 return without error once a caller has received the close result. Callers already
 waiting for that close still receive its failure. Other stream calls wait for a
 pending close.
-If you call `RecreateStream(stream)`, the original stream object is disposed and
-no longer usable.
+On successful recreation with `RecreateStream(stream)`, the original stream object
+is disposed and no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
 

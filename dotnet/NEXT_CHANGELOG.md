@@ -37,6 +37,10 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
+- While `CloseAsync` runs, other calls on the stream wait until the close ends:
+  sync calls (`IsClosed()` included) block and async calls complete after it.
+  Before, they reached the closing stream at once. Migration: stop calling the
+  stream once a close starts, or pass a `CancellationToken` to async calls.
 
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Direct calls that compile today keep compiling, but method-group
