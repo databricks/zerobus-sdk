@@ -194,6 +194,9 @@
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
   source's unacknowledged records twice.
+- When the source is disposed during a recreate, the recreate now closes and frees the
+  replacement stream instead of leaking it. This close can write the source's
+  unacknowledged records, so check the table before you send them again.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now

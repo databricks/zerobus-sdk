@@ -357,7 +357,10 @@ public class CancellationTests : IntegrationTestBase
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
         var close = Task.Run(stream.Close);
-        await Task.Delay(300);
+        var pendingClose = typeof(ZerobusStream).GetField("_pendingClose",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.That(SpinWait.SpinUntil(() => pendingClose.GetValue(stream) != null, TimeSpan.FromSeconds(3)), Is.True,
+            "sync close must start");
         Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
         var join = stream.CloseAsync();
         var ingest = stream.IngestRecordAsync("after-close"u8.ToArray());
