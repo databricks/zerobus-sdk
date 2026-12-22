@@ -491,6 +491,16 @@ typedef struct CArrowBatchArray {
 typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
 
 /**
+ * Function pointer type for async bool-returning operations.
+ *
+ * `result` points to a `CResult` valid only for the duration of the call; copy
+ * any error text during the callback if you need to retain it. Callbacks run on an SDK
+ * runtime thread; hand blocking FFI work to another thread. The Arrow stream free
+ * function is permitted from a completion callback under its documented restrictions.
+ */
+typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
+
+/**
  * Opaque handle for an SDK builder. Allocated by `_new`, consumed by
  * `_build`, or dropped by `_free`. Must not be used after either finalizer.
  */
@@ -691,14 +701,6 @@ typedef struct CStreamAuth {
 } CStreamAuth;
 
 /**
- * Function pointer type for async bool-returning operations.
- *
- * `result` points to a `CResult` valid only for the duration of the call; copy
- * any error text during the callback if you need to retain it.
- */
-typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
-
-/**
  * Represents a single record (either Proto or JSON)
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -883,12 +885,17 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * Frees an Arrow Flight stream instance. Free does not flush, and it drops
  * unacknowledged batches for both stream kinds.
  *
- * To keep the data: wait for every ingest callback, then call `zerobus_arrow_stream_close`, then
- * free. If close fails, read `zerobus_arrow_stream_get_unacked_batches` before free.
+ * To keep the data: wait until every ingest callback has run, then call
+ * `zerobus_arrow_stream_close` or wait for a successful
+ * `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
+ * `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
+ * callback.
  *
  * IPC-only streams: free does not block. Pending async operations still run, and the
  * stream runs with them, headers-provider and token callbacks included, until the last
- * one completes. Without a `free_user_data` hook, keep `user_data` valid until then.
+ * one completes. Without a `free_user_data` hook, nothing tells the caller when
+ * `user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
+ * after the last headers-provider or token callback has returned.
  * Each callback runs once and can run after free returns.
  *
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
@@ -985,7 +992,7 @@ bool zerobus_arrow_stream_flush(struct CArrowStream *stream, struct CResult *res
 /**
  * Gracefully closes the stream, flushing pending batches first. Only ingests
  * that have an offset when the call starts are covered. Call close only after
- * every other call on this handle has returned, and every async ingest after its
+ * every other call on this handle has returned, and every async call after its
  * callback has run. On failure, unacknowledged batches stay readable with
  * `zerobus_arrow_stream_get_unacked_batches` until free.
  */
@@ -1071,6 +1078,51 @@ bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
                                               OffsetAsyncCallback callback,
                                               void *user_data,
                                               struct CResult *result);
+
+/**
+ * Schedules a wait for an Arrow batch offset.
+ *
+ * Returns false without a callback on validation failure. Otherwise the callback runs
+ * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+ * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ */
+bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
+                                                int64_t offset,
+                                                BoolAsyncCallback callback,
+                                                void *user_data,
+                                                struct CResult *result);
+
+/**
+ * Schedules a flush of pending Arrow batches.
+ *
+ * Returns false without a callback on validation failure. Otherwise the callback runs
+ * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+ * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ * Calls run concurrently. Covers only ingests that already have an offset when this
+ * operation starts; an earlier ingest call may not be included.
+ */
+bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
+                                      BoolAsyncCallback callback,
+                                      void *user_data,
+                                      struct CResult *result);
+
+/**
+ * Schedules a graceful close of the Arrow stream.
+ *
+ * Returns false without a callback on validation failure. Otherwise the callback runs
+ * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+ * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ * Calls run concurrently. Covers only ingests that already have an offset when this
+ * operation starts; an earlier ingest call may not be included.
+ * Call close only after every other call on this handle has returned or called
+ * back: a wait or flush still running when close starts fails, so use the close
+ * result instead. On failure, unacknowledged batches stay readable with
+ * `zerobus_arrow_stream_get_unacked_batches` until free.
+ */
+bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
+                                      BoolAsyncCallback callback,
+                                      void *user_data,
+                                      struct CResult *result);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of
