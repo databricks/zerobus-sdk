@@ -775,8 +775,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentException">
     /// Thrown if <paramref name="tableProperties"/> does not match the stream's
     /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
-    /// <see cref="TableProperties.DescriptorProto"/>, a protobuf stream without one, or an
-    /// empty <see cref="TableProperties.DescriptorProto"/>.
+    /// <see cref="TableProperties.DescriptorProto"/>, or a protobuf stream without one (an empty
+    /// one counts as none).
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
@@ -828,8 +828,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentException">
     /// Thrown if <paramref name="tableProperties"/> does not match the stream's
     /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
-    /// <see cref="TableProperties.DescriptorProto"/>, a protobuf stream without one, or an
-    /// empty <see cref="TableProperties.DescriptorProto"/>.
+    /// <see cref="TableProperties.DescriptorProto"/>, or a protobuf stream without one (an empty
+    /// one counts as none).
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ZerobusException">
