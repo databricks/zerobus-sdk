@@ -62,14 +62,17 @@ await stream.flush();                                                // wait onc
 | `date` | `'YYYY-MM-DD'` string, or a `Date` read as its UTC calendar day |
 | `time-millis` / `time-micros` | `number` of ms / µs since midnight |
 | `timestamp-millis` / `-micros` | `Date`, or epoch ms / µs as a `number` or `BigInt` |
-| `local-timestamp-millis` / `-micros` | `Date`, read by its UTC value |
+| `local-timestamp-millis` / `-micros` | `Date` (read by its UTC value), or ms / µs as a `number` or `BigInt` |
 
 Notes:
 
-- **`long` precision:** a `BigInt` preserves the full 64-bit range; a plain `number` silently
-  loses precision past 2^53.
-- **`timestamp-micros`:** pass a `Date` or a `BigInt` to reach the full range (e.g. year 9999);
-  a plain `number` is exact only to about year 2255 (the 2^53 µs limit).
+- **`long` precision:** a `BigInt` preserves the full 64-bit range; a plain `number` is accepted
+  only when it is a safe integer, and one that isn't is rejected with an error (not silently
+  truncated) — use a `BigInt`.
+- **`timestamp-micros`:** pass a `Date` or a `BigInt` to reach the full range (e.g. year 9999); a
+  plain `number` must be a safe integer (below ~2^53 µs, about year 2255) and is rejected past it.
+  A `Date` carries only millisecond resolution on `timestamp-micros` and `local-timestamp-micros`,
+  so pass a `BigInt` of microseconds when you need sub-millisecond precision.
 - **`local-timestamp`:** a `Date` is read by its UTC value, not a local wall-clock.
 - **Numeric unions:** a `long` beside another numeric branch (`["int","long"]`,
   `["long","double"]`) takes a `BigInt`, so a `number` is unambiguously the other branch. A

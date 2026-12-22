@@ -558,6 +558,12 @@ describe('Avro encoding', () => {
         assert.ok(Buffer.isBuffer(field({ type: 'long' }).encode({ v: 1n })));
     });
 
+    it('rejects a number that is not a safe integer on long and timestamp-micros', () => {
+        assert.throws(() => field('long').encode({ v: 2 ** 53 }));
+        assert.throws(() => field(['null', 'long']).encode({ v: 2 ** 53 }));
+        assert.throws(() => tsField('timestamp-micros').encode({ t: 2 ** 53 }));
+    });
+
     it('selects the branch in a numeric union: a number is the narrower type, a BigInt is long', () => {
         // Beside another numeric branch the long takes a BigInt only, so the number is unambiguous.
         const intLong = field(['int', 'long']);
