@@ -395,6 +395,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         _lifetimeLock.EnterWriteLock();
         try
         {
+            if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
             ptr = GetNativePointerForCall();
             pending = _pendingClose!;
             if (pending is { IsCompleted: true } && Volatile.Read(ref _closeObserved) != 0)

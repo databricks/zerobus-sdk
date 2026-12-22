@@ -782,6 +782,7 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 ```
 
 `CloseAsync`, `Dispose` and `DisposeAsync` wait for running async native operations.
+`CloseAsync` also blocks the caller thread until running sync calls return.
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
 (about ten minutes with the default timeout), plus close overhead. `DisposeAsync`
