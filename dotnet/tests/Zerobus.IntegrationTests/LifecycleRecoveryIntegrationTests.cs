@@ -600,7 +600,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("test_stream_flush_failure_1"),
-            MockResponses.ErrorResponse(StatusCode.Unavailable, "transient ack failure"),
+            MockResponses.ErrorResponse(StatusCode.Internal, "transient ack failure"),
             MockResponses.CreateStreamResponse("test_stream_flush_failure_2"),
             MockResponses.RecordAckResponse(1),
         ]);
@@ -617,7 +617,6 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
         var ex = Assert.Throws<ZerobusException>(() => stream.Flush());
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
-        // The mock ends an ingest error with an Internal gRPC status.
         Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.Internal));
 
         var unacked = stream.GetUnackedRecords();
@@ -695,7 +694,8 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
-        Assert.That(ex!.Message, Does.Contain("active stream"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.Message, Does.Contain("active stream"));
     }
 
     [Test]
@@ -715,6 +715,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
-        Assert.That(ex!.Message, Does.Contain("active stream"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.Message, Does.Contain("active stream"));
     }
 }

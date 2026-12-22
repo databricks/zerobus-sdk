@@ -263,18 +263,6 @@ public class NativeInteropTests
     }
 
     [Test]
-    public void ToException_NativeNoneOnFailure_DoesNotReportGrpcOk()
-    {
-        Assert.That((int)ZerobusErrorCode.None, Is.Zero);
-        var result = new CResult { ErrorCode = 0, GrpcCode = 0 };
-
-        var ex = NativeInterop.ToException(ref result);
-
-        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
-        Assert.That(ex.GrpcCode, Is.Null);
-    }
-
-    [Test]
     public void ToException_StreamClosedWithGrpcOk_ReportsZero()
     {
         var result = new CResult { ErrorCode = 8, GrpcCode = 0 };
@@ -308,7 +296,7 @@ public class NativeInteropTests
 
         Assert.That(sdk, Is.EqualTo(IntPtr.Zero));
         Assert.That(result.Success, Is.False);
-        Assert.That(result.ErrorCode, Is.Zero);
+        Assert.That(result.ErrorCode, Is.EqualTo((int)ZerobusErrorCode.None));
         Assert.That(result.GrpcCode, Is.Zero);
         var ex = NativeInterop.ToException(ref result);
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
