@@ -7871,6 +7871,41 @@ mod log_callback {
     }
 
     #[test]
+    fn log_callback_invalid_result_size_frees_data_and_keeps_registration() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = LogSink::new(None);
+        let incoming = LogSink::new(None);
+        register(&previous, LEVEL_WARN);
+        let message = CString::new("untouched").unwrap();
+        let mut result = CResult {
+            struct_size: 0,
+            success: true,
+            error_message: message.as_ptr().cast_mut(),
+            is_retryable: true,
+            error_code: 123,
+            grpc_code: 456,
+        };
+        assert!(!zerobus_set_log_callback(
+            Some(record_log),
+            CLogLevel(LEVEL_WARN),
+            incoming.ptr(),
+            Some(free_log_user_data),
+            &mut result,
+        ));
+        assert_eq!(incoming.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.struct_size, 0);
+        assert!(result.success);
+        assert_eq!(result.error_message, message.as_ptr().cast_mut());
+        assert!(result.is_retryable);
+        assert_eq!(result.error_code, 123);
+        assert_eq!(result.grpc_code, 456);
+        tracing::warn!(target: "zerobus_ffi::test", "invalid-result-size");
+        previous.sync("invalid-result-size");
+        assert_eq!(previous.count("invalid-result-size"), 1);
+        assert_eq!(incoming.count("invalid-result-size"), 0);
+    }
+
+    #[test]
     fn log_callback_clear_and_same_user_data_from_callback_keeps_it() {
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let data = Arc::new(AtomicUsize::new(0));

@@ -38,7 +38,8 @@ cargo build -p zerobus-ffi --release --features eos
 level. With a callback, `min_level` accepts `ERROR` through `TRACE`; a clear
 (NULL callback) ignores it. Events at that level and more severe reach the
 callback; for example, WARN receives WARN and ERROR. It replaces stderr output
-while set; pass NULL to restore stderr output controlled by `RUST_LOG`.
+while set; pass NULL to restore stderr output controlled by `RUST_LOG`. Fatal
+Arrow abort messages also go to stderr while a callback is set.
 Clearing discards queued events; they are not written to stderr. Spans are not
 recorded while a callback is set, so after NULL, logs inside those spans print
 without span context, and `RUST_LOG` span filters do not match them. Only
@@ -71,9 +72,10 @@ if (!zerobus_set_log_callback(NULL, 0, NULL, NULL, &result)) {
 ```
 
 The callback may call any SDK function, including `zerobus_set_log_callback`.
-Events emitted on the callback thread are not forwarded. The callback must not
-unwind or let an exception escape. Record strings are valid only during the
-call. Queued events go to the callback current at delivery.
+Events emitted on the callback thread are dropped: they reach neither the
+callback nor stderr. The callback must not unwind or let an exception escape.
+Record strings are valid only during the call. Queued events go to the callback
+current at delivery.
 
 Rules for `user_data` and the `free_user_data` hook:
 

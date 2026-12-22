@@ -515,20 +515,22 @@ fn ensure_forwarder() -> Result<(), String> {
 /// must be ERROR through TRACE; a clear (NULL `callback`) ignores it. The callback
 /// receives events at `min_level` and more severe; WARN receives WARN and ERROR.
 /// While set, it replaces stderr output; NULL restores stderr output controlled
-/// by `RUST_LOG`. Clearing discards queued events; they are not written to
-/// stderr. Calling again replaces the callback, level and `user_data`.
+/// by `RUST_LOG`. Fatal Arrow abort messages also go to stderr while set.
+/// Clearing discards queued events; they are not written to stderr. Calling again
+/// replaces the callback, level and `user_data`.
 ///
 /// Targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
 /// descendants, reach the callback. `RUST_LOG` does not filter callback events.
 /// The record contains the event `target` and the event `message` followed by
-/// fields as `key=value`. Both strings are NUL-terminated and valid only during
-/// the call.
+/// fields as `key=value`. Interior NUL bytes in either string are replaced with
+/// U+FFFD. Both strings are NUL-terminated and valid only during the call.
 ///
 /// The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
-/// including this one; events emitted on that thread are not forwarded. It must not
-/// unwind or let an exception escape. The queue holds 4096 events; when full, new
-/// events are dropped and the count is reported as one WARN record delivered at
-/// every `min_level`, at most once per second.
+/// including this one. Events emitted on that thread are dropped: they reach
+/// neither the callback nor stderr. It must not unwind or let an exception escape.
+/// The queue holds 4096 events; when full, new events are dropped and the count
+/// is reported as one WARN record delivered at every `min_level`, at most once
+/// per second.
 ///
 /// `user_data` and the `free_user_data` hook:
 /// - Without a hook, the caller owns the data. After a successful set or clear
