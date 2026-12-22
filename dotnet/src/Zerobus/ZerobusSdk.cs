@@ -433,7 +433,7 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Json);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        return WrapJsonStreamAsync(CreateStreamWithHeadersProviderAsync(
+        return WrapJsonStreamAsync(CreateStreamWithHeadersProviderCoreAsync(
                 tableProperties,
                 headersProvider,
                 normalizedOptions));
@@ -492,7 +492,7 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName, descriptorProto);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Proto);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        return WrapProtoStreamAsync(CreateStreamWithHeadersProviderAsync(
+        return WrapProtoStreamAsync(CreateStreamWithHeadersProviderCoreAsync(
                 tableProperties,
                 headersProvider,
                 normalizedOptions));
@@ -601,7 +601,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">
-    /// Thrown if <paramref name="tableProperties"/> or <paramref name="token"/> is <c>null</c>.
+    /// Thrown if <paramref name="tableProperties"/>, its table name, or <paramref name="token"/> is <c>null</c>.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown if <paramref name="tableProperties"/> does not match the stream's
@@ -646,7 +646,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <returns>A task that completes with a new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
     /// <exception cref="ArgumentNullException">
-    /// Thrown if <paramref name="tableProperties"/> or <paramref name="token"/> is <c>null</c>.
+    /// Thrown if <paramref name="tableProperties"/>, its table name, or <paramref name="token"/> is <c>null</c>.
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ArgumentException">

@@ -17,6 +17,10 @@
   `TableProperties` with a `null` `TableName` throws `ArgumentNullException` in
   `CreateStream(tableProperties, clientId, clientSecret)`,
   `CreateStreamWithHeadersProvider` and `CreateStreamWithPersonalAccessToken`.
+  It also throws `ArgumentNullException` at the call in
+  `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
+  `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
+  `ZerobusException` before.
   `CreateJsonStream(tableName, clientId, clientSecret)`,
   `CreateProtoStream(tableName, descriptorProto, clientId, clientSecret)`,
   `CreateJsonStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProvider`
