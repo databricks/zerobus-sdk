@@ -47,7 +47,8 @@ stream.Flush();
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
 record or batch is queued; the SDK sends it and tracks its acknowledgment in the background.
 Call `Flush()` to wait until everything queued so far is acknowledged—once after a bounded
-run, or periodically for a long-running stream. Each ingest also returns an offset.
+run, or periodically for a long-running stream. Each ingest also returns an offset (an empty
+batch returns `null`).
 `WaitForOffset(offset)` waits for that offset and every earlier one to be acknowledged.
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.

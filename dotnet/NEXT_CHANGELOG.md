@@ -15,21 +15,23 @@
   task. Await the task inside the error handler for operational failures.
   Sync creates now throw the same types as their async versions. A
   `TableProperties` with a `null` `TableName` throws `ArgumentNullException` in
-  `CreateStream(tableProperties, clientId, clientSecret)`,
-  `CreateStreamWithHeadersProvider` and `CreateStreamWithPersonalAccessToken`.
+  `CreateStream(tableProperties, clientId, clientSecret)` and
+  `CreateStreamWithHeadersProvider`.
   `CreateJsonStream(tableName, clientId, clientSecret)`,
   `CreateProtoStream(tableName, descriptorProto, clientId, clientSecret)`,
   `CreateJsonStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProvider`
   throw `ObjectDisposedException` on a disposed SDK. These sync creates threw
-  `ZerobusException` before. A `null` `TableName` also throws
+  `ZerobusException` before. `CreateJsonStreamAsync(tableName, clientId, clientSecret)`
+  and `CreateProtoStreamAsync(tableName, descriptorProto, clientId, clientSecret)`
+  throw `ObjectDisposedException` at the call on a disposed SDK. Their task
+  faulted with a `ZerobusException` before. A `null` `TableName` also throws
   `ArgumentNullException` at the call in
   `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
   `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
-  Migration: catch `ArgumentNullException` for null protobuf records. Async
-  batch methods allocate their callback handle after record validation.
+  Migration: catch `ArgumentNullException` for null protobuf records.
 
 ### New Features and Improvements
 
@@ -126,6 +128,7 @@
 
 ### Bug Fixes
 
+- A `null` record in an async batch no longer leaks a native callback handle.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.

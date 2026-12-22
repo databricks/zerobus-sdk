@@ -194,6 +194,29 @@ public class AsyncContractTests
         Assert.Throws<ObjectDisposedException>(Call);
     }
 
+    [TestCase("oauth", "json")]
+    [TestCase("oauth", "proto")]
+    [TestCase("headers", "json")]
+    [TestCase("headers", "proto")]
+    public void CreateTypedAsync_Disposed_ThrowsAtCall(string kind, string format)
+    {
+        var sdk = new ZerobusSdk(IntPtr.Zero);
+        sdk.Dispose();
+#pragma warning disable ZEROBUS0001
+        void Call()
+        {
+            switch (kind, format)
+            {
+                case ("oauth", "json"): _ = sdk.CreateJsonStreamAsync("table", "id", "secret"); break;
+                case ("oauth", "proto"): _ = sdk.CreateProtoStreamAsync("table", [1], "id", "secret"); break;
+                case ("headers", "json"): _ = sdk.CreateJsonStreamWithHeadersProviderAsync("table", new Provider()); break;
+                case ("headers", "proto"): _ = sdk.CreateProtoStreamWithHeadersProviderAsync("table", [1], new Provider()); break;
+            }
+        }
+#pragma warning restore ZEROBUS0001
+        Assert.Throws<ObjectDisposedException>(Call);
+    }
+
     [Test]
     public void AsyncStreamOperations_Disposed_ThrowAtCall()
     {
