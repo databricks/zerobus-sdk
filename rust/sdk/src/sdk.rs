@@ -365,7 +365,16 @@ impl ZerobusSdk {
         stream: &ZerobusArrowStream,
     ) -> ZerobusResult<ZerobusArrowStream> {
         let batches = stream.get_unacked_batches().await?;
+        self.recreate_arrow_stream_from_batches(stream, batches)
+            .await
+    }
 
+    #[cfg(feature = "arrow-flight")]
+    pub(crate) async fn recreate_arrow_stream_from_batches(
+        &self,
+        stream: &ZerobusArrowStream,
+        batches: Vec<crate::RecordBatch>,
+    ) -> ZerobusResult<ZerobusArrowStream> {
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),

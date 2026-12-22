@@ -29,6 +29,10 @@
   IPC bytes or imports C Data before the capacity wait and retains the batch
   until admission. Bound the scheduling window, for example by waiting for callbacks
   and flushing every N batches.
+- Added `zerobus_sdk_recreate_arrow_stream`,
+  `zerobus_sdk_recreate_arrow_stream_async`, and
+  `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
+  rejects sources that imported C Data.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -306,6 +310,12 @@
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
   additive.
+
+- Added `zerobus_sdk_recreate_arrow_stream`,
+  `zerobus_sdk_recreate_arrow_stream_async`, and
+  `CreateArrowStreamAsyncCallback` for closed Arrow stream recovery; the
+  `zerobus.h` change is additive.
+
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the
   off-by-default `pat-auth` feature; `zerobus.h` gains two prototypes under
