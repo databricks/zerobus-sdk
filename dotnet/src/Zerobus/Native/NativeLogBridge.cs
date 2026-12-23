@@ -400,15 +400,16 @@ internal static unsafe class NativeLogBridge
     }
 
     /// <summary>
-    /// How long the unload handler waits for the queued unset. The unset
-    /// normally finishes well inside it; only a log call that blocks the
-    /// native clear makes Unload() return first.
+    /// How long the unload handler waits for the unset thread. The unset
+    /// normally finishes well inside it. Two things can make Unload() return
+    /// first: a running log call that blocks the native clear, or a
+    /// SetLoggerFactory call on another thread that holds the bridge lock.
     /// </summary>
     private static readonly TimeSpan UnloadUnsetWait = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// The unload handler. Queues the unset on a pool thread and waits for it
-    /// for at most <see cref="UnloadUnsetWait"/>. The unset clears the native
+    /// The unload handler. Runs the unset on its own background thread and
+    /// waits for it for at most <see cref="UnloadUnsetWait"/>. The unset clears the native
     /// callback only when this copy of the SDK has a registration. A copy that
     /// never set a factory, or last set <c>null</c>, leaves the native
     /// callback alone, so it does not clear a callback that another load
@@ -424,19 +425,35 @@ internal static unsafe class NativeLogBridge
         // that thread, or for a lock it holds, would hang Unload(). Inside a
         // log callback, a setter on another thread can hold s_lock while its
         // native set waits for this callback. So never unset on the calling
-        // thread. The queued delegate keeps this load context alive until it
-        // runs. A bounded wait keeps "unload, then set in another load
-        // context" safe in the normal case. Do not wait inside a log callback
-        // (same reason) or while this thread holds s_lock (a probe), since
-        // the unset needs both to finish.
+        // thread. A dedicated thread, not a pool thread: a starved pool could
+        // start the unset after the bounded wait, and it would then clear a
+        // factory that another load context set in the meantime. The thread
+        // delegate keeps this load context alive until it runs. A bounded
+        // wait keeps "unload, then set in another load context" safe in the
+        // normal case. Do not wait inside a log callback (same reason) or
+        // while this thread holds s_lock (a probe), since the unset needs
+        // both to finish.
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ThreadPool.UnsafeQueueUserWorkItem(
-            static state =>
-            {
-                Unset();
-                ((TaskCompletionSource)state!).SetResult();
-            },
-            done);
+        var thread = new Thread(() =>
+        {
+            Unset();
+            done.SetResult();
+        })
+        {
+            IsBackground = true,
+            Name = "Zerobus logger unload",
+        };
+        try
+        {
+            thread.Start();
+        }
+        catch
+        {
+            // No thread, no unset; an unload must not throw.
+            done.SetResult();
+            return done.Task;
+        }
+
         if (!s_inCallback && !Monitor.IsEntered(s_lock))
             done.Task.Wait(UnloadUnsetWait);
         return done.Task;

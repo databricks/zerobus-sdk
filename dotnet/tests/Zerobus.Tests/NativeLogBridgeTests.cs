@@ -351,22 +351,26 @@ public class NativeLogBridgeTests
     });
 
     [Test]
-    public void Unload_FromLogCallbackUnsetsOnAnotherThread() => WithCleanup(() =>
+    public void Unload_FromLogCallbackUnsetsOnItsOwnThread() => WithCleanup(() =>
     {
         var factory = new StubLoggerFactory();
         ZerobusSdk.SetLoggerFactory(factory);
-        using var cleared = new ManualResetEventSlim();
+        (Thread Thread, bool Pool, bool Background)? unsetThread = null;
         NativeLogBridge.NativeSetHook = (callback, _) =>
         {
+            var current = Thread.CurrentThread;
             if (callback == IntPtr.Zero)
-                cleared.Set();
+                unsetThread = (current, current.IsThreadPoolThread, current.IsBackground);
             return new CResult { Success = true };
         };
         Task? unset = null;
         factory.OnLog = _ => unset = NativeLogBridge.UnsetOnUnload();
         Invoke(CLogLevel.Info, "unload", "message");
         WaitForUnset(unset);
-        Assert.That(cleared.IsSet, Is.True);
+        Assert.That(unsetThread, Is.Not.Null);
+        Assert.That(unsetThread!.Value.Thread, Is.Not.SameAs(Thread.CurrentThread));
+        Assert.That(unsetThread.Value.Pool, Is.False);
+        Assert.That(unsetThread.Value.Background, Is.True);
     });
 
     [Test]

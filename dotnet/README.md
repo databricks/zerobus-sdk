@@ -792,10 +792,11 @@ Error. Two consequences:
   contexts each load this SDK, the last call in either one wins. When a
   collectible load context unloads, the SDK in it unsets the callback if that
   copy set a factory, also when another load context set one later. It unsets
-  on a thread-pool thread and `Unload()` waits for it for at most 1 second.
-  If a running log call blocks the unset longer, `Unload()` returns first,
-  and the unset can then clear a factory that another load context set in the
-  meantime; set that factory again. After the
+  on its own background thread and `Unload()` waits for it for at most 1
+  second. Two things can block the unset longer: a running log call, or a
+  `SetLoggerFactory` call on another thread in the unloading copy. Then
+  `Unload()` returns first, and the unset can then clear a factory that
+  another load context set in the meantime; set that factory again. After the
   load context starts unloading, a non-null factory throws
   `InvalidOperationException`. The unload handler subscribes on the first
   `SetLoggerFactory` call. An unload that started before that call is not
