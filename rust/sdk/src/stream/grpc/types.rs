@@ -11,11 +11,10 @@ use std::sync::Arc;
 use crate::landing_zone::{Countable, LandingZone};
 use crate::{EncodedBatch, OffsetId, ZerobusResult};
 
-/// Largest per-slot element the landing zone preallocates: two deques hold
-/// `Box<IngestRequest>` and one holds `OwnedSemaphorePermit`. Each
-/// `VecDeque::with_capacity(n)` panics when `n * size_of::<T>()` exceeds
-/// `isize::MAX`, so `max_inflight_requests` must stay at or below
-/// `isize::MAX / LANDING_ZONE_SLOT_BYTES`.
+/// Largest per-slot element the landing zone reserves: two deques hold
+/// `Box<IngestRequest>` and one holds `OwnedSemaphorePermit`. No deque holds
+/// more than `isize::MAX` bytes, so `max_inflight_requests` must stay at or
+/// below `isize::MAX / LANDING_ZONE_SLOT_BYTES`.
 pub(crate) const LANDING_ZONE_SLOT_BYTES: usize = {
     let request_box = size_of::<Box<IngestRequest>>();
     let permit = size_of::<tokio::sync::OwnedSemaphorePermit>();

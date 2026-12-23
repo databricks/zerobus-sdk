@@ -28,14 +28,13 @@ pub mod defaults {
     pub const CALLBACK_MAX_WAIT_TIME_MS: u64 = 5_000;
     /// Default: max ingest payload, slightly below the 10 MiB server limit to leave envelope headroom
     pub const MAX_INGEST_PAYLOAD_BYTES: usize = 10 * 1024 * 1024 - 64 * 1024;
-    /// Crash bound for `max_inflight_requests`: the largest value that does
-    /// not panic stream creation. The landing zone (`landing_zone.rs`)
-    /// preallocates three deques sized by the value: two of `Box<IngestRequest>`
-    /// and one of `OwnedSemaphorePermit`, and each `VecDeque::with_capacity`
-    /// panics ("capacity overflow") when the value times the element size
-    /// exceeds `isize::MAX`; `Semaphore::new` panics beyond
-    /// `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`). Take the lower of the two
-    /// bounds, computed from the actual element sizes.
+    /// Maximum `max_inflight_requests`: the largest value the landing zone
+    /// (`landing_zone.rs`) can ever hold. It reserves three deques sized by the
+    /// value: two of `Box<IngestRequest>` and one of `OwnedSemaphorePermit`,
+    /// and no deque holds more than `isize::MAX` bytes; `Semaphore::new` panics
+    /// beyond `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`). Take the lower of
+    /// the two bounds, computed from the actual element sizes. A value below it
+    /// whose memory cannot be reserved fails stream creation with an error.
     pub(crate) const MAX_INFLIGHT_REQUESTS_LIMIT: usize = {
         let by_memory = isize::MAX as usize / crate::stream::grpc::types::LANDING_ZONE_SLOT_BYTES;
         let by_permits = tokio::sync::Semaphore::MAX_PERMITS;

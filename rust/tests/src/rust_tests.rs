@@ -8739,9 +8739,9 @@ mod stream_builder_tests {
         assert!(mock_server.get_auth_headers().await.is_empty());
     }
 
-    /// A `max_inflight_requests` above the core crash bound must be rejected
-    /// before any connection: the landing zone preallocates 32 bytes per slot,
-    /// and a huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
+    /// A `max_inflight_requests` above the core maximum must be rejected before
+    /// any connection: the landing zone reserves 32 bytes per slot, and a huge
+    /// value panics `Semaphore::new`.
     #[tokio::test]
     async fn test_max_inflight_requests_above_limit_rejected(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -8779,6 +8779,49 @@ mod stream_builder_tests {
                 "{error:?}"
             );
         }
+
+        Ok(())
+    }
+
+    /// A value below the maximum whose landing zone memory cannot be reserved
+    /// fails stream creation with a non-retryable error before any connection,
+    /// instead of aborting the process. 2^55 slots need 2^60 bytes, more than
+    /// any 64-bit address space.
+    #[cfg(target_pointer_width = "64")]
+    #[tokio::test]
+    async fn test_max_inflight_requests_unreservable_value_fails_create(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let value: usize = 1 << 55;
+        assert!(value <= databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT);
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(value)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("an unreservable value must fail stream creation"),
+            Err(error) => error,
+        };
+
+        assert!(!error.is_retryable(), "{error:?}");
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(message)
+            if message.starts_with(&format!(
+                "max_inflight_requests {value}: cannot reserve the landing zone"
+            ))),
+            "{error:?}"
+        );
 
         Ok(())
     }
