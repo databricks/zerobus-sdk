@@ -587,11 +587,11 @@ catch (ZerobusException)
 
 `Close()` gracefully closes the stream (flushes first) but keeps the stream
 readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
-return without error once a caller has received the close result. Callers already
-waiting for that close still receive its failure. Other stream calls wait for a
-pending close.
-On successful recreation with `RecreateStream(stream)`, the original stream object
-is disposed and no longer usable.
+return without error once a caller has received the close result. If that close failed
+before the native close ran and the stream is still open, a later close tries again.
+Callers already waiting for that close still receive its failure. Other stream calls
+wait for a pending close. On successful recreation with `RecreateStream(stream)`, the
+original stream object is disposed and no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
 
@@ -774,8 +774,9 @@ write the record twice. An ingest blocked by the inflight limit may not yet be
 queued, so a concurrent flush may not include it. A later wait or flush can confirm
 a canceled wait or flush.
 After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
-If close fails, a later close reports the failure only if no caller has received it.
-Callers already waiting for the same close still receive its failure.
+If close fails, a later close reports the failure only if no caller has received it,
+and tries again if that close failed before the native close ran and the stream is
+still open. Callers already waiting for the same close still receive its failure.
 
 ```csharp
 foreach (var record in records)

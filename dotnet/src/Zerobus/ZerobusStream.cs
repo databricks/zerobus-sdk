@@ -360,8 +360,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// This method does not free native resources. Call <see cref="Dispose()"/>
-    /// after you have finished any recovery operations. Later close calls join the
-    /// same operation. Once a caller receives a close failure, later close calls succeed.
+    /// after you have finished any recovery operations. Later close calls join the same operation.
+    /// Once a caller receives a close failure, later close calls succeed, unless that close failed
+    /// before the native close ran and the stream is still open: then a later close tries again.
     /// Callers already waiting for that close still receive its failure.
     /// </remarks>
     /// <exception cref="ZerobusException">
