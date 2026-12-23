@@ -934,12 +934,12 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records and returns the batch offset (or null if empty).
     /// </summary>
-    public static unsafe long StreamIngestProtoRecords(IntPtr streamPtr, byte[][] records)
+    public static unsafe long? StreamIngestProtoRecords(IntPtr streamPtr, byte[][] records)
     {
         if (records.Length == 0)
-            return -1;
+            return null;
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -958,9 +958,10 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
             fixed (IntPtr* pointers = ptrs)
@@ -973,7 +974,7 @@ internal static class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
+                if (offset == -2) return null; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -994,24 +995,24 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records asynchronously and returns the batch offset (or null if empty).
     /// </summary>
-    public static Task<long> StreamIngestProtoRecordsAsync(
+    public static Task<long?> StreamIngestProtoRecordsAsync(
         IntPtr streamPtr,
         byte[][] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            return Task.FromResult<long?>(null);
 
-        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
         var handles = new GCHandle[records.Length];
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
+        var callbackHandle = default(GCHandle);
 
         var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
             ? stackalloc IntPtr[records.Length]
@@ -1024,11 +1025,13 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
+            callbackHandle = GCHandle.Alloc(callback);
             unsafe
             {
                 fixed (IntPtr* pointers = ptrs)
@@ -1074,12 +1077,12 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records and returns the batch offset (or null if empty).
     /// </summary>
-    public static unsafe long StreamIngestJsonRecords(IntPtr streamPtr, string[] records)
+    public static unsafe long? StreamIngestJsonRecords(IntPtr streamPtr, string[] records)
     {
         if (records.Length == 0)
-            return -1;
+            return null;
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -1096,9 +1099,10 @@ internal static class NativeInterop
             for (var i = 0; i < records.Length; i++)
             {
                 // Encode with null terminator
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
@@ -1111,7 +1115,7 @@ internal static class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
+                if (offset == -2) return null; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -1132,24 +1136,24 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records asynchronously and returns the batch offset (or null if empty).
     /// </summary>
-    public static Task<long> StreamIngestJsonRecordsAsync(
+    public static Task<long?> StreamIngestJsonRecordsAsync(
         IntPtr streamPtr,
         string[] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            return Task.FromResult<long?>(null);
 
-        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
         var handles = new GCHandle[records.Length];
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
+        var callbackHandle = default(GCHandle);
 
         var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
             ? stackalloc IntPtr[records.Length]
@@ -1159,13 +1163,15 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw NullBatchRecord(i);
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
 
+            callbackHandle = GCHandle.Alloc(callback);
             unsafe
             {
                 fixed (IntPtr* pointers = ptrs)
@@ -1207,6 +1213,9 @@ internal static class NativeInterop
 
         return tcs.Task;
     }
+
+    private static ArgumentNullException NullBatchRecord(int index) =>
+        new ArgumentNullException("records", $"Batch record at index {index} is null.");
 
     /// <summary>
     /// Waits for a specific offset to be acknowledged.

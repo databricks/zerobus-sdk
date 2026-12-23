@@ -28,7 +28,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
 
 #pragma warning disable ZEROBUS0001
-        var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateStreamAsync(null!, "id", "secret"));
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = sdk.CreateStreamAsync(null!, "id", "secret"));
 #pragma warning restore ZEROBUS0001
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
     }
@@ -55,10 +55,10 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         using var sdk = CreateDefaultSdk(fixture);
 
-        Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        Assert.Throws<ArgumentNullException>(() =>
         {
 #pragma warning disable ZEROBUS0001
-            await sdk.CreateStreamAsync(new TableProperties("test_table"), null!, "secret");
+            _ = sdk.CreateStreamAsync(new TableProperties("test_table"), null!, "secret");
 #pragma warning restore ZEROBUS0001
         });
     }
@@ -85,10 +85,10 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         using var sdk = CreateDefaultSdk(fixture);
 
-        Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        Assert.Throws<ArgumentNullException>(() =>
         {
 #pragma warning disable ZEROBUS0001
-            await sdk.CreateStreamAsync(new TableProperties("test_table"), "id", null!);
+            _ = sdk.CreateStreamAsync(new TableProperties("test_table"), "id", null!);
 #pragma warning restore ZEROBUS0001
         });
     }
@@ -468,10 +468,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             Recovery = true,
         };
 
-        Assert.ThrowsAsync<ZerobusException>(async () =>
-        {
-            await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
-        });
+        var task = sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Failed to create stream: code: 'Client specified an invalid argument', message: \"Non-retriable error\"."));
     }
 
     [Test]

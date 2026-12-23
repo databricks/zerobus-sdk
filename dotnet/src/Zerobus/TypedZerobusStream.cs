@@ -26,7 +26,9 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.WaitForOffset(offset);
     }
 
-    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync"/>
+    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task WaitForOffsetAsync(long offset)
     {
         return _innerStream.WaitForOffsetAsync(offset);
@@ -38,7 +40,9 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Flush();
     }
 
-    /// <inheritdoc cref="ZerobusStream.FlushAsync"/>
+    /// <inheritdoc cref="ZerobusStream.FlushAsync" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task FlushAsync()
     {
         return _innerStream.FlushAsync();
@@ -50,7 +54,9 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Close();
     }
 
-    /// <inheritdoc cref="ZerobusStream.CloseAsync"/>
+    /// <inheritdoc cref="ZerobusStream.CloseAsync" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task CloseAsync()
     {
         return _innerStream.CloseAsync();
@@ -63,6 +69,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc />
+    /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public ValueTask DisposeAsync()
     {
         return _innerStream.DisposeAsync();

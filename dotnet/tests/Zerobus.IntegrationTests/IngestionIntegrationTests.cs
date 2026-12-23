@@ -6,6 +6,143 @@ namespace Databricks.Zerobus.IntegrationTests;
 [Parallelizable(ParallelScope.Children)]
 public class IngestionIntegrationTests : IntegrationTestBase
 {
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task EmptyBatchReturnsNull(bool json, bool typed)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("empty_batch"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        var options = CreateDefaultOptions();
+
+        if (typed && json)
+        {
+            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            Assert.That(stream.IngestRecords(Array.Empty<string>()), Is.Null);
+            Assert.That(await stream.IngestRecordsAsync(Array.Empty<string>()), Is.Null);
+            await stream.FlushAsync();
+        }
+        else if (typed)
+        {
+            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            Assert.That(stream.IngestRecords(Array.Empty<byte[]>()), Is.Null);
+            Assert.That(await stream.IngestRecordsAsync(Array.Empty<byte[]>()), Is.Null);
+            await stream.FlushAsync();
+        }
+        else
+        {
+            var table = json ? new TableProperties(TestTableName) : CreateTableProperties();
+            var config = options with { RecordType = json ? RecordType.Json : RecordType.Proto };
+            await using var stream = sdk.CreateStream(table, auth, config);
+            if (json)
+            {
+                Assert.That(stream.IngestRecords(Array.Empty<string>()), Is.Null);
+                Assert.That(await stream.IngestRecordsAsync(Array.Empty<string>()), Is.Null);
+            }
+            else
+            {
+                Assert.That(stream.IngestRecords(Array.Empty<byte[]>()), Is.Null);
+                Assert.That(await stream.IngestRecordsAsync(Array.Empty<byte[]>()), Is.Null);
+            }
+            await stream.FlushAsync();
+        }
+
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public async Task NullBatchRecordThrowsArgumentNullExceptionAtCall(bool json, bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("null_batch_record"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        var options = CreateDefaultOptions();
+        ArgumentNullException? ex;
+
+        if (json)
+        {
+            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            string[] records = ["{\"id\":1}", null!];
+            ex = useAsync
+                ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
+                : Assert.Throws<ArgumentNullException>(() => stream.IngestRecords(records));
+            await stream.FlushAsync();
+        }
+        else
+        {
+            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            byte[][] records = ["record 1"u8.ToArray(), null!];
+            ex = useAsync
+                ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
+                : Assert.Throws<ArgumentNullException>(() => stream.IngestRecords(records));
+            await stream.FlushAsync();
+        }
+
+        Assert.That(ex!.Message, Is.EqualTo("Batch record at index 1 is null. (Parameter 'records')"));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
+    [Test]
+    public async Task JsonBatchReturnsOffsets()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("json_batches"),
+            MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = sdk.CreateJsonStream(TestTableName,
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+
+        var first = stream.IngestRecords(["{\"id\":1}"]);
+        var second = await stream.IngestRecordsAsync(["{\"id\":2}"]);
+        await stream.FlushAsync();
+
+        Assert.That(first, Is.EqualTo(0));
+        Assert.That(second, Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task IngestBatchWithEmptyProtoRecord()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("empty_proto_batch"),
+            MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = sdk.CreateProtoStream(TestTableName,
+            TestDescriptor.CreateTestDescriptorProto(),
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+
+        var firstOffset = stream.IngestRecords([Array.Empty<byte>()]);
+        var secondOffset = await stream.IngestRecordsAsync([Array.Empty<byte>()]);
+        await stream.FlushAsync();
+
+        Assert.That(firstOffset, Is.EqualTo(0));
+        Assert.That(secondOffset, Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2));
+        Assert.That(fixture.MockServer.GetMaxOffsetSent(), Is.EqualTo(1));
+    }
+
     [Test]
     public async Task IngestSingleRecord()
     {
@@ -59,7 +196,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         Assert.That(offsetId, Is.EqualTo(0));
 
-        await stream.WaitForOffsetAsync(offsetId);
+        await stream.FlushAsync();
 
         var writeCount = fixture.MockServer.GetWriteCount();
         var maxOffset = fixture.MockServer.GetMaxOffsetSent();
@@ -383,7 +520,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         Assert.That(offsetId, Is.EqualTo(0));
 
-        await stream.WaitForOffsetAsync(offsetId);
+        await stream.FlushAsync();
 
         var writeCount = fixture.MockServer.GetWriteCount();
         var maxOffset = fixture.MockServer.GetMaxOffsetSent();
@@ -436,9 +573,8 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         byte[][] batch = ["record 1"u8.ToArray(), "record 2"u8.ToArray()];
 
-        Assert.ThrowsAsync<ZerobusException>(async () =>
-        {
-            await stream.IngestRecordsAsync(batch);
-        });
+        var task = stream.IngestRecordsAsync(batch);
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Stream is in invalid state: Stream is closed"));
     }
 }

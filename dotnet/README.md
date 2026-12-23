@@ -1,6 +1,6 @@
 # Databricks.Zerobus.Ingest.Sdk — .NET SDK
 
-High-performance .NET SDK for streaming data ingestion into Databricks Delta tables using the Zerobus service. Built on the same Rust core as the Go SDK, exposed via P/Invoke (C FFI bindings).
+High-performance .NET SDK for streaming data ingestion into Databricks Delta tables using the Zerobus service. Built on a native core, exposed via P/Invoke (C FFI bindings).
 
 ## Requirements
 
@@ -47,7 +47,8 @@ stream.Flush();
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
 record or batch is queued; the SDK sends it and tracks its acknowledgment in the background.
 Call `Flush()` to wait until everything queued so far is acknowledged—once after a bounded
-run, or periodically for a long-running stream. Each ingest also returns an offset.
+run, or periodically for a long-running stream. Each ingest also returns an offset (an empty
+batch returns `null`).
 `WaitForOffset(offset)` waits for that offset and every earlier one to be acknowledged.
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
@@ -510,7 +511,8 @@ protoStream.Flush();
 #### `IngestRecords`
 
 Ingests multiple records as one batch and returns its assigned offset. The batch succeeds
-or fails as a unit. Prefer this API in hot paths to amortize the per-call P/Invoke overhead.
+or fails as a unit. An empty batch returns `null` instead of an offset. Prefer this API
+in hot paths to amortize the per-call P/Invoke overhead.
 
 ```csharp
 string[] records = [
@@ -697,6 +699,11 @@ catch (ZerobusException ex)
     Console.WriteLine($"Fatal error: {ex.RawMessage}");
 }
 ```
+
+Async methods throw argument errors and `ObjectDisposedException` at the call, before
+returning a task. If the source stream is disposed while a recreate runs, the task reports
+`ObjectDisposedException`. Operational `ZerobusException` errors are reported by the returned
+task (or value task for `DisposeAsync`).
 
 ## OAuth tokens for other clients
 
