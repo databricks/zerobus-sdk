@@ -16,7 +16,7 @@ use super::supervisor::StreamInitInfo;
 use super::transport::{
     self, GrpcConnectionMode, InboundStream, Opened, OutboundSink, StreamOpenParams,
 };
-use crate::grpc_channel::{AttemptProgress, ChannelTimeout, GrpcClient};
+use crate::grpc_channel::{AttemptProgress, ChannelTimeout, GrpcChannelSource, GrpcClient};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::grpc_metadata_from_headers;
 use crate::{HeadersProvider, TableProperties, ZerobusError, ZerobusResult};
@@ -32,6 +32,21 @@ pub(super) struct StreamConnection {
 }
 
 impl super::ZerobusStream {
+    /// Gets the channel for one stream attempt within `timeout_ms`, so a
+    /// certificate read that stalls fails the attempt instead of hanging it.
+    pub(super) async fn attempt_channel(
+        source: &GrpcChannelSource,
+        timeout_ms: u64,
+    ) -> ZerobusResult<(GrpcClient, ChannelTimeout)> {
+        tokio::time::timeout(Duration::from_millis(timeout_ms), source.client())
+            .await
+            .map_err(|_| {
+                ZerobusError::CreateStreamError(GrpcStatus::deadline_exceeded(
+                    "Stream creation timed out",
+                ))
+            })?
+    }
+
     /// Opens a stream connection to the Zerobus API for the given transport
     /// kind. Returns the sink, inbound stream, stream id, and resume watermark.
     ///
@@ -251,9 +266,9 @@ impl super::ZerobusStream {
 mod tests {
     use super::*;
     use crate::grpc_channel::test_support::{
-        is_deadline, rotated_source, stalled_endpoint, ReadyHeaders, StalledHeaders,
+        file_settings, is_deadline, rotated_source, stalled_endpoint, watchdog, ReadyHeaders,
+        StalledHeaders, SwitchableTlsConfig,
     };
-    use crate::grpc_channel::GrpcChannelSource;
     use crate::ZerobusStream;
 
     /// Runs the initial stream setup on the source's current channel.
@@ -283,7 +298,8 @@ mod tests {
 
     /// The rotated channel's TLS handshake never completes, so the request was
     /// sent and went unanswered: the stream setup falls back to the previous channel.
-    #[tokio::test]
+    /// Paused time moves only once the request waits in the handshake.
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_stream_setup_on_a_rotated_channel_falls_back() {
         let (listener, endpoint) = stalled_endpoint();
         let (source, _, previous, rotated) = rotated_source(&endpoint).await;
@@ -309,6 +325,27 @@ mod tests {
             .is_err());
 
         assert_eq!(source.next_channel_fingerprint_for_test().await, rotated);
+    }
+
+    /// The first open has no channel to use while the certificate files are read,
+    /// so a read that stalls fails the attempt at its deadline.
+    #[tokio::test]
+    async fn a_stalled_file_read_fails_the_stream_attempt_at_its_deadline() {
+        let (_dir, settings) = file_settings();
+        let source = GrpcChannelSource::new(
+            "https://localhost:443".to_string(),
+            Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+            SwitchableTlsConfig::new(settings),
+            None,
+        );
+        let (_entered, release) = source.stall_next_file_read_for_test();
+
+        let Err(err) = watchdog(ZerobusStream::attempt_channel(&source, 50)).await else {
+            panic!("a stalled file read must fail the attempt");
+        };
+
+        assert!(is_deadline(&err), "{err:?}");
+        drop(release);
     }
 
     #[test]

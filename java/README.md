@@ -1115,9 +1115,15 @@ progress.
 With `connectionPerStream(true)`, each new stream reads the files again and reports any failure.
 With `connectionPerStream(false)`, JSON, protobuf and Avro streams share one channel, and the next
 stream of those formats reads changed files again. If the SDK cannot apply the new settings locally,
-that stream keeps the previous channel without reporting the failure, until local setup succeeds; a
-readable certificate or key that the server rejects in the handshake fails the stream. Arrow streams
-open their own channel and always read the files themselves.
+that stream keeps the previous channel without reporting the failure, until local setup succeeds.
+When only the client certificate and key changed and the server rejects the new ones in the
+handshake, that attempt fails, and a retry goes back to the previous channel if it had reached the
+server; without a retry the stream fails. A changed CA file or domain name keeps no previous channel,
+so a CA that you remove is no longer trusted. Arrow streams open their own channel and always read
+the files themselves.
+
+The SDK reads the files on a background thread, one read at a time per channel. A read that hangs
+fails stream creation or recovery after the recovery timeout instead of blocking it.
 
 ### Binary Headers
 

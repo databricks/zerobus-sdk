@@ -168,40 +168,51 @@ impl ZerobusStream {
 
                 async move {
                     let attempt_no = attempt.fetch_add(1, Ordering::Relaxed) + 1;
+                    // `recovery_timeout_ms` bounds the whole attempt, getting the
+                    // channel included.
+                    let started = tokio::time::Instant::now();
+                    let remaining_ms = || {
+                        options
+                            .recovery_timeout_ms
+                            .saturating_sub(started.elapsed().as_millis() as u64)
+                    };
                     // Asking the source on every attempt retries a failed first
                     // open, and lets recovery pick up rotated TLS certificates.
-                    let result = match channel_source.client().await {
-                        Err(e) => Err(e),
-                        Ok((channel, channel_timeout)) if is_initial => {
-                            Self::create_initial_stream_connection(
-                                channel,
-                                &table_properties,
-                                &headers_provider,
-                                record_type,
-                                kind,
-                                options.recovery_timeout_ms,
-                                &channel_timeout,
-                            )
+                    let result =
+                        match Self::attempt_channel(&channel_source, options.recovery_timeout_ms)
                             .await
-                        }
-                        Ok((channel, channel_timeout)) => {
-                            let progress = Arc::new(AttemptProgress::default());
-                            channel_timeout
-                                .bounded(
-                                    options.recovery_timeout_ms,
-                                    &progress,
-                                    Self::create_stream_connection(
-                                        channel,
-                                        &table_properties,
-                                        &headers_provider,
-                                        record_type,
-                                        kind,
-                                        &progress,
-                                    ),
+                        {
+                            Err(e) => Err(e),
+                            Ok((channel, channel_timeout)) if is_initial => {
+                                Self::create_initial_stream_connection(
+                                    channel,
+                                    &table_properties,
+                                    &headers_provider,
+                                    record_type,
+                                    kind,
+                                    remaining_ms(),
+                                    &channel_timeout,
                                 )
                                 .await
-                        }
-                    };
+                            }
+                            Ok((channel, channel_timeout)) => {
+                                let progress = Arc::new(AttemptProgress::default());
+                                channel_timeout
+                                    .bounded(
+                                        remaining_ms(),
+                                        &progress,
+                                        Self::create_stream_connection(
+                                            channel,
+                                            &table_properties,
+                                            &headers_provider,
+                                            record_type,
+                                            kind,
+                                            &progress,
+                                        ),
+                                    )
+                                    .await
+                            }
+                        };
                     if let Err(ref e) = result {
                         warn!(
                             attempt = attempt_no,

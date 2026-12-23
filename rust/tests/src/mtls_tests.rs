@@ -335,17 +335,19 @@ async fn shared_channel_keeps_working_when_the_server_rejects_replaced_identity_
     Ok(())
 }
 
-/// The replaced CA file doesn't trust the server, so the new channel can't
-/// connect, and the retry goes back to the shared channel that reached the server.
+/// A replaced CA file changes which servers the channel trusts, so the SDK keeps
+/// no fallback for it: a CA that doesn't trust the server fails the next stream,
+/// retries included, instead of going back to the channel with the old CA.
+/// Putting the old CA back opens a channel that works again.
 #[tokio::test]
-async fn shared_channel_keeps_working_when_a_replaced_ca_file_does_not_trust_the_server(
+async fn shared_channel_does_not_fall_back_when_a_replaced_ca_file_does_not_trust_the_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
     setup_tracing();
     info!(
-        "Starting shared_channel_keeps_working_when_a_replaced_ca_file_does_not_trust_the_server"
+        "Starting shared_channel_does_not_fall_back_when_a_replaced_ca_file_does_not_trust_the_server"
     );
 
-    let fixture = RotationFixture::start(&["before_rotation", "after_rotation"]).await?;
+    let fixture = RotationFixture::start(&["before_rotation", "after_restore"]).await?;
     let ca_path = fixture.cert_path.with_file_name("ca.pem");
     std::fs::write(&ca_path, &fixture.server_ca_pem)?;
     let settings = TlsSettings::new()
@@ -364,12 +366,21 @@ async fn shared_channel_keeps_working_when_a_replaced_ca_file_does_not_trust_the
     let other_ca = generate_simple_self_signed(vec!["zerobus-other-ca".to_string()])?;
     std::fs::write(&ca_path, other_ca.cert.pem())?;
 
-    tokio::time::timeout(
+    // A fallback to the old CA would consume the injected responses and succeed.
+    let after_rotation = tokio::time::timeout(
         Duration::from_secs(30),
-        ingest_one_record_with_retries(&sdk, 3),
+        ingest_one_record_with_retries(&sdk, 2),
     )
     .await
-    .map_err(|_| "the stream after rotation timed out")??;
+    .map_err(|_| "the stream after rotation timed out")?;
+    let error =
+        after_rotation.expect_err("a CA that doesn't trust the server must fail the stream");
+    info!("Stream after rotation failed as expected: {error}");
+
+    std::fs::write(&ca_path, &fixture.server_ca_pem)?;
+    tokio::time::timeout(Duration::from_secs(30), ingest_one_record_with(&sdk))
+        .await
+        .map_err(|_| "the stream after restoring the CA timed out")??;
     Ok(())
 }
 

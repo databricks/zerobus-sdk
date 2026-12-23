@@ -64,9 +64,9 @@ pub trait TlsConfig: Send + Sync {
     /// Returns the TLS settings to open a channel with, or to compare with the
     /// settings of a channel the SDK is about to reuse.
     ///
-    /// The SDK calls this before every new stream and every recovery attempt, so
-    /// it should return quickly and not block, for example on a network call.
-    /// Cache settings that are slow to produce.
+    /// The SDK calls this before every new stream, every recovery attempt and
+    /// every unary call attempt, so it should return quickly and not block, for
+    /// example on a network call. Cache settings that are slow to produce.
     ///
     /// # Errors
     ///
@@ -101,11 +101,13 @@ pub trait TlsConfig: Send + Sync {
 /// When the SDK can't read or use the files before it reuses a gRPC channel, it
 /// keeps the channel it has and logs a warning.
 ///
-/// The SDK may keep the gRPC channel it replaced as a fallback until the new one
-/// reaches the server; the TLS Configuration section of the Rust README gives the rule.
+/// When only the client identity changed, the SDK may keep the gRPC channel it
+/// replaced as a fallback until the new one reaches the server. A change to the
+/// CA certificates, the native roots or the domain name keeps no fallback. The
+/// TLS Configuration section of the Rust README gives the rule.
 ///
-/// The SDK reads the files on a blocking thread, so a slow volume doesn't stall
-/// the async runtime.
+/// The SDK reads the files on a blocking thread, one read at a time per channel
+/// source, so a slow volume doesn't stall the async runtime.
 ///
 /// Replace the certificate and the key together: write both into a new
 /// directory, then switch a symbolic link to that directory, as Kubernetes
@@ -152,6 +154,10 @@ pub struct TlsSettings {
     ca_certificates: Vec<PemSource>,
     client_identity: Option<ClientIdentity>,
     domain_name: Option<String>,
+    /// Changes the fingerprint the way a rotated client identity does, without
+    /// needing a real certificate and key.
+    #[cfg(test)]
+    test_identity: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -279,6 +285,8 @@ impl TlsSettings {
             ca_certificates: Vec::new(),
             client_identity: None,
             domain_name: None,
+            #[cfg(test)]
+            test_identity: 0,
         }
     }
 
@@ -365,6 +373,14 @@ impl TlsSettings {
         self
     }
 
+    /// Stands in for client identity `id`: settings that differ only here differ
+    /// as a rotated client identity does.
+    #[cfg(test)]
+    pub(crate) fn with_test_identity(mut self, id: u64) -> Self {
+        self.test_identity = id;
+        self
+    }
+
     /// Applies the settings to a gRPC endpoint.
     #[cfg(test)]
     pub(crate) fn apply(&self, endpoint: Endpoint) -> ZerobusResult<Endpoint> {
@@ -373,12 +389,21 @@ impl TlsSettings {
 
     /// Like [`resolve`](Self::resolve), but reads the files on a blocking thread,
     /// so a slow certificate volume doesn't stall the async runtime.
+    #[cfg(any(feature = "arrow-flight", test))]
     pub(crate) async fn resolve_off_runtime(&self) -> ZerobusResult<ResolvedTls> {
         if !self.reads_files() {
             return self.resolve();
         }
+        self.resolve_on_blocking_thread(TlsSettings::resolve).await
+    }
+
+    /// Runs `read` on a copy of the settings on a blocking thread.
+    pub(crate) async fn resolve_on_blocking_thread(
+        &self,
+        read: impl FnOnce(&TlsSettings) -> ZerobusResult<ResolvedTls> + Send + 'static,
+    ) -> ZerobusResult<ResolvedTls> {
         let settings = self.clone();
-        tokio::task::spawn_blocking(move || settings.resolve())
+        tokio::task::spawn_blocking(move || read(&settings))
             .await
             .unwrap_or_else(|err| match err.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
@@ -389,7 +414,7 @@ impl TlsSettings {
     }
 
     /// Whether [`resolve`](Self::resolve) reads any file.
-    fn reads_files(&self) -> bool {
+    pub(crate) fn reads_files(&self) -> bool {
         self.mode == TlsMode::Tls
             && (self.ca_certificates.iter().any(PemSource::is_file)
                 || self
@@ -413,6 +438,8 @@ impl TlsSettings {
                 .as_ref()
                 .is_some_and(ClientIdentity::is_file),
             custom_material: !self.ca_certificates.is_empty() || self.client_identity.is_some(),
+            #[cfg(test)]
+            test_identity: self.test_identity,
         };
         // A plaintext channel applies no TLS configuration, so it reads no files.
         if self.mode == TlsMode::Tls {
@@ -444,21 +471,40 @@ pub(crate) struct ResolvedTls {
     identity_from_files: bool,
     /// Whether the caller supplied any CA certificate or a client identity.
     custom_material: bool,
+    #[cfg(test)]
+    test_identity: u64,
 }
 
 /// Identifies the TLS material a channel was opened with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TlsFingerprint(u64);
 
+/// Identifies which servers a channel trusts: everything in the TLS material
+/// except the client identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrustFingerprint(u64);
+
 impl ResolvedTls {
     pub(crate) fn fingerprint(&self) -> TlsFingerprint {
         let mut hasher = DefaultHasher::new();
-        self.mode.hash(&mut hasher);
-        self.native_roots.hash(&mut hasher);
-        self.ca_certificates.hash(&mut hasher);
+        self.hash_trust(&mut hasher);
         self.client_identity.hash(&mut hasher);
-        self.domain_name.hash(&mut hasher);
+        #[cfg(test)]
+        self.test_identity.hash(&mut hasher);
         TlsFingerprint(hasher.finish())
+    }
+
+    pub(crate) fn trust_fingerprint(&self) -> TrustFingerprint {
+        let mut hasher = DefaultHasher::new();
+        self.hash_trust(&mut hasher);
+        TrustFingerprint(hasher.finish())
+    }
+
+    fn hash_trust(&self, hasher: &mut DefaultHasher) {
+        self.mode.hash(hasher);
+        self.native_roots.hash(hasher);
+        self.ca_certificates.hash(hasher);
+        self.domain_name.hash(hasher);
     }
 
     pub(crate) fn apply(&self, endpoint: Endpoint) -> ZerobusResult<Endpoint> {
@@ -695,6 +741,36 @@ OXAXnIE7l91w/88HcoR0
             ]
         );
         assert_eq!(returned.domain_name.as_deref(), Some("host.example.com"));
+    }
+
+    #[test]
+    fn trust_fingerprint_covers_everything_but_the_client_identity() {
+        let base = || {
+            TlsSettings::new()
+                .with_ca_certificate_pem(CA_MARKER)
+                .with_domain_name("zerobus.example.com")
+                .with_client_identity_pem(CERT_MARKER, KEY_MARKER)
+        };
+        let fingerprints = |settings: TlsSettings| {
+            let resolved = settings.resolve().unwrap();
+            (resolved.fingerprint(), resolved.trust_fingerprint())
+        };
+        let (tls, trust) = fingerprints(base());
+
+        let (rotated_tls, rotated_trust) =
+            fingerprints(base().with_client_identity_pem("other cert", KEY_MARKER));
+        assert_ne!(rotated_tls, tls);
+        assert_eq!(rotated_trust, trust);
+
+        for changed in [
+            base().with_ca_certificate_pem("another CA"),
+            base().without_native_roots(),
+            base().with_domain_name("other.example.com"),
+        ] {
+            let (changed_tls, changed_trust) = fingerprints(changed);
+            assert_ne!(changed_tls, tls);
+            assert_ne!(changed_trust, trust);
+        }
     }
 
     #[test]

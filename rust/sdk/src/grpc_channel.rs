@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tonic::body::Body;
 use tonic::codegen::{http, BoxFuture, Service};
 use tonic::transport::{Channel, Endpoint};
@@ -18,8 +19,8 @@ use tracing::{info, warn};
 use crate::databricks::zerobus::zerobus_client::ZerobusClient;
 use crate::grpc_status::GrpcStatus;
 use crate::proxy::{self, ConnectorFactory};
-use crate::tls_config::{ResolvedTls, TlsFingerprint};
-use crate::{TlsConfig, ZerobusError, ZerobusResult};
+use crate::tls_config::{ResolvedTls, TlsFingerprint, TrustFingerprint};
+use crate::{TlsConfig, TlsSettings, ZerobusError, ZerobusResult};
 
 /// The gRPC client that streams use.
 pub(crate) type GrpcClient = ZerobusClient<TrackedChannel>;
@@ -34,13 +35,59 @@ pub(crate) struct GrpcChannelSource {
     /// Counts failed calls across this source's channels, to order the failures.
     failures: Arc<AtomicU64>,
     channels: Mutex<Option<Channels>>,
+    file_read: Arc<FileRead>,
+}
+
+/// Whether a blocking read of the TLS files of a source is in flight.
+///
+/// A source runs one read at a time, so calls that come in while a certificate
+/// volume stalls don't each hold a blocking thread.
+#[derive(Default)]
+struct FileRead {
+    in_flight: AtomicBool,
+    done: Notify,
+    #[cfg(test)]
+    hooks: test_support::FileReadHooks,
+}
+
+impl FileRead {
+    /// Claims the read, unless one is in flight.
+    fn start(self: &Arc<Self>) -> Option<Arc<FileReadClaim>> {
+        self.in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Arc::new(FileReadClaim(Arc::clone(self))))
+    }
+
+    /// Waits until no read is in flight.
+    async fn wait(&self) {
+        let done = self.done.notified();
+        tokio::pin!(done);
+        done.as_mut().enable();
+        if self.in_flight.load(Ordering::Acquire) {
+            done.await;
+        }
+    }
+}
+
+/// Ends the read when the last copy is dropped. The blocking read holds one copy,
+/// so a read that outlives a caller who gave up still counts as in flight, and
+/// the caller holds one until it has published the channel it opened.
+struct FileReadClaim(Arc<FileRead>);
+
+impl Drop for FileReadClaim {
+    fn drop(&mut self) {
+        self.0.in_flight.store(false, Ordering::Release);
+        self.0.done.notify_waiters();
+    }
 }
 
 /// The open channels of a source.
 struct Channels {
     /// The channel opened with the newest TLS settings.
     current: OpenChannel,
-    /// A channel that reached the server, kept until `current` does too.
+    /// A channel that reached the server and trusts the same servers as
+    /// `current`, kept until `current` reaches the server too.
     previous: Option<OpenChannel>,
     /// Whether the switch back to `previous` was logged.
     fallback_logged: bool,
@@ -53,6 +100,7 @@ struct Channels {
 struct OpenChannel {
     client: GrpcClient,
     tls: TlsFingerprint,
+    trust: TrustFingerprint,
     health: Arc<ChannelHealth>,
 }
 
@@ -168,12 +216,14 @@ impl ChannelTimeout {
 }
 
 /// Whether `response` came from the gRPC server, rather than from a proxy or an
-/// error page in front of it.
+/// error page in front of it. A gRPC server answers with HTTP 200 and puts any
+/// error in the status trailers.
 fn is_grpc_response(response: &http::Response<Body>) -> bool {
-    response
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .is_some_and(|value| value.as_bytes().starts_with(b"application/grpc"))
+    response.status() == http::StatusCode::OK
+        && response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"application/grpc"))
 }
 
 impl Service<http::Request<Body>> for TrackedChannel {
@@ -207,15 +257,21 @@ impl Service<http::Request<Body>> for TrackedChannel {
 }
 
 impl Channels {
+    /// Drops the previous channel once the current one reached the server.
+    fn retire_previous(&mut self) {
+        if self.previous.is_some() && self.current.health.reached_server() {
+            info!("The gRPC channel with the new TLS settings reached the server; dropping the previous channel");
+            self.previous = None;
+            self.generation += 1;
+        }
+    }
+
     /// Returns the current channel, unless it failed more recently than the
     /// previous one. While both fail, the two take turns.
     fn choose(&mut self) -> OpenChannel {
+        self.retire_previous();
         if let Some(previous) = &self.previous {
-            if self.current.health.reached_server() {
-                info!("The gRPC channel with the new TLS settings reached the server; dropping the previous channel");
-                self.previous = None;
-                self.generation += 1;
-            } else if self.current.health.last_failure() > previous.health.last_failure() {
+            if self.current.health.last_failure() > previous.health.last_failure() {
                 if !self.fallback_logged {
                     warn!("The gRPC channel with the new TLS settings failed before reaching the server; using the previous channel until the TLS settings change or the previous channel fails too");
                     self.fallback_logged = true;
@@ -228,6 +284,10 @@ impl Channels {
 
     /// Returns a channel for the TLS material `tls`, if one is open.
     fn reuse(&mut self, tls: TlsFingerprint) -> Option<OpenChannel> {
+        // Settings that go back to the older material after the current channel
+        // reached the server get a new channel, and the working one stays as the
+        // fallback.
+        self.retire_previous();
         if self.current.tls != tls {
             if self.previous.as_ref()?.tls != tls {
                 return None;
@@ -247,6 +307,15 @@ impl Channels {
             let replaced = std::mem::replace(&mut self.current, opened);
             if replaced.health.reached_server() {
                 self.previous = Some(replaced);
+            }
+            // Falling back across a change to the trusted CAs or the domain name
+            // would accept a server certificate that the new settings reject.
+            if self
+                .previous
+                .as_ref()
+                .is_some_and(|previous| previous.trust != self.current.trust)
+            {
+                self.previous = None;
             }
             self.generation += 1;
             self.fallback_logged = false;
@@ -270,6 +339,7 @@ impl GrpcChannelSource {
             keepalive: None,
             failures: Arc::new(AtomicU64::new(0)),
             channels: Mutex::new(None),
+            file_read: Arc::default(),
         }
     }
 
@@ -289,6 +359,8 @@ impl GrpcChannelSource {
     /// the TLS settings again and open a new channel if they changed. If the
     /// settings can't be read or applied at that point, the current channel is
     /// kept, so a broken rotation doesn't take down a channel that still works.
+    /// While another call reads the certificate files, a call takes the channel
+    /// there is without reading them, and the first call waits for that read.
     pub(crate) async fn client(&self) -> ZerobusResult<(GrpcClient, ChannelTimeout)> {
         self.acquire()
             .await
@@ -298,14 +370,44 @@ impl GrpcChannelSource {
     async fn acquire(&self) -> ZerobusResult<OpenChannel> {
         match self.open_if_changed().await {
             Ok(open) => Ok(open),
-            Err(err) => match self.lock().as_mut() {
-                Some(channels) => {
+            Err(err) => match self.choose() {
+                Some(open) => {
                     warn!(error = %err, "Keeping the current gRPC channel: cannot use the current TLS settings");
-                    Ok(channels.choose())
+                    Ok(open)
                 }
                 None => Err(err),
             },
         }
+    }
+
+    fn choose(&self) -> Option<OpenChannel> {
+        self.lock().as_mut().map(Channels::choose)
+    }
+
+    /// Resolves `settings`, reading their files on a blocking thread. Returns
+    /// `None` without reading while another read of this source is in flight;
+    /// otherwise the claim, if any, ends the read once the caller drops it.
+    async fn resolve(
+        &self,
+        settings: &TlsSettings,
+    ) -> ZerobusResult<Option<(ResolvedTls, Option<Arc<FileReadClaim>>)>> {
+        if !settings.reads_files() {
+            return settings.resolve().map(|resolved| Some((resolved, None)));
+        }
+        let Some(claim) = self.file_read.start() else {
+            return Ok(None);
+        };
+        let read_claim = Arc::clone(&claim);
+        let resolved = settings
+            .resolve_on_blocking_thread(move |settings| {
+                #[cfg(test)]
+                read_claim.0.hooks.on_read();
+                let resolved = settings.resolve();
+                drop(read_claim);
+                resolved
+            })
+            .await?;
+        Ok(Some((resolved, Some(claim))))
     }
 
     // The settings are read before taking the lock, so a slow certificate
@@ -314,9 +416,18 @@ impl GrpcChannelSource {
     // snapshot stale, so the files are read again.
     async fn open_if_changed(&self) -> ZerobusResult<OpenChannel> {
         loop {
-            let seen = self.lock().as_ref().map(|channels| channels.generation);
+            let mut seen = self.lock().as_ref().map(|channels| channels.generation);
             let settings = self.tls_config.tls_settings()?;
-            let resolved = settings.resolve_off_runtime().await?;
+            let Some((resolved, _claim)) = self.resolve(&settings).await? else {
+                if let Some(open) = self.choose() {
+                    return Ok(open);
+                }
+                self.file_read.wait().await;
+                if let Some(open) = self.choose() {
+                    return Ok(open);
+                }
+                continue;
+            };
             let tls = resolved.fingerprint();
             {
                 let mut channels = self.lock();
@@ -327,6 +438,8 @@ impl GrpcChannelSource {
                     if let Some(open) = channels.reuse(tls) {
                         return Ok(open);
                     }
+                    // A channel that `reuse` retired doesn't make this read stale.
+                    seen = Some(channels.generation);
                 }
             }
 
@@ -378,6 +491,7 @@ impl GrpcChannelSource {
                 .max_decoding_message_size(usize::MAX)
                 .max_encoding_message_size(usize::MAX),
             tls,
+            trust: resolved.trust_fingerprint(),
             health,
         })
     }
@@ -404,6 +518,22 @@ impl GrpcChannelSource {
     pub(crate) async fn next_channel_fingerprint_for_test(&self) -> TlsFingerprint {
         self.acquire().await.unwrap().tls
     }
+
+    /// Makes the next file read stall until the returned sender sends or is
+    /// dropped. The receiver resolves once the read has started.
+    pub(crate) fn stall_next_file_read_for_test(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.file_read.hooks.stall_next()
+    }
+
+    /// How many file reads this source started.
+    pub(crate) fn file_reads_for_test(&self) -> usize {
+        self.file_read.hooks.reads.load(Ordering::SeqCst)
+    }
 }
 
 /// Helpers for tests that rotate TLS settings and stall calls.
@@ -418,6 +548,60 @@ pub(crate) mod test_support {
     use crate::{HeadersProvider, TlsSettings};
 
     type OnRead = Box<dyn FnOnce() + Send>;
+
+    /// Counts the file reads of a source and can stall the next one.
+    #[derive(Default)]
+    pub(crate) struct FileReadHooks {
+        pub(crate) reads: AtomicUsize,
+        stall: Mutex<Option<ReadStall>>,
+    }
+
+    type ReadStall = (
+        tokio::sync::oneshot::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    );
+
+    impl FileReadHooks {
+        pub(super) fn stall_next(
+            &self,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            std::sync::mpsc::Sender<()>,
+        ) {
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            *self.stall.lock().unwrap() = Some((entered_tx, release_rx));
+            (entered_rx, release_tx)
+        }
+
+        /// Runs on the blocking thread, before the files are read.
+        pub(super) fn on_read(&self) {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let stall = self.stall.lock().unwrap().take();
+            if let Some((entered, release)) = stall {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
+        }
+    }
+
+    /// Fails the test if `future` doesn't finish within a minute. Only a hang
+    /// takes that long.
+    pub(crate) async fn watchdog<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(60), future)
+            .await
+            .expect("hung")
+    }
+
+    /// Settings that read a CA file, which the system roots make optional, so
+    /// any content applies.
+    pub(crate) fn file_settings() -> (tempfile::TempDir, TlsSettings) {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, "not a certificate").unwrap();
+        let settings = TlsSettings::new().with_ca_certificate_file(ca);
+        (dir, settings)
+    }
 
     /// Returns whatever settings the test last set, and counts the calls. A
     /// hook set with `on_next_read` runs right after the next read.
@@ -495,8 +679,9 @@ pub(crate) mod test_support {
         )
     }
 
-    /// A source whose previous channel reached the server, rotated to a channel
-    /// that has not. Returns the source, the settings, and the two fingerprints.
+    /// A source whose previous channel reached the server, rotated to a new
+    /// client identity whose channel has not. Returns the source, the settings,
+    /// and the two fingerprints.
     pub(crate) async fn rotated_source(
         endpoint: &str,
     ) -> (
@@ -505,7 +690,7 @@ pub(crate) mod test_support {
         TlsFingerprint,
         TlsFingerprint,
     ) {
-        let tls = SwitchableTlsConfig::new(TlsSettings::new().with_domain_name("a.example.com"));
+        let tls = SwitchableTlsConfig::new(TlsSettings::new().with_test_identity(1));
         // A direct connection, so an environment proxy cannot answer for the stalled endpoint.
         let direct: ConnectorFactory = Arc::new(|_: &str| None);
         let source = Arc::new(GrpcChannelSource::new(
@@ -516,7 +701,7 @@ pub(crate) mod test_support {
         ));
         let previous = source.next_channel_fingerprint_for_test().await;
         source.mark_current_reached_for_test().await;
-        tls.set(Ok(TlsSettings::new().with_domain_name("b.example.com")));
+        tls.set(Ok(TlsSettings::new().with_test_identity(2)));
         let rotated = source.next_channel_fingerprint_for_test().await;
         assert_ne!(previous, rotated);
         (source, tls, previous, rotated)
@@ -527,9 +712,8 @@ pub(crate) mod test_support {
 mod tests {
     use std::time::Duration;
 
-    use super::test_support::SwitchableTlsConfig;
+    use super::test_support::{file_settings, watchdog, SwitchableTlsConfig};
     use super::*;
-    use crate::TlsSettings;
 
     /// Answers every call with a gRPC error status, as the server does when it
     /// rejects a request.
@@ -593,10 +777,10 @@ mod tests {
             .await
     }
 
-    // The domain name is part of the fingerprint, so changing it stands in for
-    // rotated certificates without needing real ones.
-    fn settings_for(domain_name: &str) -> TlsSettings {
-        TlsSettings::new().with_domain_name(domain_name)
+    /// Settings with client identity `id`, so changing it stands in for a
+    /// rotated client certificate without needing a real one.
+    fn settings_for(id: u64) -> TlsSettings {
+        TlsSettings::new().with_test_identity(id)
     }
 
     fn source(tls_config: Arc<SwitchableTlsConfig>) -> GrpcChannelSource {
@@ -626,7 +810,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_reuses_the_channel_while_the_settings_are_unchanged() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
 
         source.client().await.unwrap();
@@ -640,12 +824,12 @@ mod tests {
 
     #[tokio::test]
     async fn client_opens_a_new_channel_when_the_settings_change() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         source.client().await.unwrap();
         let first = current_fingerprint(&source);
 
-        tls.set(Ok(settings_for("b.example.com")));
+        tls.set(Ok(settings_for(2)));
         source.client().await.unwrap();
 
         assert_ne!(current_fingerprint(&source), first);
@@ -653,7 +837,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_keeps_the_channel_when_the_settings_can_no_longer_be_read() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         source.client().await.unwrap();
         let first = current_fingerprint(&source);
@@ -668,7 +852,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_keeps_the_channel_when_new_settings_cannot_be_applied() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         source.client().await.unwrap();
         let first = current_fingerprint(&source);
@@ -689,7 +873,7 @@ mod tests {
         let working = source.acquire().await.unwrap();
         working.health.record(true);
 
-        tls.set(Ok(settings_for("b.example.com")));
+        tls.set(Ok(settings_for(2)));
         let rotated = source.acquire().await.unwrap();
         assert_ne!(
             rotated.tls, working.tls,
@@ -700,7 +884,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_goes_back_to_the_previous_channel_when_the_new_one_fails_first() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (working, rotated) = rotate_from_a_working_channel(&tls, &source).await;
 
@@ -717,7 +901,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_drops_the_previous_channel_once_the_new_one_reaches_the_server() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (_, rotated) = rotate_from_a_working_channel(&tls, &source).await;
 
@@ -729,7 +913,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_tries_the_new_channel_again_when_the_previous_one_fails_too() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (working, rotated) = rotate_from_a_working_channel(&tls, &source).await;
 
@@ -747,11 +931,11 @@ mod tests {
 
     #[tokio::test]
     async fn client_reuses_the_previous_channel_when_the_settings_change_back() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (working, _) = rotate_from_a_working_channel(&tls, &source).await;
 
-        tls.set(Ok(settings_for("a.example.com")));
+        tls.set(Ok(settings_for(1)));
 
         assert_eq!(source.acquire().await.unwrap().tls, working.tls);
         assert_eq!(current_fingerprint(&source), working.tls);
@@ -759,13 +943,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_keeps_no_fallback_across_a_change_to_the_trusted_servers() {
+        let tls = SwitchableTlsConfig::new(settings_for(1));
+        let source = source(Arc::clone(&tls));
+        let working = source.acquire().await.unwrap();
+        working.health.record(true);
+
+        // A new CA file, native roots setting or domain name changes what the
+        // channel trusts, like the domain name here.
+        tls.set(Ok(settings_for(1).with_domain_name("other.example.com")));
+        let rotated = source.acquire().await.unwrap();
+        rotated.health.record(false);
+
+        assert!(!has_previous(&source));
+        assert_eq!(source.acquire().await.unwrap().tls, rotated.tls);
+    }
+
+    #[tokio::test]
+    async fn a_change_to_the_trusted_servers_drops_an_earlier_fallback() {
+        let tls = SwitchableTlsConfig::new(settings_for(1));
+        let source = source(Arc::clone(&tls));
+        let (_, rotated) = rotate_from_a_working_channel(&tls, &source).await;
+        rotated.health.record(false);
+        assert!(has_previous(&source));
+
+        tls.set(Ok(settings_for(2).with_domain_name("other.example.com")));
+        let retrusted = source.acquire().await.unwrap();
+        retrusted.health.record(false);
+
+        assert!(!has_previous(&source));
+        assert_eq!(source.acquire().await.unwrap().tls, retrusted.tls);
+    }
+
+    #[tokio::test]
+    async fn client_keeps_the_new_channel_when_the_settings_change_back_after_it_reached_the_server(
+    ) {
+        let tls = SwitchableTlsConfig::new(settings_for(1));
+        let source = source(Arc::clone(&tls));
+        let (working, rotated) = rotate_from_a_working_channel(&tls, &source).await;
+        rotated.health.record(true);
+
+        tls.set(Ok(settings_for(1)));
+        let reverted = source.acquire().await.unwrap();
+
+        assert_eq!(reverted.tls, working.tls);
+        assert!(
+            !Arc::ptr_eq(&reverted.health, &working.health),
+            "going back to the old files must open a new channel"
+        );
+        let fallback = source.lock().as_ref().unwrap().previous.clone().unwrap();
+        assert!(Arc::ptr_eq(&fallback.health, &rotated.health));
+    }
+
+    #[tokio::test]
+    async fn a_source_with_a_channel_does_not_read_again_while_a_read_stalls() {
+        let (_dir, settings) = file_settings();
+        let tls = SwitchableTlsConfig::new(settings);
+        let source = Arc::new(source(Arc::clone(&tls)));
+        let open = source.acquire().await.unwrap();
+
+        let (entered, release) = source.stall_next_file_read_for_test();
+        let stalled = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.acquire().await.map(|open| open.tls) }
+        });
+        watchdog(entered).await.unwrap();
+
+        assert_eq!(watchdog(source.acquire()).await.unwrap().tls, open.tls);
+        assert_eq!(source.file_reads_for_test(), 2);
+
+        release.send(()).unwrap();
+        assert_eq!(watchdog(stalled).await.unwrap().unwrap(), open.tls);
+        assert_eq!(source.file_reads_for_test(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_first_open_waits_for_the_read_in_flight_instead_of_reading_again() {
+        let (_dir, settings) = file_settings();
+        let source = Arc::new(source(SwitchableTlsConfig::new(settings)));
+        let acquire = |source: &Arc<GrpcChannelSource>| {
+            let source = Arc::clone(source);
+            tokio::spawn(async move { source.acquire().await.map(|open| open.tls) })
+        };
+
+        let (entered, release) = source.stall_next_file_read_for_test();
+        let first = acquire(&source);
+        watchdog(entered).await.unwrap();
+        let second = acquire(&source);
+        tokio::task::yield_now().await;
+
+        release.send(()).unwrap();
+        let first = watchdog(first).await.unwrap().unwrap();
+        let second = watchdog(second).await.unwrap().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(source.file_reads_for_test(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_outlives_its_caller_still_blocks_a_second_read() {
+        let (_dir, settings) = file_settings();
+        let source = Arc::new(source(SwitchableTlsConfig::new(settings)));
+        let open = source.acquire().await.unwrap();
+
+        let (entered, release) = source.stall_next_file_read_for_test();
+        let caller = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.acquire().await.map(|_| ()) }
+        });
+        watchdog(entered).await.unwrap();
+        // The caller gives up, as an attempt that times out does.
+        caller.abort();
+        let _ = caller.await;
+
+        assert_eq!(watchdog(source.acquire()).await.unwrap().tls, open.tls);
+        assert_eq!(source.file_reads_for_test(), 2);
+        drop(release);
+    }
+
+    #[tokio::test]
     async fn client_keeps_the_working_channel_across_more_than_one_failed_rotation() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (working, rotated) = rotate_from_a_working_channel(&tls, &source).await;
         rotated.health.record(false);
 
-        tls.set(Ok(settings_for("c.example.com")));
+        tls.set(Ok(settings_for(3)));
         let rotated_again = source.acquire().await.unwrap();
         assert_ne!(rotated_again.tls, working.tls);
         rotated_again.health.record(false);
@@ -775,12 +1077,12 @@ mod tests {
 
     #[tokio::test]
     async fn client_keeps_no_previous_channel_that_never_reached_the_server() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let never_worked = source.acquire().await.unwrap();
         never_worked.health.record(false);
 
-        tls.set(Ok(settings_for("b.example.com")));
+        tls.set(Ok(settings_for(2)));
         let rotated = source.acquire().await.unwrap();
         rotated.health.record(false);
 
@@ -790,7 +1092,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_attempt_that_finishes_in_time_records_nothing() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (_, rotated) = rotate_from_a_working_channel(&tls, &source).await;
 
@@ -805,7 +1107,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_dropped_before_a_response_leaves_the_channel_unchanged() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = source(Arc::clone(&tls));
         let (_, rotated) = rotate_from_a_working_channel(&tls, &source).await;
 
@@ -827,7 +1129,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_rereads_the_settings_when_a_channel_was_published_while_they_were_read() {
-        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let tls = SwitchableTlsConfig::new(settings_for(1));
         let source = Arc::new(source(Arc::clone(&tls)));
         let working = source.acquire().await.unwrap();
         working.health.record(true);
@@ -836,17 +1138,14 @@ mod tests {
         let hook_tls = Arc::clone(&tls);
         tls.on_next_read(move || {
             // Another call publishes the rotated channel after this call read the old settings.
-            hook_tls.set(Ok(settings_for("b.example.com")));
-            let settings = settings_for("b.example.com");
+            hook_tls.set(Ok(settings_for(2)));
+            let settings = settings_for(2);
             let resolved = settings.resolve().unwrap();
             let opened = hook_source.open(&resolved, resolved.fingerprint()).unwrap();
             hook_source.lock().as_mut().unwrap().replace(opened);
         });
 
-        let rotated_tls = settings_for("b.example.com")
-            .resolve()
-            .unwrap()
-            .fingerprint();
+        let rotated_tls = settings_for(2).resolve().unwrap().fingerprint();
         let stale_read = source.acquire().await.unwrap();
 
         assert_eq!(stale_read.tls, rotated_tls);
@@ -944,6 +1243,11 @@ mod tests {
             .header(http::header::CONTENT_TYPE, "text/html")
             .body(Body::empty())
             .unwrap();
+        let proxy_error_with_grpc_type = http::Response::builder()
+            .status(503)
+            .header(http::header::CONTENT_TYPE, "application/grpc")
+            .body(Body::empty())
+            .unwrap();
         let bare_error = http::Response::builder()
             .status(503)
             .body(Body::empty())
@@ -951,6 +1255,7 @@ mod tests {
 
         assert!(is_grpc_response(&grpc));
         assert!(!is_grpc_response(&proxy_error));
+        assert!(!is_grpc_response(&proxy_error_with_grpc_type));
         assert!(!is_grpc_response(&bare_error));
     }
 

@@ -658,8 +658,9 @@ mod tests {
     }
 
     /// The RPC is sent on the rotated channel and never answers, so the attempt
-    /// times out after the request was sent, and the source falls back.
-    #[tokio::test]
+    /// times out after the request was sent, and the source falls back. Paused
+    /// time moves only once the request waits in the handshake.
+    #[tokio::test(start_paused = true)]
     async fn a_stalled_call_on_a_rotated_channel_falls_back_to_the_previous_channel() {
         let (listener, endpoint) = stalled_endpoint();
         let (source, _, previous, rotated) = rotated_source(&endpoint).await;
