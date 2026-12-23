@@ -3634,7 +3634,7 @@ fn test_async_functions_reject_null_callbacks() {
                 "{} must fail immediately", stringify!($function));
             assert!(!result.success, "{}", stringify!($function));
             assert!(!result.is_retryable, "{}", stringify!($function));
-            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER,
                 "{}", stringify!($function));
             assert_eq!(result.grpc_code, -1, "{}", stringify!($function));
             assert!(!result.error_message.is_null());

@@ -137,8 +137,8 @@
 
 ### Bug Fixes
 
-- Async functions now reject a NULL callback with a non-retryable invalid-argument
-  error instead of crashing later on a runtime thread
+- Async functions now reject a NULL callback with a non-retryable
+  `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
   `zerobus.h` signatures do not change.
 

@@ -620,7 +620,7 @@ blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
 available. Free `error_message` with `zerobus_free_error_message` in a result
 you pass in. In a callback's `CResult`, copy it instead; don't free it.
 An async call with a NULL callback returns false at once with a non-retryable
-invalid-argument error and schedules no task.
+`ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 
 ### Async stream creation callback
 

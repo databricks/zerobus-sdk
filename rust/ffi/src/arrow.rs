@@ -1351,7 +1351,7 @@ pub(crate) fn spawn_arrow_bool(
 /// see `zerobus_arrow_stream_free` for how to keep the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable invalid-argument error and does not schedule a task.
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     stream: *mut CArrowStream,
@@ -1363,7 +1363,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_invalid_argument(result, "Callback must not be NULL", false);
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         };
 
@@ -1409,11 +1414,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// The pair is imported before return and follows the ownership and release rules of
 /// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
 /// the callback runs once on an SDK runtime thread, possibly before this function
-/// returns. A NULL callback returns false with a non-retryable invalid-argument
-/// error and does not schedule a task. Invalid result size, null pointers, released
-/// or invalid C Data, or a scheduling panic returns false without a callback. An
-/// invalid result size is not written. Later ingest errors, including a schema
-/// mismatch and an empty batch, arrive in the callback.
+/// returns. A NULL callback returns false with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error and does not schedule a task. Invalid
+/// result size, null pointers, released or invalid C Data, or a scheduling panic
+/// returns false without a callback. An invalid result size is not written. Later
+/// ingest errors, including a schema mismatch and an empty batch, arrive in the
+/// callback.
 /// `user_data` must remain valid until the callback returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
@@ -1434,7 +1440,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
         let Some(callback) = callback else {
             // Consume the pair as on every other validation failure.
             unsafe { release_c_data_pair(array, schema) };
-            write_invalid_argument(result, "Callback must not be NULL", false);
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         };
 
@@ -1492,7 +1503,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable invalid-argument error and does not schedule a task.
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     stream: *mut CArrowStream,
@@ -1503,7 +1514,12 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_invalid_argument(result, "Callback must not be NULL", false);
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         };
 
@@ -1531,7 +1547,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// operation starts; an earlier ingest call may not be included.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable invalid-argument error and does not schedule a task.
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush_async(
     stream: *mut CArrowStream,
@@ -1541,7 +1557,12 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_invalid_argument(result, "Callback must not be NULL", false);
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         };
 
@@ -1569,7 +1590,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// `zerobus_arrow_stream_get_unacked_batches` until free.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable invalid-argument error and does not schedule a task.
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close_async(
     stream: *mut CArrowStream,
@@ -1579,7 +1600,12 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_invalid_argument(result, "Callback must not be NULL", false);
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         };
 

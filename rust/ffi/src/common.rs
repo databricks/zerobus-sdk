@@ -892,7 +892,8 @@ pub(crate) unsafe fn read_stream_auth(
 /// Function pointer type for async stream creation completion.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
-/// false with a non-retryable invalid-argument error and no task is scheduled.
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `stream` is non-null on success and null on failure. `result` points to a
 /// `CResult` valid only for the duration of the call; copy any error text during
@@ -911,7 +912,8 @@ pub type CreateStreamAsyncCallback = Option<
 /// Function pointer type for async offset-returning operations.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
-/// false with a non-retryable invalid-argument error and no task is scheduled.
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
@@ -923,7 +925,8 @@ pub type OffsetAsyncCallback =
 /// Function pointer type for async bool-returning operations.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
-/// false with a non-retryable invalid-argument error and no task is scheduled.
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
@@ -935,7 +938,8 @@ pub type BoolAsyncCallback =
 /// Function pointer type for async `CRecordArray`-returning operations.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
-/// false with a non-retryable invalid-argument error and no task is scheduled.
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// On success, ownership of `records` transfers to the callback recipient, who
 /// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
