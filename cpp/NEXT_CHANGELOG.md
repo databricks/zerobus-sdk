@@ -158,8 +158,9 @@
 
 - `StreamOptions::max_inflight_requests` above 10,000,000 and
   `ArrowStreamOptions::max_inflight_batches` above 1,000,000,000 (on 64-bit
-  targets; lower on 32-bit targets) now make stream creation throw a non-retryable `ZerobusException`. Before, such
-  values were accepted and either preallocated a very large queue or crashed.
+  targets; lower on 32-bit targets) now make stream creation throw a
+  non-retryable `ZerobusException`. Before, such values were accepted and
+  either preallocated a very large queue or crashed.
   Migration: set a value at or below the limit; the defaults are far below it.
 - A custom `HeadersProvider` can now report a temporary failure. Throw
   `ZerobusException` with `is_retryable` set to true from `get_headers()` and
