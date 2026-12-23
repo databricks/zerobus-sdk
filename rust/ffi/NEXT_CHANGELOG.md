@@ -143,7 +143,8 @@
   `zerobus.h` signatures do not change.
 
 - `zerobus_stream_flush[_async]`, `zerobus_stream_wait_for_offset[_async]`,
-  `zerobus_arrow_stream_flush[_async]` and `zerobus_arrow_stream_wait_for_offset[_async]`
+  `zerobus_arrow_stream_flush[_async]`, `zerobus_arrow_stream_wait_for_offset[_async]`,
+  `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
   no longer return a retryable timeout error for an offset that the server acknowledged
   just before the timeout, so a retry does not write the record twice.
 - Blocking gRPC stream operations keep the stream alive after taking their
