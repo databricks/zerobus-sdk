@@ -1,4 +1,5 @@
 using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
 
 namespace Databricks.Zerobus;
 
@@ -61,6 +62,33 @@ public sealed class ZerobusSdk : IDisposable
     /// </code>
     /// </example>
     public static ZerobusSdkBuilder CreateBuilder() => new();
+
+    /// <summary>
+    /// Routes the Rust core log events of the whole process to
+    /// <paramref name="loggerFactory"/>. Process-wide; the last call wins.
+    /// Pass <c>null</c> to unregister; the native side then goes back to
+    /// stderr output controlled by <c>RUST_LOG</c>.
+    /// </summary>
+    /// <remarks>
+    /// Do not set the factory per SDK instance or per stream. Native stderr output
+    /// and <c>RUST_LOG</c> are off while a factory is set. Unset it before disposal.
+    /// When this call returns, the old factory gets no more log calls.
+    /// Never call this method from a logging provider, while holding a lock the
+    /// provider needs, or from a thread the provider waits for.
+    /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/dotnet/README.md#logging">README logging section</see>
+    /// for levels, delivery, lifetime rules, and failure causes.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Called from a logging provider callback or level probe, or a non-null
+    /// factory is set after this load context starts unloading.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// The native library has another ABI version, lacks logging support, or
+    /// rejects registration. <see cref="ZerobusException.IsRetryable"/> is false.
+    /// See the README for causes that can succeed on a later call.
+    /// </exception>
+    public static void SetLoggerFactory(ILoggerFactory? loggerFactory) =>
+        NativeLogBridge.SetLoggerFactory(loggerFactory);
 
     /// <summary>
     /// Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka

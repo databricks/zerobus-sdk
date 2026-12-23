@@ -125,7 +125,7 @@ When making FFI-related changes:
 
 ## NuGet lock files
 
-Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, tests, and the Protobuf example). JSON examples have no package references and do not use lock files. CI restore runs in locked mode and fails if those files are stale.
+Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, tests, and every example; the JSON examples restore the SDK's logging dependencies). CI restore runs in locked mode and fails if those files are stale.
 
 After changing a version in `Directory.Packages.props`, regenerate the lock files:
 

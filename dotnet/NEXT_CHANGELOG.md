@@ -40,8 +40,9 @@
 
 ### New Features and Improvements
 
-- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
-  ABI version before other native calls. An incompatible library causes a
+- `ZerobusSdkBuilder.Build`, `ZerobusSdk.GetToken` and
+  `ZerobusSdk.SetLoggerFactory` check the native library's ABI version before
+  other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
@@ -61,6 +62,13 @@
   authentication (account federation, and workload identity with a client ID).
   The supplier returns an identity-provider token and must be thread-safe.
   See `examples/JsonFederated`.
+- Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
+  logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
+  process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
+  dependency on Microsoft.Extensions.Logging.Abstractions 8.0.3 or later, which
+  brings Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2 or later.
+  Apps on older versions move up. A project that references either package
+  directly at a lower version must raise it, or restore fails with NU1605.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -264,6 +272,11 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+- Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
+  Tracks the new FFI function `zerobus_set_log_callback`, which needs
+  zerobus-ffi 2.0.0 or later. An older native library fails the ABI version
+  check first with a non-retryable `ZerobusException`. A library that passes
+  it but lacks the export gets a message that names the required FFI version.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
