@@ -120,7 +120,7 @@ mod tests {
         assert!(!scheduled);
         assert!(!result.success);
         assert!(!result.is_retryable);
-        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
         assert!(array.release().is_none());
         assert!(schema_ffi.release().is_none());
         assert_eq!(releases.load(Ordering::SeqCst), 1);
