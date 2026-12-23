@@ -314,8 +314,8 @@ public class NativeLogBridgeTests
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
         ZerobusSdk.SetLoggerFactory(registered ? new StubLoggerFactory() : null);
         calls.Clear();
-        NativeLogBridge.UnsetOnUnload();
-        NativeLogBridge.UnsetOnUnload();
+        WaitForUnset(NativeLogBridge.UnsetOnUnload());
+        WaitForUnset(NativeLogBridge.UnsetOnUnload());
         Assert.That(calls, Is.EqualTo(registered ? new[] { IntPtr.Zero } : Array.Empty<IntPtr>()));
     });
 
@@ -324,10 +324,12 @@ public class NativeLogBridgeTests
     {
         var calls = new List<IntPtr>();
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
-        NativeLogBridge.AbiCheckHook = NativeLogBridge.UnsetOnUnload;
+        Task? unset = null;
+        NativeLogBridge.AbiCheckHook = () => unset = NativeLogBridge.UnsetOnUnload();
         var ex = Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
         Assert.That(ex!.Message, Is.EqualTo(
             "The SDK's load context is unloading, so no new logger factory can be registered."));
+        WaitForUnset(unset);
         Assert.That(calls, Is.Empty);
     });
 
@@ -338,8 +340,10 @@ public class NativeLogBridgeTests
         ZerobusSdk.SetLoggerFactory(first);
         var calls = new List<IntPtr>();
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
-        var second = new StubLoggerFactory((_, _) => { NativeLogBridge.UnsetOnUnload(); return true; });
+        Task? unset = null;
+        var second = new StubLoggerFactory((_, _) => { unset ??= NativeLogBridge.UnsetOnUnload(); return true; });
         Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(second));
+        WaitForUnset(unset);
         Assert.That(calls, Is.EqualTo(new[] { IntPtr.Zero }));
         Invoke(CLogLevel.Info, "unloaded", "message");
         Assert.That(first.Entries, Is.Empty);
@@ -358,15 +362,31 @@ public class NativeLogBridgeTests
                 cleared.Set();
             return new CResult { Success = true };
         };
-        factory.OnLog = _ => NativeLogBridge.UnsetOnUnload();
+        Task? unset = null;
+        factory.OnLog = _ => unset = NativeLogBridge.UnsetOnUnload();
         Invoke(CLogLevel.Info, "unload", "message");
-        Assert.That(cleared.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        WaitForUnset(unset);
+        Assert.That(cleared.IsSet, Is.True);
+    });
+
+    [Test]
+    public void Unload_ReturnsBeforeTheNativeUnsetFinishes() => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        using var release = new ManualResetEventSlim();
+        NativeLogBridge.NativeSetHook = (_, _) => { release.Wait(TimeSpan.FromSeconds(10)); return new CResult { Success = true }; };
+        var unset = NativeLogBridge.UnsetOnUnload();
+        Assert.That(unset.IsCompleted, Is.False);
+        release.Set();
+        WaitForUnset(unset);
+        Assert.That(NativeLogBridge.KeepAliveTargetForTests, Is.Null);
     });
 
     [Test]
     public void Unload_AllowsExplicitNullSet() => WithCleanup(() =>
     {
-        NativeLogBridge.UnsetOnUnload();
+        WaitForUnset(NativeLogBridge.UnsetOnUnload());
         var calls = new List<IntPtr>();
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
         Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(null));
@@ -393,7 +413,7 @@ public class NativeLogBridgeTests
         NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
         ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
         NativeLogBridge.NativeSetHook = (_, _) => throw new InvalidOperationException();
-        Assert.DoesNotThrow(NativeLogBridge.UnsetOnUnload);
+        Assert.DoesNotThrow(() => WaitForUnset(NativeLogBridge.UnsetOnUnload()));
     });
 
     [TestCase(true)]
@@ -463,9 +483,15 @@ public class NativeLogBridgeTests
         var first = NativeLogBridge.RegistrationForTests;
         if (!unsetSucceeds)
             NativeLogBridge.NativeSetHook = (_, _) => throw new InvalidOperationException();
-        NativeLogBridge.UnsetOnUnload();
+        WaitForUnset(NativeLogBridge.UnsetOnUnload());
         Assert.That(NativeLogBridge.KeepAliveTargetForTests, unsetSucceeds ? Is.Null : Is.SameAs(first));
     });
+
+    private static void WaitForUnset(Task? unset)
+    {
+        Assert.That(unset, Is.Not.Null);
+        Assert.That(unset!.Wait(TimeSpan.FromSeconds(10)), Is.True);
+    }
 
 #endif
 

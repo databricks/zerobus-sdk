@@ -41,8 +41,8 @@ internal static unsafe class NativeLogBridge
     // still calls into it. Written only under s_lock.
     private static GCHandle s_keepAlive;
     private static bool s_unloadHandlerRegistered;
-    // Written with a volatile write before UnsetOnUnload takes s_lock; the
-    // setter reads it under s_lock.
+    // Written with a volatile write before UnsetOnUnload queues the unset;
+    // the setter reads it under s_lock.
     private static bool s_unloading;
 
     [ThreadStatic]
@@ -85,12 +85,9 @@ internal static unsafe class NativeLogBridge
     /// native set failed, or the library does not export
     /// zerobus_set_log_callback.
     /// </exception>
-    internal static void SetLoggerFactory(ILoggerFactory? loggerFactory) =>
-        SetLoggerFactoryCore(loggerFactory, allowProbeReentry: false);
-
-    private static void SetLoggerFactoryCore(ILoggerFactory? loggerFactory, bool allowProbeReentry)
+    internal static void SetLoggerFactory(ILoggerFactory? loggerFactory)
     {
-        if (s_inCallback || (s_inProbe && !allowProbeReentry))
+        if (s_inCallback || s_inProbe)
         {
             throw new InvalidOperationException(
                 "ZerobusSdk.SetLoggerFactory must not be called from a logging provider. Call it from application code instead.");
@@ -121,9 +118,8 @@ internal static unsafe class NativeLogBridge
                 finally { s_inProbe = false; }
             }
 
-            // A provider can start unloading on this thread during the probe.
-            // The unload handler can then reenter this lock and clear the old
-            // registration, so read it only after the probe finishes.
+            // A provider can start unloading during the probe. The queued
+            // unset waits for this lock, so reject the new factory here.
             ThrowIfUnloading(loggerFactory);
             var old = Volatile.Read(ref s_registration);
             Volatile.Write(ref s_registration, loggerFactory is null ? null : new Registration(loggerFactory));
@@ -404,32 +400,43 @@ internal static unsafe class NativeLogBridge
     }
 
     /// <summary>
-    /// The unload handler. Unsets the native callback only when this copy of
-    /// the SDK has a registration. A copy that never set a factory, or last
-    /// set <c>null</c>, leaves the native callback alone, so it does not clear
-    /// a callback that another load context set. Never throws.
+    /// The unload handler. Queues the unset on a pool thread and returns at
+    /// once. The unset clears the native callback only when this copy of the
+    /// SDK has a registration. A copy that never set a factory, or last set
+    /// <c>null</c>, leaves the native callback alone, so it does not clear a
+    /// callback that another load context set. Never throws. The task
+    /// completes when the unset is done; the unload handler ignores it.
     /// </summary>
-    internal static void UnsetOnUnload()
+    internal static Task UnsetOnUnload()
     {
         Volatile.Write(ref s_unloading, true);
 
-        // From inside a log callback, a setter on another thread can hold
-        // s_lock while the native set waits for this callback to return, so
-        // never wait on s_lock here. SetLoggerFactoryCore would also throw
-        // (s_inCallback). Unset on a pool thread instead; the queued delegate
-        // keeps this load context alive until it runs.
-        if (s_inCallback)
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(static _ => UnsetOnUnload(), null);
-            return;
-        }
+        // The unset takes s_lock, and the native clear waits for a running
+        // log call. On the Unload() caller's thread, a provider that waits for
+        // that thread, or for a lock it holds, would hang Unload(). Inside a
+        // log callback, a setter on another thread can hold s_lock while its
+        // native set waits for this callback. So never unset on the calling
+        // thread. The queued delegate keeps this load context alive until it
+        // runs.
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static state =>
+            {
+                Unset();
+                ((TaskCompletionSource)state!).SetResult();
+            },
+            done);
+        return done.Task;
+    }
 
+    private static void Unset()
+    {
         try
         {
             lock (s_lock)
             {
                 if (Volatile.Read(ref s_registration) is not null)
-                    SetLoggerFactoryCore(null, allowProbeReentry: true);
+                    SetLoggerFactory(null);
             }
         }
         catch

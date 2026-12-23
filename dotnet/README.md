@@ -791,7 +791,8 @@ Error. Two consequences:
 - One `AssemblyLoadContext` per process owns the callback. If two load
   contexts each load this SDK, the last call in either one wins. When a
   collectible load context unloads, the SDK in it unsets the callback if that
-  copy set a factory, also when another load context set one later. After the
+  copy set a factory, also when another load context set one later. It unsets
+  on a thread-pool thread, so `Unload()` does not wait for it. After the
   load context starts unloading, a non-null factory throws
   `InvalidOperationException`. The unload handler subscribes on the first
   `SetLoggerFactory` call. An unload that started before that call is not
