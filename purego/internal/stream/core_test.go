@@ -1514,6 +1514,9 @@ func TestCoreStreamRetriesOpenTimeout(t *testing.T) {
 	if got := opener.attempts.Load(); got != 3 {
 		t.Fatalf("Open attempts = %d, want 3", got)
 	}
+	if got := opener.timedOut.Load(); got != 3 {
+		t.Fatalf("OpenTimedOut calls = %d, want one per timed-out attempt", got)
+	}
 	if err := cs.terminalErr(); err == nil || !strings.Contains(err.Error(), "open budget exceeded") {
 		t.Fatalf("terminal error = %v, want open budget exhaustion", err)
 	}
@@ -1534,6 +1537,9 @@ func TestCoreStreamOpenTimeoutKeepsTerminalStatus(t *testing.T) {
 	waitCondition(t, cs.IsClosed, time.Second)
 	if got := opener.attempts.Load(); got != 1 {
 		t.Fatalf("Open attempts = %d, want 1 (terminal status must not be retried)", got)
+	}
+	if got := opener.timedOut.Load(); got != 0 {
+		t.Fatalf("OpenTimedOut calls = %d, want 0: a rejection must not discard the connection", got)
 	}
 	if err := cs.terminalErr(); err == nil ||
 		!strings.Contains(err.Error(), "bad table name") {
@@ -1557,6 +1563,9 @@ func TestCoreStreamOpenTimeoutKeepsNonRetryableClassification(t *testing.T) {
 	waitCondition(t, cs.IsClosed, time.Second)
 	if got := opener.attempts.Load(); got != 1 {
 		t.Fatalf("Open attempts = %d, want 1 (a self-classified rejection must not be retried)", got)
+	}
+	if got := opener.timedOut.Load(); got != 0 {
+		t.Fatalf("OpenTimedOut calls = %d, want 0: a rejection must not discard the connection", got)
 	}
 	err := cs.terminalErr()
 	if err == nil || !strings.Contains(err.Error(), "classified error") {
@@ -1583,6 +1592,9 @@ func TestCoreStreamOpenTimeoutRetriesDeadlineClassifiedError(t *testing.T) {
 	waitCondition(t, cs.IsClosed, time.Second)
 	if got := opener.attempts.Load(); got != 3 {
 		t.Fatalf("Open attempts = %d, want the initial attempt plus two retries", got)
+	}
+	if got := opener.timedOut.Load(); got != 3 {
+		t.Fatalf("OpenTimedOut calls = %d, want one per timed-out attempt", got)
 	}
 	if err := cs.terminalErr(); err == nil ||
 		!strings.Contains(err.Error(), "open budget exceeded") {

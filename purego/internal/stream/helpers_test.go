@@ -848,7 +848,10 @@ func (e *blockingNthEncoder) encode(record []byte) (encodedMsg, error) {
 
 type timeoutOpener struct {
 	attempts atomic.Int64
+	timedOut atomic.Int64
 }
+
+func (o *timeoutOpener) OpenTimedOut() { o.timedOut.Add(1) }
 
 func (o *timeoutOpener) Open(ctx context.Context, _ transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	o.attempts.Add(1)
@@ -860,7 +863,10 @@ func (o *timeoutOpener) Open(ctx context.Context, _ transport.StreamParams) (wir
 // deadline expires, so both the timeout and the status describe the same failure.
 type terminalTimeoutOpener struct {
 	attempts atomic.Int64
+	timedOut atomic.Int64
 }
+
+func (o *terminalTimeoutOpener) OpenTimedOut() { o.timedOut.Add(1) }
 
 func (o *terminalTimeoutOpener) Open(ctx context.Context, _ transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	o.attempts.Add(1)
@@ -874,7 +880,10 @@ func (o *terminalTimeoutOpener) Open(ctx context.Context, _ transport.StreamPara
 type classifiedTimeoutOpener struct {
 	err      error
 	attempts atomic.Int64
+	timedOut atomic.Int64
 }
+
+func (o *classifiedTimeoutOpener) OpenTimedOut() { o.timedOut.Add(1) }
 
 func (o *classifiedTimeoutOpener) Open(ctx context.Context, _ transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	o.attempts.Add(1)
