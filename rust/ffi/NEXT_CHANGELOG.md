@@ -149,8 +149,7 @@
   just before the timeout, so a retry does not write the record twice.
 - The async entry points whose completion callback must run exactly once — the
   stream-create entry points (OAuth, `CStreamAuth`, personal access token,
-  headers provider),
-  recreate, ingest (single record and batch, protobuf and
+  headers provider), recreate, ingest (single record and batch, protobuf and
   JSON), `wait_for_offset_async`, `flush_async`, `get_unacked_records_async`,
   and `close_async` — now catch a panic in their background task and report it
   once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
