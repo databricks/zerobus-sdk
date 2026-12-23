@@ -944,9 +944,10 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  *
  * Ownership of `user_data` / `free_user_data` follows
  * `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
- * `user_data` and invokes `free_user_data` exactly once on every path (on
- * success after any in-flight `get_headers` returns; on failure before
- * returning null). The caller must never free `user_data` itself.
+ * `user_data` and invokes `free_user_data` exactly once on every path, after
+ * the last owner drops and its callbacks return, which can be after a failed
+ * create returns. The caller must never free `user_data` itself. Without the
+ * hook, the caller must keep `user_data` alive until all callbacks finish.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -1516,16 +1517,16 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
  * This allows you to provide custom authentication headers via a Go/C callback function.
  *
  * Ownership: once this function is called, the FFI owns `user_data`. When
- * `free_user_data` is set it is invoked exactly once, on every path:
- * - on success, when the last internal reference to the provider drops — after
- *   any in-flight `get_headers` callback has returned (this is what closes the
- *   recovery-vs-teardown use-after-free);
- * - on failure (this call returns null), before returning.
+ * `free_user_data` is set it is invoked exactly once, on every path, when the
+ * last internal reference to the provider drops: after any running callback
+ * has returned. The callback runs on a blocking thread that the SDK cannot
+ * interrupt, so the free can run after this call returns null or after the
+ * stream is freed, possibly on that thread.
  *
  * The caller must therefore hand ownership across and never free `user_data`
- * itself, not even when create fails. Pass a null `free_user_data` to opt out
- * (the caller then owns `user_data` and must keep it alive for the stream's
- * whole lifetime, including in-flight recovery callbacks).
+ * itself, not even when create fails. A null `free_user_data` gives no signal
+ * that the last callback has returned: `user_data` and the callback must then
+ * stay valid for the life of the process. Prefer setting `free_user_data`.
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
@@ -1552,18 +1553,17 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  *
  * Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
- * is set it is invoked exactly once, on every path:
- * - on a synchronous scheduling failure (this call returns false), before returning;
- * - on an asynchronous creation failure, when the provider drops in the spawned
- *   task before the completion callback fires with the error;
- * - on success, when the last internal reference to the provider drops — after
- *   any in-flight `get_headers` callback has returned (closing the
- *   recovery-vs-teardown use-after-free).
+ * is set it is invoked exactly once, on every path, when the last internal
+ * reference to the provider drops: after any running callback has returned.
+ * On a synchronous scheduling failure (this call returns false) it runs before
+ * returning. Otherwise it can run after the completion callback reports a
+ * failure, or after the stream is freed, possibly on the blocking thread that
+ * ran the last callback.
  *
  * The caller must therefore hand ownership across and never free `user_data`
- * itself, not even when creation fails. Pass a null `free_user_data` to opt out
- * (the caller then owns `user_data` and must keep it alive for the stream's
- * whole lifetime, including in-flight recovery callbacks).
+ * itself, not even when creation fails. A null `free_user_data` gives no signal
+ * that the last callback has returned: `user_data` and the callback must then
+ * stay valid for the life of the process. Prefer setting `free_user_data`.
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.

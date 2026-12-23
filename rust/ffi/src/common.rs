@@ -758,15 +758,14 @@ pub type HeadersProviderCallback =
 
 /// Function pointer type for releasing the headers provider's `user_data`.
 ///
-/// The FFI owns `user_data`: this is invoked exactly once, when the last `Arc`
-/// referencing the provider drops. Because the supervisor task holds its own
-/// `Arc` clone across an in-flight `get_headers` call, that drop is guaranteed
-/// to happen only after any synchronous callback has returned — closing the
-/// use-after-free window that a wrapper freeing `user_data` right after
-/// `close()` would otherwise leave open.
+/// The FFI owns `user_data`: this is invoked exactly once, when the last
+/// reference to the provider drops. A running headers callback holds its own
+/// reference, so the free runs only after that callback has returned, even when
+/// the create failed or the stream was freed first.
 ///
-/// May run on an internal SDK thread (a tokio worker, not necessarily the
-/// thread that created the stream), so it must be safe to call from any thread.
+/// May run on an internal SDK thread (a runtime or blocking-pool thread, not
+/// necessarily the thread that created the stream), so it must be safe to call
+/// from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
 /// Authentication kind for `CStreamAuth`. Zero is not a valid kind.

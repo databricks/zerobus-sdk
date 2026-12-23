@@ -468,9 +468,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 ///
 /// Ownership of `user_data` / `free_user_data` follows
 /// `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
-/// `user_data` and invokes `free_user_data` exactly once on every path (on
-/// success after any in-flight `get_headers` returns; on failure before
-/// returning null). The caller must never free `user_data` itself.
+/// `user_data` and invokes `free_user_data` exactly once on every path, after
+/// the last owner drops and its callbacks return, which can be after a failed
+/// create returns. The caller must never free `user_data` itself. Without the
+/// hook, the caller must keep `user_data` alive until all callbacks finish.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,

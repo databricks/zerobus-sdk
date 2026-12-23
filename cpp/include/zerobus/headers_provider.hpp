@@ -18,9 +18,9 @@ namespace zerobus {
 /// invokes `get_headers()` whenever it needs fresh headers, possibly from an
 /// internal worker thread.
 ///
-/// Thread safety: `get_headers()` may run on an internal worker thread. The SDK
-/// rejects an overlapping call for one stream with a permanent error. A
-/// provider shared by multiple streams can receive concurrent calls, so
+/// Thread safety: `get_headers()` runs on an internal blocking thread. For one
+/// stream, the SDK runs one call at a time: a later call waits for the earlier
+/// one. A provider shared by multiple streams can receive concurrent calls, so
 /// implementations must protect their shared state.
 ///
 /// Lifetime: you pass the provider as a `shared_ptr` and its ownership is

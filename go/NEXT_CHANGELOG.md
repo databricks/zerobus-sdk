@@ -54,6 +54,10 @@
 
 ### Bug Fixes
 
+- A slow `HeadersProvider` no longer stalls other streams: the native library now runs
+  it on a blocking thread, not on a shared runtime worker. A stream still runs one
+  provider call at a time; a call that starts while an earlier one still runs waits for
+  it ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.

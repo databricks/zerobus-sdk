@@ -200,7 +200,7 @@ callback](#ack-callback)).
 - A `Stream` / `ArrowStream` is **not** safe for concurrent use — serialize
   access externally (same contract as the Rust core).
 - A `HeadersProvider::get_headers()` may be invoked from an internal worker
-  thread; the core guards against overlapping calls but implementations should
+  thread; the core runs one call at a time per stream but implementations should
   be thread-safe with respect to their own state.
 - A single `ProtoSchema` may be used by concurrent readers
   (`descriptor_bytes`, `encode_json`); destruction must not race those calls.

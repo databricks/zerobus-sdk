@@ -701,9 +701,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch
         {
-            // On a thrown failure the FFI already invoked the free callback (the
-            // provider is built before any fallible work), so the handle is
-            // already freed — do NOT free it again here (double-free).
+            // On a thrown failure the FFI owns and frees the handle (the provider
+            // is built before any fallible work), possibly after this call
+            // returns — do NOT free it here (double-free).
             throw;
         }
 
