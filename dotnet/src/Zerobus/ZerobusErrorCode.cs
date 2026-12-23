@@ -69,7 +69,7 @@ public enum ZerobusErrorCode
     /// <summary>The native library caught a panic.</summary>
     Panic = 19,
 
-    /// <summary>Reserved for concurrent headers callbacks; currently reported as InvalidArgument.</summary>
+    /// <summary>Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.</summary>
     ConcurrentHeadersCallback = 20,
 
     /// <summary>Reserved for blocking calls in multiplexed acknowledgement callbacks; currently unused.</summary>

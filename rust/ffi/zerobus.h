@@ -119,7 +119,7 @@ namespace zerobus {
 #define ZEROBUS_ERROR_PANIC 19
 
 /**
- * Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+ * Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
  */
 #define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
 

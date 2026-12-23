@@ -177,8 +177,12 @@
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
-- The error raised on concurrent headers provider callbacks no longer names a
-  specific language in its text.
+- The headers provider callback now runs on a blocking thread, not on a worker
+  of the shared runtime, so a slow callback no longer stalls other streams. A
+  stream still runs one callback at a time: a call that starts while an earlier
+  one still runs (for example after a stream creation timeout) waits for it,
+  instead of failing with a concurrent-callback error
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at

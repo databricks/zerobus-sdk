@@ -4344,82 +4344,151 @@ fn test_callback_headers_provider_returns_headers() {
     assert!(headers.contains_key("Authorization"));
 }
 
-#[test]
-fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
-    struct BlockingInput {
-        entered: AtomicBool,
-        release: AtomicBool,
+/// State for `slow_headers_callback`, leaked so a callback that outlives its
+/// caller never reads freed memory.
+#[derive(Default)]
+struct SlowHeadersCallback {
+    calls: AtomicUsize,
+    active: AtomicUsize,
+    overlapped: AtomicBool,
+    release: AtomicBool,
+    released_in_callback: AtomicBool,
+    freed: AtomicUsize,
+}
+
+impl SlowHeadersCallback {
+    fn leaked() -> &'static Self {
+        Box::leak(Box::default())
     }
 
-    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
-        let input = unsafe { &*(user_data as *const BlockingInput) };
-        input.entered.store(true, AtomicOrdering::SeqCst);
-        while !input.release.load(AtomicOrdering::SeqCst) {
-            std::thread::yield_now();
-        }
-        unsafe {
-            std::ptr::write(
-                out,
-                CHeaders {
-                    struct_size: std::mem::size_of::<CHeaders>(),
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: ptr::null_mut(),
-                },
-            )
-        }
+    fn user_data(&'static self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
     }
+}
 
-    let input = BlockingInput {
-        entered: AtomicBool::new(false),
-        release: AtomicBool::new(false),
-    };
-    let provider = Arc::new(CallbackHeadersProvider::new(
-        blocking_callback,
-        (&input as *const BlockingInput).cast_mut().cast(),
-        None,
-    ));
-    let in_flight = Arc::clone(&provider);
-    let worker_runtime = tokio::runtime::Runtime::new().unwrap();
-    let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
-
-    while !input.entered.load(AtomicOrdering::SeqCst) {
+/// Waits for `release`, bounded so a callback that blocks the thread its
+/// releaser needs fails the test instead of hanging it.
+extern "C" fn slow_headers_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    let state = unsafe { &*(user_data as *const SlowHeadersCallback) };
+    if state.active.fetch_add(1, AtomicOrdering::SeqCst) > 0 {
+        state.overlapped.store(true, AtomicOrdering::SeqCst);
+    }
+    state.calls.fetch_add(1, AtomicOrdering::SeqCst);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !state.release.load(AtomicOrdering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }
+    state.released_in_callback.store(
+        state.release.load(AtomicOrdering::SeqCst),
+        AtomicOrdering::SeqCst,
+    );
+    state.active.fetch_sub(1, AtomicOrdering::SeqCst);
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            },
+        )
+    }
+}
 
-    // Run the second call on its own thread and bound the wait: if the overlap
-    // guard regresses, this call blocks in the callback instead of failing, and
-    // an unbounded wait here would hang the test rather than fail it.
-    let concurrent_provider = Arc::clone(&provider);
-    let (sender, receiver) = mpsc::channel();
-    let concurrent = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _ = sender.send(runtime.block_on(concurrent_provider.get_headers()));
+extern "C" fn count_slow_headers_free(user_data: *mut std::ffi::c_void) {
+    let state = unsafe { &*(user_data as *const SlowHeadersCallback) };
+    state.freed.fetch_add(1, AtomicOrdering::SeqCst);
+}
+
+fn wait_for_slow_headers(counter: &AtomicUsize, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while counter.load(AtomicOrdering::SeqCst) != expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "counter never reached {expected}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+// On a runtime with one thread, another task must still run while the
+// callback waits: the callback must not run on the runtime's thread.
+#[test]
+fn test_headers_provider_callback_does_not_block_runtime_thread() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(slow_headers_callback, state.user_data(), None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    let result = runtime.block_on(async {
+        tokio::spawn(async { state.release.store(true, AtomicOrdering::SeqCst) });
+        provider.get_headers().await
     });
 
-    let concurrent_result = receiver.recv_timeout(Duration::from_secs(10));
-
-    // Release before asserting, so a regressed blocking second call still
-    // returns and both threads can join.
-    input.release.store(true, AtomicOrdering::SeqCst);
-    let worker_result = worker.join();
-    let concurrent_join = concurrent.join();
-
-    assert!(worker_result.is_ok(), "blocking callback worker must join");
+    assert!(result.is_ok(), "get_headers failed: {result:?}");
     assert!(
-        concurrent_join.is_ok(),
-        "concurrent get_headers thread must join"
+        state.released_in_callback.load(AtomicOrdering::SeqCst),
+        "the callback blocked the runtime's only thread"
     );
-    let concurrent_result = concurrent_result.expect(
-        "concurrent get_headers must return; a blocked call means the overlap guard regressed",
+}
+
+// A call that starts while an earlier callback still runs, after a timeout
+// stopped waiting for it, waits for that callback instead of overlapping it.
+#[test]
+fn test_headers_provider_call_after_timeout_waits_for_running_callback() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(slow_headers_callback, state.user_data(), None);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    runtime.block_on(async {
+        let first = tokio::time::timeout(Duration::from_millis(50), provider.get_headers()).await;
+        assert!(first.is_err(), "the first call must time out");
+        wait_for_slow_headers(&state.calls, 1);
+
+        let mut second = provider.get_headers();
+        let waited = tokio::time::timeout(Duration::from_millis(100), &mut second).await;
+        assert!(
+            waited.is_err(),
+            "the second call must wait for the first callback"
+        );
+        assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 1);
+
+        state.release.store(true, AtomicOrdering::SeqCst);
+        let second = second.await;
+        assert!(second.is_ok(), "second call failed: {second:?}");
+    });
+    assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 2);
+    assert!(!state.overlapped.load(AtomicOrdering::SeqCst));
+}
+
+// A callback whose caller stopped waiting keeps `user_data` alive: dropping
+// the provider frees it only after that callback returns.
+#[test]
+fn test_headers_provider_free_waits_for_timed_out_callback() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(
+        slow_headers_callback,
+        state.user_data(),
+        Some(count_slow_headers_free),
     );
-    match &concurrent_result {
-        Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
-            message,
-            "Concurrent headers provider callback detected - the callback must be thread-safe"
-        ),
-        other => panic!("expected concurrent-callback InvalidArgument, got {other:?}"),
-    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    runtime.block_on(async {
+        let call = tokio::time::timeout(Duration::from_millis(50), provider.get_headers()).await;
+        assert!(call.is_err(), "the call must time out");
+    });
+    wait_for_slow_headers(&state.calls, 1);
+    drop(provider);
+    assert_eq!(
+        state.freed.load(AtomicOrdering::SeqCst),
+        0,
+        "free must not run while the callback runs"
+    );
+
+    state.release.store(true, AtomicOrdering::SeqCst);
+    wait_for_slow_headers(&state.freed, 1);
 }
 
 // The provider owns `user_data`: dropping it must invoke `free_user_data`

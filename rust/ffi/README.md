@@ -456,6 +456,10 @@ First-open retries use `create_retries` (or `recovery_retries` when unset and
 recovery is enabled); reconnect retries follow recovery and `recovery_retries`.
 A message from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
+The SDK runs a headers provider callback on a blocking thread, not on a runtime
+worker, so a slow callback delays only its own stream. A stream runs one callback
+at a time: a call that starts while an earlier one still runs waits for it.
+
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
