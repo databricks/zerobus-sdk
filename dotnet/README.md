@@ -610,10 +610,10 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
-instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK blocking-pool thread.
-It currently passes `CancellationToken.None`, so bound your own wait, for example with
-a timeout on the `HttpClient`.
-A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
+instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK
+blocking-pool thread. It currently passes `CancellationToken.None`, so bound your
+own wait, for example with a timeout on the `HttpClient`. A timeout is a permanent
+failure unless you rethrow it as a retryable `ZerobusException`.
 A provider that implements only `GetHeaders()` needs no change.
 While either method runs, it holds one of the SDK's blocking-pool threads, not a
 native runtime worker, so a slow fetch does not delay other streams. It still delays

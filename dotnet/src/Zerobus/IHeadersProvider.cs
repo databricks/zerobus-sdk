@@ -74,7 +74,7 @@ public interface IHeadersProvider
 
     /// <summary>
     /// Asynchronous form of <see cref="GetHeaders"/>. The SDK calls this method, not
-    /// <see cref="GetHeaders"/>, when authentication is needed, and the SDK runtime
+    /// <see cref="GetHeaders"/>, when authentication is needed, and an SDK blocking-pool
     /// thread waits for the returned value either way: the native callback is synchronous
     /// and blocks until the headers are ready. Implement this method to await I/O.
     /// The SDK currently passes <see cref="CancellationToken.None"/>, so bound your own
