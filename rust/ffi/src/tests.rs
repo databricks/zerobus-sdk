@@ -1390,7 +1390,7 @@ fn test_create_stream_rejects_max_inflight_requests_above_limit() {
 // ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
 // create for the hook's table name panics inside the guarded future
 // (`build_stream_from_parts`); no other test uses that name, so concurrent
-// creates cannot trigger the hook. Covers the OAuth, personal
+// creates cannot trigger the hook. Covers the OAuth, `CStreamAuth`, personal
 // access token, and headers-provider create entry points: each schedules its
 // task through the same panic guard, and the headers-provider case also proves
 // the FFI-owned provider is freed exactly once.
@@ -1437,6 +1437,48 @@ fn test_create_stream_async_calls_back_on_task_panic() {
                 .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
                 .expect("callback must run despite the create task panicking"),
             "create_stream_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // CStreamAuth (OAuth kind).
+    {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let id = CString::new("client-id").unwrap();
+        let options = json_stream_config();
+        let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+        auth.kind = crate::CStreamAuthKind::OAUTH;
+        auth.client_id = id.as_ptr();
+        auth.client_secret = id.as_ptr();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = crate::zerobus_sdk_create_stream_with_auth_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_auth_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_auth_async",
         );
 
         zerobus_sdk_free(sdk);

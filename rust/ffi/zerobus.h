@@ -1462,11 +1462,12 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *s
 /**
  * Schedules stream creation using `auth`. Returns `true` once the request has
  * been validated and scheduled; then calls `callback` exactly once on an
- * internal thread. The SDK handle must be valid during this call; free must
- * not race its start. Free does not cancel pending creates, which may still
- * return a stream. Non-null input pointers must be valid until this call
- * returns. The callback and its user data must remain valid until invoked.
- * See `CStreamAuth` for ownership.
+ * internal thread, including when the create task panics, which surfaces as a
+ * non-retryable `ZEROBUS_ERROR_PANIC` failure. The SDK handle must be valid
+ * during this call; free must not race its start. Free does not cancel
+ * pending creates, which may still return a stream. Non-null input pointers
+ * must be valid until this call returns. The callback and its user data must
+ * remain valid until invoked. See `CStreamAuth` for ownership.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

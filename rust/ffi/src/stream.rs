@@ -768,11 +768,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
 
 /// Schedules stream creation using `auth`. Returns `true` once the request has
 /// been validated and scheduled; then calls `callback` exactly once on an
-/// internal thread. The SDK handle must be valid during this call; free must
-/// not race its start. Free does not cancel pending creates, which may still
-/// return a stream. Non-null input pointers must be valid until this call
-/// returns. The callback and its user data must remain valid until invoked.
-/// See `CStreamAuth` for ownership.
+/// internal thread, including when the create task panics, which surfaces as a
+/// non-retryable `ZEROBUS_ERROR_PANIC` failure. The SDK handle must be valid
+/// during this call; free must not race its start. Free does not cancel
+/// pending creates, which may still return a stream. Non-null input pointers
+/// must be valid until this call returns. The callback and its user data must
+/// remain valid until invoked. See `CStreamAuth` for ownership.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -841,21 +842,26 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
         // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result =
-                match build_stream_from_parts(&sdk_ref, table_name_str, descriptor, auth, options)
-                    .await
-                {
-                    Ok(stream) => {
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                };
+            let callback_result = match catch_create_panic(build_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                descriptor,
+                auth,
+                options,
+            ))
+            .await
+            {
+                Ok(stream) => {
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(callback_result) => callback_result,
+            };
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
