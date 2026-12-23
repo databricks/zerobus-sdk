@@ -408,11 +408,10 @@ public sealed class ZerobusSdk : IDisposable
     }
 
     /// <summary>
-    /// Awaits a native create task and owns the stream it delivers. When the caller's
-    /// wait is canceled, the caller never receives the stream from this task, so the
-    /// continuation registered in the cancel path is the stream's only owner and
-    /// disposes it — the native create keeps running and its delivery cannot leak or
-    /// race with a caller that also holds it.
+    /// Awaits a native create task and owns the stream it delivers. When the caller's wait is canceled, the
+    /// caller never receives the stream from this task, so the continuation registered in the cancel path is
+    /// the stream's only owner and disposes it — the native create keeps running and its delivery cannot leak
+    /// or race with a caller that also holds it.
     /// </summary>
     private static Task<IntPtr> AwaitStreamCreationAsync(
         Task<IntPtr> createTask,
@@ -1695,9 +1694,8 @@ public sealed class ZerobusSdk : IDisposable
                 "options", value, $"{propertyName} must be non-negative.");
     }
 
-    // A recreate may wait for its source close before it starts native work, so it
-    // checks for disposal only then. Recreates run concurrently; Free waits for the
-    // running ones and no new one starts after Dispose.
+    // A recreate may wait for its source close before it starts native work, so it checks for disposal only
+    // then. Recreates run concurrently; Free waits for the running ones and no new one starts after Dispose.
     private IntPtr EnterRecreate()
     {
         lock (_recreateLock)

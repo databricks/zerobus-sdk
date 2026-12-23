@@ -399,7 +399,13 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             ptr = GetNativePointerForCall();
             pending = _pendingClose!;
             if (pending is { IsCompleted: true } && Volatile.Read(ref _closeObserved) != 0)
-                return Task.CompletedTask;
+            {
+                // A close that failed before the native close ran left the stream open: try again.
+                if (!pending.IsFaulted || NativeMethods.StreamIsClosed(ptr))
+                    return Task.CompletedTask;
+                pending = null!;
+                Volatile.Write(ref _closeObserved, 0);
+            }
             if (pending is null)
             {
                 completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -480,9 +486,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
-    /// (about ten minutes with the default timeout), because close flushes again.
-    /// If every close wait was canceled, disposal reports a close failure after
-    /// freeing the stream.</remarks>
+    /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
+    /// canceled, disposal reports a close failure after freeing the stream.</remarks>
     public void Dispose()
     {
         Dispose(true);
@@ -664,10 +669,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// State validation that runs before the cancellation check, so a disposed
-    /// stream reports <see cref="ObjectDisposedException"/> at the call even when
-    /// the caller passes an already-canceled token. The checks under the locks
-    /// remain authoritative; this is an ordering guarantee only.
+    /// State validation that runs before the cancellation check, so a disposed stream reports
+    /// <see cref="ObjectDisposedException"/> at the call even when the caller passes an already-canceled
+    /// token. The checks under the locks remain authoritative; this is an ordering guarantee only.
     /// </summary>
     private void ThrowIfDisposed()
     {
