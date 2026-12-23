@@ -40,11 +40,11 @@ struct OpenChannel {
     client: ZerobusClient<Channel>,
     tls: TlsFingerprint,
     generation: u64,
-    /// Set by [`GrpcChannelSource::discard`]: the next caller opens a new channel.
-    discarded: bool,
-    /// Whether a stream has opened on the channel's current connection. The
-    /// channel's connector clears it each time the channel dials.
-    stream_opened: Arc<AtomicBool>,
+    /// Set by [`GrpcChannelSource::discard`] to the channel's dial count at the
+    /// time. The next caller opens a new channel unless the channel has dialed
+    /// since, which means the connection given up on is gone already.
+    discarded_at_dial: Option<u64>,
+    connection: Arc<ConnectionState>,
 }
 
 impl OpenChannel {
@@ -52,9 +52,23 @@ impl OpenChannel {
         ChannelLease {
             client: self.client.clone(),
             generation: self.generation,
-            stream_opened: Arc::clone(&self.stream_opened),
+            connection: Arc::clone(&self.connection),
         }
     }
+
+    fn discard_applies(&self) -> bool {
+        self.discarded_at_dial == Some(self.connection.dials.load(Ordering::Acquire))
+    }
+}
+
+/// What a channel's connector has seen of its connections.
+#[derive(Debug, Default)]
+struct ConnectionState {
+    /// Dials started so far.
+    dials: AtomicU64,
+    /// Whether a stream has opened on the current connection. Each dial
+    /// clears it.
+    stream_opened: AtomicBool,
 }
 
 /// A client on the source's current channel. Pass it to
@@ -63,14 +77,14 @@ impl OpenChannel {
 pub(crate) struct ChannelLease {
     pub(crate) client: ZerobusClient<Channel>,
     generation: u64,
-    stream_opened: Arc<AtomicBool>,
+    connection: Arc<ConnectionState>,
 }
 
 impl ChannelLease {
     /// Records that a stream opened on the channel's current connection, which
     /// shows that connection finished dialing.
     pub(crate) fn mark_stream_opened(&self) {
-        self.stream_opened.store(true, Ordering::Release);
+        self.connection.stream_opened.store(true, Ordering::Release);
     }
 }
 
@@ -110,8 +124,8 @@ impl GrpcChannelSource {
     pub(crate) async fn client(&self) -> ZerobusResult<ChannelLease> {
         let mut current = self.current.lock().await;
         if let Some(open) = current.as_ref() {
-            let (lease, discarded) = (open.lease(), open.discarded);
-            return match self.reopen(open) {
+            let (lease, discarded) = (open.lease(), open.discard_applies());
+            return match self.reopen(open, discarded) {
                 Ok(None) => Ok(lease),
                 Ok(Some(reopened)) => {
                     if discarded {
@@ -140,14 +154,19 @@ impl GrpcChannelSource {
     /// Makes the next [`client`](Self::client) call open a new channel, if
     /// `lease` is on the current one and a stream has opened on that channel's
     /// current connection. Until then the connection may still be dialing, and
-    /// a new channel would start the dial over, so the channel is kept.
+    /// a new channel would start the dial over, so the channel is kept. For the
+    /// same reason, a dial after the discard, by another stream on a shared
+    /// channel, cancels it.
     ///
     /// A lease on a channel that was already replaced changes nothing, so
     /// callers whose attempts on the same channel failed together replace it
     /// only once. Streams already open on the discarded channel keep it until
     /// they end.
     pub(crate) async fn discard(&self, lease: &ChannelLease) {
-        if !lease.stream_opened.load(Ordering::Acquire) {
+        // Read before the mark: a dial between the two reads clears the mark,
+        // and a dial after both makes the recorded count stale.
+        let dials = lease.connection.dials.load(Ordering::Acquire);
+        if !lease.connection.stream_opened.load(Ordering::Acquire) {
             debug!("Keeping the gRPC channel: its connection may still be dialing");
             return;
         }
@@ -156,14 +175,14 @@ impl GrpcChannelSource {
             .as_mut()
             .filter(|open| open.generation == lease.generation)
         {
-            open.discarded = true;
+            open.discarded_at_dial = Some(dials);
         }
     }
 
-    fn reopen(&self, open: &OpenChannel) -> ZerobusResult<Option<OpenChannel>> {
+    fn reopen(&self, open: &OpenChannel, discarded: bool) -> ZerobusResult<Option<OpenChannel>> {
         let settings = self.tls_config.tls_settings()?;
         let resolved = settings.resolve()?;
-        if !open.discarded && resolved.fingerprint() == open.tls {
+        if !discarded && resolved.fingerprint() == open.tls {
             return Ok(None);
         }
         self.open(&resolved).map(Some)
@@ -180,11 +199,11 @@ impl GrpcChannelSource {
         let endpoint = tls.apply(endpoint)?;
         let host = endpoint.uri().host().unwrap_or_default().to_string();
         let proxy_connector = proxy::resolve_connector(&host, self.connector_factory.as_ref())?;
-        let stream_opened = Arc::new(AtomicBool::new(false));
+        let connection = Arc::new(ConnectionState::default());
         let channel = match proxy_connector {
-            Some(pc) => endpoint.connect_with_connector_lazy(ClearOnDial {
+            Some(pc) => endpoint.connect_with_connector_lazy(TrackDials {
                 inner: pc,
-                stream_opened: Arc::clone(&stream_opened),
+                connection: Arc::clone(&connection),
             }),
             None => {
                 // What `Endpoint::connect_lazy` uses, given that the endpoint sets
@@ -192,9 +211,9 @@ impl GrpcChannelSource {
                 let mut http = HttpConnector::new();
                 http.enforce_http(false);
                 http.set_nodelay(true);
-                endpoint.connect_with_connector_lazy(ClearOnDial {
+                endpoint.connect_with_connector_lazy(TrackDials {
                     inner: http,
-                    stream_opened: Arc::clone(&stream_opened),
+                    connection: Arc::clone(&connection),
                 })
             }
         };
@@ -205,21 +224,21 @@ impl GrpcChannelSource {
                 .max_encoding_message_size(usize::MAX),
             tls: tls.fingerprint(),
             generation: self.opened.fetch_add(1, Ordering::Relaxed),
-            discarded: false,
-            stream_opened,
+            discarded_at_dial: None,
+            connection,
         })
     }
 }
 
-/// A connector that clears `stream_opened` whenever the channel dials, since a
-/// new connection hasn't opened a stream yet.
+/// A connector that counts the channel's dials and clears the mark that a
+/// stream opened on each one, since a new connection hasn't opened a stream yet.
 #[derive(Clone)]
-struct ClearOnDial<C> {
+struct TrackDials<C> {
     inner: C,
-    stream_opened: Arc<AtomicBool>,
+    connection: Arc<ConnectionState>,
 }
 
-impl<C: Service<Uri>> Service<Uri> for ClearOnDial<C> {
+impl<C: Service<Uri>> Service<Uri> for TrackDials<C> {
     type Response = C::Response;
     type Error = C::Error;
     type Future = C::Future;
@@ -229,7 +248,12 @@ impl<C: Service<Uri>> Service<Uri> for ClearOnDial<C> {
     }
 
     fn call(&mut self, uri: Uri) -> Self::Future {
-        self.stream_opened.store(false, Ordering::Release);
+        // Clear before counting, so a discard that sees the new count also sees
+        // the cleared mark.
+        self.connection
+            .stream_opened
+            .store(false, Ordering::Release);
+        self.connection.dials.fetch_add(1, Ordering::Release);
         self.inner.call(uri)
     }
 }
@@ -433,32 +457,106 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dialing_clears_the_mark_that_a_stream_opened() {
-        struct NoopConnector;
-        impl Service<Uri> for NoopConnector {
-            type Response = ();
-            type Error = std::convert::Infallible;
-            type Future = std::future::Ready<Result<(), Self::Error>>;
+    struct NoopConnector;
 
-            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-                Poll::Ready(Ok(()))
-            }
+    impl Service<Uri> for NoopConnector {
+        type Response = ();
+        type Error = std::convert::Infallible;
+        type Future = std::future::Ready<Result<(), Self::Error>>;
 
-            fn call(&mut self, _: Uri) -> Self::Future {
-                std::future::ready(Ok(()))
-            }
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
         }
 
-        let stream_opened = Arc::new(AtomicBool::new(true));
-        let mut connector = ClearOnDial {
+        fn call(&mut self, _: Uri) -> Self::Future {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    fn dial(lease: &ChannelLease) {
+        let mut connector = TrackDials {
             inner: NoopConnector,
-            stream_opened: Arc::clone(&stream_opened),
+            connection: Arc::clone(&lease.connection),
         };
-
         let _dial = connector.call(Uri::from_static("http://localhost"));
+    }
 
-        assert!(!stream_opened.load(Ordering::Acquire));
+    #[tokio::test]
+    async fn dialing_counts_the_dial_and_clears_the_mark_that_a_stream_opened() {
+        let source = source(SwitchableTlsConfig::new(settings_for("a.example.com")));
+        let lease = source.client().await.unwrap();
+        lease.mark_stream_opened();
+
+        dial(&lease);
+
+        assert!(!lease.connection.stream_opened.load(Ordering::Acquire));
+        assert_eq!(lease.connection.dials.load(Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dial_after_a_discard_cancels_it() {
+        let source = source(SwitchableTlsConfig::new(settings_for("a.example.com")));
+        let discarded = source.client().await.unwrap();
+        discarded.mark_stream_opened();
+        source.discard(&discarded).await;
+
+        // Another stream on the shared channel redials it before the retry.
+        dial(&discarded);
+
+        assert_eq!(
+            source.client().await.unwrap().generation,
+            discarded.generation
+        );
+    }
+
+    /// A loopback address that refuses connections.
+    fn refused_address() -> std::net::SocketAddr {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    }
+
+    /// Sends one call through a lease from `source`, which fails to connect,
+    /// and checks that the channel's connector saw the dial.
+    async fn assert_channel_tracks_its_dials(source: GrpcChannelSource) {
+        let lease = source.client().await.unwrap();
+        lease.mark_stream_opened();
+
+        let mut client = lease.client.clone();
+        let call = client.retire_stream(crate::databricks::zerobus::RetireStreamRequest::default());
+        let result = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("a refused connection fails at once");
+
+        assert!(result.is_err());
+        assert_eq!(lease.connection.dials.load(Ordering::Acquire), 1);
+        assert!(!lease.connection.stream_opened.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn a_direct_channel_tracks_its_dials() {
+        let endpoint = format!("https://{}", refused_address());
+        let source = source_for(
+            &endpoint,
+            "zerobus-test",
+            SwitchableTlsConfig::new(TlsSettings::new()),
+        );
+
+        assert_channel_tracks_its_dials(source).await;
+    }
+
+    #[tokio::test]
+    async fn a_proxied_channel_tracks_its_dials() {
+        let proxy = format!("http://{}", refused_address());
+        let factory: ConnectorFactory =
+            Arc::new(move |_| Some(proxy::ProxyConnector::new(&proxy).expect("valid proxy URL")));
+        let source = GrpcChannelSource::new(
+            format!("https://{}", refused_address()),
+            Arc::from("zerobus-test"),
+            SwitchableTlsConfig::new(TlsSettings::new()),
+            Some(factory),
+        );
+
+        assert_channel_tracks_its_dials(source).await;
     }
 
     #[tokio::test]
