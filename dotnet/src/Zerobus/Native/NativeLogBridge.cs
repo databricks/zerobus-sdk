@@ -118,8 +118,8 @@ internal static unsafe class NativeLogBridge
                 finally { s_inProbe = false; }
             }
 
-            // A provider can start unloading during the probe. The queued
-            // unset waits for this lock, so reject the new factory here.
+            // A provider can start unloading during the probe. The unset
+            // thread waits for this lock, so reject the new factory here.
             ThrowIfUnloading(loggerFactory);
             var old = Volatile.Read(ref s_registration);
             Volatile.Write(ref s_registration, loggerFactory is null ? null : new Registration(loggerFactory));
