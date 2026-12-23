@@ -13,12 +13,69 @@ public class StreamAuthTests
     [TestCase("id", null, "clientSecret", true)]
     [TestCase("", "secret", "clientId", false)]
     [TestCase("id", "", "clientSecret", false)]
+    [TestCase("a\0b", "secret", "clientId", false)]
+    [TestCase("id", "a\0b", "clientSecret", false)]
     public void OAuth_InvalidArgument_ThrowsWithParameterName(string? id, string? secret, string parameter, bool isNull)
     {
         var ex = isNull
             ? Assert.Throws<ArgumentNullException>(() => StreamAuth.OAuth(id!, secret!))
             : Assert.Throws<ArgumentException>(() => StreamAuth.OAuth(id!, secret!));
         Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        if ((id?.Contains('\0') ?? false) || (secret?.Contains('\0') ?? false))
+            Assert.That(ex.Message, Is.EqualTo($"Value must not contain a NUL character. (Parameter '{parameter}')"));
+    }
+
+    [TestCase(null, true)]
+    [TestCase("", false)]
+    [TestCase(" ", false)]
+    [TestCase("\t\r\n", false)]
+    [TestCase("a\0b", false)]
+    public void PersonalAccessToken_InvalidArgument_ThrowsWithParameterName(string? token, bool isNull)
+    {
+        var ex = isNull
+            ? Assert.Throws<ArgumentNullException>(() => StreamAuth.PersonalAccessToken(token!))
+            : Assert.Throws<ArgumentException>(() => StreamAuth.PersonalAccessToken(token!));
+        Assert.That(ex!.ParamName, Is.EqualTo("token"));
+        if (token?.Contains('\0') == true)
+            Assert.That(ex.Message, Is.EqualTo("Value must not contain a NUL character. (Parameter 'token')"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Federated_NullSupplier_ThrowsWithParameterName(bool withClientId)
+    {
+        var ex = Assert.Throws<ArgumentNullException>(() =>
+        {
+            if (withClientId) StreamAuth.Federated(null!, "id");
+            else StreamAuth.Federated(null!);
+        });
+        Assert.That(ex!.ParamName, Is.EqualTo("idpTokenSupplier"));
+    }
+
+    [TestCase(null, true)]
+    [TestCase("", false)]
+    [TestCase(" ", false)]
+    [TestCase("\t\r\n", false)]
+    [TestCase("a\0b", false)]
+    public void Federated_InvalidClientId_ThrowsWithParameterName(string? clientId, bool isNull)
+    {
+        var ex = isNull
+            ? Assert.Throws<ArgumentNullException>(() => StreamAuth.Federated(() => "jwt", clientId!))
+            : Assert.Throws<ArgumentException>(() => StreamAuth.Federated(() => "jwt", clientId!));
+        Assert.That(ex!.ParamName, Is.EqualTo("clientId"));
+        if (clientId?.Contains('\0') == true)
+            Assert.That(ex.Message, Is.EqualTo("Value must not contain a NUL character. (Parameter 'clientId')"));
+    }
+
+    [Test]
+    public void ToString_PatAndFederated_HideSecretsWithoutCallingSupplier()
+    {
+        var calls = 0;
+        var auth = StreamAuth.Federated(() => { calls++; return "jwt"; }, "id");
+        var identity = ((StreamAuth.FederatedAuth)auth).CacheIdentity;
+        Assert.That(StreamAuth.PersonalAccessToken("dapi-s3cr3t").ToString(), Does.Not.Contain("dapi-s3cr3t"));
+        Assert.That(auth.ToString(), Does.Not.Contain(identity));
+        Assert.That(calls, Is.Zero);
     }
 
     [Test]
@@ -216,6 +273,185 @@ public class StreamAuthOwnershipTests
         }
         Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
         Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+    }
+
+    [TestCase("pat")]
+    [TestCase("federated")]
+    [TestCase("account")]
+    public void ToNativeStreamAuth_PatOrFederated_SetsOnlyVariantFields(string kind)
+    {
+        Func<string> supplier = () => "jwt";
+        var auth = kind switch
+        {
+            "pat" => StreamAuth.PersonalAccessToken("dapi-x"),
+            "federated" => StreamAuth.Federated(supplier, "id"),
+            _ => StreamAuth.Federated(supplier),
+        };
+        var native = NativeInterop.ToNativeStreamAuth(auth);
+        try
+        {
+            Assert.That(native.StructSize, Is.EqualTo((nuint)Marshal.SizeOf<CStreamAuth>()));
+            Assert.That(native.Kind, Is.EqualTo(kind == "pat" ? 3u : 4u));
+            Assert.That(native.HeadersCallback, Is.EqualTo(IntPtr.Zero));
+            Assert.That(native.ClientSecret, Is.EqualTo(IntPtr.Zero));
+            if (kind == "pat")
+            {
+                Assert.That(Marshal.PtrToStringUTF8(native.Token), Is.EqualTo("dapi-x"));
+                Assert.That(native.ClientId, Is.EqualTo(IntPtr.Zero));
+                Assert.That(native.UserData, Is.EqualTo(IntPtr.Zero));
+                Assert.That(native.FreeUserData, Is.EqualTo(IntPtr.Zero));
+                Assert.That(native.IdpTokenCallback, Is.EqualTo(IntPtr.Zero));
+                Assert.That(native.CacheIdentity, Is.EqualTo(IntPtr.Zero));
+            }
+            else
+            {
+                Assert.That(native.Token, Is.EqualTo(IntPtr.Zero));
+                Assert.That(native.UserData, Is.Not.EqualTo(IntPtr.Zero));
+                Assert.That(native.FreeUserData, Is.Not.EqualTo(IntPtr.Zero));
+                Assert.That(native.IdpTokenCallback, Is.Not.EqualTo(IntPtr.Zero));
+                Assert.That(native.CacheIdentity, Is.Not.EqualTo(IntPtr.Zero));
+                if (kind == "account") Assert.That(native.ClientId, Is.EqualTo(IntPtr.Zero));
+                else Assert.That(Marshal.PtrToStringUTF8(native.ClientId), Is.EqualTo("id"));
+            }
+        }
+        finally
+        {
+            NativeInterop.FreeStreamAuthStrings(in native);
+            IdpTokenBridge.NativeFree(native.UserData);
+        }
+    }
+
+    [Test]
+    public void ToNativeStreamAuth_Federated_CacheIdentityIsStableAndDistinct()
+    {
+        Func<string> supplier = () => "jwt";
+        var firstAuth = StreamAuth.Federated(supplier);
+        var first = NativeInterop.ToNativeStreamAuth(firstAuth);
+        var second = NativeInterop.ToNativeStreamAuth(firstAuth);
+        var third = NativeInterop.ToNativeStreamAuth(StreamAuth.Federated(supplier));
+        try
+        {
+            var identity = Marshal.PtrToStringUTF8(first.CacheIdentity);
+            Assert.That(identity, Does.StartWith("dotnet:"));
+            Assert.That(Marshal.PtrToStringUTF8(second.CacheIdentity), Is.EqualTo(identity));
+            Assert.That(Marshal.PtrToStringUTF8(third.CacheIdentity), Is.Not.EqualTo(identity));
+        }
+        finally
+        {
+            foreach (var native in new[] { first, second, third })
+            {
+                NativeInterop.FreeStreamAuthStrings(in native);
+                IdpTokenBridge.NativeFree(native.UserData);
+            }
+        }
+    }
+
+    [TestCase("generic", false, 0ul)]
+    [TestCase("generic", true, 0ul)]
+    [TestCase("json", false, 0ul)]
+    [TestCase("json", true, 0ul)]
+    [TestCase("proto", false, 0ul)]
+    [TestCase("proto", true, 0ul)]
+    // 2 = ZEROBUS_FEATURE_EOS (1 << 1); FfiFeature has no EOS constant.
+    [TestCase("generic", false, 2ul)]
+    public void CreateStream_PatFeatureOff_RejectsBeforeNativeEntry(string format, bool useAsync, ulong features)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var reachedNativeCall = false;
+        try
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = features;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
+            var auth = StreamAuth.PersonalAccessToken("dapi-secret");
+            // FileDescriptorSet containing a file and one message, as in the integration fixture.
+            byte[] descriptor = [0x0a, 0x10, 0x0a, 0x06, 0x74, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x22, 0x06, 0x0a, 0x04, 0x54, 0x65, 0x73, 0x74];
+            var table = new TableProperties("table", descriptor);
+            ZerobusException? ex;
+            if (useAsync)
+            {
+                Task task = format switch
+                {
+                    "generic" => sdk.CreateStreamAsync(table, auth),
+                    "json" => sdk.CreateJsonStreamAsync("table", auth),
+                    _ => sdk.CreateProtoStreamAsync("table", descriptor, auth),
+                };
+                ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+            }
+            else
+            {
+                ex = Assert.Throws<ZerobusException>(() =>
+                {
+                    switch (format)
+                    {
+                        case "generic": sdk.CreateStream(table, auth); break;
+                        case "json": sdk.CreateJsonStream("table", auth); break;
+                        default: sdk.CreateProtoStream("table", descriptor, auth); break;
+                    }
+                });
+            }
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.RawMessage, Is.EqualTo("The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication."));
+            Assert.That(ex.Message, Does.Not.Contain("dapi-secret"));
+            Assert.That(reachedNativeCall, Is.False);
+        }
+        finally
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = null;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
+        }
+    }
+
+    [TestCase("pat", 1ul)]
+    [TestCase("federated", 0ul)]
+    public void CreateStream_PatFeatureCheck_LetsSupportedCreatesThrough(string kind, ulong features)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        try
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = features;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () => throw new InvalidOperationException("reached native call");
+            var auth = kind == "pat" ? StreamAuth.PersonalAccessToken("dapi-secret") : StreamAuth.Federated(() => "jwt");
+            var ex = Assert.Throws<InvalidOperationException>(() => sdk.CreateStream(new TableProperties("table", [1]), auth));
+            Assert.That(ex!.Message, Is.EqualTo("reached native call"));
+        }
+        finally
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = null;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void CreateStream_FederatedPreEntryFailure_FreesHandles(bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var calls = 0;
+        Func<string> supplier = () => { calls++; return "jwt"; };
+        try
+        {
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () =>
+            {
+                Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(1));
+                throw new InvalidOperationException("seam");
+            };
+            var auth = StreamAuth.Federated(supplier);
+            var table = new TableProperties("table", [1]);
+            if (useAsync)
+            {
+                var task = sdk.CreateStreamAsync(table, auth);
+                Assert.ThrowsAsync<InvalidOperationException>(async () => await task);
+            }
+            else Assert.Throws<InvalidOperationException>(() => sdk.CreateStream(table, auth));
+            Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.Zero);
+            Assert.That(IdpTokenBridge.UnmatchedFrees, Is.Zero);
+            Assert.That(() => NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(0).After(5000, 10));
+            Assert.That(calls, Is.Zero);
+        }
+        finally
+        {
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
+        }
     }
 
     [TestCase(false, 0)]

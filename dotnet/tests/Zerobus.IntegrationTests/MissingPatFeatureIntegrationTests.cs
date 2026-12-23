@@ -83,6 +83,21 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task StreamAuthPat_WithoutPatFeature_ThrowsNonRetryableZerobusException(bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.PersonalAccessToken("pat");
+        var options = CreateDefaultOptions();
+        var error = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(async () => await sdk.CreateStreamAsync(CreateTableProperties(), auth, options))
+            : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
+        Assert.That(error!.IsRetryable, Is.False);
+        Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
+    }
+
     [Test]
     public async Task PatFactoriesAsync_WithoutPatSymbols_ThrowNonRetryableZerobusException()
     {
