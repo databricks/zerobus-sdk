@@ -117,9 +117,11 @@ public class StreamAuthTests
             foreach (var suffix in new[] { "", "Async" })
             {
                 var replacementName = prefix + suffix;
-                var oauthParameters = firstParameters.Concat([typeof(string), typeof(string), typeof(StreamConfigurationOptions)]).ToArray();
-                var headersParameters = firstParameters.Concat([typeof(IHeadersProvider), typeof(StreamConfigurationOptions)]).ToArray();
-                var authParameters = firstParameters.Concat([typeof(StreamAuth), typeof(StreamConfigurationOptions)]).ToArray();
+                // Only the async overloads take the CancellationToken parameter.
+                var cancellation = suffix == "Async" ? [typeof(CancellationToken)] : Array.Empty<Type>();
+                var oauthParameters = firstParameters.Concat([typeof(string), typeof(string), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
+                var headersParameters = firstParameters.Concat([typeof(IHeadersProvider), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
+                var authParameters = firstParameters.Concat([typeof(StreamAuth), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
                 var oauth = typeof(ZerobusSdk).GetMethod(replacementName, oauthParameters);
                 var headers = typeof(ZerobusSdk).GetMethod(prefix + "WithHeadersProvider" + suffix, headersParameters);
                 var auth = typeof(ZerobusSdk).GetMethod(replacementName, authParameters);

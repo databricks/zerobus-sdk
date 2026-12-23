@@ -639,6 +639,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_recreate_retryable_1"),
             MockResponses.ErrorResponse(StatusCode.Unavailable, "recreate unavailable"),
+            MockResponses.CreateStreamResponse("test_stream_recreate_retryable_1_retry"),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
@@ -652,6 +653,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex!.IsRetryable, Is.True);
+        using var retried = sdk.RecreateStream(stream);
     }
 
     [Test]
@@ -663,6 +665,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_recreate_retryable_async_1"),
             MockResponses.ErrorResponse(StatusCode.Unavailable, "recreate unavailable"),
+            MockResponses.CreateStreamResponse("test_stream_recreate_retryable_async_1_retry"),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
@@ -676,6 +679,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex!.IsRetryable, Is.True);
+        await using var retried = await sdk.RecreateStreamAsync(stream);
     }
 
     [Test]

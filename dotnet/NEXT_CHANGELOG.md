@@ -37,9 +37,32 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
+- While `CloseAsync` runs, other calls on the stream wait until the close ends:
+  sync calls (`IsClosed()` included) block and async calls complete after it.
+  Before, they reached the closing stream at once. Migration: stop calling the
+  stream once a close starts, or pass a `CancellationToken` to async calls.
+- The async methods now declare the `CancellationToken` parameter in their
+  signature. Most direct calls keep compiling; method-group conversions and
+  calls inside expression trees may not. Migration: recompile, and use a lambda
+  such as `() => stream.FlushAsync()` or pass `default` for the token.
 
 ### New Features and Improvements
 
+- Every async method except `DisposeAsync` now takes an optional trailing
+  `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
+  the deprecated factories) and `RecreateStreamAsync` overloads, and on both
+  stream types `IngestRecordAsync`, `IngestRecordsAsync`,
+  `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
+  `GetUnackedRecordsAsync`. An already-canceled token starts no native work.
+  Except for recreate, cancellation after scheduling stops the wait only. A
+  canceled ingest may still become durable; do not retry it or it may be written
+  twice. A create canceled after scheduling disposes any stream delivered later.
+  Recreate honors cancellation only before native scheduling, including while it
+  waits for the source to close; after that it returns a stream or an exception.
+  Disposal waits for canceled native operations and reports a close failure if
+  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  no extra cancellation task or registration. See the README "Cancellation"
+  section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
@@ -190,6 +213,14 @@
 ### Bug Fixes
 
 - A `null` record in an async batch no longer leaks a native callback handle.
+- A second recreate of a source stream while one is running now fails with a
+  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
+  source's unacknowledged records twice.
+- When the source is disposed during a recreate, the recreate now closes and frees the
+  replacement stream instead of leaking it. This close can write the source's
+  unacknowledged records, so sending them again can duplicate them.
+- `CloseAsync` waits for running async native calls before closing. After a
+  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
@@ -293,6 +324,12 @@
 
 ### API Changes
 
+- Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
+  (including deprecated factories) and `RecreateStreamAsync` overloads, to
+  `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
+  `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
+  `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
+  `TypedZerobusStream`.
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
