@@ -122,8 +122,8 @@ impl IPCCompression {
 #[derive(Clone)]
 pub struct ArrowStreamConfigurationOptions {
     /// Maximum number of batches in flight before waiting for acknowledgment.
-    /// Default: 1,000. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
-    /// targets (a larger value makes stream creation raise a non-retryable error).
+    /// Default: 1,000. On 32-bit targets, a value above 536,870,911 makes stream creation raise
+    /// a non-retryable error.
     #[pyo3(get, set)]
     pub max_inflight_batches: i32,
 

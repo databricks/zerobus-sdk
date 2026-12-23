@@ -18,8 +18,8 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
     /// <c>null</c> uses the SDK default.
-    /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on a 64-bit process and lower on a
-    /// 32-bit process (a larger value fails stream creation with a non-retryable
+    /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455
+    /// on a 32-bit process (a larger value fails stream creation with a non-retryable
     /// <see cref="ZerobusException"/>; a huge value below the maximum can still fail for lack
     /// of memory). On a 32-bit process, a value above 4,294,967,295 makes stream creation
     /// throw <see cref="System.ArgumentOutOfRangeException"/> instead.

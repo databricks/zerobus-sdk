@@ -151,9 +151,8 @@
   targets and `CArrowStreamConfigurationOptions.max_inflight_batches` above
   2,305,843,009,213,693,951 on 64-bit targets (both lower on 32-bit targets: 268,435,455
   and 536,870,911) now fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not
-  retryable). Before, such values
-  panicked the core. A huge value below the maximum can still fail stream creation for lack
-  of memory; in-flight batches allocate nothing up front.
+  retryable). Before, such values panicked the core. A huge value below the maximum can
+  still fail stream creation for lack of memory; in-flight batches allocate nothing up front.
 - The async entry points whose completion callback must run exactly once — the
   stream-create entry points (OAuth, `CStreamAuth`, personal access token,
   headers provider), recreate, ingest (single record and batch, protobuf and

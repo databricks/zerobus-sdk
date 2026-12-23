@@ -906,7 +906,7 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
-| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails stream creation with a non-retryable error; a huge value below the maximum can still fail for lack of memory |
+| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. A huge value can still fail stream creation for lack of memory |
 | `recovery` | true | Enable reconnects after a stream is lost. When false and `createRetries` is unset, the first open also makes only one attempt |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1527,7 +1527,7 @@ Configuration options for stream behavior.
 ```typescript
 interface StreamConfigurationOptions {
     recordType?: RecordType;              // Optional; the schema on TableProperties selects the format. Default: RecordType.Proto
-    maxInflightRequests?: number;         // Default: 1,000,000; maximum 576,460,752,303,423,487 on 64-bit targets, lower on 32-bit
+    maxInflightRequests?: number;         // Default: 1,000,000; at most 268,435,455 on 32-bit targets
     recovery?: boolean;                   // Default: true
     recoveryTimeoutMs?: number;           // Default: 15,000
     recoveryBackoffMs?: number;           // Default: 2,000

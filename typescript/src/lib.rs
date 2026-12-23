@@ -57,9 +57,8 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
-            /// targets (a larger value makes stream creation reject with a non-retryable error; a huge
-            /// value below the maximum can still fail for lack of memory).
+            /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// reject with a non-retryable error. A huge value can still fail for lack of memory.
             pub max_inflight_requests: Option<u32>,
 
             /// Enable automatic stream recovery on transient failures.
@@ -2154,8 +2153,8 @@ macro_rules! define_arrow_stream_configuration_options {
         #[derive(Debug, Clone)]
         pub struct ArrowStreamConfigurationOptions {
             /// Maximum number of batches that can be in-flight (sent but not acknowledged).
-            /// Default: 1,000. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
-            /// targets (a larger value makes stream creation reject with a non-retryable error).
+            /// Default: 1,000. On 32-bit targets, a value above 536,870,911 makes stream creation
+            /// reject with a non-retryable error.
             pub max_inflight_batches: Option<u32>,
 
             /// Whether to enable automatic stream recovery on failure.

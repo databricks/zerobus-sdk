@@ -84,12 +84,9 @@
 - `flush()` and `waitForOffset()` no longer throw a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
-- `maxInflightRecords` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
-  32-bit targets) and `maxInflightBatches` above 2,305,843,009,213,693,951 on 64-bit targets
-  (536,870,911 on 32-bit targets) now make stream creation fail with a non-retryable
-  exception. Before,
-  such values crashed the process. A huge value below the maximum can still fail stream
-  creation for lack of memory; in-flight batches allocate nothing up front.
+- On 32-bit targets, `maxInflightRecords` above 268,435,455 and `maxInflightBatches` above
+  536,870,911 now make stream creation fail with a non-retryable exception. Before, such
+  values crashed the process.
 
 ### Documentation
 

@@ -88,12 +88,11 @@
   `recreate_stream()` now raises the replacement stream's real error instead of a generic
   retryable "Stream closed" error, so a terminal cause raises `NonRetriableException`. The
   Arrow Flight recovery path is fixed the same way.
-- `max_inflight_records` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
-  32-bit targets) and `max_inflight_batches` above 2,305,843,009,213,693,951 on 64-bit
-  targets (536,870,911 on 32-bit targets) now make stream creation raise a non-retryable
-  error. Before,
-  such values crashed the process. A huge value below the maximum can still fail stream
-  creation for lack of memory; in-flight batches allocate nothing up front.
+- `PersistentStreamBuilder.max_inflight_requests` above 576,460,752,303,423,487 on 64-bit
+  targets (268,435,455 on 32-bit targets) now makes stream creation raise a non-retryable
+  error, and so do `max_inflight_records` above 268,435,455 and `max_inflight_batches` above
+  536,870,911 on 32-bit targets. Before, such values crashed the process. A huge value below
+  the maximum can still fail stream creation for lack of memory.
 - Ingest after `close()` now raises the non-retryable `NonRetriableException` instead
   of the retryable `ZerobusException`. It still subclasses `ZerobusException`, so broad
   `except` handlers keep working. Ingest after a terminal stream failure now surfaces
