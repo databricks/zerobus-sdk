@@ -28,7 +28,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
 
     /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default)
     {
@@ -43,7 +43,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
 
     /// <inheritdoc cref="ZerobusStream.FlushAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
