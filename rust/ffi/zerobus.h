@@ -815,6 +815,9 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
  * unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
  * recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
  * another thread.
+ *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable invalid-argument error and no task is scheduled.
  */
 typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
                                                const struct CResult *result,
@@ -2055,6 +2058,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * valid during this call; free must not race its start. Free does not cancel a
  * pending recreate. The callback and its user data must remain valid until the
  * callback runs.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
                                              struct CArrowStream *stream,

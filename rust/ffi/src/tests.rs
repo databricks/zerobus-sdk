@@ -3715,6 +3715,35 @@ fn test_async_functions_reject_null_callbacks() {
     rejects_null_callback!(zerobus_stream_flush_async(stream));
     rejects_null_callback!(zerobus_stream_get_unacked_records_async(stream));
     rejects_null_callback!(zerobus_stream_close_async(stream));
+
+    // Rejecting the callback still frees the CStreamAuth user data.
+    use crate::zerobus_sdk_create_stream_with_auth_async;
+    let mut stream_auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    stream_auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    stream_auth.kind = crate::CStreamAuthKind::HEADERS_PROVIDER;
+    stream_auth.headers_callback = Some(headers);
+    stream_auth.user_data = provider_data;
+    stream_auth.free_user_data = Some(free_user_data);
+    rejects_null_callback!(zerobus_sdk_create_stream_with_auth_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        &stream_auth,
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 2);
+
+    let arrow_stream: *mut CArrowStream = ptr::null_mut();
+    rejects_null_callback!(zerobus_sdk_recreate_arrow_stream_async(sdk, arrow_stream));
+    rejects_null_callback!(zerobus_arrow_stream_ingest_batch_async(
+        arrow_stream,
+        bytes.as_ptr(),
+        bytes.len()
+    ));
+    rejects_null_callback!(zerobus_arrow_stream_wait_for_offset_async(arrow_stream, 1));
+    rejects_null_callback!(zerobus_arrow_stream_flush_async(arrow_stream));
+    rejects_null_callback!(zerobus_arrow_stream_close_async(arrow_stream));
     zerobus_sdk_free(sdk);
 }
 
@@ -7489,7 +7518,7 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
         assert!(!zerobus_sdk_recreate_arrow_stream_async(
             sdk,
             ptr::null_mut(),
-            record_arrow_create,
+            Some(record_arrow_create),
             completions.user_data(),
             &mut result,
         ));

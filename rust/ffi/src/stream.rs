@@ -2873,18 +2873,22 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
 /// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
 /// recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
 /// another thread.
-pub type CreateArrowStreamAsyncCallback =
-    extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable invalid-argument error and no task is scheduled.
+pub type CreateArrowStreamAsyncCallback = Option<
+    extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void),
+>;
 
 // spawn_arrow drops the completed future before invoking the callback, so the
 // callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
     future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
-    callback: CreateArrowStreamAsyncCallback,
+    callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     fn invoke(
-        callback: CreateArrowStreamAsyncCallback,
+        callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
         stream: Option<Arc<ZerobusArrowStream>>,
         result: CResult,
         user_data: *mut c_void,
@@ -2992,6 +2996,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// valid during this call; free must not race its start. Free does not cancel a
 /// pending recreate. The callback and its user data must remain valid until the
 /// callback runs.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable invalid-argument error and does not schedule a task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
     sdk: *mut CZerobusSdk,
@@ -3001,6 +3008,11 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         let sdk = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {

@@ -2121,7 +2121,7 @@ mod ffi_async_tests {
             assert!(!zerobus_sdk_recreate_arrow_stream_async(
                 sdk as *mut _,
                 stream as *mut _,
-                record_arrow_create_outcome,
+                Some(record_arrow_create_outcome),
                 recorder.user_data,
                 &mut result
             ));
@@ -2231,7 +2231,7 @@ mod ffi_async_tests {
         assert!(zerobus_sdk_recreate_arrow_stream_async(
             sdk as *mut _,
             source as *mut _,
-            record_arrow_create_outcome,
+            Some(record_arrow_create_outcome),
             recorder.user_data,
             &mut result
         ));
@@ -2323,7 +2323,7 @@ mod ffi_async_tests {
                 assert!(zerobus_sdk_recreate_arrow_stream_async(
                     sdk as *mut _,
                     source as *mut _,
-                    record_arrow_create_outcome,
+                    Some(record_arrow_create_outcome),
                     recorder.user_data,
                     &mut result
                 ));
@@ -2365,7 +2365,7 @@ mod ffi_async_tests {
                 assert!(zerobus_sdk_recreate_arrow_stream_async(
                     sdk as *mut _,
                     source as *mut _,
-                    record_arrow_create_outcome,
+                    Some(record_arrow_create_outcome),
                     recorder.user_data,
                     &mut result
                 ));
