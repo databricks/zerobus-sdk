@@ -606,7 +606,10 @@ impl DefaultTokenFactory {
             if e.is_timeout() {
                 Self::handle_http_error(e)
             } else {
-                ZerobusError::TokenFetchError(format!("Failed to read token response: {e}"))
+                ZerobusError::TokenFetchError(format!(
+                    "Failed to read token response: {}",
+                    sanitize_error_field(&e.to_string())
+                ))
             }
         })?;
         let body: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
@@ -734,26 +737,26 @@ impl DefaultTokenFactory {
     /// - Other client errors (other 4xx status codes - bad credentials, invalid request, etc.)
     /// - Builder errors (bad URL) and redirect loops, which retrying can't fix
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
+        // reqwest's text names a URL, a redirect target included, so it is
+        // capped and cleaned like the response fields.
+        let detail = sanitize_error_field(&error.to_string());
         if error.is_timeout() {
-            return ZerobusError::TokenFetchError(format!("Token request timed out: {}", error));
+            return ZerobusError::TokenFetchError(format!("Token request timed out: {detail}"));
         }
         if error.is_connect() {
-            return ZerobusError::TokenFetchError(format!("Network error: {}", error));
+            return ZerobusError::TokenFetchError(format!("Network error: {detail}"));
         }
         if let Some(status) = error.status() {
             // A reqwest send error carries a status but no response headers,
             // so a 408/429 here has no Retry-After hint.
-            return Self::classify_status_code(
-                status.as_u16(),
-                sanitize_error_field(&error.to_string()),
-            );
+            return Self::classify_status_code(status.as_u16(), detail);
         }
         if error.is_builder() || error.is_redirect() {
-            return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
+            return ZerobusError::InvalidUCTokenError(format!("Request failed: {detail}"));
         }
         // A dropped connection, a reset mid-exchange, or any other send
         // failure without a status: transient, so let the caller retry.
-        ZerobusError::TokenFetchError(format!("Network error: {}", error))
+        ZerobusError::TokenFetchError(format!("Network error: {detail}"))
     }
 
     /// Parses a fully qualified table name into its components.
@@ -863,7 +866,7 @@ fn is_invisible_format_char(c: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2066}'..='\u{206F}'
             | '\u{FEFF}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
@@ -1461,14 +1464,20 @@ mod tests {
     /// Like [`error_endpoint`], but declares `declared_len` bytes of body, so a
     /// shorter `body` is cut off mid-response.
     fn error_endpoint_with_length(status: u16, body: &[u8], declared_len: usize) -> String {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let mut response = format!(
             "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
         )
         .into_bytes();
         response.extend_from_slice(body);
+        raw_endpoint(response)
+    }
+
+    /// Answers every request with the raw `response` bytes after reading the
+    /// whole request, and returns the base URL.
+    fn raw_endpoint(response: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1647,6 +1656,8 @@ mod tests {
             '\u{2064}',
             '\u{2066}',
             '\u{2069}',
+            '\u{206a}',
+            '\u{206f}',
             '\u{feff}',
             '\u{fff9}',
             '\u{fffb}',
@@ -1663,7 +1674,7 @@ mod tests {
             );
         }
         assert_eq!(sanitize_error_field("a   b"), "a b");
-        for c in ['\u{ac}', '\u{2065}', '\u{e0080}'] {
+        for c in ['\u{ac}', '\u{2065}', '\u{2070}', '\u{e0080}'] {
             let kept = format!("a{c}b");
             assert_eq!(sanitize_error_field(&kept), kept, "{c:?}");
         }
@@ -1723,6 +1734,44 @@ mod tests {
         assert_eq!(details(r#"{"error":7}"#), "response body omitted");
         assert_eq!(details(""), "response body omitted");
         assert_eq!(oauth_error_details(None), "response body unreadable");
+    }
+
+    #[tokio::test]
+    async fn token_redirect_error_is_capped() {
+        let pad = "a".repeat(2 * MAX_OAUTH_ERROR_FIELD_CHARS);
+        let url = raw_endpoint(
+            format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: /oidc/v1/token?pad={pad}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes(),
+        );
+        let table = "main.default.events";
+        // The UC read-token mint doesn't follow redirects, so only these two
+        // paths reach reqwest's redirect error.
+        let client_credentials =
+            DefaultTokenFactory::fetch_token_inner(&url, table, "id", "secret", "123")
+                .await
+                .err()
+                .unwrap();
+        let exchange =
+            DefaultTokenFactory::fetch_exchanged_token_inner(&url, table, None, "subject", "123")
+                .await
+                .err()
+                .unwrap();
+        for err in [client_credentials, exchange] {
+            let ZerobusError::InvalidUCTokenError(message) = &err else {
+                panic!("expected InvalidUCTokenError, got {err:?}");
+            };
+            let detail = message
+                .strip_prefix("Request failed: ")
+                .unwrap_or_else(|| panic!("{message}"));
+            assert!(detail.starts_with("error following redirect"), "{detail}");
+            assert_eq!(
+                detail.chars().count(),
+                MAX_OAUTH_ERROR_FIELD_CHARS,
+                "{detail}"
+            );
+        }
     }
 
     #[tokio::test]

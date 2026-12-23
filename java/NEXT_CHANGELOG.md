@@ -46,6 +46,13 @@
 - The deprecated `recreateStream(ZerobusStream)` now re-ingests the unacknowledged records of a
   stream that failed on its own and was not closed first. It previously replayed none of them,
   losing them. If they can't be read, its future fails.
+- Token request errors now include only the HTTP status and the OAuth `error`
+  and `error_description` fields (or the Databricks `error_code` and `message`
+  fields), each capped at 256 characters with control, whitespace and invisible
+  format characters flattened to single spaces, instead of the raw response
+  body. A response without these fields is reported as `response body omitted`.
+  Migration: code that matched the server's raw error text should match those
+  fields instead.
 
 ### Documentation
 
