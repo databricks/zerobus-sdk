@@ -53,8 +53,7 @@ public class CancellationTests : IntegrationTestBase
 
         Assert.CatchAsync<OperationCanceledException>(async () => await createTask);
 
-        // The native create keeps running and delivers a stream after the mock
-        // delay. The wrapper must dispose it, which closes its gRPC call here.
+        // The native create still delivers a stream; the wrapper must dispose it, closing its gRPC call.
         await WaitForActiveStreamsAsync(fixture.MockServer, 0,
             "the stream delivered to the canceled create must be disposed");
     }
@@ -203,8 +202,7 @@ public class CancellationTests : IntegrationTestBase
         var recreates = new[] { first, second }
             .Select(source => Task.Run(() => sdk.RecreateStream(source)))
             .ToArray();
-        // Each server response waits 5 s, so a recreate that waited for the other
-        // would reach the server only after that delay.
+        // Each response waits 5 s, so a recreate that waited for the other would arrive late.
         var watch = Stopwatch.StartNew();
         while (fixture.MockServer.GetActiveEphemeralStreamCount() < 2 && watch.Elapsed < TimeSpan.FromSeconds(4))
             await Task.Delay(50);
@@ -352,12 +350,16 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
         var join = stream.CloseAsync();
         var ingest = stream.IngestRecordAsync("after-close"u8.ToArray());
+        Task[] syncCalls = [Task.Run(stream.IsClosed), Task.Run(stream.Flush)];
+        await Task.Delay(300);
         Assert.That(join.IsCompleted, Is.False, "async close must join the sync close");
         Assert.That(ingest.IsCompleted, Is.False, "ingest must wait for the sync close");
+        Assert.That(syncCalls.Any(t => t.IsCompleted), Is.False, "sync calls must wait for the sync close");
         await close.WaitAsync(TimeSpan.FromSeconds(10));
         await join.WaitAsync(TimeSpan.FromSeconds(10));
         try { await ingest.WaitAsync(TimeSpan.FromSeconds(10)); }
         catch (ZerobusException) { /* A closed stream rejects ingestion. */ }
+        Assert.That(SpinWait.SpinUntil(() => syncCalls.All(t => t.IsCompleted), TimeSpan.FromSeconds(10)), Is.True);
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
     }
 

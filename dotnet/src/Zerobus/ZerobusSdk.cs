@@ -442,8 +442,7 @@ public sealed class ZerobusSdk : IDisposable
         }
         catch
         {
-            // DisposeAsync frees the native stream even when its close fails, so an
-            // abandoned stream needs no further handling here.
+            // DisposeAsync frees the native stream even when its close fails.
         }
     }
 

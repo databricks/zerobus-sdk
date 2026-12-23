@@ -591,8 +591,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         Exception? error = null;
         try { await pending.ConfigureAwait(false); }
         catch (Exception ex) { error = ex; }
-        // All close waits were registered before BeginDispose set _disposed.
-        // Let their cancellation or completion update the observed flag first.
+        // Let the close waits registered before dispose update the observed flag first.
         if (_closeWaits is not null)
         {
             try { await Task.WhenAll(_closeWaits).ConfigureAwait(false); } catch { }
