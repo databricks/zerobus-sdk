@@ -758,11 +758,12 @@ Exceptions created by application code with the public constructor have
 SDK errors without native detail also use `Unknown` and `null`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
-returning a task. If the source stream is disposed before a recreate hands off the
-replacement, the task reports `ObjectDisposedException`. If closing the replacement
-also fails, the task reports both errors in an `AggregateException`. Operational
-`ZerobusException` errors are reported by the returned task (or value task for
-`DisposeAsync`).
+returning a task. A call that waits for a pending close reports `ObjectDisposedException`
+through its task if the stream is disposed during that wait. If the source stream is
+disposed before a recreate hands off the replacement, the task reports
+`ObjectDisposedException`. If closing the replacement also fails, the task reports both
+errors in an `AggregateException`. Operational `ZerobusException` errors are reported by
+the returned task (or value task for `DisposeAsync`).
 
 ### Cancellation
 

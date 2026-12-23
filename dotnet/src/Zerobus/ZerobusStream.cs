@@ -366,7 +366,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// before the native close ran and the stream is still open: then a later close tries again.
     /// Callers already waiting for that close still receive its failure. Other calls on the stream
     /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
-    /// calls return.
+    /// calls return. If the stream is disposed during that wait, an async call's task reports
+    /// <see cref="ObjectDisposedException"/>.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
