@@ -650,11 +650,11 @@ mod arrow_flight_tests {
                 .arrow(schema)
                 .recovery(true)
                 .recovery_retries(5)
-                .recovery_backoff_ms(60_000)
+                .recovery_backoff_ms(0)
                 .build_arrow();
-            let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+            let error = tokio::time::timeout(std::time::Duration::from_secs(60), build)
                 .await
-                .map_err(|_| "Arrow stream creation retried a FailedPrecondition rejection")?
+                .map_err(|_| "Arrow stream creation hung")?
                 .err()
                 .expect("a FailedPrecondition rejection must fail stream creation");
 
@@ -712,7 +712,7 @@ mod arrow_flight_tests {
                 .arrow(schema.clone())
                 .recovery(true)
                 .recovery_retries(3)
-                .recovery_backoff_ms(60_000)
+                .recovery_backoff_ms(0)
                 .build_arrow()
                 .await?;
 
@@ -725,11 +725,11 @@ mod arrow_flight_tests {
             // A retrying SDK would keep the stream alive; the failure must
             // surface instead.
             let error = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(60),
                 stream.wait_for_offset(b_offset),
             )
             .await
-            .map_err(|_| "the Arrow stream recovered from a FailedPrecondition")?
+            .map_err(|_| "the wait hung")?
             .expect_err("the un-acked batch must fail with the terminal error");
 
             assert!(

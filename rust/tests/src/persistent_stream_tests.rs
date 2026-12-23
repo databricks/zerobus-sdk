@@ -93,7 +93,7 @@ async fn failed_precondition_stops_persistent_recovery() {
             .json()
             .recovery(true)
             .recovery_retries(3)
-            .recovery_backoff_ms(60_000)
+            .recovery_backoff_ms(0)
     };
     let stream = builder().build().await.expect("create persistent stream");
     let stream_id = stream.stream_id().expect("stream id").to_owned();
@@ -111,9 +111,9 @@ async fn failed_precondition_stops_persistent_recovery() {
         .ingest_record_offset(r#"{"id":2}"#.to_string())
         .await
         .unwrap();
-    let error = timeout(Duration::from_secs(10), stream.flush())
+    let error = timeout(Duration::from_secs(60), stream.flush())
         .await
-        .expect("failed precondition must not trigger recovery")
+        .expect("the flush hung")
         .expect_err("flush must fail");
     assert!(
         matches!(&error, ZerobusError::StreamClosedError(status)

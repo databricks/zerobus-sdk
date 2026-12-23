@@ -7,8 +7,9 @@
 ### New Features and Improvements
 
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
-  non-retryable. Stream creation fails after one attempt and a lost stream is
-  not reconnected when the server answers with `FailedPrecondition` ("the system
+  non-retryable. Stream creation fails after one attempt, a lost stream is not
+  reconnected, and a `UnaryClient` `ingestRecord()` or `ingestRecords()` call is
+  not retried, when the server answers with `FailedPrecondition` ("the system
   is not in a state required for the operation's execution"), for example when
   ingestion is blocked for the workspace. The status stops recovery where the
   SDK classifies it as a stream error; the one unchanged exception is an error

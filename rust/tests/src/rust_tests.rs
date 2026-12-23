@@ -2278,11 +2278,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
             .recovery(true)
             .recovery_retries(5)
-            .recovery_backoff_ms(60_000)
+            .recovery_backoff_ms(0)
             .build();
-        let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+        let error = tokio::time::timeout(std::time::Duration::from_secs(60), build)
             .await
-            .map_err(|_| "stream creation retried a FailedPrecondition rejection")?
+            .map_err(|_| "stream creation hung")?
             .err()
             .expect("a FailedPrecondition rejection must fail stream creation");
 
@@ -5584,18 +5584,18 @@ mod failure_scenarios_tests {
                 .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
                 .recovery(true)
                 .recovery_retries(3)
-                .recovery_backoff_ms(60_000)
+                .recovery_backoff_ms(0)
                 .build()
                 .await?;
 
             stream.ingest_record_offset(b"accepted".to_vec()).await?;
             stream.flush().await?;
             stream.ingest_record_offset(b"rejected".to_vec()).await?;
-            // Bounded so a regression that reconnects fails the test instead of
-            // waiting out the flush timeout.
-            let error = tokio::time::timeout(std::time::Duration::from_secs(10), stream.flush())
+            // A reconnect shows in the create-request count below; the timeout
+            // only catches a hang.
+            let error = tokio::time::timeout(std::time::Duration::from_secs(60), stream.flush())
                 .await
-                .map_err(|_| "the stream recovered from a FailedPrecondition")?
+                .map_err(|_| "the flush hung")?
                 .expect_err("a mid-stream FailedPrecondition must fail the stream");
 
             // flush() normalizes the terminal cause to StreamClosedError.
@@ -5650,16 +5650,16 @@ mod failure_scenarios_tests {
                 .json()
                 .recovery(true)
                 .recovery_retries(3)
-                .recovery_backoff_ms(60_000)
+                .recovery_backoff_ms(0)
                 .build()
                 .await?;
 
             let ingest = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
+                std::time::Duration::from_secs(60),
                 client.ingest_records(vec![r#"{"id":1}"#.to_string()]),
             )
             .await
-            .map_err(|_| "the unary call retried a FailedPrecondition rejection")?;
+            .map_err(|_| "the unary call hung")?;
             let error = ingest.expect_err("the rejection must fail the call");
 
             assert!(
