@@ -41,7 +41,6 @@
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
-
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Direct calls that compile today keep compiling, but method-group
   conversions may not. Migration: recompile callers and use a lambda such as

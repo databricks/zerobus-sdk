@@ -51,6 +51,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <summary>
     /// Returns whether the stream has been closed
     /// </summary>
+    /// <remarks>Waits while a close is pending.</remarks>
     /// <exception cref="ObjectDisposedException"></exception>
     public bool IsClosed()
     {
@@ -363,7 +364,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// after you have finished any recovery operations. Later close calls join the same operation.
     /// Once a caller receives a close failure, later close calls succeed, unless that close failed
     /// before the native close ran and the stream is still open: then a later close tries again.
-    /// Callers already waiting for that close still receive its failure.
+    /// Callers already waiting for that close still receive its failure. Other calls on the stream
+    /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
+    /// calls return.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
