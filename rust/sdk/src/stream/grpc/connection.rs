@@ -6,6 +6,7 @@
 //! and persistent streams over `PersistentStream`.
 //! The Arrow Flight transport has its own equivalent under `stream/arrow/`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use prost::Message;
@@ -40,12 +41,17 @@ impl super::ZerobusStream {
     /// to invalidate cached credentials so the next attempt re-derives them.
     /// This covers IdP-revoked tokens, not a same-named table recreated within
     /// the token's lifetime, which the server accepts.
+    ///
+    /// Sets `rpc_started` just before the RPC starts, after the headers are
+    /// fetched, so a caller whose deadline fires knows whether the attempt was
+    /// waiting on the connection.
     pub(super) async fn create_stream_connection(
         channel: ZerobusClient<Channel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
+        rpc_started: &AtomicBool,
     ) -> ZerobusResult<StreamConnection> {
         let result = Self::create_stream_connection_inner(
             channel,
@@ -53,6 +59,7 @@ impl super::ZerobusStream {
             headers_provider,
             record_type,
             kind,
+            rpc_started,
         )
         .await;
         if let Err(err) = &result {
@@ -77,6 +84,7 @@ impl super::ZerobusStream {
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
+        rpc_started: &AtomicBool,
         recovery_timeout_ms: u64,
     ) -> ZerobusResult<StreamConnection> {
         let attempt_timeout = Duration::from_millis(recovery_timeout_ms);
@@ -89,6 +97,7 @@ impl super::ZerobusStream {
                 headers_provider,
                 record_type,
                 kind,
+                rpc_started,
             ),
         )
         .await
@@ -121,11 +130,13 @@ impl super::ZerobusStream {
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
+        rpc_started: &AtomicBool,
     ) -> ZerobusResult<StreamConnection> {
         let outbound = transport::make_outbound(kind);
         let headers = headers_provider.get_headers().await?;
         let stream_metadata = grpc_metadata_from_headers(headers, &table_properties.table_name)?;
 
+        rpc_started.store(true, Ordering::Relaxed);
         let (sink, mut inbound) =
             transport::open_rpc(outbound, &mut channel, stream_metadata).await?;
 

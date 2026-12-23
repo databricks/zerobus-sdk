@@ -166,10 +166,12 @@
   once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
   callback always runs exactly once instead of leaving the caller waiting
   forever.
-- A stream creation or recovery attempt that times out now opens a new connection
-  for the next attempt. Previously every retry reused the same connection, so when a
-  connection stopped responding without closing, each attempt waited its full
-  `recovery_timeout_ms` and stream creation failed after all retries.
+- When a stream creation or recovery attempt times out on a connection that has
+  already opened a stream, the next attempt now uses a new connection. Previously
+  every retry reused the same connection, so when a connection stopped responding
+  without closing, each attempt waited its full `recovery_timeout_ms` and stream
+  creation failed after all retries. A connection that is still being set up is
+  kept, so a slow dial can finish on a later attempt.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).

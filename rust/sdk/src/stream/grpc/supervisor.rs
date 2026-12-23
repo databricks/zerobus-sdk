@@ -174,6 +174,7 @@ impl ZerobusStream {
                         Err(e) => Err(e),
                         Ok(lease) => {
                             let channel = lease.client.clone();
+                            let rpc_started = AtomicBool::new(false);
                             let result = if is_initial {
                                 Self::create_initial_stream_connection(
                                     channel,
@@ -181,6 +182,7 @@ impl ZerobusStream {
                                     &headers_provider,
                                     record_type,
                                     kind,
+                                    &rpc_started,
                                     options.recovery_timeout_ms,
                                 )
                                 .await
@@ -193,6 +195,7 @@ impl ZerobusStream {
                                         &headers_provider,
                                         record_type,
                                         kind,
+                                        &rpc_started,
                                     ),
                                 )
                                 .await
@@ -203,12 +206,19 @@ impl ZerobusStream {
                                 })
                                 .and_then(|res| res)
                             };
-                            // A connection that stopped answering without closing never
-                            // errors, so every later attempt on it would time out too.
-                            if matches!(&result, Err(ZerobusError::CreateStreamError(status))
-                                if status.code() == GrpcCode::DeadlineExceeded)
-                            {
-                                channel_source.discard(&lease).await;
+                            match &result {
+                                Ok(_) => lease.mark_stream_opened(),
+                                // A connection that stopped answering without closing
+                                // never errors, so every later attempt on it would time
+                                // out too. A timeout before the RPC started, while
+                                // fetching headers, says nothing about the connection.
+                                Err(ZerobusError::CreateStreamError(status))
+                                    if status.code() == GrpcCode::DeadlineExceeded
+                                        && rpc_started.load(Ordering::Relaxed) =>
+                                {
+                                    channel_source.discard(&lease).await;
+                                }
+                                Err(_) => {}
                             }
                             result
                         }

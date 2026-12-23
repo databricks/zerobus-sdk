@@ -74,10 +74,12 @@
   maximum whose memory cannot be reserved also makes stream creation return a non-retryable
   error; on Linux, the OS can still kill the process later if it overcommits memory.
   In-flight batches allocate nothing up front.
-- A stream creation or recovery attempt that times out now opens a new connection
-  for the next attempt. Previously every retry reused the same connection, so when a
-  connection stopped responding without closing, each attempt waited its full
-  `RecoveryTimeoutMs` and stream creation failed after all retries.
+- When a stream creation or recovery attempt times out on a connection that has
+  already opened a stream, the next attempt now uses a new connection. Previously
+  every retry reused the same connection, so when a connection stopped responding
+  without closing, each attempt waited its full `RecoveryTimeoutMs` and stream
+  creation failed after all retries. A connection that is still being set up is
+  kept, so a slow dial can finish on a later attempt.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.
