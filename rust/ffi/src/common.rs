@@ -807,8 +807,9 @@ impl CStreamAuthKind {
 /// `free_user_data` is set, even if another size or field check rejects the
 /// struct. The hook runs exactly once: at once if no callback owner takes
 /// `user_data`; otherwise after the last owner drops and its callbacks return,
-/// which can be after a failed create returns. Without
-/// the hook, the caller must keep `user_data` alive until all callbacks finish.
+/// which can be after a failed create returns. A null hook gives no signal that
+/// the last callback has returned, so `user_data` and the callbacks must then
+/// stay valid for the life of the process.
 /// Callbacks and the free hook may run on internal threads, must be thread-safe,
 /// and must not unwind across the C boundary.
 /// Strings and the struct need only remain valid until the create call returns.

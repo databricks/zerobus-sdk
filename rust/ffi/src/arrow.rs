@@ -470,8 +470,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 /// `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
 /// `user_data` and invokes `free_user_data` exactly once on every path, after
 /// the last owner drops and its callbacks return, which can be after a failed
-/// create returns. The caller must never free `user_data` itself. Without the
-/// hook, the caller must keep `user_data` alive until all callbacks finish.
+/// create returns. The caller must never free `user_data` itself. A null hook
+/// gives no signal that the last callback has returned, so `user_data` and the
+/// callback must then stay valid for the life of the process.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,

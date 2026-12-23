@@ -719,8 +719,9 @@ typedef uint32_t CStreamAuthKind;
  * `free_user_data` is set, even if another size or field check rejects the
  * struct. The hook runs exactly once: at once if no callback owner takes
  * `user_data`; otherwise after the last owner drops and its callbacks return,
- * which can be after a failed create returns. Without
- * the hook, the caller must keep `user_data` alive until all callbacks finish.
+ * which can be after a failed create returns. A null hook gives no signal that
+ * the last callback has returned, so `user_data` and the callbacks must then
+ * stay valid for the life of the process.
  * Callbacks and the free hook may run on internal threads, must be thread-safe,
  * and must not unwind across the C boundary.
  * Strings and the struct need only remain valid until the create call returns.
@@ -946,8 +947,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
  * `user_data` and invokes `free_user_data` exactly once on every path, after
  * the last owner drops and its callbacks return, which can be after a failed
- * create returns. The caller must never free `user_data` itself. Without the
- * hook, the caller must keep `user_data` alive until all callbacks finish.
+ * create returns. The caller must never free `user_data` itself. A null hook
+ * gives no signal that the last callback has returned, so `user_data` and the
+ * callback must then stay valid for the life of the process.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
