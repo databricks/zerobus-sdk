@@ -404,8 +404,9 @@ callback owns `user_data`, and otherwise after the last callback returns, which
 can be after a failed create returns. A null struct, or one with a size below
 the minimum or above 4096, leaves `user_data` with the caller. A null
 `free_user_data` gives no signal that the last callback has returned:
-`user_data` and the callback must then stay valid for the life of the process. See `CStreamAuth` in the header for sizes,
-callback lifetime, and threading rules.
+`user_data` and the callback must then stay valid for the life of the process.
+See `CStreamAuth` in the header for sizes, callback lifetime, and threading
+rules.
 The existing per-auth create functions remain available.
 
 ### Authentication
