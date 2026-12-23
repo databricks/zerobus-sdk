@@ -848,6 +848,21 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
     })
 }
 
+/// Releases a C Data pair the caller handed over, when both pointers are non-null.
+///
+/// # Safety
+///
+/// Each non-null pointer must point to a valid, unreleased Arrow C Data struct that the
+/// caller passed to the FFI, and must not be used again after this call.
+unsafe fn release_c_data_pair(array: *mut CArrowArray, schema: *mut CArrowSchema) {
+    if !array.is_null() && !schema.is_null() {
+        unsafe {
+            drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+            drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+        }
+    }
+}
+
 fn with_imported_c_data<R: Copy>(
     stream: *mut CArrowStream,
     array: *mut CArrowArray,
@@ -858,12 +873,7 @@ fn with_imported_c_data<R: Copy>(
     ingest: impl FnOnce(&ZerobusArrowStream, RecordBatch) -> R,
 ) -> R {
     if !result_size_valid(result) {
-        if !array.is_null() && !schema.is_null() {
-            unsafe {
-                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
-                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
-            }
-        }
+        unsafe { release_c_data_pair(array, schema) };
         return failure;
     }
     ffi_guard(result, failure, move || {
@@ -1421,12 +1431,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     ffi_guard(ptr::null_mut(), false, move || {
         let Some(callback) = callback else {
             // Consume the pair as on every other validation failure.
-            if !array.is_null() && !schema.is_null() {
-                unsafe {
-                    drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
-                    drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
-                }
-            }
+            unsafe { release_c_data_pair(array, schema) };
             write_invalid_argument(result, "Callback must not be NULL", false);
             return false;
         };
