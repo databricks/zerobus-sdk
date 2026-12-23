@@ -131,6 +131,7 @@ public class StreamAuthTests
                     var attribute = method.GetCustomAttribute<ObsoleteAttribute>();
                     Assert.That(attribute, Is.Not.Null);
                     Assert.That(attribute!.IsError, Is.False);
+                    Assert.That(attribute.DiagnosticId, Is.EqualTo("ZEROBUS0001"));
                     Assert.That(attribute.Message, Does.StartWith($"Use {replacementName}("));
                     Assert.That(attribute.Message, Does.Contain(authHint));
                     Assert.That(attribute.Message, Does.Contain("2.0.0"));

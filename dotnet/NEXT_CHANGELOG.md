@@ -4,6 +4,11 @@
 
 ### Breaking Changes
 
+- On a 32-bit process, stream creation rejects `MaxInflightRequests` above
+  4,294,967,295. Before, stream creation failed with a non-retryable
+  `ZerobusException`; now `ArgumentOutOfRangeException` is thrown at the call.
+  Use a value within that limit.
+
 - Batch ingest returns `long?` (or `Task<long?>`) and returns `null` for an
   empty batch. Migration: replace `== -1` and `< 0` checks with `is null`.
   Those checks still compile, but they are never true now. To pass the result
@@ -85,8 +90,8 @@
   `ArgumentException`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
-  `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
-  `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
+  `RecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
+  `RecoveryBackoff` interval. The wait is never shorter than `RecoveryBackoff`; with
   the default 2 s it is 2–4 s per retry. If the server rejects a stream with
   ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
   plus jitter. Recovery of a gRPC stream after a failure also waits once before its
@@ -99,6 +104,27 @@
   window close to the previous one, lower `RecoveryRetries`.
 
 ### Deprecations
+
+- The millisecond stream options are deprecated and will be removed in 2.0.0. They
+  now read and set the new `TimeSpan?` properties and raise compiler warning
+  `ZEROBUS0002`. Replace a millisecond value `x` as follows:
+
+  | Old property | New assignment |
+  | --- | --- |
+  | `RecoveryTimeoutMs` | `RecoveryTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `RecoveryBackoffMs` | `RecoveryBackoff = TimeSpan.FromMilliseconds(x)` |
+  | `ServerLackOfAckTimeoutMs` | `ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `FlushTimeoutMs` | `FlushTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `StreamPausedMaxWaitTimeMs` | `StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(x)` |
+
+  Keep `null` for the native default. If both forms are set, the last assignment
+  wins. `TimeSpan` values are truncated to whole milliseconds; a positive value
+  below 1 ms becomes zero. Stream creation rejects negative durations with
+  `ArgumentOutOfRangeException`. A millisecond value above 922,337,203,685,477,
+  the milliseconds in `TimeSpan.MaxValue`, sets `TimeSpan.MaxValue` and reads
+  back as 922,337,203,685,477. To migrate such a value, for example
+  `ulong.MaxValue` for no timeout, use `TimeSpan.MaxValue`, because
+  `TimeSpan.FromMilliseconds` throws `OverflowException` for it.
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
@@ -247,3 +273,6 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
+  `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
+  (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.

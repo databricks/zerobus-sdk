@@ -95,6 +95,56 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void Create_NegativeDuration_AllFactoriesThrowAtCall(
+        [Values("auth", "oauth", "headers", "pat")] string kind,
+        [Values("untyped", "json", "proto")] string format,
+        [Values(false, true)] bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+        var provider = new Provider();
+        var options = StreamConfigurationOptions.Default with
+        {
+            RecordType = RecordType.Json,
+            RecoveryTimeout = TimeSpan.FromTicks(-1),
+        };
+        var table = new TableProperties("table");
+#pragma warning disable ZEROBUS0001
+        object Call() => (kind, format, useAsync) switch
+        {
+            ("auth", "untyped", false) => sdk.CreateStream(table, auth, options),
+            ("auth", "untyped", true) => sdk.CreateStreamAsync(table, auth, options),
+            ("auth", "json", false) => sdk.CreateJsonStream("table", auth, options),
+            ("auth", "json", true) => sdk.CreateJsonStreamAsync("table", auth, options),
+            ("auth", "proto", false) => sdk.CreateProtoStream("table", [1], auth, options),
+            ("auth", "proto", true) => sdk.CreateProtoStreamAsync("table", [1], auth, options),
+            ("oauth", "untyped", false) => sdk.CreateStream(table, "id", "secret", options),
+            ("oauth", "untyped", true) => sdk.CreateStreamAsync(table, "id", "secret", options),
+            ("oauth", "json", false) => sdk.CreateJsonStream("table", "id", "secret", options),
+            ("oauth", "json", true) => sdk.CreateJsonStreamAsync("table", "id", "secret", options),
+            ("oauth", "proto", false) => sdk.CreateProtoStream("table", [1], "id", "secret", options),
+            ("oauth", "proto", true) => sdk.CreateProtoStreamAsync("table", [1], "id", "secret", options),
+            ("headers", "untyped", false) => sdk.CreateStreamWithHeadersProvider(table, provider, options),
+            ("headers", "untyped", true) => sdk.CreateStreamWithHeadersProviderAsync(table, provider, options),
+            ("headers", "json", false) => sdk.CreateJsonStreamWithHeadersProvider("table", provider, options),
+            ("headers", "json", true) => sdk.CreateJsonStreamWithHeadersProviderAsync("table", provider, options),
+            ("headers", "proto", false) => sdk.CreateProtoStreamWithHeadersProvider("table", [1], provider, options),
+            ("headers", "proto", true) => sdk.CreateProtoStreamWithHeadersProviderAsync("table", [1], provider, options),
+            ("pat", "untyped", false) => sdk.CreateStreamWithPersonalAccessToken(table, "token", options),
+            ("pat", "untyped", true) => sdk.CreateStreamWithPersonalAccessTokenAsync(table, "token", options),
+            ("pat", "json", false) => sdk.CreateJsonStreamWithPersonalAccessToken("table", "token", options),
+            ("pat", "json", true) => sdk.CreateJsonStreamWithPersonalAccessTokenAsync("table", "token", options),
+            ("pat", "proto", false) => sdk.CreateProtoStreamWithPersonalAccessToken("table", [1], "token", options),
+            ("pat", "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [1], "token", options),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore ZEROBUS0001
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo(
+            $"RecoveryTimeout must be non-negative. (Parameter 'options'){Environment.NewLine}Actual value was {TimeSpan.FromTicks(-1)}."));
+    }
+
+    [Test]
     public void CreateAsync_NativeSchedulingFailure_ReturnsFaultedTask()
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);

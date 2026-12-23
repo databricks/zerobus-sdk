@@ -445,7 +445,7 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
         {
             MaxInflightRequests = 100,
             Recovery = true,
-            RecoveryBackoffMs = 0,
+            RecoveryBackoff = TimeSpan.FromMilliseconds(0),
             RecoveryRetries = 1,
         };
 
