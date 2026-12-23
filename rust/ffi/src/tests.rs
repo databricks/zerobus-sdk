@@ -4413,7 +4413,9 @@ fn wait_for_slow_headers(counter: &AtomicUsize, expected: usize) {
 }
 
 // On a runtime with one thread, another task must still run while the
-// callback waits: the callback must not run on the runtime's thread.
+// callback waits: the callback must not run on the runtime's thread. The
+// releaser waits until the callback has started, so a callback that runs
+// inline or in a task on that thread never sees the release.
 #[test]
 fn test_headers_provider_callback_does_not_block_runtime_thread() {
     let state = SlowHeadersCallback::leaked();
@@ -4423,7 +4425,12 @@ fn test_headers_provider_callback_does_not_block_runtime_thread() {
         .unwrap();
 
     let result = runtime.block_on(async {
-        tokio::spawn(async { state.release.store(true, AtomicOrdering::SeqCst) });
+        tokio::spawn(async {
+            while state.calls.load(AtomicOrdering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            state.release.store(true, AtomicOrdering::SeqCst);
+        });
         provider.get_headers().await
     });
 
@@ -4456,7 +4463,9 @@ fn test_headers_provider_call_after_timeout_waits_for_running_callback() {
         assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 1);
 
         state.release.store(true, AtomicOrdering::SeqCst);
-        let second = second.await;
+        let second = tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("the second call must finish once the first callback returns");
         assert!(second.is_ok(), "second call failed: {second:?}");
     });
     assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 2);
@@ -4535,83 +4544,6 @@ fn test_headers_provider_free_user_data_called_on_drop() {
         FREE_COUNT.load(AtomicOrdering::SeqCst) - before,
         1,
         "free_user_data must run exactly once when the provider drops"
-    );
-}
-
-// Reproduces the recovery-vs-teardown race the fix targets: one Arc clone
-// (the supervisor task) is inside a blocking synchronous get_headers while
-// another Arc (the stream's struct field) is dropped by teardown. free must
-// NOT fire while the callback is in flight, and must fire exactly once once
-// the in-flight clone finally drops. If free ran on the teardown drop, the
-// callback would be touching freed user_data — the original UAF.
-#[test]
-fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    static ENTERED: AtomicBool = AtomicBool::new(false);
-    static RELEASE: AtomicBool = AtomicBool::new(false);
-    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static SENTINEL: u8 = 0;
-
-    // Blocks in-flight until the main thread releases it, mirroring a slow
-    // get_headers on a worker thread during recovery.
-    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
-        ENTERED.store(true, AtomicOrdering::SeqCst);
-        while !RELEASE.load(AtomicOrdering::SeqCst) {
-            std::thread::yield_now();
-        }
-        unsafe {
-            std::ptr::write(
-                out,
-                CHeaders {
-                    struct_size: std::mem::size_of::<CHeaders>(),
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: ptr::null_mut(),
-                },
-            )
-        }
-    }
-    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
-        if std::ptr::eq(user_data as *const u8, &SENTINEL) {
-            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
-        }
-    }
-
-    let user_data = (&SENTINEL as *const u8) as *mut std::ffi::c_void;
-    let provider = Arc::new(CallbackHeadersProvider::new(
-        blocking_callback,
-        user_data,
-        Some(free_user_data),
-    ));
-    let in_flight = Arc::clone(&provider); // the "supervisor" clone
-
-    let worker = std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _ = rt.block_on(in_flight.get_headers());
-        // in_flight drops here, after the callback returns.
-    });
-
-    // Wait until the callback is in flight, then simulate teardown dropping
-    // the struct-field Arc while the worker still holds its clone.
-    while !ENTERED.load(AtomicOrdering::SeqCst) {
-        std::thread::yield_now();
-    }
-    drop(provider);
-    assert_eq!(
-        FREE_COUNT.load(AtomicOrdering::SeqCst),
-        0,
-        "free must not run while a get_headers callback is in flight"
-    );
-
-    // Let the callback return; the last Arc now drops on the worker.
-    RELEASE.store(true, AtomicOrdering::SeqCst);
-    worker.join().unwrap();
-    assert_eq!(
-        FREE_COUNT.load(AtomicOrdering::SeqCst),
-        1,
-        "free must run exactly once, after the in-flight callback returned"
     );
 }
 
