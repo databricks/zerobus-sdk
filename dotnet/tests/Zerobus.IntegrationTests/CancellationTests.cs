@@ -438,10 +438,15 @@ public class CancellationTests : IntegrationTestBase
         };
         var ptr = (IntPtr)typeof(ZerobusStream).GetField("_ptr", Private)!.GetValue(caller)!;
         var result = CResult.Create();
-        Assert.That(NativeMethods.StreamFlushAsync(ptr, callback, IntPtr.Zero, ref result), Is.True);
-        var error = await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        GC.KeepAlive(callback);
-        return error;
+        try
+        {
+            Assert.That(NativeMethods.StreamFlushAsync(ptr, callback, IntPtr.Zero, ref result), Is.True);
+            return await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            GC.KeepAlive(callback);
+        }
     }
 
     [Test]
