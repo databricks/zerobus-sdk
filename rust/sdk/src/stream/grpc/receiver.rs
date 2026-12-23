@@ -65,6 +65,9 @@ impl ZerobusStream {
             let mut close_initiated = false;
             // Set once the server has sent a close signal, whether or not recovery is enabled.
             let mut close_announced = false;
+            // Set when the loop read the end of the response stream. A read after it can only
+            // report the transport's reset, not a server status.
+            let mut inbound_ended = false;
 
             'recv_loop: loop {
                 if let Some(deadline) = pause_deadline {
@@ -190,6 +193,7 @@ impl ZerobusStream {
                     Ok(Ok(None)) => {
                         // The server answers the caller's half-close with EOF. That is expected only
                         // when the request was half-closed and every record was acknowledged.
+                        inbound_ended = true;
                         if half_close_token.is_cancelled()
                             && request_half_closed.load(Ordering::Acquire)
                             && landing_zone.len() == 0
@@ -248,7 +252,7 @@ impl ZerobusStream {
                 half_close_token.cancel();
                 #[cfg(feature = "test-hooks")]
                 super::sender::TeardownPauses::park(&hooks.before_drain).await;
-                let ended_by_eof = drain_applying_acks(
+                let drain_end = drain_applying_acks(
                     &mut inbound,
                     drain_window,
                     &landing_zone,
@@ -260,13 +264,22 @@ impl ZerobusStream {
                     &mut close_announced,
                 )
                 .await;
-                // An end of stream that leaves records unacknowledged is a failure, as it is in the
-                // receive loop. An announced rotation is expected.
-                if ended_by_eof && !close_announced && landing_zone.len() > 0 {
-                    let error = ZerobusError::StreamClosedError(GrpcStatus::ok(
-                        "Stream closed by server without errors.",
-                    ));
-                    let _ = server_error_tx.send(Some(error));
+                // Only the stats take what ended the drain: a closed stream's waiters report the
+                // close, and a rotation resends what is left.
+                match drain_end {
+                    // An end of stream that leaves records unacknowledged is a failure, as it is
+                    // in the receive loop. An announced rotation is expected.
+                    DrainEnd::Eof if !close_announced && landing_zone.len() > 0 => {
+                        server_error_tx.record(&ZerobusError::StreamClosedError(GrpcStatus::ok(
+                            "Stream closed by server without errors.",
+                        )));
+                    }
+                    DrainEnd::Status(status) if !inbound_ended => {
+                        server_error_tx.record(&ZerobusError::StreamClosedError(
+                            GrpcStatus::from_tonic(&status),
+                        ));
+                    }
+                    DrainEnd::Eof | DrainEnd::Status(_) | DrainEnd::Stopped => {}
                 }
             } else if close_initiated {
                 // Drain remaining server messages so the server sees END_STREAM instead of
@@ -311,6 +324,16 @@ impl ZerobusStream {
     }
 }
 
+/// How the final-ack read in [`drain_applying_acks`] ended.
+enum DrainEnd {
+    /// The server ended the response stream.
+    Eof,
+    /// The server ended the response stream with an error status.
+    Status(tonic::Status),
+    /// The window elapsed or an invalid ack stopped the read.
+    Stopped,
+}
+
 /// Reads responses until the server ends the stream or `window` elapses, and applies the
 /// acks it delivers, so those records are not sent again.
 #[allow(clippy::too_many_arguments)]
@@ -324,7 +347,7 @@ async fn drain_applying_acks(
     stream_stats: &StreamStatsState,
     last_acked_offset: &mut OffsetId,
     close_announced: &mut bool,
-) -> bool {
+) -> DrainEnd {
     let deadline = tokio::time::Instant::now() + window;
     loop {
         match tokio::time::timeout_at(deadline, inbound.message()).await {
@@ -346,21 +369,22 @@ async fn drain_applying_acks(
                 {
                     // An invalid ack ends the read. The rest is sent again.
                     warn!("Stopped reading final acks after an invalid ack: {error}");
-                    return false;
+                    return DrainEnd::Stopped;
                 }
             }
             Ok(Ok(Some(InboundMessage::Close(_)))) => *close_announced = true,
             // Nothing to apply.
             Ok(Ok(Some(_))) => {}
-            Ok(Ok(None)) => return true,
-            // Transport failed, or the window elapsed.
-            Ok(Err(_)) | Err(_) => return false,
+            Ok(Ok(None)) => return DrainEnd::Eof,
+            Ok(Err(status)) => return DrainEnd::Status(status),
+            Err(_elapsed) => return DrainEnd::Stopped,
         }
     }
 }
 
 /// Completes every record covered by the ack and advances `last_acked_offset`.
 /// Validation runs first, so an invalid ack changes nothing.
+#[allow(clippy::too_many_arguments)]
 async fn apply_ack(
     landing_zone: &RecordLandingZone,
     oneshot_map: &Arc<tokio::sync::Mutex<OneshotMap>>,

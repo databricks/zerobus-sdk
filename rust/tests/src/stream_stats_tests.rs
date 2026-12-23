@@ -13,7 +13,7 @@ use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGa
 
 use crate::utils::{
     create_test_arrow_schema, create_test_descriptor_proto, create_test_record_batch,
-    setup_tracing, TestHeadersProvider,
+    run_with_paused_time_watchdog_timeout, setup_tracing, TestHeadersProvider,
 };
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
@@ -283,9 +283,9 @@ mod grpc_stream_stats {
     {
         let (mock_server, server_url) = start_mock_server().await?;
         let end = if announced {
-            MockResponse::CloseStreamSignalAndEnd {
+            MockResponse::CloseStreamSignalThenEnd {
                 duration_seconds: 5,
-                delay_ms: 0,
+                end_after_ms: 0,
             }
         } else {
             MockResponse::EndStream { delay_ms: 0 }
@@ -421,15 +421,33 @@ mod grpc_stream_stats {
         Ok(())
     }
 
+    // How the server ends the response stream once the drain has started.
+    enum DrainEndScript {
+        Eof,
+        CloseSignalThenEof,
+        Status(tonic::Status),
+    }
+
     // The flush times out with a record unacknowledged, and the server ends the stream only after
-    // the receiver's drain has started, so the drain reads the end.
+    // the receiver's drain has started, so the drain reads the end. Virtual time stands still
+    // during the real I/O, so neither the teardown wait nor the drain window can run out first.
     async fn drain_after_flush_timeout(
-        send_close_signal: bool,
-    ) -> Result<StreamStats, Box<dyn std::error::Error>> {
+        end: DrainEndScript,
+    ) -> Result<(ZerobusStream, StreamStats), Box<dyn std::error::Error>> {
+        const FLUSH_TIMEOUT_MS: u64 = 200;
         let (mock_server, server_url) = start_mock_server().await?;
-        let eof_gate = Arc::new(MockResponseGate::new());
+        let end_gate = Arc::new(MockResponseGate::new());
+        let (close_signal_seconds, end_status) = match end {
+            DrainEndScript::Eof => (None, None),
+            DrainEndScript::CloseSignalThenEof => (Some(5), None),
+            DrainEndScript::Status(status) => (None, Some(status)),
+        };
         mock_server
-            .script_half_close(Some(Arc::clone(&eof_gate)), send_close_signal.then_some(5))
+            .script_half_close(
+                Some(Arc::clone(&end_gate)),
+                close_signal_seconds,
+                end_status,
+            )
             .await;
         mock_server
             .inject_responses(
@@ -441,56 +459,98 @@ mod grpc_stream_stats {
             )
             .await;
 
-        let mut stream = sdk_for(&server_url)?
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(false)
-            .flush_timeout_ms(200)
-            .build()
-            .await?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .max_inflight_requests(100)
+                    .recovery(false)
+                    .flush_timeout_ms(FLUSH_TIMEOUT_MS)
+                    .build()
+                    .await?;
 
-        stream.ingest_record_offset(b"unacked".to_vec()).await?;
-        let (reached, proceed) = stream.arm_before_drain_barrier().await;
-        let release = async {
-            tokio::time::timeout(Duration::from_secs(10), reached.notified())
-                .await
-                .expect("receiver must reach the drain");
-            proceed.notify_one();
-            eof_gate.release();
-        };
-        let (close_result, ()) = tokio::join!(stream.close(), release);
-        assert!(close_result.is_err(), "flush must time out");
-        Ok(stream.stats())
+                stream.ingest_record_offset(b"unacked".to_vec()).await?;
+                let (reached, proceed) = stream.arm_before_drain_barrier().await;
+                let release = async {
+                    // `join!` polls `close()` first, which registers its flush deadline.
+                    tokio::time::advance(Duration::from_millis(FLUSH_TIMEOUT_MS)).await;
+                    reached.notified().await;
+                    proceed.notify_one();
+                    end_gate.release();
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), release);
+                assert!(close_result.is_err(), "flush must time out");
+                let stats = stream.stats();
+                Ok::<_, Box<dyn std::error::Error>>((stream, stats))
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn flush_timeout_then_server_eof_during_drain_is_recorded(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
-        let stats = drain_after_flush_timeout(false).await?;
+        let (stream, stats) = drain_after_flush_timeout(DrainEndScript::Eof).await?;
         assert_eq!(stats.records_in_flight, 1);
         let error = stats
             .last_error
             .expect("end of stream read by the drain with records outstanding must be recorded");
         assert!(error.message.contains("closed by server without errors"));
+        // Only the stats take the drain's end, so a flush on the closed stream reports the close.
+        let flush_error = stream
+            .flush()
+            .await
+            .expect_err("the record was never acknowledged");
+        assert!(
+            flush_error
+                .to_string()
+                .contains("Stream closed during flush"),
+            "flush returned {flush_error}"
+        );
         Ok(())
     }
 
     // The server first sends a close signal, which the drain must honor, so the end of stream that
     // follows is the announced rotation and is not recorded.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn flush_timeout_then_close_signal_and_eof_during_drain_is_not_recorded(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
-        let stats = drain_after_flush_timeout(true).await?;
+        let (_stream, stats) =
+            drain_after_flush_timeout(DrainEndScript::CloseSignalThenEof).await?;
         assert_eq!(stats.records_in_flight, 1);
         assert!(
             stats.last_error.is_none(),
             "announced close during drain recorded {:?}",
             stats.last_error
+        );
+        Ok(())
+    }
+
+    // An error status that ends the stream during the drain is recorded, as the receive loop
+    // records it.
+    #[tokio::test(start_paused = true)]
+    async fn flush_timeout_then_server_status_during_drain_is_recorded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (_stream, stats) = drain_after_flush_timeout(DrainEndScript::Status(
+            tonic::Status::unavailable("server going away"),
+        ))
+        .await?;
+        assert_eq!(stats.records_in_flight, 1);
+        let error = stats
+            .last_error
+            .expect("a status read by the drain must be recorded");
+        assert_eq!(error.grpc_code(), Some(GrpcCode::Unavailable));
+        assert!(
+            error.message.contains("server going away"),
+            "{}",
+            error.message
         );
         Ok(())
     }
@@ -1091,6 +1151,61 @@ mod arrow_stream_stats {
         assert!(
             stats.last_error.is_none(),
             "interrupted rotation recorded {:?}",
+            stats.last_error
+        );
+        Ok(())
+    }
+
+    // A close whose flush runs out of time ends on the caller's own deadline, which is not a
+    // stream error, so it is not recorded, as on gRPC.
+    #[tokio::test]
+    async fn close_flush_timeout_is_not_recorded() -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        // Never released, so the batch is never acknowledged.
+        let ack_gate = Arc::new(MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::GatedBatchAck {
+                    ack_up_to_offset: 0,
+                    ack_up_to_records: 10,
+                    gate: Arc::clone(&ack_gate),
+                }],
+            )
+            .await;
+
+        let mut stream = sdk_for(&server_url)?
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .arrow(schema.clone())
+            .recovery(false)
+            .flush_timeout_ms(200)
+            .build_arrow()
+            .await?;
+
+        stream
+            .ingest_batch(create_test_record_batch(
+                schema.clone(),
+                ids_ten(),
+                names_ten(),
+            ))
+            .await?;
+        let error = stream
+            .close()
+            .await
+            .expect_err("close must run out of its flush deadline");
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::DeadlineExceeded),
+            "close returned {error}"
+        );
+        let stats = stream.stats();
+        assert_eq!(stats.records_in_flight, 10);
+        assert!(
+            stats.last_error.is_none(),
+            "the close's own flush timeout was recorded: {:?}",
             stats.last_error
         );
         Ok(())

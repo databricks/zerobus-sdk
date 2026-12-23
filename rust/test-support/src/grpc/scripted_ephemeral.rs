@@ -255,6 +255,10 @@ impl ResponsePolicy for ScriptedPolicy {
                     };
                     let _ = tx.send(Ok(response)).await;
                 }
+                let end_status = self.server.half_close_end_status.lock().await.clone();
+                if let Some(status) = end_status {
+                    let _ = tx.send(Err(status)).await;
+                }
                 false
             }
             StreamEvent::Message(request) => {
