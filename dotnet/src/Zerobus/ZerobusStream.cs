@@ -40,7 +40,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private readonly object _drainLock = new();
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
-    private int _closeObserved;
     private int _recreateClaimed;
 
     internal ZerobusStream(IntPtr ptr)
@@ -403,17 +402,17 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
             ptr = GetNativePointerForCall();
             pending = _pendingClose!;
-            if (pending is { IsCompleted: true } && Volatile.Read(ref _closeObserved) != 0)
+            if (pending is { IsCompleted: true } && IsCloseObserved(pending))
             {
                 // A close that failed before the native close ran left the stream open: try again.
                 if (!pending.IsFaulted || NativeMethods.StreamIsClosed(ptr))
                     return Task.CompletedTask;
                 pending = null!;
-                Volatile.Write(ref _closeObserved, 0);
             }
             if (pending is null)
             {
-                completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Each attempt carries its own observed flag, so a late waiter marks only the attempt it joined.
+                completion = new(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
                 pending = completion.Task;
                 Volatile.Write(ref _pendingClose, pending);
             }
@@ -451,12 +450,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
                     NativeInterop.StreamClose(ptr);
             }
             finally { EndAsyncOperation(); }
-            Volatile.Write(ref _closeObserved, 1);
+            MarkCloseObserved(completion.Task);
             completion.TrySetResult();
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _closeObserved, 1);
+            MarkCloseObserved(completion.Task);
             completion.TrySetException(ex);
         }
     }
@@ -485,9 +484,13 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         finally
         {
             if (!wait.IsCanceled)
-                Volatile.Write(ref _closeObserved, 1);
+                MarkCloseObserved(pending);
         }
     }
+
+    private static void MarkCloseObserved(Task attempt) => Volatile.Write(ref ((StrongBox<int>)attempt.AsyncState!).Value, 1);
+
+    private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
@@ -594,7 +597,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             try { await Task.WhenAll(_closeWaits).ConfigureAwait(false); } catch { }
         }
-        return Volatile.Read(ref _closeObserved) == 0 ? error : null;
+        return IsCloseObserved(pending) ? null : error;
     }
 
     private Task WaitForDrainAsync()

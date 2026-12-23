@@ -362,25 +362,6 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Close_RepeatAfterSeenFailure_ReturnsWithoutError([Values] bool useAsync)
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-            [MockResponses.CreateStreamResponse("sync_close_failure"),
-             MockResponses.RecordAckResponse(0, delayMs: 3000)]);
-        using var sdk = CreateDefaultSdk(fixture);
-        var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
-        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
-        await stream.IngestRecordAsync("record"u8.ToArray());
-        if (useAsync)
-            Assert.ThrowsAsync<ZerobusException>(async () => await stream.CloseAsync());
-        else
-            Assert.Throws<ZerobusException>(() => stream.Close());
-        Assert.DoesNotThrow(() => stream.Close());
-        Assert.DoesNotThrowAsync(async () => await stream.CloseAsync());
-    }
-
-    [Test]
     public async Task Close_RetryAfterFailureBeforeNativeClose_ClosesStream([Values] bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -395,6 +376,31 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(target.IsClosed(), Is.False);
         if (useAsync) await target.CloseAsync(); else target.Close();
         Assert.That(target.IsClosed(), Is.True, "the retry must reach the native close");
+    }
+
+    [Test]
+    public async Task Dispose_LateWaiterOfFailedClose_StillReportsRetryFailure()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.CreateStreamResponse("close_target"), MockResponses.CreateStreamResponse("close_caller"),
+             MockResponses.RecordAckResponse(0, delayMs: 3000)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
+        await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
+        await using var caller = await sdk.CreateStreamAsync(
+            CreateTableProperties(), StreamAuth.Headers(new CloseOnHeadersProvider(target)), CreateDefaultOptions());
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var failed = (Task)typeof(ZerobusStream).GetField("_pendingClose", flags)!.GetValue(target)!;
+        await target.IngestRecordAsync("record"u8.ToArray());
+        using var cts = new CancellationTokenSource();
+        var retry = target.CloseAsync(cts.Token);
+        cts.Cancel();
+        Assert.CatchAsync<OperationCanceledException>(async () => await retry);
+        // A waiter of the failed close that resumes only now must not mark the retry as observed.
+        var late = (Task)typeof(ZerobusStream).GetMethod("ObserveCloseAsync", flags)!.Invoke(target, [failed, CancellationToken.None])!;
+        Assert.CatchAsync<ZerobusException>(async () => await late);
+        Assert.Throws<ZerobusException>(target.Dispose, "the retry failed and no wait observed it");
     }
 
     private sealed class CloseOnHeadersProvider(ZerobusStream target) : IHeadersProvider
@@ -426,6 +432,7 @@ public class CancellationTests : IntegrationTestBase
         var joinedError = Assert.ThrowsAsync<ZerobusException>(async () => await second);
         Assert.That(joinedError!.ErrorCode, Is.EqualTo(error!.ErrorCode));
         Assert.DoesNotThrowAsync(async () => await stream.CloseAsync());
+        Assert.DoesNotThrow(() => stream.Close());
     }
 
     [Test]
