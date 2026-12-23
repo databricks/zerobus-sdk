@@ -241,7 +241,6 @@ public class AsyncContractTests
     {
         var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
-#pragma warning disable ZEROBUS0001
         void Call()
         {
             switch (kind, format)
@@ -252,7 +251,6 @@ public class AsyncContractTests
                 case ("headers", "proto"): _ = sdk.CreateProtoStreamWithHeadersProviderAsync("table", [1], new Provider()); break;
             }
         }
-#pragma warning restore ZEROBUS0001
         Assert.Throws<ObjectDisposedException>(Call);
     }
 
