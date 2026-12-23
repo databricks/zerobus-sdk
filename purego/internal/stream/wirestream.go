@@ -78,6 +78,10 @@ type ephemeralOpener struct {
 	mu   sync.Mutex
 	conn *transport.Conn
 	dial func() (*transport.Conn, error)
+	// readyAtOpen records whether conn was already up when the latest Open
+	// started. Only such a conn is discarded on timeout; one that came up during
+	// the attempt has just finished dialing, so the retry reuses it.
+	readyAtOpen bool
 }
 
 // NewEphemeralOpener returns an opener backed by conn.
@@ -100,6 +104,7 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 		o.conn = conn
 	}
 	conn := o.conn
+	o.readyAtOpen = conn.Ready()
 	o.mu.Unlock()
 
 	s, err := conn.Open(ctx, p)
@@ -109,21 +114,23 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 	return s, nil
 }
 
-// OpenTimedOut discards a connection that is up but did not answer the open. A
-// connection still dialing is kept, so the next attempt completes the same dial.
+// OpenTimedOut discards a connection that was up when the timed-out attempt
+// started and is still up but did not answer. Other connections are kept, so
+// the next attempt reuses or completes them.
 func (o *ephemeralOpener) OpenTimedOut() {
 	if o.dial == nil {
 		return
 	}
 	o.mu.Lock()
 	conn := o.conn
-	if conn == nil || !conn.Ready() {
+	if conn == nil || !o.readyAtOpen || !conn.Ready() {
 		o.mu.Unlock()
 		return
 	}
 	o.conn = nil
 	o.mu.Unlock()
-	_ = conn.Close()
+	// ClientConn.Close can wait on a stalled writer; keep that off the retry path.
+	go func() { _ = conn.Close() }()
 }
 
 func (o *ephemeralOpener) Close() error {
