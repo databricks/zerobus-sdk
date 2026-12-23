@@ -395,10 +395,11 @@ impl<'a> StreamBuilder<'a> {
     /// receives `n / stream_count` capacity; any remainder is unused. The
     /// budget must be at least the number of sub-streams.
     ///
-    /// The maximum is 10,000,000. A larger value fails with a non-retryable
-    /// error when the stream is built; the landing zone preallocates 32 bytes
-    /// per slot, so a huge value would try to allocate memory the process does
-    /// not have.
+    /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
+    /// 32-bit targets. A larger value fails with a non-retryable error when
+    /// the stream is built. A huge value below the maximum can still fail
+    /// stream creation for lack of memory: the landing zone preallocates about
+    /// 32 bytes per in-flight request.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -471,8 +472,10 @@ impl<'a> StreamBuilder<'a> {
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
     /// unused. The budget must be at least the lane count.
     ///
-    /// The maximum is 1,000,000,000 on 64-bit targets and lower on 32-bit targets. A larger value
-    /// fails with a non-retryable error when the stream is built.
+    /// The maximum is 2,305,843,009,213,693,951 on 64-bit targets and lower on
+    /// 32-bit targets. A larger value fails with a non-retryable error when
+    /// the stream is built. In-flight batches allocate nothing up front, so a
+    /// huge value below the maximum does not reserve memory.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;

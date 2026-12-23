@@ -28,28 +28,32 @@ pub mod defaults {
     pub const CALLBACK_MAX_WAIT_TIME_MS: u64 = 5_000;
     /// Default: max ingest payload, slightly below the 10 MiB server limit to leave envelope headroom
     pub const MAX_INGEST_PAYLOAD_BYTES: usize = 10 * 1024 * 1024 - 64 * 1024;
-    /// Maximum accepted `max_inflight_requests`. Well above the default
-    /// (1,000,000) and far below the `tokio::sync::Semaphore` permit limit on
-    /// 64-bit targets, whose `new()` and `VecDeque::with_capacity` panic beyond
-    /// it; the landing zone preallocates 32 bytes per slot, so the maximum
-    /// bounds that allocation at 320 MiB.
-    pub(crate) const MAX_INFLIGHT_REQUESTS_LIMIT: usize = 10_000_000;
-    /// Maximum accepted `max_inflight_batches`. Well above the default
-    /// (1,000) and far below the `tokio::sync::Semaphore` permit limit on
-    /// 64-bit targets (on 32-bit targets `Semaphore::MAX_PERMITS` is
-    /// 536,870,911); a bounded channel and a semaphore only count this many
-    /// permits, so they allocate nothing up front.
-    #[cfg(feature = "arrow-flight")]
-    pub(crate) const MAX_INFLIGHT_BATCHES_LIMIT: usize = 1_000_000_000;
+    /// Crash bound for `max_inflight_requests`: the largest value that does
+    /// not panic stream creation. The landing zone (`landing_zone.rs`)
+    /// preallocates three deques sized by the value: two of `Box<IngestRequest>`
+    /// and one of `OwnedSemaphorePermit`, and each `VecDeque::with_capacity`
+    /// panics ("capacity overflow") when the value times the element size
+    /// exceeds `isize::MAX`; `Semaphore::new` panics beyond
+    /// `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`). Take the lower of the two
+    /// bounds, computed from the actual element sizes.
+    pub(crate) const MAX_INFLIGHT_REQUESTS_LIMIT: usize = {
+        let by_memory = isize::MAX as usize / crate::stream::grpc::types::LANDING_ZONE_SLOT_BYTES;
+        let by_permits = tokio::sync::Semaphore::MAX_PERMITS;
+        if by_memory < by_permits {
+            by_memory
+        } else {
+            by_permits
+        }
+    };
 }
 
-/// Rejects a `max_inflight_requests` above the core maximum, on every path
+/// Rejects a `max_inflight_requests` above the core crash bound, on every path
 /// that builds a landing zone (builder, multiplexed lanes, persistent
 /// streams, recreate) and in the native options readers.
 ///
 /// Takes a `u64` so a native binding can check its value before narrowing it
-/// to `usize`: the maximum is below `u32::MAX`, so a value at or below it
-/// always casts.
+/// to `usize`. The cast is always safe after the check: on 32-bit targets the
+/// bound is below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
 pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
     let limit = defaults::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
     if value > limit {
@@ -60,26 +64,60 @@ pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
     Ok(())
 }
 
-/// Rejects a `max_inflight_batches` above the core maximum, on every path that
-/// builds the bounded channel or the semaphore and in the native options
+/// Rejects a `max_inflight_batches` above the core crash bound, on every path
+/// that builds the bounded channel or the semaphore and in the native options
 /// readers.
 ///
-/// The effective maximum is the documented cap bounded by the semaphore's
-/// permit limit, which is lower on 32-bit targets (`Semaphore::MAX_PERMITS`
-/// is 536,870,911 there): a value above it panics the semaphore. Takes a
-/// `u64` so a native binding can check its value before narrowing it to
-/// `usize`; the effective maximum is below `u32::MAX`, so a value at or below
-/// it always casts.
+/// The bound is the semaphore permit limit (`usize::MAX >> 3`; 536,870,911 on
+/// 32-bit targets): a bounded channel and a semaphore only count this many
+/// permits, so they allocate nothing up front, and both panic beyond it.
+/// Takes a `u64` so a native binding can check its value before narrowing it
+/// to `usize`. The cast is always safe after the check: on 32-bit targets the
+/// bound is below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
 #[cfg(feature = "arrow-flight")]
 pub(crate) fn check_max_inflight_batches(value: u64) -> ZerobusResult<()> {
-    let limit = usize::min(
-        defaults::MAX_INFLIGHT_BATCHES_LIMIT,
-        tokio::sync::Semaphore::MAX_PERMITS,
-    ) as u64;
+    let limit = tokio::sync::Semaphore::MAX_PERMITS as u64;
     if value > limit {
         return Err(ZerobusError::InvalidArgument(format!(
             "max_inflight_batches {value} exceeds the maximum {limit}"
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins the crash bound on 64-bit targets so a tokio change to the permit
+    /// limit or the permit size is noticed. The bound accepts itself and
+    /// rejects `bound + 1` without allocating the landing zone.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn max_inflight_requests_limit_is_the_crash_bound() {
+        assert_eq!(
+            defaults::MAX_INFLIGHT_REQUESTS_LIMIT,
+            usize::min(
+                tokio::sync::Semaphore::MAX_PERMITS,
+                isize::MAX as usize / 16,
+            )
+        );
+        assert_eq!(
+            defaults::MAX_INFLIGHT_REQUESTS_LIMIT,
+            576_460_752_303_423_487
+        );
+        assert!(check_max_inflight_requests(defaults::MAX_INFLIGHT_REQUESTS_LIMIT as u64).is_ok());
+        assert!(
+            check_max_inflight_requests(defaults::MAX_INFLIGHT_REQUESTS_LIMIT as u64 + 1).is_err()
+        );
+    }
+
+    /// The bound accepts itself and rejects `bound + 1` without allocating.
+    #[cfg(feature = "arrow-flight")]
+    #[test]
+    fn max_inflight_batches_limit_is_the_crash_bound() {
+        let limit = tokio::sync::Semaphore::MAX_PERMITS as u64;
+        assert!(check_max_inflight_batches(limit).is_ok());
+        assert!(check_max_inflight_batches(limit + 1).is_err());
+    }
 }

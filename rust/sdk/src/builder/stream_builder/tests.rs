@@ -747,17 +747,21 @@ fn shared_setters_reach_arrow_options() {
 #[test]
 fn validate_rejects_grpc_inflight_requests_above_maximum() {
     let sdk = test_sdk();
+    let limit = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
     let builder = sdk
         .stream_builder()
         .table("t")
         .oauth("a", "b")
         .json()
-        .max_inflight_requests(10_000_001);
+        .max_inflight_requests(limit + 1);
     match builder.validate() {
         Err(ZerobusError::InvalidArgument(msg)) => {
             assert_eq!(
                 msg,
-                "max_inflight_requests 10000001 exceeds the maximum 10000000"
+                format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    limit + 1
+                )
             );
         }
         other => panic!("expected InvalidArgument, got {other:?}"),
@@ -768,7 +772,8 @@ fn validate_rejects_grpc_inflight_requests_above_maximum() {
 #[test]
 fn validate_ignores_inflight_requests_for_arrow_stream() {
     let sdk = test_sdk();
-    let builder = arrow_test_builder(&sdk).max_inflight_requests(10_000_001);
+    let limit = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let builder = arrow_test_builder(&sdk).max_inflight_requests(limit + 1);
     assert!(builder.validate().is_ok());
 }
 

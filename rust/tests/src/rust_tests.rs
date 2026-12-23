@@ -8739,7 +8739,7 @@ mod stream_builder_tests {
         assert!(mock_server.get_auth_headers().await.is_empty());
     }
 
-    /// A `max_inflight_requests` above the documented maximum must be rejected
+    /// A `max_inflight_requests` above the core crash bound must be rejected
     /// before any connection: the landing zone preallocates 32 bytes per slot,
     /// and a huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
     #[tokio::test]
@@ -8747,8 +8747,7 @@ mod stream_builder_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
 
-        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
-        let limit: usize = 10_000_000;
+        let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
         let sdk = ZerobusSdk::builder()
             .endpoint("http://127.0.0.1:1")
             .unity_catalog_url("https://mock-uc.com")
@@ -8784,15 +8783,15 @@ mod stream_builder_tests {
         Ok(())
     }
 
-    /// The maximum itself is accepted by the guard. The stream allocates the
-    /// 320 MiB landing zone once and then fails to reach the unreachable
-    /// endpoint; the failure must be that endpoint's connection error, not
-    /// the limit's InvalidArgument.
+    /// A large value below the core crash bound is accepted end to end. The
+    /// landing zone preallocates about 320 MiB once, then the open fails to
+    /// reach the unreachable endpoint; the failure must be that endpoint's
+    /// connection error, not the limit's InvalidArgument.
     #[tokio::test]
-    async fn test_max_inflight_requests_limit_accepted() -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_max_inflight_requests_large_value_accepted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
 
-        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
         let limit: usize = 10_000_000;
         let sdk = ZerobusSdk::builder()
             .endpoint("http://127.0.0.1:1")
@@ -8817,7 +8816,7 @@ mod stream_builder_tests {
         assert!(
             matches!(&error, ZerobusError::CreateStreamError(status)
                 if status.code() == GrpcCode::Unavailable),
-            "the maximum must pass the guard; expected the closed endpoint's \
+            "the large value must pass the guard; expected the closed endpoint's \
              connection error, got {error:?}"
         );
 

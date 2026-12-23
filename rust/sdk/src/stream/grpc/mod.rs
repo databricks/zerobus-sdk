@@ -46,7 +46,7 @@ mod receiver;
 mod sender;
 mod supervisor;
 mod transport;
-mod types;
+pub(crate) mod types;
 
 use transport::GrpcConnectionMode;
 use types::{IngestRequest, OneshotMap, RecordLandingZone};

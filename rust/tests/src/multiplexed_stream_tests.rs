@@ -214,19 +214,19 @@ mod construction_tests {
         Ok(())
     }
 
-    /// The mux-wide `max_inflight_requests` budget is bounded by the documented
-    /// maximum, even when dividing across lanes would keep each lane below it.
+    /// The mux-wide `max_inflight_requests` budget is bounded by the core
+    /// crash bound, even when dividing across lanes would keep each lane below
+    /// it.
     /// Both `validate()` and `build()` reject values above the maximum before
     /// any connection is opened.
     #[tokio::test]
     async fn build_rejects_mux_wide_max_inflight_requests_above_limit(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
-        let limit: usize = 10_000_000;
+        let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
         let (mock_server, server_url) = start_mock_server().await?;
         let sdk = create_test_sdk(&server_url).await?;
 
-        // 1 lane at limit + 1, and 4 lanes at 20,000,000 (5,000,000 per lane,
+        // 1 lane at limit + 1, and 4 lanes at limit * 2 (limit / 2 per lane,
         // below the per-lane maximum, so only the mux-wide guard catches it).
         for (lanes, budget) in [(1, limit + 1), (4, limit * 2)] {
             let expected = format!("max_inflight_requests {budget} exceeds the maximum {limit}");

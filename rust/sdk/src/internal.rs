@@ -84,6 +84,21 @@ pub async fn enqueue_validated_arrow_batch(
     stream.enqueue_validated_batch(batch).await
 }
 
+/// The core's crash bound for `max_inflight_requests`: the landing zone's
+/// largest per-slot allocation size divides `isize::MAX`, bounded by the
+/// semaphore permit limit. A value above the bound fails with a
+/// non-retryable `ZerobusError::InvalidArgument`.
+#[doc(hidden)]
+pub const MAX_INFLIGHT_REQUESTS_LIMIT: usize =
+    crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+
+/// The core's crash bound for `max_inflight_batches` (the semaphore permit
+/// limit). A value above the bound fails with a non-retryable
+/// `ZerobusError::InvalidArgument`.
+#[cfg(feature = "arrow-flight")]
+#[doc(hidden)]
+pub const MAX_INFLIGHT_BATCHES_LIMIT: usize = tokio::sync::Semaphore::MAX_PERMITS;
+
 /// Checks `max_inflight_requests` against the core maximum, for native
 /// bindings' options readers. A value above the maximum fails with a
 /// non-retryable `ZerobusError::InvalidArgument`.

@@ -3805,7 +3805,7 @@ mod arrow_flight_tests {
             Ok(())
         }
 
-        /// `max_inflight_batches` above the documented maximum must be rejected
+        /// `max_inflight_batches` above the core crash bound must be rejected
         /// by `build_arrow` (a huge bound panics the bounded channel and the
         /// semaphore, which reject a capacity above `Semaphore::MAX_PERMITS`).
         /// This is Arrow-only validation; JSON/proto `build()` is unaffected.
@@ -3821,8 +3821,7 @@ mod arrow_flight_tests {
                 .unity_catalog_url("https://mock-uc.com")
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
-            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
-            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
+            let limit = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_BATCHES_LIMIT;
 
             for value in [limit + 1, usize::MAX] {
                 // Rejected before any connection attempt.
@@ -3853,7 +3852,7 @@ mod arrow_flight_tests {
             Ok(())
         }
 
-        /// The maximum itself passes the guard: the bounded channel and the
+        /// The bound itself passes the guard: the bounded channel and the
         /// semaphore only count that many permits, so they allocate nothing up
         /// front. The open then fails to reach the unreachable endpoint; that
         /// failure must not be the limit's InvalidArgument.
@@ -3869,8 +3868,7 @@ mod arrow_flight_tests {
                 .unity_catalog_url("https://mock-uc.com")
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
-            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
-            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
+            let limit = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_BATCHES_LIMIT;
 
             let result = sdk
                 .stream_builder()
