@@ -1591,6 +1591,16 @@ pub(crate) fn input_error_code(is_null: bool) -> i32 {
     }
 }
 
+/// Write the non-retryable invalid-pointer error for a NULL async callback.
+pub(crate) fn write_null_callback(result: *mut CResult) {
+    write_error_code(
+        result,
+        "Callback must not be NULL",
+        false,
+        ZEROBUS_ERROR_INVALID_POINTER,
+    );
+}
+
 /// Write an invalid-argument error.
 pub(crate) fn write_invalid_argument(result: *mut CResult, message: &str, is_retryable: bool) {
     write_error_code(

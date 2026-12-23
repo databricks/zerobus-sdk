@@ -1363,12 +1363,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1440,12 +1435,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
         let Some(callback) = callback else {
             // Consume the pair as on every other validation failure.
             unsafe { release_c_data_pair(array, schema) };
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1514,12 +1504,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1557,12 +1542,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1600,12 +1580,7 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 

@@ -562,12 +562,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -751,12 +746,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -982,12 +972,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1242,12 +1227,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         ));
 
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1506,12 +1486,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1670,12 +1645,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1782,12 +1752,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -1922,12 +1887,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -2095,12 +2055,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -2449,12 +2404,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -2529,12 +2479,7 @@ pub extern "C" fn zerobus_stream_flush_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -2625,12 +2570,7 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -2745,12 +2685,7 @@ pub extern "C" fn zerobus_stream_close_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
@@ -3075,12 +3010,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         let Some(callback) = callback else {
-            write_error_code(
-                result,
-                "Callback must not be NULL",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_callback(result);
             return false;
         };
 
