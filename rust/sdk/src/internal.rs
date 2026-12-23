@@ -97,7 +97,7 @@ pub const MAX_INFLIGHT_REQUESTS_LIMIT: usize =
 /// `ZerobusError::InvalidArgument`.
 #[cfg(feature = "arrow-flight")]
 #[doc(hidden)]
-pub const MAX_INFLIGHT_BATCHES_LIMIT: usize = tokio::sync::Semaphore::MAX_PERMITS;
+pub const MAX_INFLIGHT_BATCHES_LIMIT: usize = crate::stream_options::MAX_INFLIGHT_BATCHES_LIMIT;
 
 /// Checks `max_inflight_requests` against the core maximum, for native
 /// bindings' options readers. A value above the maximum fails with a
