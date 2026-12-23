@@ -5,8 +5,9 @@
 //! opens a new channel if they changed, so rotated certificates reach a shared
 //! channel, recovery attempts and unary calls, not only new dedicated channels.
 //! It also opens a new channel after a caller [discards](GrpcChannelSource::discard)
-//! the current one because an attempt on it timed out. A channel whose current
-//! connection hasn't opened a stream yet is kept, since it may still be dialing.
+//! the current one because an attempt on it timed out. A channel whose
+//! connection hadn't opened a stream before the attempt started is kept, since
+//! it may still be dialing.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -177,10 +178,12 @@ impl GrpcChannelSource {
             return;
         };
         let mut current = self.current.lock().await;
-        if let Some(open) = current
-            .as_mut()
-            .filter(|open| open.generation == lease.generation)
-        {
+        // A discard for an older dial can never apply, so it mustn't replace a
+        // newer one.
+        if let Some(open) = current.as_mut().filter(|open| {
+            open.generation == lease.generation
+                && open.connection.dials.load(Ordering::Acquire) == dials
+        }) {
             open.discarded_at_dial = Some(dials);
         }
     }
@@ -529,6 +532,24 @@ mod tests {
         assert_eq!(
             source.client().await.unwrap().generation,
             discarded.generation
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_discard_leaves_a_newer_one_in_place() {
+        let source = source(SwitchableTlsConfig::new(settings_for("a.example.com")));
+        let stale = lease_after_a_stream_opened(&source).await;
+        // Another stream redials the shared channel, opens on it, and its
+        // connection stops answering too.
+        dial(&stale);
+        let current = lease_after_a_stream_opened(&source).await;
+        source.discard(&current).await;
+
+        source.discard(&stale).await;
+
+        assert_ne!(
+            source.client().await.unwrap().generation,
+            current.generation
         );
     }
 
