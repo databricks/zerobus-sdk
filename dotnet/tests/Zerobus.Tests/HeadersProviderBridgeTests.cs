@@ -55,8 +55,7 @@ public class HeadersProviderBridgeTests
     private static (IntPtr userData, WeakReference weak) AllocBridgeHandle()
     {
         var bridge = new HeadersProviderBridge(new MapProvider());
-        var handle = GCHandle.Alloc(bridge);
-        return (GCHandle.ToIntPtr(handle), new WeakReference(bridge));
+        return (HeadersProviderBridge.AllocHandle(bridge), new WeakReference(bridge));
     }
 
     [Test]

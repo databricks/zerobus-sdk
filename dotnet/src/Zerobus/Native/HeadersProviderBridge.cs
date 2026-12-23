@@ -1,6 +1,9 @@
 // Bridges the managed IHeadersProvider interface to the native callback expected by Rust.
 // This is the .NET equivalent of the goGetHeaders / cHeadersCallback pattern in ffi.go.
 
+#if DEBUG
+using System.Collections.Concurrent;
+#endif
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -15,6 +18,19 @@ internal sealed class HeadersProviderBridge
     private readonly IHeadersProvider _provider;
     private static readonly nuint HeadersMinSize =
         (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
+
+#if DEBUG
+    // Handles from AllocHandle not yet freed, with their provider, and frees of
+    // unknown handles; tests read them to check that each handle is freed
+    // exactly once.
+    private static readonly ConcurrentDictionary<IntPtr, IHeadersProvider> LiveHandles = new();
+    private static int _unmatchedFrees;
+
+    internal static int UnmatchedFrees => Volatile.Read(ref _unmatchedFrees);
+
+    internal static int LiveHandleCount(IHeadersProvider provider) =>
+        LiveHandles.Values.Count(p => ReferenceEquals(p, provider));
+#endif
 
     // Delegate instances are held here so their native thunks stay alive exactly
     // as long as this bridge does. On the ownership-transfer (sync) path the
@@ -47,6 +63,13 @@ internal sealed class HeadersProviderBridge
             return;
         }
 
+#if DEBUG
+        if (!LiveHandles.TryRemove(userData, out _))
+        {
+            Interlocked.Increment(ref _unmatchedFrees);
+        }
+#endif
+
         try
         {
             var handle = GCHandle.FromIntPtr(userData);
@@ -59,6 +82,20 @@ internal sealed class HeadersProviderBridge
         {
             // Never let an exception unwind across the native boundary.
         }
+    }
+
+    /// <summary>
+    /// Allocates the <see cref="GCHandle"/> to <paramref name="bridge"/> that a
+    /// create passes to the FFI as <c>user_data</c>; <see cref="NativeFree"/>
+    /// releases it.
+    /// </summary>
+    internal static IntPtr AllocHandle(HeadersProviderBridge bridge)
+    {
+        var ptr = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+#if DEBUG
+        LiveHandles[ptr] = bridge._provider;
+#endif
+        return ptr;
     }
 
     /// <summary>

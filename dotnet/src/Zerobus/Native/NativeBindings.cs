@@ -147,6 +147,34 @@ internal struct CZerobusToken
 }
 
 /// <summary>
+/// Stream authentication for the create-with-auth calls. Zero it and set
+/// StructSize to the full size; fields of other kinds stay zero.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CStreamAuth
+{
+    public nuint StructSize;
+    public uint Kind;               // CStreamAuthKind
+    public IntPtr HeadersCallback;  // HeadersProviderCallback
+    public IntPtr UserData;
+    public IntPtr FreeUserData;     // HeadersProviderFreeCallback
+    public IntPtr ClientId;         // const char*
+    public IntPtr ClientSecret;     // const char*
+    public IntPtr Token;            // const char*
+    public IntPtr IdpTokenCallback;
+    public IntPtr CacheIdentity;    // const char*
+}
+
+/// <summary>
+/// The CStreamAuthKind values this SDK sets. They must match zerobus.h.
+/// </summary>
+internal static class CStreamAuthKind
+{
+    internal const uint HeadersProvider = 1;
+    internal const uint OAuth = 2;
+}
+
+/// <summary>
 /// Callback signature for the headers provider.
 /// Matches: void (*HeadersProviderCallback)(void* user_data, CHeaders* out)
 /// </summary>
@@ -371,6 +399,29 @@ internal static partial class NativeMethods
         HeadersProviderCallback headersCallback,
         IntPtr userData,
         HeadersProviderFreeCallback? freeUserData,
+        ref CStreamConfigurationOptions options,
+        CreateStreamAsyncCallback callback,
+        IntPtr callbackUserData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth")]
+    public static extern unsafe IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdk,
+        IntPtr tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        ref CStreamAuth auth,
+        ref CStreamConfigurationOptions options,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool SdkCreateStreamWithAuthAsync(
+        IntPtr sdk,
+        IntPtr tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        ref CStreamAuth auth,
         ref CStreamConfigurationOptions options,
         CreateStreamAsyncCallback callback,
         IntPtr callbackUserData,
