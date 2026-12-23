@@ -36,8 +36,8 @@ public sealed record StreamConfigurationOptions
     /// Timeout for each stream creation or recovery attempt. <c>null</c> uses the native
     /// default of 15 seconds. <see cref="TimeSpan.Zero"/> gives the attempt no time to wait.
     /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected when creating a stream. A synchronous headers callback
-    /// can hold the attempt past the timeout until it returns.
+    /// Negative values are rejected when creating a stream. A headers callback still running
+    /// at the timeout keeps running; the next attempt waits for it.
     /// </summary>
     public TimeSpan? RecoveryTimeout { get; init; }
 
@@ -67,8 +67,9 @@ public sealed record StreamConfigurationOptions
     /// without a credential refresh. Recreating a stream with
     /// <c>ZerobusSdk.RecreateStream</c> is also a first open and uses this setting.
     /// Reconnects still use <see cref="RecoveryRetries"/> when recovery is enabled.
-    /// Each first-open attempt is bounded by <see cref="RecoveryTimeout"/>, except while a
-    /// headers callback runs synchronously: a slow callback holds the attempt until it returns.
+    /// Each first-open attempt is bounded by <see cref="RecoveryTimeout"/>, also while a
+    /// headers callback runs: a callback still running at the timeout keeps running, and the
+    /// next attempt waits for it.
     /// Each retry waits as <see cref="RecoveryBackoff"/> sets; both apply even with recovery disabled.
     /// </summary>
     public uint? CreateRetries { get; init; }

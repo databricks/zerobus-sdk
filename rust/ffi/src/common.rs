@@ -366,10 +366,10 @@ pub struct CStreamConfigurationOptions {
     /// Set has_create_retries = true and create_retries = 0 to keep create to
     /// one attempt; a resume retry reuses the stream ID and is safe. Reconnects
     /// still use recovery_retries when recovery is enabled. Each first-open
-    /// attempt is bounded by recovery_timeout_ms, except while a headers
-    /// callback runs synchronously: a slow callback holds the attempt until it
-    /// returns. Each retry waits as recovery_backoff_ms sets; both apply even
-    /// with recovery disabled.
+    /// attempt is bounded by recovery_timeout_ms, also while a headers callback
+    /// runs: a callback still running at the timeout keeps running, and the next
+    /// attempt waits for it. Each retry waits as recovery_backoff_ms sets; both
+    /// apply even with recovery disabled.
     pub create_retries: u32,
 }
 
