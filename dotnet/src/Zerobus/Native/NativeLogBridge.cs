@@ -445,7 +445,7 @@ internal static unsafe class NativeLogBridge
         };
         try
         {
-            thread.Start();
+            thread.UnsafeStart();
         }
         catch
         {
