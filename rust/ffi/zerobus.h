@@ -1179,9 +1179,10 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
  * the callback runs once on an SDK runtime thread, possibly before this function
  * returns. A NULL callback returns false with a non-retryable invalid-argument
- * error and does not schedule a task. Invalid result size, null pointers, released or invalid C Data, or a scheduling
- * panic returns false without a callback. An invalid result size is not written. Later
- * ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
+ * error and does not schedule a task. Invalid result size, null pointers, released
+ * or invalid C Data, or a scheduling panic returns false without a callback. An
+ * invalid result size is not written. Later ingest errors, including a schema
+ * mismatch and an empty batch, arrive in the callback.
  * `user_data` must remain valid until the callback returns.
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * imported C Data while waiting for capacity. Bound the scheduling window, for example
