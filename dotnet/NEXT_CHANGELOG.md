@@ -179,7 +179,7 @@
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
-  synchronous, so an SDK runtime thread waits for the returned value either way. The
+  synchronous, so an SDK blocking-pool thread waits for the returned value either way. The
   SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
@@ -354,8 +354,9 @@
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
 - Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
-  of the SDK's native worker threads while they run, so a provider must not wait on
-  SDK calls such as `ZerobusSdk.GetToken`: they can deadlock or fail.
+  of the SDK's blocking-pool threads while they run, and that a provider must not
+  call the stream it authenticates: a recreate or close of that stream can wait for
+  the call to return (deadlock).
 
 ### Internal Changes
 
