@@ -1,6 +1,7 @@
 #pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Diagnostics;
 using System.Reflection;
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -368,10 +369,9 @@ public class CancellationTests : IntegrationTestBase
             [MockResponses.CreateStreamResponse("close_target"), MockResponses.CreateStreamResponse("close_caller")]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
-        // The provider runs on a native runtime thread, where the native close fails before it starts.
-        var provider = new CloseOnHeadersProvider(target);
-        await using var caller = await sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(provider), CreateDefaultOptions());
-        Assert.That((provider.Error as ZerobusException)?.ErrorCode, Is.EqualTo(ZerobusErrorCode.Panic), $"{provider.Error}");
+        await using var caller = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var error = await CloseOnNativeWorkerAsync(caller, target);
+        Assert.That((error as ZerobusException)?.ErrorCode, Is.EqualTo(ZerobusErrorCode.Panic), $"{error}");
         Assert.That(target.IsClosed(), Is.False);
         if (useAsync) await target.CloseAsync(); else target.Close();
         Assert.That(target.IsClosed(), Is.True, "the retry must reach the native close");
@@ -387,8 +387,8 @@ public class CancellationTests : IntegrationTestBase
         // The record is never acked, so the retried close fails on the flush timeout.
         var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
-        await using var caller = await sdk.CreateStreamAsync(
-            CreateTableProperties(), StreamAuth.Headers(new CloseOnHeadersProvider(target)), CreateDefaultOptions());
+        await using var caller = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        Assert.That(await CloseOnNativeWorkerAsync(caller, target), Is.InstanceOf<ZerobusException>());
         var failed = (Task)typeof(ZerobusStream).GetField("_pendingClose", Private)!.GetValue(target)!;
         await target.IngestRecordAsync("record"u8.ToArray());
         using var cts = new CancellationTokenSource();
@@ -426,14 +426,22 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0), "the canceled record must not be queued");
     }
 
-    private sealed class CloseOnHeadersProvider(ZerobusStream target) : IHeadersProvider
+    // Closes target inside a native async callback of caller. That callback runs on a native
+    // runtime worker, where the native close fails before it starts. Returns the close error.
+    private static async Task<Exception?> CloseOnNativeWorkerAsync(ZerobusStream caller, ZerobusStream target)
     {
-        public Exception? Error;
-        public IDictionary<string, string> GetHeaders()
+        var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BoolAsyncCallback callback = (_, _, _) =>
         {
-            try { target.Close(); } catch (Exception ex) { Error ??= ex; }
-            return new TestHeadersProvider().GetHeaders();
-        }
+            try { target.Close(); closed.TrySetResult(null); }
+            catch (Exception ex) { closed.TrySetResult(ex); }
+        };
+        var ptr = (IntPtr)typeof(ZerobusStream).GetField("_ptr", Private)!.GetValue(caller)!;
+        var result = CResult.Create();
+        Assert.That(NativeMethods.StreamFlushAsync(ptr, callback, IntPtr.Zero, ref result), Is.True);
+        var error = await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        GC.KeepAlive(callback);
+        return error;
     }
 
     [Test]
