@@ -83,7 +83,9 @@
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
   it. A `get_headers()` call can still be running after `create_stream` throws; state it
-  uses must stay valid until it returns
+  uses must stay valid until it returns. A call from a failed create can still be
+  running when a later create calls the same provider, so calls can overlap.
+  Migration: make `get_headers()` safe for concurrent calls
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a

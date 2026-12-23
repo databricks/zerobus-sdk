@@ -182,7 +182,9 @@
   stream still runs one callback at a time: a call that starts while an earlier
   one still runs (for example after a stream creation timeout) waits for it,
   instead of failing with a concurrent-callback error. The SDK cannot interrupt
-  a callback, so put a timeout inside it
+  a callback, so put a timeout inside it. A call from a failed create can still
+  be running when a later create passes the same `user_data`, so calls can
+  overlap. Migration: make the callback safe for concurrent calls
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
