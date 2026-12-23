@@ -927,8 +927,13 @@ describe('getToken', () => {
 
         assert.ok(token instanceof OAuthToken);
         assert.strictEqual(token.accessToken, SECRET_TOKEN);
-        assert.ok(token.expiresAt!.getTime() >= start + 3600_000);
-        assert.ok(token.expiresAt!.getTime() <= end + 3600_000);
+        // The SDK stamps the expiry with Rust's clock, not Date.now(). On Windows the two
+        // read the system time differently, so they can disagree slightly.
+        const clockSkewMs = 250;
+        const expiresAt = token.expiresAt!.getTime();
+        const detail = `expiry ${expiresAt}, fetched between ${start} and ${end}`;
+        assert.ok(expiresAt >= start + 3600_000 - clockSkewMs, detail);
+        assert.ok(expiresAt <= end + 3600_000 + clockSkewMs, detail);
         assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
     });
 
