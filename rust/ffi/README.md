@@ -589,6 +589,36 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### TLS settings
+
+Configure TLS on the builder before `zerobus_sdk_builder_build`. The SDK uses
+system CA certificates by default. Add CA certificates in PEM bytes or from
+files with `zerobus_sdk_builder_tls_ca_certificate_pem` or
+`zerobus_sdk_builder_tls_ca_certificate_file`. CA setters append, so call them
+more than once to trust more certificates.
+
+Use `zerobus_sdk_builder_tls_client_identity_pem` or
+`zerobus_sdk_builder_tls_client_identity_files` to set a client certificate and
+private key for mutual TLS. An identity replaces the earlier identity.
+`zerobus_sdk_builder_tls_domain_name` sets the name the server certificate is
+checked against. `zerobus_sdk_builder_tls_without_native_roots` stops the SDK
+from trusting system CA certificates; add a CA certificate when you use it.
+
+Each TLS setter returns `bool` and writes a `CResult`. It rejects null pointers,
+empty PEM data, empty strings, and non-UTF-8 file paths or names. The builder
+keeps its earlier settings if a setter fails. PEM data and file content are
+checked when a stream connects. Invalid PEM bytes and domain names fail with a
+non-retryable error. Invalid file content fails with a retryable channel error.
+
+Certificate files must be regular files no larger than 1 MiB. The SDK reads
+files again on each connect. A changed file is used on the next connect or
+reconnect.
+
+The last call between `zerobus_sdk_builder_disable_tls` and any TLS setter wins.
+A TLS setter after `disable_tls` re-enables TLS and uses the settings accumulated
+by earlier TLS setters. `disable_tls` after a TLS setter selects a plaintext
+channel.
+
 ### JSON/protobuf stream handle lifetime
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,

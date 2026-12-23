@@ -4367,6 +4367,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "prost-types",
+ "rcgen",
  "serde_json",
  "tokio",
  "tokio-stream",

@@ -2,12 +2,140 @@
 
 use crate::common::*;
 use crate::logging::init_logging;
-use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
+use databricks_zerobus_ingest_sdk::{NoTlsConfig, TlsSettings, ZerobusSdk, ZerobusSdkBuilder};
 use std::ffi::CStr;
 use std::os::raw::c_char;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TlsChoice {
+    Default,
+    Configured,
+    Disabled,
+}
+
+/// The FFI builder keeps TLS settings so setters can validate inputs without
+/// changing the builder on failure. `tls_choice` tracks the last TLS call.
+struct SdkBuilderAlloc {
+    builder: ZerobusSdkBuilder,
+    tls_settings: TlsSettings,
+    tls_choice: TlsChoice,
+}
+
+impl Default for SdkBuilderAlloc {
+    fn default() -> Self {
+        Self {
+            builder: ZerobusSdk::builder(),
+            tls_settings: TlsSettings::new(),
+            tls_choice: TlsChoice::Default,
+        }
+    }
+}
+
+impl SdkBuilderAlloc {
+    fn endpoint(mut self, value: String) -> Self {
+        self.builder = self.builder.endpoint(value);
+        self
+    }
+
+    fn unity_catalog_url(mut self, value: String) -> Self {
+        self.builder = self.builder.unity_catalog_url(value);
+        self
+    }
+
+    fn sdk_identifier(mut self, value: String) -> Self {
+        self.builder = self.builder.sdk_identifier(value);
+        self
+    }
+
+    fn application_name(mut self, value: String) -> Self {
+        self.builder = self.builder.application_name(value);
+        self
+    }
+
+    fn producer_id(mut self, value: String) -> Self {
+        self.builder = self.builder.producer_id(value);
+        self
+    }
+
+    fn connection_per_stream(mut self, enabled: bool) -> Self {
+        self.builder = self.builder.connection_per_stream(enabled);
+        self
+    }
+
+    fn token_cache_enabled(mut self, enabled: bool) -> Self {
+        self.builder = self.builder.token_cache_enabled(enabled);
+        self
+    }
+
+    fn token_refresh_buffer(mut self, buffer: Duration) -> Self {
+        self.builder = self.builder.token_refresh_buffer(buffer);
+        self
+    }
+
+    fn disable_tls(mut self) -> Self {
+        self.tls_choice = TlsChoice::Disabled;
+        self
+    }
+
+    fn tls_ca_certificate_pem(mut self, pem: Vec<u8>) -> Self {
+        self.tls_settings = self.tls_settings.with_ca_certificate_pem(pem);
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn tls_ca_certificate_file(mut self, path: PathBuf) -> Self {
+        self.tls_settings = self.tls_settings.with_ca_certificate_file(path);
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn tls_client_identity_pem(mut self, cert: Vec<u8>, key: Vec<u8>) -> Self {
+        self.tls_settings = self.tls_settings.with_client_identity_pem(cert, key);
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn tls_client_identity_files(mut self, cert: PathBuf, key: PathBuf) -> Self {
+        self.tls_settings = self.tls_settings.with_client_identity_files(cert, key);
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn tls_domain_name(mut self, domain_name: String) -> Self {
+        self.tls_settings = self.tls_settings.with_domain_name(domain_name);
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn tls_without_native_roots(mut self) -> Self {
+        self.tls_settings = self.tls_settings.without_native_roots();
+        self.tls_choice = TlsChoice::Configured;
+        self
+    }
+
+    fn build(self) -> Result<ZerobusSdk, databricks_zerobus_ingest_sdk::ZerobusError> {
+        let builder = match self.tls_choice {
+            TlsChoice::Default => self.builder,
+            TlsChoice::Configured => self.builder.tls_config(Arc::new(self.tls_settings)),
+            TlsChoice::Disabled => self.builder.tls_config(Arc::new(NoTlsConfig)),
+        };
+        builder.build()
+    }
+}
+
+/// Writes the non-retryable invalid-pointer error for a NULL builder.
+fn write_null_builder(result: *mut CResult) {
+    write_error_code(
+        result,
+        "Builder pointer is null",
+        false,
+        ZEROBUS_ERROR_INVALID_POINTER,
+    );
+}
 
 // ============================================================================
 // ZerobusSdkBuilder FFI
@@ -26,23 +154,17 @@ pub struct CZerobusSdkBuilder {
     _private: [u8; 0],
 }
 
-/// Concrete type behind `*mut CZerobusSdkBuilder`. All cast sites in this
-/// module must agree on this alias.
-type SdkBuilderAlloc = ZerobusSdkBuilder;
-
 /// SAFETY: `b` must be a valid pointer from `_new` that hasn't been consumed
 /// or freed.
 ///
 /// `mem::take` keeps the slot valid (never dangling) even if `f` panics, so a
 /// caught panic can't cause a use-after-free. But `taken` is moved into `f`, so
 /// a panic inside `f` drops the in-flight configuration and leaves the slot
-/// holding a default builder. These setters return `void`, so the caller cannot
-/// observe this — a builder that has survived a caught setter panic must be
-/// treated as invalidated (its accumulated config is lost) and discarded via
-/// `_free`, not reused.
+/// holding a default builder. A builder that survives a caught setter panic must
+/// be treated as invalidated and discarded via `_free`, not reused.
 unsafe fn with_builder<F>(b: *mut CZerobusSdkBuilder, f: F)
 where
-    F: FnOnce(ZerobusSdkBuilder) -> ZerobusSdkBuilder,
+    F: FnOnce(SdkBuilderAlloc) -> SdkBuilderAlloc,
 {
     if b.is_null() {
         return;
@@ -59,7 +181,7 @@ pub extern "C" fn zerobus_sdk_builder_new() -> *mut CZerobusSdkBuilder {
     // No CResult out-param: a caught panic surfaces as a NULL handle.
     ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
         let _ = init_logging();
-        let boxed: Box<SdkBuilderAlloc> = Box::new(ZerobusSdk::builder());
+        let boxed: Box<SdkBuilderAlloc> = Box::default();
         Box::into_raw(boxed) as *mut CZerobusSdkBuilder
     })
 }
@@ -221,11 +343,244 @@ pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
     })
 }
 
-/// Selects a no-TLS gRPC channel. TLS is on by default.
+/// Disables TLS. The last call between this function and any TLS setter wins.
+/// A later TLS setter enables TLS again with all TLS settings accumulated on
+/// this builder. No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
     ffi_guard(ptr::null_mut(), (), move || unsafe {
-        with_builder(builder, |b| b.tls_config(Arc::new(NoTlsConfig)))
+        with_builder(builder, SdkBuilderAlloc::disable_tls)
+    })
+}
+
+/// Adds a CA certificate in PEM format. Repeat this call to add more CAs. The
+/// bytes are checked when a stream connects. This setter enables TLS, and the
+/// last call between this function and `zerobus_sdk_builder_disable_tls` wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_pem(
+    builder: *mut CZerobusSdkBuilder,
+    pem: *const u8,
+    pem_len: usize,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        if pem.is_null() {
+            write_error_code(
+                result,
+                "Invalid argument: Null pointer passed.",
+                false,
+                input_error_code(true),
+            );
+            return false;
+        }
+        if pem_len == 0 {
+            write_invalid_argument(result, "TLS CA certificate PEM must not be empty", false);
+            return false;
+        }
+        let pem = unsafe { std::slice::from_raw_parts(pem, pem_len) }.to_vec();
+        unsafe { with_builder(builder, |b| b.tls_ca_certificate_pem(pem)) };
+        write_success_result(result);
+        true
+    })
+}
+
+/// Adds CA certificates from a PEM file. Repeat this call to add more files.
+/// Files must be regular files no larger than 1 MiB. They are read again on
+/// each connect; a changed file is used on the next connect or reconnect. The
+/// contents are checked when a stream connects. This setter enables TLS, and
+/// the last call between this function and `zerobus_sdk_builder_disable_tls`
+/// wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_file(
+    builder: *mut CZerobusSdkBuilder,
+    path: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        let path = match unsafe { required_c_str(path) } {
+            Ok(path) if !path.is_empty() => PathBuf::from(path),
+            Ok(_) => {
+                write_invalid_argument(result, "TLS CA certificate path must not be empty", false);
+                return false;
+            }
+            Err(err) => {
+                write_result(result, err);
+                return false;
+            }
+        };
+        unsafe { with_builder(builder, |b| b.tls_ca_certificate_file(path)) };
+        write_success_result(result);
+        true
+    })
+}
+
+/// Sets the client certificate chain and private key for mutual TLS, in PEM
+/// bytes. This replaces any earlier identity. The bytes are checked when a
+/// stream connects. This setter enables TLS, and the last call between this
+/// function and `zerobus_sdk_builder_disable_tls` wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_client_identity_pem(
+    builder: *mut CZerobusSdkBuilder,
+    cert: *const u8,
+    cert_len: usize,
+    key: *const u8,
+    key_len: usize,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        if cert.is_null() {
+            write_error_code(
+                result,
+                "Invalid argument: Null pointer passed.",
+                false,
+                input_error_code(true),
+            );
+            return false;
+        }
+        if cert_len == 0 {
+            write_invalid_argument(
+                result,
+                "TLS client certificate PEM must not be empty",
+                false,
+            );
+            return false;
+        }
+        if key.is_null() {
+            write_error_code(
+                result,
+                "Invalid argument: Null pointer passed.",
+                false,
+                input_error_code(true),
+            );
+            return false;
+        }
+        if key_len == 0 {
+            write_invalid_argument(result, "TLS client key PEM must not be empty", false);
+            return false;
+        }
+        let cert = unsafe { std::slice::from_raw_parts(cert, cert_len) }.to_vec();
+        let key = unsafe { std::slice::from_raw_parts(key, key_len) }.to_vec();
+        unsafe { with_builder(builder, |b| b.tls_client_identity_pem(cert, key)) };
+        write_success_result(result);
+        true
+    })
+}
+
+/// Sets the client certificate chain and private key for mutual TLS from two
+/// PEM files. Files must be regular files no larger than 1 MiB. They are read
+/// again on each connect; changed files are used on the next connect or
+/// reconnect. Their contents are checked when a stream connects. This replaces
+/// any earlier identity. This setter enables TLS, and the last call between
+/// this function and `zerobus_sdk_builder_disable_tls` wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_client_identity_files(
+    builder: *mut CZerobusSdkBuilder,
+    cert_path: *const c_char,
+    key_path: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        let cert_path = match unsafe { required_c_str(cert_path) } {
+            Ok(path) if !path.is_empty() => PathBuf::from(path),
+            Ok(_) => {
+                write_invalid_argument(
+                    result,
+                    "TLS client certificate path must not be empty",
+                    false,
+                );
+                return false;
+            }
+            Err(err) => {
+                write_result(result, err);
+                return false;
+            }
+        };
+        let key_path = match unsafe { required_c_str(key_path) } {
+            Ok(path) if !path.is_empty() => PathBuf::from(path),
+            Ok(_) => {
+                write_invalid_argument(result, "TLS client key path must not be empty", false);
+                return false;
+            }
+            Err(err) => {
+                write_result(result, err);
+                return false;
+            }
+        };
+        unsafe {
+            with_builder(builder, |b| {
+                b.tls_client_identity_files(cert_path, key_path)
+            })
+        };
+        write_success_result(result);
+        true
+    })
+}
+
+/// Sets the name the server certificate is checked against. This replaces any
+/// earlier domain name. The value is checked when a stream connects. This setter
+/// enables TLS, and the last call between this function and
+/// `zerobus_sdk_builder_disable_tls` wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_domain_name(
+    builder: *mut CZerobusSdkBuilder,
+    domain_name: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        let domain_name = match unsafe { required_c_str(domain_name) } {
+            Ok(name) if !name.is_empty() => name,
+            Ok(_) => {
+                write_invalid_argument(result, "TLS domain name must not be empty", false);
+                return false;
+            }
+            Err(err) => {
+                write_result(result, err);
+                return false;
+            }
+        };
+        unsafe { with_builder(builder, |b| b.tls_domain_name(domain_name)) };
+        write_success_result(result);
+        true
+    })
+}
+
+/// Stops the TLS channel from trusting operating-system CA certificates. This
+/// replaces the earlier roots setting. Add a CA certificate if the system roots
+/// are disabled. This setter enables TLS, and the last call between this
+/// function and `zerobus_sdk_builder_disable_tls` wins.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_without_native_roots(
+    builder: *mut CZerobusSdkBuilder,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if builder.is_null() {
+            write_null_builder(result);
+            return false;
+        }
+        unsafe { with_builder(builder, SdkBuilderAlloc::tls_without_native_roots) };
+        write_success_result(result);
+        true
     })
 }
 
@@ -243,12 +598,7 @@ pub extern "C" fn zerobus_sdk_builder_build(
     }
     ffi_guard(result, ptr::null_mut(), move || {
         if builder.is_null() {
-            write_error_code(
-                result,
-                "Builder pointer is null",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
+            write_null_builder(result);
             return ptr::null_mut();
         }
         // Reclaim ownership of the builder Box so it is dropped on every path,
