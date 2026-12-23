@@ -441,10 +441,13 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             Recovery = true,
         };
 
-        Assert.Throws<ZerobusException>(() =>
+        var ex = Assert.Throws<ZerobusException>(() =>
         {
             sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
+        Assert.That(ex.RawMessage, Is.EqualTo("Failed to create stream: code: 'Client specified an invalid argument', message: \"Non-retriable error\"."));
     }
 
     [Test]
@@ -471,6 +474,8 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var task = sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
         Assert.That(ex!.RawMessage, Is.EqualTo("Failed to create stream: code: 'Client specified an invalid argument', message: \"Non-retriable error\"."));
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
     }
 
     [Test]

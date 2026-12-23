@@ -157,8 +157,10 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         stream.Close();
 
-        Assert.That(() => stream.IngestRecord("test record data"u8.ToArray()),
-            Throws.InstanceOf<ZerobusException>().With.Property("IsRetryable").False);
+        var ex = Assert.Throws<ZerobusException>(() => stream.IngestRecord("test record data"u8.ToArray()));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.GrpcCode, Is.Null);
     }
 
     [Test]
@@ -183,6 +185,8 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
             await stream.IngestRecordAsync("test record data"u8.ToArray());
         });
         Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.GrpcCode, Is.Null);
     }
 
     [Test]
@@ -596,7 +600,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("test_stream_flush_failure_1"),
-            MockResponses.ErrorResponse(StatusCode.Unavailable, "transient ack failure"),
+            MockResponses.ErrorResponse(StatusCode.Internal, "transient ack failure"),
             MockResponses.CreateStreamResponse("test_stream_flush_failure_2"),
             MockResponses.RecordAckResponse(1),
         ]);
@@ -611,7 +615,10 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var failedPayload = "failed-before-flush"u8.ToArray();
         _ = stream.IngestRecord(failedPayload);
 
-        Assert.That(() => stream.Flush(), Throws.InstanceOf<ZerobusException>());
+        var ex = Assert.Throws<ZerobusException>(() => stream.Flush());
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+        Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.Internal));
+        Assert.That(ex.RawMessage, Does.Contain("mock response indicated stop"));
 
         var unacked = stream.GetUnackedRecords();
         Assert.That(unacked, Has.Length.EqualTo(1));
@@ -688,7 +695,8 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
-        Assert.That(ex!.Message, Does.Contain("active stream"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.Message, Does.Contain("active stream"));
     }
 
     [Test]
@@ -708,6 +716,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
-        Assert.That(ex!.Message, Does.Contain("active stream"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.Message, Does.Contain("active stream"));
     }
 }

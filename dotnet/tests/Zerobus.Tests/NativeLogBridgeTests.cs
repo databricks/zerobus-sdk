@@ -436,6 +436,8 @@ public class NativeLogBridgeTests
         {
             var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
             Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(ex.GrpcCode, Is.Null);
             Assert.That(ex.Message, Does.Contain(NativeLogBridge.RequiredFfiVersion));
         }
         else
