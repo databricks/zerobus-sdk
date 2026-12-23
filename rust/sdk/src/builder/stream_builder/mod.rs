@@ -696,6 +696,10 @@ impl<'a> StreamBuilder<'a> {
     pub async fn build_arrow(self) -> ZerobusResult<ZerobusArrowStream> {
         self.validate_common()?;
         let schema = self.validate_arrow()?;
+        // A huge bound panics the bounded channel and the semaphore.
+        crate::stream_options::check_max_inflight_batches(
+            self.settings.max_inflight_batches as u64,
+        )?;
         self.warn_arrow_ignored_options();
 
         let headers_provider = self.resolve_headers_provider()?;
@@ -750,17 +754,15 @@ impl<'a> StreamBuilder<'a> {
             ));
         }
 
-        // Arrow-only: a zero bound deadlocks ingest / panics the channel, and a
-        // huge bound panics it too. Not in the shared validate() since both are
-        // irrelevant to JSON/proto build().
+        // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in
+        // the shared validate() since it is irrelevant to JSON/proto build().
+        // The upper bound is checked per stream: a multiplexed stream divides
+        // this budget across its lanes, and each lane checks its own share.
         if self.settings.max_inflight_batches == 0 {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".into(),
             ));
         }
-        crate::stream_options::check_max_inflight_batches(
-            self.settings.max_inflight_batches as u64,
-        )?;
 
         Ok(schema)
     }

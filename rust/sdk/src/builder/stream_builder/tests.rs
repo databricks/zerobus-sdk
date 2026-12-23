@@ -851,6 +851,8 @@ async fn arrow_mux_validates_format_callbacks_and_mux_wide_capacity() {
         (1, 1, true),
         (2, 5, true),
         (64, 64, true),
+        // The mux-wide budget has no upper bound of its own; each lane checks its share.
+        (8, usize::MAX, true),
     ] {
         // A gRPC-specific bound has no effect on an Arrow mux.
         let mux = builder()
