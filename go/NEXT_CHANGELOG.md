@@ -115,6 +115,10 @@
   `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and
   pass their in-flight counts as `uint64_t`. The SDK expects native ABI version
   5. No API or behavior change.
+- High-volume per-record, per-batch and per-acknowledgment ingest events, ingest/flush spans
+  and token cache hits in the Rust core are now at TRACE instead of DEBUG. To retain these
+  diagnostics while keeping the rest of the SDK's logs, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`.
 
 ### API Changes
 
