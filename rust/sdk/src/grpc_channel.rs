@@ -49,9 +49,14 @@ struct OpenChannel {
 
 impl OpenChannel {
     fn lease(&self) -> ChannelLease {
+        // Read the count first: a dial between the two reads clears the mark,
+        // and a dial after both leaves the recorded count behind.
+        let dials = self.connection.dials.load(Ordering::Acquire);
+        let opened = self.connection.stream_opened.load(Ordering::Acquire);
         ChannelLease {
             client: self.client.clone(),
             generation: self.generation,
+            opened_at_dial: opened.then_some(dials),
             connection: Arc::clone(&self.connection),
         }
     }
@@ -77,6 +82,9 @@ struct ConnectionState {
 pub(crate) struct ChannelLease {
     pub(crate) client: ZerobusClient<Channel>,
     generation: u64,
+    /// The channel's dial count, if a stream had already opened on its current
+    /// connection when the lease was taken.
+    opened_at_dial: Option<u64>,
     connection: Arc<ConnectionState>,
 }
 
@@ -152,24 +160,22 @@ impl GrpcChannelSource {
     }
 
     /// Makes the next [`client`](Self::client) call open a new channel, if
-    /// `lease` is on the current one and a stream has opened on that channel's
-    /// current connection. Until then the connection may still be dialing, and
-    /// a new channel would start the dial over, so the channel is kept. For the
-    /// same reason, a dial after the discard, by another stream on a shared
-    /// channel, cancels it.
+    /// `lease` is on the current one and a stream had already opened on that
+    /// channel's current connection when the lease was taken. Otherwise the
+    /// connection may still be dialing, or only came up during the attempt,
+    /// and a new channel would start the dial over, so the channel is kept.
+    /// For the same reason, a dial since the lease was taken, for example by
+    /// another stream on a shared channel, cancels the discard.
     ///
     /// A lease on a channel that was already replaced changes nothing, so
     /// callers whose attempts on the same channel failed together replace it
     /// only once. Streams already open on the discarded channel keep it until
     /// they end.
     pub(crate) async fn discard(&self, lease: &ChannelLease) {
-        // Read before the mark: a dial between the two reads clears the mark,
-        // and a dial after both makes the recorded count stale.
-        let dials = lease.connection.dials.load(Ordering::Acquire);
-        if !lease.connection.stream_opened.load(Ordering::Acquire) {
-            debug!("Keeping the gRPC channel: its connection may still be dialing");
+        let Some(dials) = lease.opened_at_dial else {
+            debug!("Keeping the gRPC channel: it wasn't up when the attempt started");
             return;
-        }
+        };
         let mut current = self.current.lock().await;
         if let Some(open) = current
             .as_mut()
@@ -384,12 +390,17 @@ mod tests {
         assert_eq!(current_fingerprint(&source).await, first);
     }
 
+    /// A lease taken after a stream opened on the source's channel.
+    async fn lease_after_a_stream_opened(source: &GrpcChannelSource) -> ChannelLease {
+        source.client().await.unwrap().mark_stream_opened();
+        source.client().await.unwrap()
+    }
+
     #[tokio::test]
     async fn discard_makes_the_next_client_call_open_a_new_channel() {
         let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
         let source = source(tls);
-        let discarded = source.client().await.unwrap();
-        discarded.mark_stream_opened();
+        let discarded = lease_after_a_stream_opened(&source).await;
 
         source.discard(&discarded).await;
         let replacement = source.client().await.unwrap();
@@ -405,12 +416,10 @@ mod tests {
     async fn discard_of_an_already_replaced_channel_keeps_the_current_one() {
         let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
         let source = source(tls);
-        let first = source.client().await.unwrap();
+        let first = lease_after_a_stream_opened(&source).await;
         let also_first = source.client().await.unwrap();
-        first.mark_stream_opened();
         source.discard(&first).await;
-        let replacement = source.client().await.unwrap();
-        replacement.mark_stream_opened();
+        let replacement = lease_after_a_stream_opened(&source).await;
 
         source.discard(&also_first).await;
 
@@ -424,8 +433,7 @@ mod tests {
     async fn discarded_channel_is_kept_until_the_settings_can_be_read() {
         let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
         let source = source(Arc::clone(&tls));
-        let discarded = source.client().await.unwrap();
-        discarded.mark_stream_opened();
+        let discarded = lease_after_a_stream_opened(&source).await;
         source.discard(&discarded).await;
 
         tls.set(Err(ZerobusError::InvalidArgument(
@@ -454,6 +462,22 @@ mod tests {
         assert_eq!(
             source.client().await.unwrap().generation,
             still_dialing.generation
+        );
+    }
+
+    #[tokio::test]
+    async fn discard_keeps_a_channel_whose_first_stream_opened_during_the_attempt() {
+        let tls = SwitchableTlsConfig::new(settings_for("a.example.com"));
+        let source = source(tls);
+        let attempt = source.client().await.unwrap();
+        // Another stream on the shared channel opens before the attempt times out.
+        source.client().await.unwrap().mark_stream_opened();
+
+        source.discard(&attempt).await;
+
+        assert_eq!(
+            source.client().await.unwrap().generation,
+            attempt.generation
         );
     }
 
@@ -496,8 +520,7 @@ mod tests {
     #[tokio::test]
     async fn a_dial_after_a_discard_cancels_it() {
         let source = source(SwitchableTlsConfig::new(settings_for("a.example.com")));
-        let discarded = source.client().await.unwrap();
-        discarded.mark_stream_opened();
+        let discarded = lease_after_a_stream_opened(&source).await;
         source.discard(&discarded).await;
 
         // Another stream on the shared channel redials it before the retry.
@@ -534,11 +557,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_direct_channel_tracks_its_dials() {
-        let endpoint = format!("https://{}", refused_address());
-        let source = source_for(
-            &endpoint,
-            "zerobus-test",
+        // A factory replaces the proxy environment variables, so this one keeps
+        // the channel direct on any machine.
+        let factory: ConnectorFactory = Arc::new(|_| None);
+        let source = GrpcChannelSource::new(
+            format!("https://{}", refused_address()),
+            Arc::from("zerobus-test"),
             SwitchableTlsConfig::new(TlsSettings::new()),
+            Some(factory),
         );
 
         assert_channel_tracks_its_dials(source).await;

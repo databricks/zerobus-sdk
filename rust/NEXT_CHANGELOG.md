@@ -58,12 +58,13 @@
   write the record twice. Both re-read the ACK watermark before they report the
   timeout.
 - When a gRPC stream creation or recovery attempt times out on a connection that
-  has already opened a stream, the next attempt now uses a new connection.
-  Previously every retry reused the same connection, so when a connection stopped
-  responding without closing, each attempt waited its full `recovery_timeout_ms`
-  and stream creation failed after all retries. A connection that is still being
-  set up is kept, so a slow dial can finish on a later attempt, and so is the
-  connection when the attempt timed out while fetching headers. With
+  had already opened a stream before the attempt started, the next attempt now
+  uses a new connection. Previously every retry reused the same connection, so
+  when a connection stopped responding without closing, each attempt waited its
+  full `recovery_timeout_ms` and stream creation failed after all retries. A
+  connection that is still being set up, or that only came up during the attempt,
+  is kept, so a slow dial can finish on a later attempt, and so is the connection
+  when the attempt timed out while fetching headers. With
   `connection_per_stream(false)`, streams already open on the shared connection
   keep using it, and later streams and attempts use the new one. Arrow Flight
   streams already opened a new connection on every attempt.
