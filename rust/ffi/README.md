@@ -199,8 +199,8 @@ Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
 `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
 `zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
-callback once. An invalid result size or stream, or a scheduling panic, returns false
-without a callback; an invalid result size is not written. The IPC ingest also returns
+callback once. An invalid result size or stream, a NULL callback, or a scheduling panic,
+returns false without a callback; an invalid result size is not written. The IPC ingest also returns
 false for null, empty or malformed IPC, a schema mismatch, or an empty batch. The C Data
 ingest returns false for invalid C Data; its schema mismatch and empty batch arrive in the
 callback, like later errors. IPC is decoded, and C Data is imported, before return, so the
@@ -619,6 +619,8 @@ unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
 blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
 available. Free `error_message` with `zerobus_free_error_message` in a result
 you pass in. In a callback's `CResult`, copy it instead; don't free it.
+An async call with a NULL callback returns false at once with a non-retryable
+invalid-argument error and schedules no task.
 
 ### Async stream creation callback
 
@@ -632,8 +634,6 @@ runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
 callback runs on a runtime thread and can run before the scheduling call
 returns; `result` is already written by then.
-An async call with a NULL callback returns false at once with a non-retryable
-invalid-argument error and schedules no task.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call; its `struct_size` is the end of the last field the library writes.
