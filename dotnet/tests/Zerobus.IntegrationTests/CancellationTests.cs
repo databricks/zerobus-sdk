@@ -1,6 +1,7 @@
 #pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
@@ -431,22 +432,23 @@ public class CancellationTests : IntegrationTestBase
     private static async Task<Exception?> CloseOnNativeWorkerAsync(ZerobusStream caller, ZerobusStream target)
     {
         var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = default(GCHandle);
         BoolAsyncCallback callback = (_, _, _) =>
         {
             try { target.Close(); closed.TrySetResult(null); }
             catch (Exception ex) { closed.TrySetResult(ex); }
+            finally { handle.Free(); }
         };
+        // Roots the callback until native code calls it; the callback frees the handle.
+        handle = GCHandle.Alloc(callback);
         var ptr = (IntPtr)typeof(ZerobusStream).GetField("_ptr", Private)!.GetValue(caller)!;
         var result = CResult.Create();
-        try
+        if (!NativeMethods.StreamFlushAsync(ptr, callback, IntPtr.Zero, ref result))
         {
-            Assert.That(NativeMethods.StreamFlushAsync(ptr, callback, IntPtr.Zero, ref result), Is.True);
-            return await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            handle.Free();
+            Assert.Fail("the native flush was not scheduled");
         }
-        finally
-        {
-            GC.KeepAlive(callback);
-        }
+        return await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Test]
