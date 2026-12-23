@@ -425,7 +425,10 @@ func (s *ZerobusSdk) CreateStream(
 //
 // One call runs at a time per stream; the SDK cannot interrupt it, so put a
 // timeout inside it. A GetHeaders call can still be running after a failed
-// create returns; state it uses must stay valid until it returns.
+// create returns; state it uses must stay valid until it returns. A call from
+// a failed create can still be running when a later create calls the same
+// provider, so calls can overlap, and a provider shared by several streams
+// can get concurrent calls. Make the provider safe for concurrent calls.
 //
 // A header name or value containing a NUL byte, an error, or a panic in
 // GetHeaders fails the request; the SDK sends no headers for it.

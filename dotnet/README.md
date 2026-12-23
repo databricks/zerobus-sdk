@@ -597,7 +597,9 @@ public class CustomHeadersProvider : IHeadersProvider
 `GetHeaders()` may be called from an internal SDK thread. One call runs at a
 time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
 can still be running after a failed create returns; state it uses must stay
-valid until it returns.
+valid until it returns. A call from a failed create can still be running when a
+later create calls the same provider, so calls can overlap; make the provider
+safe for concurrent calls.
 
 An exception from `GetHeaders()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with

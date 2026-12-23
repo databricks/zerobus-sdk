@@ -756,7 +756,9 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// It runs on an internal blocking thread, one call at a time per stream. The
 /// SDK cannot interrupt it, so put a timeout inside it. A call can still be
 /// running after a failed create returns; state it uses must stay valid until
-/// it returns.
+/// it returns. A call from a failed create can still be running when a later
+/// create passes the same `user_data`, so calls can overlap; make the callback
+/// safe for concurrent calls.
 pub type HeadersProviderCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 

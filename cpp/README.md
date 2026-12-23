@@ -329,7 +329,9 @@ zerobus::Stream stream = sdk.create_stream(table, provider, options);
 `get_headers()` may be called from an internal SDK thread. One call runs at a
 time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
 can still be running after `create_stream` throws; state it uses must stay valid
-until it returns.
+until it returns. A call from a failed create can still be running when a later
+create calls the same provider, so calls can overlap; make the provider safe for
+concurrent calls.
 
 An exception from `get_headers()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with `is_retryable` set

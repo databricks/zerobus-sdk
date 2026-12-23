@@ -397,14 +397,14 @@ federation, streams on the same SDK that write the same table with the same id
 share one exchanged token, and two ids never share one. Workload identity
 federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
-`user_data` and `free_user_data`. If `free_user_data` is set and its
-struct size is at least the minimum and at most 4096, the FFI calls it exactly
-once, even when a tail or field check rejects the struct. It runs after the
-last callback returns, which can be after a failed create returns. A null struct, or one
-with a size below the minimum or above 4096, leaves `user_data` with the caller.
-A null `free_user_data` gives no signal that the
-last callback has returned: `user_data` and the callback must then stay valid
-for the life of the process. See `CStreamAuth` in the header for sizes,
+`user_data` and `free_user_data`. If `free_user_data` is set and its struct
+size is at least the minimum and at most 4096, the FFI calls it exactly once,
+even when a tail or field check rejects the struct. It runs at once if no
+callback owns `user_data`, and otherwise after the last callback returns, which
+can be after a failed create returns. A null struct, or one with a size below
+the minimum or above 4096, leaves `user_data` with the caller. A null
+`free_user_data` gives no signal that the last callback has returned:
+`user_data` and the callback must then stay valid for the life of the process. See `CStreamAuth` in the header for sizes,
 callback lifetime, and threading rules.
 The existing per-auth create functions remain available.
 

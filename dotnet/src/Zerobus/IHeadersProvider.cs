@@ -15,7 +15,9 @@ namespace Databricks.Zerobus;
 /// to keep your own reference alive past stream creation. The SDK may invoke these
 /// methods from an internal native thread, not the thread that created the stream,
 /// so implementations must be safe to call from any thread. Calls for one stream never
-/// overlap, but a provider shared by several streams can get concurrent calls. The
+/// overlap, but a provider shared by several streams can get concurrent calls. A call
+/// from a failed create can still be running when a later create calls the same
+/// provider, so calls can overlap; make the provider safe for concurrent calls. The
 /// SDK cannot interrupt a call, so one that does not return blocks later header
 /// fetches for that stream and delays the provider's release; put a timeout inside
 /// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>. A call can still be running

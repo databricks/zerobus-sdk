@@ -22,7 +22,9 @@ namespace zerobus {
 /// stream, the SDK runs one call at a time: a later call waits for the earlier
 /// one. The SDK cannot interrupt a call, so put a timeout inside it. A provider
 /// shared by multiple streams can receive concurrent calls, so implementations
-/// must protect their shared state.
+/// must protect their shared state. A call from a failed create can still be
+/// running when a later create calls the same provider, so calls can overlap;
+/// make the provider safe for concurrent calls.
 ///
 /// Lifetime: you pass the provider as a `shared_ptr` and its ownership is
 /// handed to the SDK, which keeps it alive until the Rust core is done with it
