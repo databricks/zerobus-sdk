@@ -77,8 +77,9 @@ pub struct CArrowStreamConfigurationOptions {
     /// Maximum number of batches that can be in-flight (sent but not
     /// acknowledged). Default 1,000.
     ///
-    /// Maximum 1,000,000,000 on 64-bit targets: a larger value fails with a
-    /// non-retryable error before any connection is opened.
+    /// Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets: a
+    /// larger value fails with a non-retryable error before any connection is
+    /// opened.
     pub max_inflight_batches: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still

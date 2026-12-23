@@ -559,7 +559,9 @@ public final class StreamBuilder {
     /**
      * Sets the maximum number of in-flight Arrow batches.
      *
-     * <p>Maximum 1,000,000,000. A larger value makes this setter throw.
+     * <p>Maximum 1,000,000,000. A larger value makes this setter throw. On 32-bit targets the
+     * maximum is lower, and a value above it makes stream creation fail with a non-retryable
+     * exception.
      *
      * @param maxInflightBatches the maximum number of in-flight batches
      * @return this builder for method chaining

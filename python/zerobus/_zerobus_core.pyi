@@ -983,7 +983,8 @@ class arrow:
         max_inflight_batches: int
         """Maximum number of batches in-flight (pending acknowledgment). Default: 1000.
 
-        Maximum 1,000,000,000. A larger value makes stream creation raise a non-retryable error.
+        Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets. A larger value
+        makes stream creation raise a non-retryable error.
         """
 
         recovery: bool

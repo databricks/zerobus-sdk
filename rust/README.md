@@ -1386,7 +1386,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure. Maximum 1,000,000,000 on 64-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built. |
+| `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure. Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built. |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |

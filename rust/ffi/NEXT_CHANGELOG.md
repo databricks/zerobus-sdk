@@ -285,8 +285,9 @@
 ### Breaking Changes
 
 - `CStreamConfigurationOptions.max_inflight_requests` above 10,000,000 and
-  `CArrowStreamConfigurationOptions.max_inflight_batches` above 1,000,000,000 now
-  fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not retryable).
+  `CArrowStreamConfigurationOptions.max_inflight_batches` above 1,000,000,000 (on
+  64-bit targets; lower on 32-bit targets) now fail stream creation with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT` (not retryable).
   Before, such values were accepted and either preallocated a very large queue or
   panicked in the core.
   Migration: set a value at or below the limit; the defaults are far below it.

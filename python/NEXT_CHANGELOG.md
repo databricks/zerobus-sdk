@@ -149,7 +149,8 @@
 
 - `max_inflight_records` (`StreamConfigurationOptions`) and
   `max_inflight_requests` (`PersistentStreamBuilder`) above 10,000,000, and
-  `max_inflight_batches` above 1,000,000,000, now make stream creation raise a
+  `max_inflight_batches` above 1,000,000,000 (on 64-bit targets; lower on 32-bit
+  targets), now make stream creation raise a
   non-retryable error. Before, such values were accepted and either preallocated
   a very large queue or crashed. `PersistentStreamBuilder.max_inflight_requests`
   now raises `ValueError` at the setter for the same values instead of failing
