@@ -579,8 +579,9 @@ impl ZerobusStream {
         let mut failed = failed_records.write().await;
         let mut map = oneshot_map.lock().await;
 
-        // Preserve the selected cause before closed ingests can observe it.
-        server_error_tx.record(recorded.unwrap_or(error));
+        // Preserve the selected cause before closed ingests can observe it. A sender whose
+        // abort lands mid-poll can still publish its own send error after this, so seal it.
+        server_error_tx.record_terminal(recorded.unwrap_or(error));
         Self::publish_terminal_cause(terminal_error, is_closed, error);
         // Only an armed gate (a test) pauses here; the supervisor passes `None`,
         // so production adds no await.
@@ -698,6 +699,17 @@ mod tests {
         let last = stats.snapshot().last_error.unwrap();
         assert!(
             matches!(last.error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::InvalidArgument && status.message() == "bad record")
+        );
+
+        // A sender that was still mid-poll when it was aborted publishes its send error late.
+        let _ = sender.send(Some(ZerobusError::StreamClosedError(GrpcStatus::internal(
+            "Failed to send batch",
+        ))));
+        let last = stats.snapshot().last_error.unwrap();
+        assert!(
+            matches!(&last.error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::InvalidArgument),
+            "a late sender error replaced the terminal cause: {:?}",
+            last.error
         );
     }
 

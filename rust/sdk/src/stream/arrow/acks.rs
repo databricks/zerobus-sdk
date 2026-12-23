@@ -303,6 +303,13 @@ impl AckProgress<'_> {
             }
         }
 
+        // Count the ack before any notification, as gRPC does, so a monitor reading `stats()`
+        // on `BatchAcked` already sees it.
+        self.stream_stats.record_acked_records(newly_acked_records);
+        if let Some(offset) = max_acked_offset {
+            self.stream_stats.record_acked_offset(offset);
+        }
+
         // Dispatch before publishing the acknowledged offset so wait_for_offset/flush
         // cannot succeed ahead of the export callback. Channel delivery is best-effort;
         // this does not wait for a telemetry consumer to process the event.
@@ -312,9 +319,7 @@ impl AckProgress<'_> {
             }
         }
 
-        self.stream_stats.record_acked_records(newly_acked_records);
         if let Some(offset) = max_acked_offset {
-            self.stream_stats.record_acked_offset(offset);
             let _ = self.last_ack_tx.send(Some(offset));
             self.close.observe_ack(offset, applied_at);
         }
@@ -1353,6 +1358,59 @@ mod tests {
             last_acked_records,
             is_paused,
         )
+    }
+
+    // A monitor that reads the stats when `BatchAcked` arrives already sees that ack counted.
+    #[tokio::test]
+    async fn batch_acked_is_dispatched_after_the_stats_count_the_ack() {
+        struct SnapshotOnAck {
+            state: Arc<crate::stream_stats::StreamStatsState>,
+            seen: std::sync::Mutex<Vec<(u64, Option<OffsetId>)>>,
+        }
+        impl crate::stats::StatsExporter for SnapshotOnAck {
+            fn record(&self, stat: StreamStat) {
+                if let StreamStat::BatchAcked { .. } = stat {
+                    let stats = self.state.snapshot();
+                    self.seen
+                        .lock()
+                        .unwrap()
+                        .push((stats.records_in_flight, stats.last_acked_offset));
+                }
+            }
+        }
+
+        let schema = one_col_schema();
+        let semaphore = Arc::new(Semaphore::new(4));
+        let pending = Arc::new(Mutex::new(vec![pending_batch(
+            &semaphore,
+            batch_with_rows(&schema, 2),
+            0,
+            0,
+            2,
+        )]));
+        let (mut processor, _request_body, _last_ack_rx) = ack_processor(
+            pending,
+            Arc::new(AtomicU64::new(2)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+        );
+        let exporter = Arc::new(SnapshotOnAck {
+            state: Arc::clone(&processor.stream_stats),
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        processor.stats_exporter = Some(exporter.clone());
+
+        processor
+            .ack_progress()
+            .apply(&FlightAckMetadata {
+                ack_up_to_offset: 0,
+                ack_up_to_records: 2,
+                close_stream_duration_ms: None,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*exporter.seen.lock().unwrap(), vec![(0, Some(0))]);
     }
 
     #[tokio::test]

@@ -7,7 +7,8 @@
 //! [`ServerErrorSender`], which records what it publishes, except that some publications are
 //! deliberately watch-only. The snapshot keeps the latest recording, so a failure recorded
 //! again, for example a retryable `Unavailable` recorded by both the receiver and the
-//! supervisor, carries the later timestamp.
+//! supervisor, carries the later timestamp. Once the stream's terminal cause is recorded,
+//! later recordings are ignored.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -36,7 +37,9 @@ pub struct StreamStats {
     /// created. Initial stream creation is not counted.
     pub reconnects: u64,
     /// Most recent error the stream published, kept after a successful recovery. Server closes
-    /// the SDK recovers from as routine are not recorded, and one that ends the stream is; see the crate README's Stream Statistics section.
+    /// the SDK recovers from as routine are not recorded, and one that ends the stream is. After
+    /// a terminal failure it holds the terminal cause; see the crate README's Stream Statistics
+    /// section.
     pub last_error: Option<LastStreamError>,
 }
 
@@ -58,15 +61,16 @@ pub struct LastStreamError {
 }
 
 impl LastStreamError {
-    /// Returns the gRPC status code of the error, or `None` when the error does
-    /// not come from a gRPC status, such as a local validation error.
+    /// Returns the gRPC status code of the error, or `None` when the error's
+    /// variant keeps no gRPC status. A `None` does not prove the error was local:
+    /// see `ZerobusError::grpc_status`.
     pub fn grpc_code(&self) -> Option<GrpcCode> {
         self.error.grpc_status().map(GrpcStatus::code)
     }
 
     /// Returns the retry delay the server sent with the error in a `RetryInfo`
-    /// detail, or `None` when the error has no gRPC status or the server sent none.
-    /// It is the server's hint, not the SDK's actual wait.
+    /// detail, or `None` when the error's variant keeps no gRPC status or the server
+    /// sent none. It is the server's hint, not the SDK's actual wait.
     pub fn retry_delay(&self) -> Option<Duration> {
         self.error.grpc_status().and_then(GrpcStatus::retry_delay)
     }
@@ -96,7 +100,15 @@ pub(crate) struct StreamStatsState {
     records_in_flight: AtomicU64,
     last_acked_offset: AtomicI64,
     reconnects: AtomicU64,
-    last_error: RwLock<Option<LastStreamError>>,
+    last_error: RwLock<LastErrorSlot>,
+}
+
+#[derive(Debug, Default)]
+struct LastErrorSlot {
+    error: Option<LastStreamError>,
+    /// Set once the stream's terminal cause is recorded, so a task that outlives the failure
+    /// can't replace it.
+    sealed: bool,
 }
 
 impl Default for StreamStatsState {
@@ -105,7 +117,7 @@ impl Default for StreamStatsState {
             records_in_flight: AtomicU64::new(0),
             last_acked_offset: AtomicI64::new(-1),
             reconnects: AtomicU64::new(0),
-            last_error: RwLock::new(None),
+            last_error: RwLock::new(LastErrorSlot::default()),
         }
     }
 }
@@ -141,17 +153,31 @@ impl StreamStatsState {
         self.reconnects.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Records `error` unless the terminal cause is already recorded.
     pub(crate) fn record_error(&self, error: &ZerobusError) {
-        let entry = LastStreamError {
+        self.write_error(error, false);
+    }
+
+    /// Records the stream's terminal cause; later `record_error` calls are ignored.
+    pub(crate) fn record_terminal_error(&self, error: &ZerobusError) {
+        self.write_error(error, true);
+    }
+
+    fn write_error(&self, error: &ZerobusError, terminal: bool) {
+        let mut slot = self
+            .last_error
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.sealed {
+            return;
+        }
+        slot.error = Some(LastStreamError {
             message: error.to_string(),
             is_retryable: error.is_retryable(),
             timestamp: SystemTime::now(),
             error: error.clone(),
-        };
-        *self
-            .last_error
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(entry);
+        });
+        slot.sealed = terminal;
     }
 
     pub(crate) fn snapshot(&self) -> StreamStats {
@@ -164,6 +190,7 @@ impl StreamStatsState {
                 .last_error
                 .read()
                 .unwrap_or_else(PoisonError::into_inner)
+                .error
                 .clone(),
         }
     }
@@ -186,8 +213,9 @@ impl StreamStatsState {
     }
 }
 
-/// Sender for a stream's server-error watch channel that also records every
-/// `Some` value in the stream's [`StreamStatsState`].
+/// Sender for a stream's server-error watch channel that also records errors in the
+/// stream's [`StreamStatsState`]. `send` publishes a value and records a `Some`; `record` and
+/// `record_terminal` record without publishing; the `*_unrecorded` methods only publish.
 #[derive(Clone)]
 pub(crate) struct ServerErrorSender {
     tx: watch::Sender<Option<ZerobusError>>,
@@ -215,6 +243,11 @@ impl ServerErrorSender {
     /// Records an error without publishing it.
     pub(crate) fn record(&self, error: &ZerobusError) {
         self.stats.record_error(error);
+    }
+
+    /// Records the stream's terminal cause without publishing it. Later recordings are ignored.
+    pub(crate) fn record_terminal(&self, error: &ZerobusError) {
+        self.stats.record_terminal_error(error);
     }
 
     /// Publishes a value without recording it: a routine stop, or a terminal error whose original was recorded.
@@ -316,6 +349,19 @@ mod tests {
         state.record_reconnect();
         state.record_reconnect();
         assert_eq!(state.snapshot().reconnects, 2);
+    }
+
+    #[test]
+    fn terminal_error_is_not_replaced_by_a_later_recording() {
+        let state = StreamStatsState::default();
+        state.record_error(&retryable());
+        state.record_terminal_error(&ZerobusError::InvalidArgument("terminal".into()));
+        state.record_error(&retryable());
+        let last = state.snapshot().last_error.expect("error recorded");
+        assert!(
+            matches!(last.error, ZerobusError::InvalidArgument(_)),
+            "{last:?}"
+        );
     }
 
     #[test]

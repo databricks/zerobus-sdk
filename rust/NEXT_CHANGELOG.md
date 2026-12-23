@@ -56,9 +56,11 @@
   reads atomic counters and does not wait on the stream's tasks. Multiplexed streams do not
   expose these counters. `LastStreamError::grpc_code()` and `retry_delay()` return the gRPC status
   code and the server's `RetryInfo` delay of the last error, as `None` when the error has none.
-  `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` are new public accessors. A
-  server close that ends a stream with recovery off is recorded, rotations included. The retry
-  delay is the server's hint, not the SDK's wait. For a server `InvalidArgument` that ends a gRPC
+  `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any
+  error. A server close that ends a stream with recovery off is recorded, rotations included.
+  A `close()` whose flush times out is not recorded, and after a terminal failure `last_error`
+  keeps the terminal cause. The retry delay is the server's hint, not the SDK's wait. For a
+  server `InvalidArgument` that ends a gRPC
   stream, `last_error.error` keeps the original status while the terminal error that `flush`
   returns is `InvalidArgument`.
   `stats_reader()` returns a `StreamStatsReader`, a cloneable handle that
@@ -103,3 +105,6 @@
 - Added `PersistentStreamBuilder::offset_id_seed` (`eos` feature) and the
   `offset_id_seed` field of `CreatePersistentStreamRequest` in
   `zerobus_service.proto`.
+- Added `StreamStats`, `LastStreamError` and `StreamStatsReader`, and `stats()` and
+  `stats_reader()` on `ZerobusStream`, `ZerobusArrowStream` and `PersistentStream`.
+- Added `ZerobusError::grpc_status()`, and made `GrpcStatus::retry_delay()` public.

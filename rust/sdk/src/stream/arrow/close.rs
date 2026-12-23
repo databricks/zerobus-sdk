@@ -5,7 +5,7 @@ use tokio::sync::{watch, Mutex};
 use tokio::time::Instant;
 
 use crate::errors::ZerobusError;
-use crate::grpc_status::GrpcStatus;
+use crate::grpc_status::{GrpcCode, GrpcStatus};
 use crate::offset_generator::OffsetId;
 use crate::stream_stats::ServerErrorSender;
 use crate::ZerobusResult;
@@ -13,6 +13,8 @@ use crate::ZerobusResult;
 use super::acks::AckProcessor;
 use super::batch::PendingBatch;
 use super::{BatchSender, RecordBatch, ZerobusArrowStream};
+
+const FLUSH_TIMEOUT_MESSAGE: &str = "Flush timed out";
 
 /// The immutable target and deadline selected by the first `close()` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +182,16 @@ impl CloseCoordinator {
     }
 
     pub(super) fn flush_timeout_error() -> ZerobusError {
-        ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded("Flush timed out"))
+        ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded(FLUSH_TIMEOUT_MESSAGE))
+    }
+
+    fn is_flush_timeout_error(error: &ZerobusError) -> bool {
+        matches!(
+            error,
+            ZerobusError::StreamClosedError(status)
+                if status.code() == GrpcCode::DeadlineExceeded
+                    && status.message() == FLUSH_TIMEOUT_MESSAGE
+        )
     }
 }
 
@@ -236,8 +247,12 @@ impl CloseFinalizer {
 
         let outcome = self.close.publish_outcome(outcome, |selected| {
             if let Err(error) = selected {
-                if !close_requested || !AckProcessor::is_rotation_error(error) {
-                    self.server_error_tx.record(error);
+                // A close's own flush deadline is the caller's, not a stream error; gRPC doesn't
+                // record it either.
+                let close_own_error = AckProcessor::is_rotation_error(error)
+                    || CloseCoordinator::is_flush_timeout_error(error);
+                if !close_requested || !close_own_error {
+                    self.server_error_tx.record_terminal(error);
                 }
             }
         });

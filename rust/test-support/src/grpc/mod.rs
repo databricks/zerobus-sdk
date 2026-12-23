@@ -116,13 +116,6 @@ pub enum MockResponse {
         ack_up_to_offset: i64,
         gate: Arc<MockResponseGate>,
     },
-    /// Sends a close signal and then ends the response stream with no status, as a
-    /// server that rotates and closes in the same breath.
-    #[allow(dead_code)]
-    CloseStreamSignalAndEnd {
-        duration_seconds: i64,
-        delay_ms: u64,
-    },
     /// Error response released explicitly by a test.
     #[allow(dead_code)]
     GatedError {
@@ -258,6 +251,8 @@ pub struct MockZerobusServer {
     half_close_hold: Arc<Mutex<Option<Arc<MockResponseGate>>>>,
     /// Close signal duration, in seconds, sent after the client half-closes and before the end.
     half_close_close_signal: Arc<Mutex<Option<i64>>>,
+    /// Status that ends the response stream after the client half-closes, instead of a clean end.
+    half_close_end_status: Arc<Mutex<Option<Status>>>,
     /// Durable offset retained across persistent-stream connections.
     persistent_offsets: Arc<Mutex<HashMap<String, Option<i64>>>>,
     /// Record configuration retained and validated when a stream resumes.
@@ -295,6 +290,7 @@ impl MockZerobusServer {
             half_close_ack_delay_ms: Arc::new(Mutex::new(None)),
             half_close_hold: Arc::new(Mutex::new(None)),
             half_close_close_signal: Arc::new(Mutex::new(None)),
+            half_close_end_status: Arc::new(Mutex::new(None)),
             persistent_offsets: Arc::new(Mutex::new(HashMap::new())),
             persistent_configs: Arc::new(Mutex::new(HashMap::new())),
             persistent_open_fault: Arc::new(Mutex::new(None)),
@@ -320,6 +316,7 @@ impl MockZerobusServer {
             half_close_ack_delay_ms: Arc::clone(&self.half_close_ack_delay_ms),
             half_close_hold: Arc::clone(&self.half_close_hold),
             half_close_close_signal: Arc::clone(&self.half_close_close_signal),
+            half_close_end_status: Arc::clone(&self.half_close_end_status),
             persistent_offsets: Arc::clone(&self.persistent_offsets),
             persistent_configs: Arc::clone(&self.persistent_configs),
             persistent_open_fault: Arc::clone(&self.persistent_open_fault),
@@ -344,15 +341,18 @@ impl MockZerobusServer {
     }
 
     /// Scripts the steps after the client half-closes: `hold` delays the server's end of stream
-    /// until it is released, and `close_signal_seconds` sends a close signal before the end.
+    /// until it is released, `close_signal_seconds` sends a close signal before the end, and
+    /// `end_status` ends the stream with that status instead of cleanly.
     #[allow(dead_code)]
     pub async fn script_half_close(
         &self,
         hold: Option<Arc<MockResponseGate>>,
         close_signal_seconds: Option<i64>,
+        end_status: Option<Status>,
     ) {
         *self.half_close_hold.lock().await = hold;
         *self.half_close_close_signal.lock().await = close_signal_seconds;
+        *self.half_close_end_status.lock().await = end_status;
     }
 
     /// Inject responses for a specific stream (identified by table name for simplicity)
@@ -521,6 +521,7 @@ impl MockZerobusServer {
         *self.half_close_ack_delay_ms.lock().await = None;
         *self.half_close_hold.lock().await = None;
         *self.half_close_close_signal.lock().await = None;
+        *self.half_close_end_status.lock().await = None;
         self.persistent_offsets.lock().await.clear();
         self.persistent_configs.lock().await.clear();
         *self.persistent_open_fault.lock().await = None;
@@ -883,24 +884,6 @@ async fn handle_mock_response(
             } else {
                 (true, current_index)
             }
-        }
-        MockResponse::CloseStreamSignalAndEnd {
-            duration_seconds,
-            delay_ms,
-        } => {
-            if *delay_ms > 0 {
-                sleep(Duration::from_millis(*delay_ms)).await;
-            }
-            let response = EphemeralStreamResponse {
-                payload: Some(ResponsePayload::CloseStreamSignal(CloseStreamSignal {
-                    duration: Some(ProtobufDuration {
-                        seconds: *duration_seconds,
-                        nanos: 0,
-                    }),
-                })),
-            };
-            let _ = tx.send(Ok(response)).await;
-            (false, current_index + 1)
         }
         MockResponse::CreateStream { .. } => (true, current_index + 1),
     }
