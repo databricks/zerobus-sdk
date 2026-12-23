@@ -383,9 +383,9 @@ public class CancellationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
-            [MockResponses.CreateStreamResponse("close_target"), MockResponses.CreateStreamResponse("close_caller"),
-             MockResponses.RecordAckResponse(0, delayMs: 3000)]);
+            [MockResponses.CreateStreamResponse("close_target"), MockResponses.CreateStreamResponse("close_caller")]);
         using var sdk = CreateDefaultSdk(fixture);
+        // The record is never acked, so the retried close fails on the flush timeout.
         var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
         await using var caller = await sdk.CreateStreamAsync(
@@ -401,6 +401,32 @@ public class CancellationTests : IntegrationTestBase
         var late = (Task)typeof(ZerobusStream).GetMethod("ObserveCloseAsync", flags)!.Invoke(target, [failed, CancellationToken.None])!;
         Assert.CatchAsync<ZerobusException>(async () => await late);
         Assert.Throws<ZerobusException>(target.Dispose, "the retry failed and no wait observed it");
+    }
+
+    [Test]
+    public async Task CanceledIngest_AfterFailedCloseWait_DoesNotWrite()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancel_after_close"), MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var close = new TaskCompletionSource(
+            new System.Runtime.CompilerServices.StrongBox<int>(1), TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(ZerobusStream).GetField("_pendingClose", flags)!.SetValue(stream, close.Task);
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        using var cts = new CancellationTokenSource();
+        var canceled = stream.IngestRecordAsync("canceled"u8.ToArray(), cts.Token);
+        lifetimeLock.EnterWriteLock();
+        // A close that fails before the native close leaves the stream open; the call resumes and waits for the lock.
+        close.SetException(new InvalidOperationException("close failed"));
+        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount > 0, TimeSpan.FromSeconds(10)), Is.True);
+        cts.Cancel();
+        lifetimeLock.ExitWriteLock();
+        Assert.CatchAsync<OperationCanceledException>(async () => await canceled.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount == 0 && lifetimeLock.CurrentReadCount == 0,
+            TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0), "the canceled record must not be queued");
     }
 
     private sealed class CloseOnHeadersProvider(ZerobusStream target) : IHeadersProvider

@@ -695,7 +695,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<T>(cancellationToken);
-        return WithCancellation(WithReadLockAsync(call, cancellationToken), cancellationToken);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
     }
 
     /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken)"/>
@@ -704,7 +704,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
-        return WithCancellation(WithReadLockAsync(call, cancellationToken), cancellationToken);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
     }
 
     /// <summary>
@@ -764,7 +764,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default)
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
+        bool cancelResultWait = false)
     {
         _lifetimeLock.EnterReadLock();
         try
@@ -772,17 +773,23 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             var ptr = GetNativePointerForCall();
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait);
+            // Checked under the lock, so a cancel during a close wait starts no native call.
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<T>(cancellationToken);
             BeginAsyncOperation();
-            try { return CompleteAsyncOperation(call(ptr)); }
+            Task<T> task;
+            try { task = CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
             catch { EndAsyncOperation(); throw; }
+            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task WithReadLockAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken = default)
+    private Task WithReadLockAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken = default,
+        bool cancelResultWait = false)
     {
         _lifetimeLock.EnterReadLock();
         try
@@ -790,29 +797,35 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             var ptr = GetNativePointerForCall();
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait);
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
             BeginAsyncOperation();
-            try { return CompleteAsyncOperation(call(ptr)); }
+            Task task;
+            try { task = CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException(ex); }
             catch { EndAsyncOperation(); throw; }
+            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
+        bool cancelResultWait)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
+        return await WithReadLockAsync(call, cancellationToken, cancelResultWait).ConfigureAwait(false);
     }
 
-    private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken)
+    private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken,
+        bool cancelResultWait)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
+        await WithReadLockAsync(call, cancellationToken, cancelResultWait).ConfigureAwait(false);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
