@@ -126,7 +126,7 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
     private static void CreateAndDispose(MockServerFixture fixture, ZerobusSdk sdk, string id)
     {
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse(id)]);
-        using var stream = sdk.CreateStreamWithHeadersProvider(CreateTableProperties(), new TestHeadersProvider(), CreateDefaultOptions());
+        using var stream = sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
     }
 
     // The native forwarder delivers in FIFO order, so a leaked record of the
