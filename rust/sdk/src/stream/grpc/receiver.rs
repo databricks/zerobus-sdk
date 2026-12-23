@@ -476,6 +476,9 @@ mod tests {
             proceed: Arc::clone(&proceed),
         })));
 
+        let stats = Arc::new(crate::stream_stats::StreamStatsState::default());
+        stats.record_admitted(1);
+
         let lz = Arc::clone(&landing_zone);
         let map = Arc::clone(&oneshot_map);
         let acking = tokio::spawn(async move {
@@ -485,7 +488,7 @@ mod tests {
                 &map,
                 &watermark_tx,
                 &None,
-                &crate::stream_stats::StreamStatsState::default(),
+                &stats,
                 &mut last_acked_offset,
                 0,
                 Some(&gate),
