@@ -656,6 +656,9 @@ fails, the SDK uses a still-valid cached token when available. Otherwise the err
 create or recovery, which may retry it. An exception is retryable unless it is a
 `ZerobusException` with `IsRetryable` false.
 
+A headers provider or token supplier must not call the stream it authenticates. A recreate
+or close of that stream can wait for the call to return (deadlock).
+
 Reuse one `Federated` value per identity. Tokens are cached per SDK and table. Without a
 client ID, account federation caches per value. Workload identity caches per client ID:
 values with the same client ID share tokens, so a supplier might not be called.

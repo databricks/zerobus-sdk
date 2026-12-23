@@ -16,6 +16,10 @@ namespace Databricks.Zerobus;
 /// from an internal SDK worker thread, not the thread that created the stream, so
 /// implementations must be safe to call from any thread.
 /// <para>
+/// Do not call the stream that this provider authenticates from <see cref="GetHeaders"/>.
+/// A recreate or close of that stream can wait for the call to return (deadlock).
+/// </para>
+/// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
 /// fails the stream. To report a temporary failure, throw a
 /// <see cref="ZerobusException"/> with <c>isRetryable</c> set to <c>true</c>. The
