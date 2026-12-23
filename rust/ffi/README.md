@@ -643,8 +643,8 @@ The SDK checks PEM data and files when a stream connects:
   its key, fails with a retryable `ZEROBUS_ERROR_CHANNEL_CREATION`, because a
   rotation may be in progress. A CA file with no certificate is ignored like CA
   PEM data with no certificate; when it leaves no trusted CA, it fails with this
-  retryable error. When the settings mix files and PEM data and the SDK cannot tell
-  which input it cannot use, the error is also retryable.
+  retryable error. When the settings mix files and PEM data and the SDK cannot
+  tell which input it cannot use, the error is also retryable.
 
 The SDK reads the files again on each connect. A changed file is used on the
 next connect or reconnect. If the SDK cannot read or use the files when it
