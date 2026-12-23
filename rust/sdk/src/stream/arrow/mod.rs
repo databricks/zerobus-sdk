@@ -856,9 +856,12 @@ impl ZerobusArrowStream {
             Ok(result) => result,
             Err(_) => {
                 #[cfg(feature = "test-hooks")]
-                if let Some(barrier) = self.test_hooks.wait_timeout.lock().await.take() {
-                    barrier.reached.notify_one();
-                    barrier.proceed.notified().await;
+                {
+                    let barrier = self.test_hooks.wait_timeout.lock().await.take();
+                    if let Some(barrier) = barrier {
+                        barrier.reached.notify_one();
+                        barrier.proceed.notified().await;
+                    }
                 }
 
                 // The ACK can be published after the wait future is dropped but before this
