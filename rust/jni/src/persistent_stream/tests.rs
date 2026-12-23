@@ -21,6 +21,7 @@ fn options_without_recovery() -> ExtractedStreamOptions {
         recovery_timeout_ms: 15_000,
         recovery_backoff_ms: 2_000,
         recovery_retries: 4,
+        create_retries: None,
         server_lack_of_ack_timeout_ms: 60_000,
         flush_timeout_ms: 300_000,
         ack_callback: None,
@@ -137,4 +138,28 @@ async fn missing_stream_id_fails_the_open() {
     )
     .await;
     assert!(result.is_err(), "an open without a stream_id must fail");
+}
+
+#[tokio::test]
+async fn negative_create_retries_is_rejected_for_build_and_resume() {
+    let (_server, endpoint) = start_mock_server().await.expect("start mock");
+    let sdk = sdk(endpoint);
+
+    for resume in [None, Some("stream-id".to_string())] {
+        let options = ExtractedStreamOptions {
+            create_retries: Some(-1),
+            ..options_without_recovery()
+        };
+        let result = open_persistent_stream(
+            sdk.persistent_stream_builder().table(TABLE_NAME).no_auth(),
+            RecordType::Json as jint,
+            None,
+            Some(options),
+            resume,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ZerobusError::InvalidArgument(ref m)) if m.contains("createRetries must not be negative")),
+        );
+    }
 }

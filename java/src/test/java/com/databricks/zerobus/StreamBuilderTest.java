@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import java.util.Collections;
+import java.util.OptionalInt;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -180,6 +181,15 @@ public class StreamBuilderTest {
   }
 
   @Test
+  void createRetriesRejectsNegativeButAllowsZero() {
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> builder().createRetries(-1));
+    assertEquals("createRetries must not be negative, got: -1", ex.getMessage());
+    // Zero is meaningful: the first open is not retried.
+    assertDoesNotThrow(() -> builder().createRetries(0));
+  }
+
+  @Test
   void arrowSettersRejectNonPositiveExceptStreamPausedWait() {
     assertThrows(
         IllegalArgumentException.class, () -> builder().arrow(emptySchema()).maxInflightBatches(0));
@@ -226,6 +236,30 @@ public class StreamBuilderTest {
     assertEquals(7, options.recoveryRetries());
     assertEquals(33, options.serverLackOfAckTimeoutMs());
     assertEquals(44, options.flushTimeoutMs());
+  }
+
+  @Test
+  void createRetriesIsUnsetByDefaultAndDistinctFromZero() {
+    assertFalse(builder().toStreamOptions().createRetries().isPresent());
+    assertFalse(builder().arrow(emptySchema()).buildOptions().createRetries().isPresent());
+
+    assertEquals(OptionalInt.of(0), builder().createRetries(0).toStreamOptions().createRetries());
+    assertEquals(
+        OptionalInt.of(0),
+        builder().createRetries(0).arrow(emptySchema()).buildOptions().createRetries());
+  }
+
+  @Test
+  void createRetriesReachesJsonAndArrowOptions() {
+    StreamBuilder base = builder().recoveryRetries(9).createRetries(2);
+
+    StreamConfigurationOptions grpc = base.toStreamOptions();
+    assertEquals(OptionalInt.of(2), grpc.createRetries());
+    assertEquals(9, grpc.recoveryRetries());
+
+    ArrowStreamConfigurationOptions arrow = base.arrow(emptySchema()).buildOptions();
+    assertEquals(OptionalInt.of(2), arrow.createRetries());
+    assertEquals(9, arrow.recoveryRetries());
   }
 
   @Test
