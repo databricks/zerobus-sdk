@@ -649,6 +649,10 @@ fn create_times_out_while_headers_callback_runs() {
     assert!(stream.is_null());
     assert!(!result.success);
     assert!(result.is_retryable);
+    assert_eq!(
+        (result.error_code, result.grpc_code),
+        (crate::ZEROBUS_ERROR_CREATE_STREAM, 4) // gRPC DEADLINE_EXCEEDED
+    );
     zerobus_free_error_message(result.error_message);
     // The blocking pool may start the callback late on a loaded runner, so wait
     // for it. The held guard keeps a second call from starting before release.
