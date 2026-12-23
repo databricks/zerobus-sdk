@@ -400,12 +400,20 @@ internal static unsafe class NativeLogBridge
     }
 
     /// <summary>
-    /// The unload handler. Queues the unset on a pool thread and returns at
-    /// once. The unset clears the native callback only when this copy of the
-    /// SDK has a registration. A copy that never set a factory, or last set
-    /// <c>null</c>, leaves the native callback alone, so it does not clear a
-    /// callback that another load context set. Never throws. The task
-    /// completes when the unset is done; the unload handler ignores it.
+    /// How long the unload handler waits for the queued unset. The unset
+    /// normally finishes well inside it; only a log call that blocks the
+    /// native clear makes Unload() return first.
+    /// </summary>
+    private static readonly TimeSpan UnloadUnsetWait = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The unload handler. Queues the unset on a pool thread and waits for it
+    /// for at most <see cref="UnloadUnsetWait"/>. The unset clears the native
+    /// callback only when this copy of the SDK has a registration. A copy that
+    /// never set a factory, or last set <c>null</c>, leaves the native
+    /// callback alone, so it does not clear a callback that another load
+    /// context set. Never throws. The task completes when the unset is done;
+    /// the unload handler ignores it.
     /// </summary>
     internal static Task UnsetOnUnload()
     {
@@ -417,7 +425,10 @@ internal static unsafe class NativeLogBridge
         // log callback, a setter on another thread can hold s_lock while its
         // native set waits for this callback. So never unset on the calling
         // thread. The queued delegate keeps this load context alive until it
-        // runs.
+        // runs. A bounded wait keeps "unload, then set in another load
+        // context" safe in the normal case. Do not wait inside a log callback
+        // (same reason) or while this thread holds s_lock (a probe), since
+        // the unset needs both to finish.
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         ThreadPool.UnsafeQueueUserWorkItem(
             static state =>
@@ -426,6 +437,8 @@ internal static unsafe class NativeLogBridge
                 ((TaskCompletionSource)state!).SetResult();
             },
             done);
+        if (!s_inCallback && !Monitor.IsEntered(s_lock))
+            done.Task.Wait(UnloadUnsetWait);
         return done.Task;
     }
 

@@ -314,8 +314,8 @@ public class NativeLogBridgeTests
         NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
         ZerobusSdk.SetLoggerFactory(registered ? new StubLoggerFactory() : null);
         calls.Clear();
-        WaitForUnset(NativeLogBridge.UnsetOnUnload());
-        WaitForUnset(NativeLogBridge.UnsetOnUnload());
+        Assert.That(NativeLogBridge.UnsetOnUnload().IsCompleted, Is.True);
+        Assert.That(NativeLogBridge.UnsetOnUnload().IsCompleted, Is.True);
         Assert.That(calls, Is.EqualTo(registered ? new[] { IntPtr.Zero } : Array.Empty<IntPtr>()));
     });
 
