@@ -1,3 +1,4 @@
+#pragma warning disable ZEROBUS0001 // Internal implementation uses the deprecated untyped stream.
 namespace Databricks.Zerobus;
 
 /// <summary>
@@ -91,3 +92,4 @@ public sealed class JsonZerobusStream : TypedZerobusStream
         return Array.ConvertAll(records, memory => System.Text.Encoding.UTF8.GetString(memory.Span));
     }
 }
+#pragma warning restore ZEROBUS0001

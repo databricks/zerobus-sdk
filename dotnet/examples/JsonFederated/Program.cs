@@ -30,7 +30,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 
 // Create JSON stream.
-using var stream = sdk.CreateJsonStream(tableName, auth);
+using var stream = sdk.CreateJsonStream(new TableProperties(tableName), auth);
 
 Console.WriteLine("Ingesting records...");
 int failed = 0;

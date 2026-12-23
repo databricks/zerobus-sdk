@@ -38,9 +38,7 @@ try
     };
 
     // Create protobuf stream.
-    using var stream = sdk.CreateProtoStream(
-        tableName,
-        descriptorProto,
+    using var stream = sdk.CreateProtoStream(new TableProperties(tableName, descriptorProto),
         StreamAuth.OAuth(clientId, clientSecret),
         options);
 

@@ -1,3 +1,4 @@
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Diagnostics;
 using System.Reflection;
 using NUnit.Framework;
@@ -61,7 +62,7 @@ public class CancellationTests : IntegrationTestBase
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         await using var stream = json
-            ? await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions())
+            ? await sdk.CreateJsonStreamAsync(new TableProperties(TestTableName), HeadersAuth(), CreateDefaultOptions())
             : null;
         await using var proto = json ? null : await sdk.CreateStreamAsync(
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
@@ -588,3 +589,5 @@ public class CancellationTests : IntegrationTestBase
         Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
     }
 }
+
+#pragma warning restore ZEROBUS0001

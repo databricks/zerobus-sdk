@@ -1,3 +1,4 @@
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -78,3 +79,5 @@ public class UserAgentIntegrationTests : IntegrationTestBase
         return userAgent!;
     }
 }
+
+#pragma warning restore ZEROBUS0001

@@ -30,7 +30,7 @@ var options = StreamConfigurationOptions.Default with
 
 // 3. Create stream.
 using var stream = sdk.CreateJsonStream(
-    "catalog.schema.table",
+    new TableProperties("catalog.schema.table"),
     StreamAuth.OAuth(clientId, clientSecret),
     options);
 
@@ -79,6 +79,25 @@ dotnet build -p:SkipNativeBuild=true
 To use PAT authentication with a pre-built library, build it with the FFI's
 `pat-auth` feature; see [Native Library Setup](#native-library-setup).
 
+## Migrating from 0.1
+
+`TableProperties.DescriptorProto` is now `ReadOnlyMemory<byte>?`. A `byte[]`
+converts when passed to the constructor. Code that reads an array must use
+`DescriptorProto.Value.ToArray()`, or use `DescriptorProto.Value.Span` without a copy.
+Collection expressions such as `[1, 2]` need an explicit array type, such as
+`new byte[] { 1, 2 }`. The constructor, an initializer and a `with` expression
+treat a null or empty value as a null descriptor.
+
+`ZerobusStream` and the untyped create and recreate overloads are deprecated and
+will be removed in 2.0.0. Use `JsonZerobusStream` or `ProtoZerobusStream`, their
+matching create methods, and the typed `RecreateStream` overloads. Pass
+`TableProperties` to typed creates. A protobuf table needs a non-empty descriptor;
+a JSON table must not have one. The deprecated members raise compiler warning
+`ZEROBUS0001`.
+
+For the other breaking changes and their migration steps, see Breaking Changes
+under Release v0.2.0 in the [.NET changelog](https://github.com/databricks/zerobus-sdk/blob/main/dotnet/CHANGELOG.md#release-v020).
+
 ## API Reference
 
 ### `ZerobusSdk`
@@ -120,8 +139,9 @@ multiplexing is recommended there to reduce connection overhead.
 
 The `CreateJsonStream`, `CreateProtoStream` and `CreateStream` overloads that
 take `clientId` and `clientSecret` directly, and their `Async` versions, are
-deprecated and will be removed in 2.0.0. Use the overloads that take
-`StreamAuth.OAuth(clientId, clientSecret)`, shown below.
+deprecated and will be removed in 2.0.0. Use `CreateJsonStream` or
+`CreateProtoStream` with `TableProperties` and
+`StreamAuth.OAuth(clientId, clientSecret)`, as shown below.
 
 #### User agent
 
@@ -166,7 +186,7 @@ Creates a JSON-only stream that authenticates with a [`StreamAuth`](#streamauth)
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
-    "catalog.schema.table",
+    new TableProperties("catalog.schema.table"),
     StreamAuth.OAuth(clientId, clientSecret),
     options);  // optional, defaults if null
 ```
@@ -177,24 +197,15 @@ Creates a protobuf-only stream that authenticates with a [`StreamAuth`](#streama
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
-    "catalog.schema.table",
-    descriptorProto,
+    new TableProperties("catalog.schema.table", descriptorProto),
     StreamAuth.OAuth(clientId, clientSecret),
     options);  // optional, defaults if null
 ```
 
 #### `CreateStream`
 
-Creates the legacy untyped stream that authenticates with a [`StreamAuth`](#streamauth).
-Use this only when you intentionally need access to both JSON and protobuf overloads.
-The SDK now validates the `RecordType`/`DescriptorProto` combination before calling Rust.
-
-```csharp
-using var stream = sdk.CreateStream(
-    new TableProperties("catalog.schema.table"),
-    StreamAuth.OAuth(clientId, clientSecret),
-    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
-```
+The untyped `CreateStream` and `CreateStreamAsync` are deprecated and will be removed
+in 2.0.0. Use `CreateJsonStream` or `CreateProtoStream` instead.
 
 #### `CreateJsonStreamWithHeadersProvider`
 
@@ -206,7 +217,7 @@ Replacement, using the [custom headers provider](#iheadersprovider) and a collec
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
-    "catalog.schema.table",
+    new TableProperties("catalog.schema.table"),
     StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
 foreach (var record in records)
@@ -226,8 +237,7 @@ Replacement, using a collection of protobuf byte arrays as `records`:
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
-    "catalog.schema.table",
-    descriptorProto,
+    new TableProperties("catalog.schema.table", descriptorProto),
     StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
 foreach (var record in records)
@@ -240,16 +250,15 @@ stream.Flush();
 #### `CreateStreamWithHeadersProvider`
 
 `CreateStreamWithHeadersProvider` and `CreateStreamWithHeadersProviderAsync` are
-deprecated and will be removed in 2.0.0. Use `CreateStream` or `CreateStreamAsync`
-with `StreamAuth.Headers(provider)`.
+deprecated and will be removed in 2.0.0. Use the typed `CreateJsonStream` or
+`CreateProtoStream` with `StreamAuth.Headers(provider)`.
 
 Replacement, using a collection of JSON `records`:
 
 ```csharp
-using var stream = sdk.CreateStream(
+using var stream = sdk.CreateJsonStream(
     new TableProperties("catalog.schema.table"),
-    StreamAuth.Headers(new CustomHeadersProvider()),
-    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
+    StreamAuth.Headers(new CustomHeadersProvider()));
 foreach (var record in records)
 {
     stream.IngestRecord(record);
@@ -284,7 +293,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .Build();
 
-using var stream = sdk.CreateJsonStreamWithPersonalAccessToken("catalog.schema.table", token);
+using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties("catalog.schema.table"), token);
 
 for (int id = 1; id <= 100; id++)
 {
@@ -306,23 +315,15 @@ Creates a protobuf-only stream with personal access token authentication (Privat
 
 ```csharp
 using var stream = sdk.CreateProtoStreamWithPersonalAccessToken(
-    "catalog.schema.table",
-    descriptorProto,
+    new TableProperties("catalog.schema.table", descriptorProto),
     token,
     options);  // optional
 ```
 
 #### `CreateStreamWithPersonalAccessToken`
 
-Creates the untyped stream with personal access token authentication (Private Preview).
-
-```csharp
-var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
-using var stream = sdk.CreateStreamWithPersonalAccessToken(
-    new TableProperties("catalog.schema.table"),
-    token,
-    options);  // the default RecordType is Proto, which needs a descriptor
-```
+The untyped PAT factories are deprecated and will be removed in 2.0.0. Use the
+JSON or protobuf PAT factory instead.
 
 #### Replaying records after the token is rotated
 
@@ -333,7 +334,7 @@ and `tableName` and `options` are the values used to create it.
 
 ```csharp
 string[] pending = failed.GetUnackedRecords();
-using var next = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, newToken, options);
+using var next = sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties(tableName), newToken, options);
 foreach (var record in pending)
 {
     next.IngestRecord(record);
@@ -353,7 +354,7 @@ also needs the descriptor:
 
 ```csharp
 ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
-using var next = sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptorProto, newToken, options);
+using var next = sdk.CreateProtoStreamWithPersonalAccessToken(new TableProperties(tableName, descriptorProto), newToken, options);
 foreach (var record in pending)
 {
     next.IngestRecord(record.Span);
@@ -366,8 +367,8 @@ Records that reached the server before the failure can be written twice by the r
 
 #### Creates with `StreamAuth`
 
-`CreateJsonStream`, `CreateProtoStream` and `CreateStream`, and their `Async` versions,
-take a [`StreamAuth`](#streamauth). The same value can be reused across creates.
+`CreateJsonStream` and `CreateProtoStream`, and their `Async` versions, take a
+`TableProperties` and a [`StreamAuth`](#streamauth). The same value can be reused across creates.
 
 ```csharp
 var auth = StreamAuth.OAuth(
@@ -375,7 +376,7 @@ var auth = StreamAuth.OAuth(
     Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")!);
 
 using var stream = sdk.CreateJsonStream(
-    Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")!,
+    new TableProperties(Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")!),
     auth,
     options);  // optional
 
@@ -399,7 +400,7 @@ var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
 var token = Environment.GetEnvironmentVariable("DATABRICKS_TOKEN")
     ?? throw new InvalidOperationException("DATABRICKS_TOKEN not set");
 using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).Build();
-using var stream = sdk.CreateJsonStream(table, StreamAuth.PersonalAccessToken(token));
+using var stream = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.PersonalAccessToken(token));
 
 // Change the JSON to match your table schema.
 for (int i = 0; i < 5; i++)
@@ -428,7 +429,7 @@ var auth = string.IsNullOrEmpty(clientId)
     ? StreamAuth.Federated(SupplyToken)
     : StreamAuth.Federated(SupplyToken, clientId);
 using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).UnityCatalogUrl(workspace).Build();
-using var stream = sdk.CreateJsonStream(table, auth);
+using var stream = sdk.CreateJsonStream(new TableProperties(table), auth);
 
 // Change the JSON to match your table schema.
 for (int i = 0; i < 5; i++)
@@ -491,50 +492,10 @@ for (int id = 1; id <= 100; id++)
 stream.Flush();
 ```
 
-### `ZerobusStream`
+### Stream ingestion and lifecycle
 
-The untyped stream remains available for advanced callers. Thread-safe.
-
-#### `IngestRecord`
-
-Ingests a single record and returns its assigned offset. The record is queued for background
-sending and acknowledgment. With this untyped API, JSON streams must set
-`RecordType.Json` and use the string overloads; protobuf streams must provide
-`DescriptorProto` and use the byte-oriented overloads.
-
-```csharp
-var jsonOptions = options with { RecordType = RecordType.Json };
-using var jsonStream = sdk.CreateStream(
-    new TableProperties("catalog.schema.json_table"),
-    StreamAuth.OAuth(clientId, clientSecret),
-    jsonOptions);
-
-for (int id = 1; id <= 100_000; id++)
-{
-    jsonStream.IngestRecord($$"""{"id": {{id}}, "field": "value"}""");
-
-    // Flush periodically to bound memory on long-running streams.
-    if (id % 10_000 == 0)
-        jsonStream.Flush();
-}
-jsonStream.Flush();
-```
-
-The protobuf stream works the same way, using the byte-oriented overloads:
-
-```csharp
-var protoOptions = options with { RecordType = RecordType.Proto };
-using var protoStream = sdk.CreateStream(
-    new TableProperties("catalog.schema.proto_table", descriptorProto),
-    StreamAuth.OAuth(clientId, clientSecret),
-    protoOptions);
-
-for (int id = 1; id <= 100; id++)
-{
-    protoStream.IngestRecord(myMessage.ToByteArray());
-}
-protoStream.Flush();
-```
+The typed streams are thread-safe. `IngestRecord` queues a record and returns its offset.
+Use `Flush` after a loop to wait for queued records.
 
 #### `IngestRecords`
 
@@ -750,7 +711,7 @@ var options = StreamConfigurationOptions.Default with
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
 | `FlushTimeout` | 5 minutes | Flush timeout |
-| `RecordType` | `Proto` | Proto / Json / Unspecified |
+| `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
@@ -767,9 +728,8 @@ such as `ulong.MaxValue` for no timeout, use `TimeSpan.MaxValue`, because
 Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
 value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.
 
-Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream` with `StreamAuth` or the
-`CreateStreamWithPersonalAccessToken` API.
+Typed creates set the record type automatically. `RecordType` is deprecated and
+will be removed in 2.0.0. Only deprecated untyped creates use it.
 
 ### Error Handling
 

@@ -29,7 +29,9 @@ public class NativeInteropTests
             RecoveryBackoff = TimeSpan.FromMilliseconds(250),
             CreateRetries = 2,
         };
+#pragma warning disable ZEROBUS0001 // Copy the options record with a legacy record type.
         var native = NativeInterop.ConvertConfig(options with { RecordType = RecordType.Json });
+#pragma warning restore ZEROBUS0001
         Assert.That(native.Recovery, Is.False);
         Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(3000UL));
         Assert.That(native.RecoveryBackoffMs, Is.EqualTo(250UL));
@@ -92,7 +94,9 @@ public class NativeInteropTests
             RecoveryRetries = 3,
             ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(1000),
             FlushTimeout = TimeSpan.FromMilliseconds(2000),
+#pragma warning disable ZEROBUS0001 // Verify legacy record type conversion.
             RecordType = RecordType.Json,
+#pragma warning restore ZEROBUS0001
             StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(500),
         };
 

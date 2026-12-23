@@ -1,3 +1,4 @@
+#pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -23,14 +24,14 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         if (typed && json)
         {
-            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            await using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), auth, options);
             Assert.That(stream.IngestRecords(Array.Empty<string>()), Is.Null);
             Assert.That(await stream.IngestRecordsAsync(Array.Empty<string>()), Is.Null);
             await stream.FlushAsync();
         }
         else if (typed)
         {
-            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            await using var stream = sdk.CreateProtoStream(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), auth, options);
             Assert.That(stream.IngestRecords(Array.Empty<byte[]>()), Is.Null);
             Assert.That(await stream.IngestRecordsAsync(Array.Empty<byte[]>()), Is.Null);
             await stream.FlushAsync();
@@ -74,7 +75,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         if (json)
         {
-            await using var stream = sdk.CreateJsonStream(TestTableName, auth, options);
+            await using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), auth, options);
             string[] records = ["{\"id\":1}", null!];
             ex = useAsync
                 ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
@@ -83,7 +84,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
         }
         else
         {
-            await using var stream = sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            await using var stream = sdk.CreateProtoStream(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), auth, options);
             byte[][] records = ["record 1"u8.ToArray(), null!];
             ex = useAsync
                 ? Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync(records))
@@ -106,7 +107,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
             MockResponses.RecordAckResponse(1),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = sdk.CreateJsonStream(TestTableName,
+        await using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName),
             StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
 
         var first = stream.IngestRecords(["{\"id\":1}"]);
@@ -129,8 +130,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
             MockResponses.RecordAckResponse(1),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = sdk.CreateProtoStream(TestTableName,
-            TestDescriptor.CreateTestDescriptorProto(),
+        await using var stream = sdk.CreateProtoStream(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()),
             StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
 
         var firstOffset = stream.IngestRecords([Array.Empty<byte>()]);
@@ -578,3 +578,5 @@ public class IngestionIntegrationTests : IntegrationTestBase
         Assert.That(ex!.RawMessage, Is.EqualTo("Stream is in invalid state: Stream is closed"));
     }
 }
+
+#pragma warning restore ZEROBUS0001
