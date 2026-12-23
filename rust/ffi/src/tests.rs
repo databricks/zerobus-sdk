@@ -2001,7 +2001,7 @@ mod pat_create_retries {
                         0,
                         token.as_ptr(),
                         &opts,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
@@ -2088,7 +2088,7 @@ mod pat_create_retries {
                         0,
                         &auth,
                         &options,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
@@ -2179,7 +2179,7 @@ mod pat_create_retries {
                     let started = zerobus_sdk_recreate_stream_async(
                         sdk,
                         stream,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
