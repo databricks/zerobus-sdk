@@ -222,7 +222,9 @@ internal static unsafe class NativeLogBridge
     internal static ZerobusException LogCallbackRequiresNewerFfi(EntryPointNotFoundException exception) =>
         new(
             $"The loaded zerobus_ffi native library does not export zerobus_set_log_callback: {exception.Message}. zerobus_set_log_callback needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
-            isRetryable: false);
+            isRetryable: false,
+            ZerobusErrorCode.InvalidArgument,
+            null);
 
     /// <summary>
     /// Picks the most verbose level enabled on either root category
