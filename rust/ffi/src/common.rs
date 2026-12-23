@@ -290,8 +290,8 @@ pub struct CStreamConfigurationOptions {
     ///
     /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
     /// targets: a larger value fails with a non-retryable error before any
-    /// connection is opened. A huge value below the maximum can still fail
-    /// stream creation for lack of memory.
+    /// connection is opened. A huge value below the maximum can still abort
+    /// the process when the allocation fails.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still

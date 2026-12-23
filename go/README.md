@@ -1090,7 +1090,7 @@ if err := stream.Close(); err != nil {
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets (a larger value fails stream creation with a non-retryable error; a huge value below the maximum can still fail for lack of memory) |
+| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets (a larger value fails stream creation with a non-retryable error; a huge value below the maximum can still abort the process when the allocation fails) |
 | `Recovery` | `bool` | true | Enable reconnects; when `CreateRetries` is nil, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when disabled. To disable, start from `DefaultStreamConfigurationOptions()` and set `Recovery` to false |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |

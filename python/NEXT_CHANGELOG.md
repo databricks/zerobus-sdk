@@ -92,7 +92,7 @@
   targets (268,435,455 on 32-bit targets) now makes stream creation raise a non-retryable
   error, and so do `max_inflight_records` above 268,435,455 and `max_inflight_batches` above
   536,870,911 on 32-bit targets. Before, such values crashed the process. A huge value below
-  the maximum can still fail stream creation for lack of memory.
+  the maximum can still abort the process when the allocation fails.
 - Ingest after `close()` now raises the non-retryable `NonRetriableException` instead
   of the retryable `ZerobusException`. It still subclasses `ZerobusException`, so broad
   `except` handlers keep working. Ingest after a terminal stream failure now surfaces

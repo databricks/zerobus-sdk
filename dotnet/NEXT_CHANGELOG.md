@@ -277,8 +277,8 @@
 - Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
   above 576,460,752,303,423,487 on a 64-bit process (268,435,455 on a 32-bit process)
   now makes stream creation throw a non-retryable `ZerobusException`. Before,
-  such a value crashed the process. A huge value below the maximum can still fail
-  stream creation for lack of memory.
+  such a value crashed the process. A huge value below the maximum can still abort
+  the process when the allocation fails.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.

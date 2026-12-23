@@ -84,8 +84,8 @@ pub async fn enqueue_validated_arrow_batch(
     stream.enqueue_validated_batch(batch).await
 }
 
-/// The core's crash bound for `max_inflight_requests`: the landing zone's
-/// largest per-slot allocation size divides `isize::MAX`, bounded by the
+/// The core's crash bound for `max_inflight_requests`: `isize::MAX` divided
+/// by the landing zone's largest per-slot element size, bounded by the
 /// semaphore permit limit. A value above the bound fails with a
 /// non-retryable `ZerobusError::InvalidArgument`.
 #[doc(hidden)]

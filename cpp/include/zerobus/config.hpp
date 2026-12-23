@@ -83,8 +83,8 @@ struct StreamOptions {
   /// Maximum number of in-flight (unacknowledged) requests. Maximum
   /// 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets (a
   /// larger value makes stream creation throw a non-retryable
-  /// `ZerobusException`; a huge value below the maximum can still fail for
-  /// lack of memory).
+  /// `ZerobusException`; a huge value below the maximum can still abort the
+  /// process when the allocation fails).
   std::size_t max_inflight_requests = 1'000'000;
   /// Whether reconnects are enabled. When create_retries is unset, disabling
   /// recovery also disables retries on the first open. An explicit

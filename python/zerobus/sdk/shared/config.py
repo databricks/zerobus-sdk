@@ -59,7 +59,8 @@ Args:
     max_inflight_records: Maximum number of records that can be sent to the
         server before waiting for acknowledgment. Default: 1000000. On 32-bit
         targets, a value above 268,435,455 makes stream creation raise a
-        non-retryable error. A huge value can still fail for lack of memory.
+        non-retryable error. A huge value can still abort the process when
+        the allocation fails.
     recovery: Whether to enable automatic recovery of the stream in case of
         failure (reconnects after an established stream is lost). With recovery off
         and create_retries unset, a refused first open is not retried. Default: True

@@ -17,7 +17,8 @@ type StreamConfigurationOptions struct {
 	// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
 	// Default: 1,000,000. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on
 	// 32-bit targets (a larger value fails stream creation with a non-retryable error; a
-	// huge value below the maximum can still fail for lack of memory).
+	// huge value below the maximum can still abort the process when the allocation
+	// fails).
 	MaxInflightRequests uint64
 
 	// Enable automatic reconnects on retryable failures. When CreateRetries is nil,

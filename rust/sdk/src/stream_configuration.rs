@@ -58,8 +58,8 @@ pub struct StreamConfigurationOptions {
     /// Maximum: 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
     /// targets. A larger value fails with a non-retryable
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
-    /// when the stream is built. A huge value below the maximum can still fail
-    /// stream creation for lack of memory: the landing zone preallocates about
+    /// when the stream is built. A huge value below the maximum can still abort
+    /// the process when the allocation fails: the landing zone preallocates about
     /// 32 bytes per in-flight request.
     pub max_inflight_requests: usize,
 

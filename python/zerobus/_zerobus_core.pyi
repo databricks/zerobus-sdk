@@ -107,7 +107,7 @@ class StreamConfigurationOptions:
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000).
 
     On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable
-    error. A huge value can still fail for lack of memory.
+    error. A huge value can still abort the process when the allocation fails.
     """
 
     recovery: bool

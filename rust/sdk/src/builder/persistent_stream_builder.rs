@@ -199,8 +199,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     ///
     /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
     /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built. A huge value below the maximum can still fail
-    /// stream creation for lack of memory.
+    /// the stream is built. A huge value below the maximum can still abort
+    /// the process when the allocation fails.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.inner = self.inner.max_inflight_requests(n);
         self
