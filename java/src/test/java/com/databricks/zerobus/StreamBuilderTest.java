@@ -166,9 +166,10 @@ public class StreamBuilderTest {
   }
 
   @Test
-  void maxInflightRecordsRejectsAboveMaximum() {
-    assertThrows(IllegalArgumentException.class, () -> builder().maxInflightRecords(10_000_001));
-    assertDoesNotThrow(() -> builder().maxInflightRecords(10_000_000));
+  void maxInflightRecordsAcceptsLargeValues() {
+    // The setter only rejects non-positive values; stream creation applies the
+    // native maximum with a non-retryable exception.
+    assertDoesNotThrow(() -> builder().maxInflightRecords(10_000_001));
   }
 
   @Test
@@ -199,10 +200,7 @@ public class StreamBuilderTest {
   void arrowSettersRejectNonPositiveExceptStreamPausedWait() {
     assertThrows(
         IllegalArgumentException.class, () -> builder().arrow(emptySchema()).maxInflightBatches(0));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> builder().arrow(emptySchema()).maxInflightBatches(1_000_000_001));
-    assertDoesNotThrow(() -> builder().arrow(emptySchema()).maxInflightBatches(1_000_000_000));
+    assertDoesNotThrow(() -> builder().arrow(emptySchema()).maxInflightBatches(1_000_000_001));
     assertThrows(
         IllegalArgumentException.class,
         () -> builder().arrow(emptySchema()).connectionTimeoutMs(-1L));

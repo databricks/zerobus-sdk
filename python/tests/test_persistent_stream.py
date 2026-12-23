@@ -123,10 +123,10 @@ class TestBuilderValidation:
             sdk.persistent_stream_builder().max_inflight_requests(0)
         assert sdk.persistent_stream_builder().max_inflight_requests(1) is not None
 
-    def test_max_inflight_requests_rejects_above_maximum(self, sdk):
-        with pytest.raises(ValueError, match="max_inflight_requests"):
-            sdk.persistent_stream_builder().max_inflight_requests(10_000_001)
-        assert sdk.persistent_stream_builder().max_inflight_requests(10_000_000) is not None
+    def test_max_inflight_requests_accepts_large_values(self, sdk):
+        # The setter only rejects non-positive values; stream creation applies
+        # the native maximum.
+        assert sdk.persistent_stream_builder().max_inflight_requests(10_000_001) is not None
 
     def test_numeric_setters_reject_values_beyond_native_range(self, sdk):
         with pytest.raises(ValueError, match="flush_timeout_ms"):

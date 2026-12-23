@@ -106,7 +106,9 @@ class StreamConfigurationOptions:
     max_inflight_records: int
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000).
 
-    Maximum 10,000,000. A larger value makes stream creation raise a non-retryable error.
+    Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets. A larger
+    value makes stream creation raise a non-retryable error; a huge value below the maximum
+    can still fail for lack of memory.
     """
 
     recovery: bool
@@ -182,7 +184,7 @@ class StreamConfigurationOptions:
         Create stream configuration options.
 
         Args:
-            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; Maximum 10,000,000; a larger value makes stream creation raise a non-retryable error)
+            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets; a larger value makes stream creation raise a non-retryable error)
             recovery: Enable automatic stream recovery of established streams; with recovery off and create_retries unset, a refused first open is not retried (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
             recovery_backoff_ms: Base delay between retry attempts in ms; plus random
@@ -983,8 +985,8 @@ class arrow:
         max_inflight_batches: int
         """Maximum number of batches in-flight (pending acknowledgment). Default: 1000.
 
-        Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets. A larger value
-        makes stream creation raise a non-retryable error.
+        Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit targets. A larger
+        value makes stream creation raise a non-retryable error.
         """
 
         recovery: bool

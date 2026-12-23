@@ -51,6 +51,13 @@
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
 
+- `maxInflightRequests` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
+  32-bit targets) and `maxInflightBatches` above 2,305,843,009,213,693,951 on 64-bit targets
+  (536,870,911 on 32-bit targets) now make stream creation reject with a non-retryable
+  error. Before,
+  such values crashed the process. A huge value below the maximum can still fail stream
+  creation for lack of memory; in-flight batches allocate nothing up front.
+
 ### Documentation
 
 - Corrected the Avro value conventions in the README and `examples/avro/README.md`: a plain
@@ -67,13 +74,6 @@
 ### Internal Changes
 
 ### Breaking Changes
-
-- `maxInflightRequests` above 10,000,000 and `maxInflightBatches` above
-  1,000,000,000 (on 64-bit targets; lower on 32-bit targets) now make stream
-  creation reject with a non-retryable error.
-  Before, such values were accepted and either preallocated a very large queue or
-  crashed.
-  Migration: set a value at or below the limit; the defaults are far below it.
 
 ### Deprecations
 

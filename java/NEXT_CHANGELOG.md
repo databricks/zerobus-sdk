@@ -84,6 +84,12 @@
 - `flush()` and `waitForOffset()` no longer throw a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
+- `maxInflightRecords` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
+  32-bit targets) and `maxInflightBatches` above 2,305,843,009,213,693,951 on 64-bit targets
+  (536,870,911 on 32-bit targets) now make stream creation fail with a non-retryable
+  exception. Before,
+  such values crashed the process. A huge value below the maximum can still fail stream
+  creation for lack of memory; in-flight batches allocate nothing up front.
 
 ### Documentation
 
@@ -102,19 +108,6 @@
 - The current native ABI version also covers the `createRetries()` read on stream option objects.
 
 ### Breaking Changes
-
-- `StreamBuilder.maxInflightRecords` and
-  `PersistentStreamBuilder.maxInflightRecords` above 10,000,000, and
-  `ArrowStreamBuilder.maxInflightBatches` above 1,000,000,000, now throw
-  `IllegalArgumentException` at the setter. With an updated JNI library,
-  `StreamConfigurationOptions.builder().setMaxInflightRecords` above 10,000,000
-  and `ArrowStreamConfigurationOptions.builder().setMaxInflightBatches` above
-  1,000,000,000 make stream creation throw a non-retryable exception; these
-  setters do not check the value. The batch maximum is for 64-bit targets and is
-  lower on 32-bit targets. Before,
-  such values were accepted and either preallocated a very large queue or
-  crashed.
-  Migration: set a value at or below the limit; the defaults are far below it.
 
 ### Deprecations
 
