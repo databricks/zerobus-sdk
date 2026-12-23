@@ -174,7 +174,7 @@ impl ZerobusStream {
                         Err(e) => Err(e),
                         Ok(lease) => {
                             let channel = lease.client.clone();
-                            let rpc_started = AtomicBool::new(false);
+                            let waiting_on_server = AtomicBool::new(false);
                             let result = if is_initial {
                                 Self::create_initial_stream_connection(
                                     channel,
@@ -182,7 +182,7 @@ impl ZerobusStream {
                                     &headers_provider,
                                     record_type,
                                     kind,
-                                    &rpc_started,
+                                    &waiting_on_server,
                                     options.recovery_timeout_ms,
                                 )
                                 .await
@@ -195,7 +195,7 @@ impl ZerobusStream {
                                         &headers_provider,
                                         record_type,
                                         kind,
-                                        &rpc_started,
+                                        &waiting_on_server,
                                     ),
                                 )
                                 .await
@@ -208,14 +208,11 @@ impl ZerobusStream {
                             };
                             match &result {
                                 Ok(_) => lease.mark_stream_opened(),
-                                // A connection that stopped answering without closing
-                                // never errors, so every later attempt on it would time
-                                // out too. A timeout before the RPC started, while
-                                // fetching headers, says nothing about the connection.
-                                Err(ZerobusError::CreateStreamError(status))
-                                    if status.code() == GrpcCode::DeadlineExceeded
-                                        && rpc_started.load(Ordering::Relaxed) =>
-                                {
+                                // Still set only if the deadline cut the attempt off while
+                                // it waited on the server. A connection that stopped
+                                // answering without closing never errors, so every later
+                                // attempt on it would time out too.
+                                Err(_) if waiting_on_server.load(Ordering::Relaxed) => {
                                     channel_source.discard(&lease).await;
                                 }
                                 Err(_) => {}

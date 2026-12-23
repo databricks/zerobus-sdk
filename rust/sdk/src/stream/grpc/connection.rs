@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use prost::Message;
 use tokio::time::Duration;
+use tonic::metadata::MetadataMap;
 use tonic::transport::Channel;
 use tracing::{debug, error, info, instrument, warn};
 
@@ -42,16 +43,17 @@ impl super::ZerobusStream {
     /// This covers IdP-revoked tokens, not a same-named table recreated within
     /// the token's lifetime, which the server accepts.
     ///
-    /// Sets `rpc_started` just before the RPC starts, after the headers are
-    /// fetched, so a caller whose deadline fires knows whether the attempt was
-    /// waiting on the connection.
+    /// Keeps `waiting_on_server` set from just before the RPC starts until the
+    /// server's reply comes back. If it is still set when a deadline ends the
+    /// attempt, the attempt was waiting on the connection, not on the headers
+    /// provider, credential invalidation or a server error.
     pub(super) async fn create_stream_connection(
         channel: ZerobusClient<Channel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
-        rpc_started: &AtomicBool,
+        waiting_on_server: &AtomicBool,
     ) -> ZerobusResult<StreamConnection> {
         let result = Self::create_stream_connection_inner(
             channel,
@@ -59,7 +61,7 @@ impl super::ZerobusStream {
             headers_provider,
             record_type,
             kind,
-            rpc_started,
+            waiting_on_server,
         )
         .await;
         if let Err(err) = &result {
@@ -84,7 +86,7 @@ impl super::ZerobusStream {
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
-        rpc_started: &AtomicBool,
+        waiting_on_server: &AtomicBool,
         recovery_timeout_ms: u64,
     ) -> ZerobusResult<StreamConnection> {
         let attempt_timeout = Duration::from_millis(recovery_timeout_ms);
@@ -97,7 +99,7 @@ impl super::ZerobusStream {
                 headers_provider,
                 record_type,
                 kind,
-                rpc_started,
+                waiting_on_server,
             ),
         )
         .await
@@ -125,18 +127,37 @@ impl super::ZerobusStream {
 
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
     async fn create_stream_connection_inner(
-        mut channel: ZerobusClient<Channel>,
+        channel: ZerobusClient<Channel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
         kind: &GrpcConnectionMode,
-        rpc_started: &AtomicBool,
+        waiting_on_server: &AtomicBool,
     ) -> ZerobusResult<StreamConnection> {
-        let outbound = transport::make_outbound(kind);
         let headers = headers_provider.get_headers().await?;
         let stream_metadata = grpc_metadata_from_headers(headers, &table_properties.table_name)?;
 
-        rpc_started.store(true, Ordering::Relaxed);
+        waiting_on_server.store(true, Ordering::Relaxed);
+        let result = Self::open_on_channel(
+            channel,
+            stream_metadata,
+            table_properties,
+            record_type,
+            kind,
+        )
+        .await;
+        waiting_on_server.store(false, Ordering::Relaxed);
+        result
+    }
+
+    async fn open_on_channel(
+        mut channel: ZerobusClient<Channel>,
+        stream_metadata: MetadataMap,
+        table_properties: &TableProperties,
+        record_type: RecordType,
+        kind: &GrpcConnectionMode,
+    ) -> ZerobusResult<StreamConnection> {
+        let outbound = transport::make_outbound(kind);
         let (sink, mut inbound) =
             transport::open_rpc(outbound, &mut channel, stream_metadata).await?;
 

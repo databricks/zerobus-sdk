@@ -1874,6 +1874,55 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    // A server that answers with `DeadlineExceeded` is still answering, so the retry
+    // keeps using the shared connection.
+    #[tokio::test]
+    async fn test_server_deadline_exceeded_keeps_the_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::deadline_exceeded("server-side deadline"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_1".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .connection_per_stream(false)
+            .build()?;
+        let open = |table: &'static str| {
+            sdk.stream_builder()
+                .table(table)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery_backoff_ms(0)
+                .build()
+        };
+
+        let _first = open("test_catalog.test_schema.first_stream").await?;
+        let _second = open(TABLE_NAME).await?;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 3);
+        assert_eq!(
+            mock_server.get_connection_count().await,
+            1,
+            "an error the server sent must not replace the connection"
+        );
+        Ok(())
+    }
+
     // A deadline that fires while the headers are still being fetched says nothing
     // about the connection, so the retry keeps using the shared one.
     #[tokio::test(start_paused = true)]

@@ -20,7 +20,8 @@ use tokio_rustls::TlsAcceptor;
 use tracing::info;
 use utils::{
     create_test_arrow_schema, create_test_descriptor_proto, create_test_record_batch,
-    run_with_paused_time_watchdog_timeout, setup_tracing, TestHeadersProvider,
+    run_with_paused_time_watchdog_timeout, setup_tracing, CountingHeadersProvider,
+    TestHeadersProvider,
 };
 use zerobus_test_support::grpc::{start_mock_server, start_mock_tls_server, MockResponse};
 
@@ -636,13 +637,15 @@ async fn test_timed_out_attempt_keeps_a_connection_still_being_dialed(
         .tls_config(Arc::new(NoTlsConfig))
         .connector_factory(connector_factory)
         .build()?;
+    let headers_provider = Arc::new(CountingHeadersProvider::default());
+    let header_fetches = Arc::clone(&headers_provider.get_headers_calls);
 
     run_with_paused_time_watchdog_timeout(
         async {
             let open = sdk
                 .stream_builder()
                 .table(TABLE_NAME)
-                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .headers_provider(headers_provider)
                 .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
                 .recovery_timeout_ms(ATTEMPT_TIMEOUT_MS)
                 .recovery_backoff_ms(0)
@@ -659,6 +662,11 @@ async fn test_timed_out_attempt_keeps_a_connection_still_being_dialed(
     )
     .await?;
 
+    assert_eq!(
+        header_fetches.load(Ordering::SeqCst),
+        2,
+        "the first attempt must time out and be retried"
+    );
     assert_eq!(
         connect_count.load(Ordering::SeqCst),
         1,
