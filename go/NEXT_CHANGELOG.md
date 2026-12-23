@@ -68,9 +68,10 @@
 - Behavior change (no API change): `MaxInflightRequests` above 576,460,752,303,423,487 on
   64-bit targets and `MaxInflightBatches` above 2,305,843,009,213,693,951 on 64-bit targets
   (both lower on 32-bit targets: 268,435,455 and 536,870,911) now make stream creation
-  return a non-retryable error. Before, such values crashed the process. A huge value below
-  the maximum can still abort the process when the allocation fails; in-flight batches allocate
-  nothing up front.
+  return a non-retryable error. Before, such values crashed the process. A value below the
+  maximum whose memory cannot be reserved also makes stream creation return a non-retryable
+  error; on Linux, the OS can still kill the process later if it overcommits memory.
+  In-flight batches allocate nothing up front.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.

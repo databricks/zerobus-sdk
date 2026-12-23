@@ -8827,7 +8827,7 @@ mod stream_builder_tests {
     }
 
     /// A large value below the core crash bound is accepted end to end. The
-    /// landing zone preallocates about 320 MiB once, then the open fails to
+    /// landing zone reserves about 320 MiB once, then the open fails to
     /// reach the unreachable endpoint; the failure must be that endpoint's
     /// connection error, not the limit's InvalidArgument.
     #[tokio::test]

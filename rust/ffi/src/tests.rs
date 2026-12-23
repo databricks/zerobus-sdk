@@ -1317,8 +1317,8 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 
 // A `max_inflight_requests` above the core crash bound must fail both create
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
-// the landing zone preallocates 32 bytes per slot, and a huge value panics
-// the core (`VecDeque::with_capacity` / `Semaphore::new`). The async entry
+// a huge value panics the core (`Semaphore::new`) or exceeds what the landing
+// zone can hold. The async entry
 // point reports the same error through its callback.
 #[test]
 fn test_create_stream_rejects_max_inflight_requests_above_limit() {
@@ -2631,8 +2631,8 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 #[test]
 fn test_max_inflight_requests_conversion_is_checked() {
     // The reader accepts the core crash bound and rejects anything above it:
-    // the landing zone preallocates 32 bytes per slot, and a huge value panics
-    // `VecDeque::with_capacity` or `Semaphore::new` in the core.
+    // a huge value panics `Semaphore::new` in the core or exceeds what the
+    // landing zone can hold.
     let limit: u64 = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
     let mut options = default_config();
     options.max_inflight_requests = limit;

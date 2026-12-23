@@ -397,9 +397,10 @@ impl<'a> StreamBuilder<'a> {
     ///
     /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
     /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built. A huge value below the maximum can still abort
-    /// the process when the allocation fails: the landing zone preallocates about
-    /// 32 bytes per in-flight request.
+    /// the stream is built, and so does a value below the maximum whose memory
+    /// cannot be reserved: the landing zone reserves about 32 bytes per
+    /// in-flight request. On Linux, the OS can still kill the process later if
+    /// it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -609,7 +610,7 @@ impl<'a> StreamBuilder<'a> {
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),
             ));
         }
-        // gRPC streams preallocate the landing zone from `max_inflight_requests`
+        // gRPC streams reserve the landing zone from `max_inflight_requests`
         // at build; reject a value above the maximum in validate(), before any
         // setup work. Arrow streams use `max_inflight_batches` instead, checked
         // in `validate_arrow`.

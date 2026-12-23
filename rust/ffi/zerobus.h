@@ -588,8 +588,9 @@ typedef struct CStreamConfigurationOptions {
    *
    * Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
    * targets: a larger value fails with a non-retryable error before any
-   * connection is opened. A huge value below the maximum can still abort
-   * the process when the allocation fails.
+   * connection is opened, and so does a value below the maximum whose
+   * memory cannot be reserved. On Linux, the OS can still kill the process
+   * later if it overcommits memory.
    */
   uint64_t max_inflight_requests;
   /**

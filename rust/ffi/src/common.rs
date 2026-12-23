@@ -290,8 +290,9 @@ pub struct CStreamConfigurationOptions {
     ///
     /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
     /// targets: a larger value fails with a non-retryable error before any
-    /// connection is opened. A huge value below the maximum can still abort
-    /// the process when the allocation fails.
+    /// connection is opened, and so does a value below the maximum whose
+    /// memory cannot be reserved. On Linux, the OS can still kill the process
+    /// later if it overcommits memory.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -492,8 +493,8 @@ impl CStreamConfigurationOptions {
     }
 
     /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
-    /// core maximum: the landing zone preallocates about 32 bytes per slot,
-    /// and a huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
+    /// core maximum: no landing zone deque holds more than `isize::MAX` bytes,
+    /// and a huge value panics `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
         databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
             self.max_inflight_requests,
