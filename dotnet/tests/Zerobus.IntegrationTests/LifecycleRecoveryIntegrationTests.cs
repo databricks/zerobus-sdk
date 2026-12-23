@@ -618,6 +618,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var ex = Assert.Throws<ZerobusException>(() => stream.Flush());
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
         Assert.That(ex.GrpcCode, Is.EqualTo((int)StatusCode.Internal));
+        Assert.That(ex.RawMessage, Does.Contain("mock response indicated stop"));
 
         var unacked = stream.GetUnackedRecords();
         Assert.That(unacked, Has.Length.EqualTo(1));
