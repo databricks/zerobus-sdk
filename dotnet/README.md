@@ -31,8 +31,7 @@ var options = StreamConfigurationOptions.Default with
 // 3. Create stream.
 using var stream = sdk.CreateJsonStream(
     "catalog.schema.table",
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     options);
 
 // 4. Ingest records, then call Flush() once.
@@ -101,6 +100,11 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+The `CreateJsonStream`, `CreateProtoStream` and `CreateStream` overloads that
+take `clientId` and `clientSecret` directly, and their `Async` versions, are
+deprecated and will be removed in 2.0.0. Use the overloads that take
+`StreamAuth.OAuth(clientId, clientSecret)`, shown below.
+
 #### User agent
 
 Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
@@ -140,75 +144,99 @@ header.
 
 #### `CreateJsonStream`
 
-Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
+Creates a JSON-only stream that authenticates with a [`StreamAuth`](#streamauth).
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
     "catalog.schema.table",
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     options);  // optional, defaults if null
 ```
 
 #### `CreateProtoStream`
 
-Creates a protobuf-only stream with OAuth 2.0 client credentials authentication.
+Creates a protobuf-only stream that authenticates with a [`StreamAuth`](#streamauth).
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
     "catalog.schema.table",
     descriptorProto,
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     options);  // optional, defaults if null
 ```
 
 #### `CreateStream`
 
-Creates the legacy untyped stream with OAuth 2.0 client credentials authentication.
+Creates the legacy untyped stream that authenticates with a [`StreamAuth`](#streamauth).
 Use this only when you intentionally need access to both JSON and protobuf overloads.
 The SDK now validates the `RecordType`/`DescriptorProto` combination before calling Rust.
 
 ```csharp
 using var stream = sdk.CreateStream(
     new TableProperties("catalog.schema.table"),
-    clientId,
-    clientSecret,
-    options);  // optional, defaults if null
+    StreamAuth.OAuth(clientId, clientSecret),
+    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
 ```
 
 #### `CreateJsonStreamWithHeadersProvider`
 
-Creates a JSON-only stream with custom authentication headers.
+`CreateJsonStreamWithHeadersProvider` and `CreateJsonStreamWithHeadersProviderAsync` are
+deprecated and will be removed in 2.0.0. Use `CreateJsonStream` or `CreateJsonStreamAsync`
+with `StreamAuth.Headers(provider)`.
+
+Replacement, using the [custom headers provider](#iheadersprovider) and a collection of JSON `records`:
 
 ```csharp
-using var stream = sdk.CreateJsonStreamWithHeadersProvider(
+using var stream = sdk.CreateJsonStream(
     "catalog.schema.table",
-    new MyHeadersProvider(),
+    StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### `CreateProtoStreamWithHeadersProvider`
 
-Creates a protobuf-only stream with custom authentication headers.
+`CreateProtoStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProviderAsync` are
+deprecated and will be removed in 2.0.0. Use `CreateProtoStream` or `CreateProtoStreamAsync`
+with `StreamAuth.Headers(provider)`.
+
+Replacement, using a collection of protobuf byte arrays as `records`:
 
 ```csharp
-using var stream = sdk.CreateProtoStreamWithHeadersProvider(
+using var stream = sdk.CreateProtoStream(
     "catalog.schema.table",
     descriptorProto,
-    new MyHeadersProvider(),
+    StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### `CreateStreamWithHeadersProvider`
 
-Creates a stream with custom authentication headers.
+`CreateStreamWithHeadersProvider` and `CreateStreamWithHeadersProviderAsync` are
+deprecated and will be removed in 2.0.0. Use `CreateStream` or `CreateStreamAsync`
+with `StreamAuth.Headers(provider)`.
+
+Replacement, using a collection of JSON `records`:
 
 ```csharp
-using var stream = sdk.CreateStreamWithHeadersProvider(
+using var stream = sdk.CreateStream(
     new TableProperties("catalog.schema.table"),
-    new MyHeadersProvider(),
-    options);  // optional
+    StreamAuth.Headers(new CustomHeadersProvider()),
+    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### Personal access token (Private Preview)
@@ -313,11 +341,10 @@ failed.Dispose();
 
 Records that reached the server before the failure can be written twice by the replay.
 
-#### Creates with `StreamAuth` (Beta)
+#### Creates with `StreamAuth`
 
 `CreateJsonStream`, `CreateProtoStream` and `CreateStream`, and their `Async` versions,
-also take a [`StreamAuth`](#streamauth) in place of the client ID and secret or the
-headers provider. The other parameters are the same.
+take a [`StreamAuth`](#streamauth). The same value can be reused across creates.
 
 ```csharp
 var auth = StreamAuth.OAuth(
@@ -391,8 +418,7 @@ sending and acknowledgment. With this untyped API, JSON streams must set
 var jsonOptions = options with { RecordType = RecordType.Json };
 using var jsonStream = sdk.CreateStream(
     new TableProperties("catalog.schema.json_table"),
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     jsonOptions);
 
 for (int id = 1; id <= 100_000; id++)
@@ -412,8 +438,7 @@ The protobuf stream works the same way, using the byte-oriented overloads:
 var protoOptions = options with { RecordType = RecordType.Proto };
 using var protoStream = sdk.CreateStream(
     new TableProperties("catalog.schema.proto_table", descriptorProto),
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     protoOptions);
 
 for (int id = 1; id <= 100; id++)
@@ -525,7 +550,7 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 ### `StreamAuth`
 
-The authentication value for the stream create functions that take one (Beta), with two
+The authentication value for the stream create functions that take one, with two
 variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
 `ZerobusSdkBuilder.UnityCatalogUrl`.
 
@@ -563,8 +588,8 @@ var options = StreamConfigurationOptions.Default with
 | `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream`, `CreateStreamWithHeadersProvider`, or
-`CreateStreamWithPersonalAccessToken` APIs.
+the untyped `CreateStream` with `StreamAuth` or the
+`CreateStreamWithPersonalAccessToken` API.
 
 ### Error Handling
 
@@ -739,7 +764,7 @@ dotnet/
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
 │       ├── ZerobusException.cs                # Error type with IsRetryable
 │       ├── IHeadersProvider.cs                # Custom auth interface
-│       ├── StreamAuth.cs                      # OAuth / headers-provider auth (Beta)
+│       ├── StreamAuth.cs                      # OAuth / headers-provider auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor

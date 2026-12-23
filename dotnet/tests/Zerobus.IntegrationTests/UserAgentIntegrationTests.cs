@@ -67,9 +67,9 @@ public class UserAgentIntegrationTests : IntegrationTestBase
                 .DisableTls())
             .Build();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(
+        using var stream = sdk.CreateStream(
             CreateTableProperties(),
-            new CountingHeadersProvider(new Dictionary<string, string>()),
+            StreamAuth.Headers(new CountingHeadersProvider(new Dictionary<string, string>())),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         var observedHeaders = fixture.MockServer.GetLastRequestHeaders(TestTableName);

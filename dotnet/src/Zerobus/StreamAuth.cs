@@ -1,8 +1,8 @@
 namespace Databricks.Zerobus;
 
 /// <summary>
-/// The authentication value for the stream create functions that take one
-/// (Beta). Create it with <see cref="OAuth"/> or <see cref="Headers"/>.
+/// The authentication value for the stream create functions that take one.
+/// Create it with <see cref="OAuth"/> or <see cref="Headers"/>.
 /// </summary>
 /// <remarks>
 /// The variants are fixed: code outside the SDK cannot add new ones. A value is
@@ -17,7 +17,7 @@ public abstract class StreamAuth
     }
 
     /// <summary>
-    /// OAuth with a service principal's client credentials (Beta). The SDK mints
+    /// OAuth with a service principal's client credentials. The SDK mints
     /// the token from its workspace URL, set with
     /// <see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>.
     /// </summary>
@@ -37,7 +37,7 @@ public abstract class StreamAuth
     }
 
     /// <summary>
-    /// Authentication headers from a custom provider (Beta). The SDK calls
+    /// Authentication headers from a custom provider. The SDK calls
     /// <paramref name="provider"/> on its own threads; see
     /// <see cref="IHeadersProvider"/>. When one value serves several streams,
     /// the SDK can call the provider from several threads at the same time.
