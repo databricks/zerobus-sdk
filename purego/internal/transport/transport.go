@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
@@ -46,6 +47,12 @@ func Dial(endpoint string, opts ...DialOption) (*Conn, error) {
 		return nil, fmt.Errorf("transport: dial %q: %w", endpoint, err)
 	}
 	return &Conn{cc: cc, client: zerobuspb.NewZerobusClient(cc)}, nil
+}
+
+// Ready reports whether the underlying connection is up. It is false while the
+// connection is idle, still dialing, or in backoff after a failed dial.
+func (c *Conn) Ready() bool {
+	return c.cc.GetState() == connectivity.Ready
 }
 
 // Close releases the underlying connection. In-flight streams are terminated.

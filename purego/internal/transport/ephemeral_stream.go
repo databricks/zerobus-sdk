@@ -32,6 +32,9 @@ type StreamParams struct {
 	// stream. See HeadersProvider for timeout behavior when GetHeaders may block
 	// (e.g. token mint). When nil, the stream is opened without an auth header.
 	HeadersProvider HeadersProvider
+	// OnRPCStart, when set, runs once headers are resolved, just before the stream
+	// RPC starts. It does not run if header resolution fails.
+	OnRPCStart func()
 }
 
 // Stream is an open ephemeral ingestion stream over the proto/JSON
@@ -88,6 +91,11 @@ func (c *Conn) Open(ctx context.Context, p StreamParams) (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A provider may return cached headers after its context expires; the attempt
+	// is still over, so don't start an RPC that can only fail.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
+	}
 
 	handshakeCtx := ctx
 	if useDefaultBudgets {
@@ -106,6 +114,9 @@ func (c *Conn) Open(ctx context.Context, p StreamParams) (*Stream, error) {
 	// wait. stopBridge removes it on success so the live stream is fully detached.
 	stopBridge := context.AfterFunc(handshakeCtx, cancelStream)
 
+	if p.OnRPCStart != nil {
+		p.OnRPCStart()
+	}
 	stream, err := c.open(handshakeCtx, streamCtx, cancelStream, p)
 	if err != nil {
 		// Deregister the bridge before returning so its AfterFunc doesn't linger
