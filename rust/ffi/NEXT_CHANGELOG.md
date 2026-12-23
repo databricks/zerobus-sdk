@@ -253,6 +253,13 @@
   of being accepted. Migration: a raw C callback must store an array from
   `zerobus_alloc_header_array` with every key and value set in `out`, or set
   `count` to 0.
+- The headers provider `free_user_data` hook can now run after a failed stream
+  creation returns, or after the stream is freed, on an internal thread. It runs
+  after the last headers callback returns. Before, a failed creation called it
+  before returning. With a null `free_user_data`, `user_data` and the callback
+  must now stay valid for the life of the process, not only for the life of the
+  stream. Migration: set `free_user_data` and release `user_data` in it
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 
 ### Breaking Changes
 
