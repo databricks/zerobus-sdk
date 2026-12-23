@@ -3138,237 +3138,90 @@ fn test_tls_builder_setters_reject_null_builder() {
 
 #[test]
 fn test_tls_builder_validation_errors_keep_prior_settings() {
+    type BytesSetter = fn(*mut crate::CZerobusSdkBuilder, *const u8, usize, &mut CResult) -> bool;
+    type StrSetter = fn(*mut crate::CZerobusSdkBuilder, *const c_char, &mut CResult) -> bool;
     let (_server, endpoint, ca_pem) = crate::common::RUNTIME
         .block_on(zerobus_test_support::grpc::start_mock_tls_server())
         .unwrap();
     let builder = new_tls_builder(&endpoint);
     tls_trust_only(builder, &ca_pem);
-    let url = CString::new("https://localhost:443").unwrap();
+    let check = |call: &dyn Fn(&mut CResult) -> bool, code, message: &str| {
+        let mut result = presumed_success_result();
+        assert!(!call(&mut result), "accepted: {message}");
+        assert_tls_validation_error(&mut result, code, message);
+    };
+    let null = "Invalid argument: Null pointer passed.";
+    let pointer = crate::ZEROBUS_ERROR_INVALID_POINTER;
+    let invalid = crate::ZEROBUS_ERROR_INVALID_ARGUMENT;
+
+    // PEM inputs: a NULL pointer, then zero length. The other PEM argument of
+    // the identity call is valid.
     let pem = [0u8];
-    let empty = CString::new("").unwrap();
-    let text = CString::new("x").unwrap();
-    let bad_utf8 = CString::from_vec_with_nul(vec![0xff, 0]).unwrap();
-    let cases: [(&str, Box<dyn Fn(&mut CResult) -> bool + '_>, i32, &str); 19] = [
+    let bytes_setters: [(BytesSetter, &str); 3] = [
         (
-            "null CA PEM",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, ptr::null(), 1, result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty CA PEM",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, pem.as_ptr(), 0, result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, n, r| crate::zerobus_sdk_builder_tls_ca_certificate_pem(b, p, n, r),
             "TLS CA certificate PEM must not be empty",
         ),
         (
-            "null CA path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, ptr::null(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty CA path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, empty.as_ptr(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "TLS CA certificate path must not be empty",
-        ),
-        (
-            "non-UTF-8 CA path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_ca_certificate_file(
-                    builder,
-                    bad_utf8.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "Invalid argument: Invalid UTF-8 string.",
-        ),
-        (
-            "null client certificate",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_pem(
-                    builder,
-                    ptr::null(),
-                    1,
-                    pem.as_ptr(),
-                    pem.len(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty client certificate",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_pem(
-                    builder,
-                    pem.as_ptr(),
-                    0,
-                    pem.as_ptr(),
-                    pem.len(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, p, n, [0u8].as_ptr(), 1, r)
+            },
             "TLS client certificate PEM must not be empty",
         ),
         (
-            "null client key",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_pem(
-                    builder,
-                    pem.as_ptr(),
-                    pem.len(),
-                    ptr::null(),
-                    1,
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty client key",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_pem(
-                    builder,
-                    pem.as_ptr(),
-                    pem.len(),
-                    pem.as_ptr(),
-                    0,
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, [0u8].as_ptr(), 1, p, n, r)
+            },
             "TLS client key PEM must not be empty",
         ),
+    ];
+    for (set, empty_message) in bytes_setters {
+        check(&|r| set(builder, ptr::null(), 1, r), pointer, null);
+        check(
+            &|r| set(builder, pem.as_ptr(), 0, r),
+            invalid,
+            empty_message,
+        );
+    }
+
+    // String inputs: NULL, empty and non-UTF-8. The other path of the identity
+    // call is valid.
+    let empty = CString::new("").unwrap();
+    let bad_utf8 = CString::from_vec_with_nul(vec![0xff, 0]).unwrap();
+    let str_setters: [(StrSetter, &str); 4] = [
         (
-            "null client certificate path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    ptr::null(),
-                    text.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
+            |b, p, r| crate::zerobus_sdk_builder_tls_ca_certificate_file(b, p, r),
+            "TLS CA certificate path must not be empty",
         ),
         (
-            "empty client certificate path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    empty.as_ptr(),
-                    text.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, p, c"x".as_ptr(), r),
             "TLS client certificate path must not be empty",
         ),
         (
-            "null client key path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    text.as_ptr(),
-                    ptr::null(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty client key path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    text.as_ptr(),
-                    empty.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, c"x".as_ptr(), p, r),
             "TLS client key path must not be empty",
         ),
         (
-            "non-UTF-8 client certificate path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    bad_utf8.as_ptr(),
-                    text.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "Invalid argument: Invalid UTF-8 string.",
-        ),
-        (
-            "non-UTF-8 client key path",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_client_identity_files(
-                    builder,
-                    text.as_ptr(),
-                    bad_utf8.as_ptr(),
-                    result,
-                )
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "Invalid argument: Invalid UTF-8 string.",
-        ),
-        (
-            "null domain name",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_domain_name(builder, ptr::null(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_POINTER,
-            "Invalid argument: Null pointer passed.",
-        ),
-        (
-            "empty domain name",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_domain_name(builder, empty.as_ptr(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            |b, p, r| crate::zerobus_sdk_builder_tls_domain_name(b, p, r),
             "TLS domain name must not be empty",
         ),
-        (
-            "non-UTF-8 domain name",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_domain_name(builder, bad_utf8.as_ptr(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "Invalid argument: Invalid UTF-8 string.",
-        ),
-        (
-            "URL as domain name",
-            Box::new(|result| {
-                crate::zerobus_sdk_builder_tls_domain_name(builder, url.as_ptr(), result)
-            }),
-            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "TLS domain name \"https://localhost:443\" is not a DNS name or an IP address: invalid dns name",
-        ),
     ];
-    for (name, call, code, message) in cases {
-        let mut result = presumed_success_result();
-        assert!(!call(&mut result), "{name} was accepted");
-        assert_tls_validation_error(&mut result, code, message);
+    for (set, empty_message) in str_setters {
+        check(&|r| set(builder, ptr::null(), r), pointer, null);
+        check(&|r| set(builder, empty.as_ptr(), r), invalid, empty_message);
+        check(
+            &|r| set(builder, bad_utf8.as_ptr(), r),
+            invalid,
+            "Invalid argument: Invalid UTF-8 string.",
+        );
     }
+    let url = CString::new("https://localhost:443").unwrap();
+    check(
+        &|r| crate::zerobus_sdk_builder_tls_domain_name(builder, url.as_ptr(), r),
+        invalid,
+        "TLS domain name \"https://localhost:443\" is not a DNS name or an IP address: invalid dns name",
+    );
+
     // A rejected setter must not change the CA, the roots, the domain name or
     // the identity: any stored value would make this connect fail.
     assert_tls_connects(builder, "a rejected TLS setter changed the builder");
@@ -3403,7 +3256,7 @@ fn test_tls_ca_pem_appends_and_system_roots_do_not_trust_mock_cert() {
 }
 
 #[test]
-fn test_tls_ca_file_is_read_for_stream_connections() {
+fn test_tls_ca_file_trusts_the_mock_certificate() {
     let (_server, endpoint, ca_pem) = crate::common::RUNTIME
         .block_on(zerobus_test_support::grpc::start_mock_tls_server())
         .unwrap();
