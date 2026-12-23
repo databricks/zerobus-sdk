@@ -38,6 +38,8 @@ async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 libc.workspace = true
+# Checks a TLS domain name with the parser the core uses.
+rustls-pki-types.workspace = true
 
 # Dynamic protobuf: build a descriptor pool from a UC-derived DescriptorProto
 # and encode JSON records into protobuf bytes (UC schema -> proto path for

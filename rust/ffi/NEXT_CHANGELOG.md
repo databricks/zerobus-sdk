@@ -366,6 +366,13 @@
 
 ### API Changes
 
+- Added `zerobus_sdk_builder_tls_ca_certificate_pem`,
+  `zerobus_sdk_builder_tls_ca_certificate_file`,
+  `zerobus_sdk_builder_tls_client_identity_pem`,
+  `zerobus_sdk_builder_tls_client_identity_files`,
+  `zerobus_sdk_builder_tls_domain_name`, and
+  `zerobus_sdk_builder_tls_without_native_roots`. They are additive and keep ABI
+  version 5.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is

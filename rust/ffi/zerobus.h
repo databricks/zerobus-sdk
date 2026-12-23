@@ -1366,16 +1366,20 @@ void zerobus_sdk_builder_token_refresh_buffer_ms(struct CZerobusSdkBuilder *buil
                                                  uint64_t buffer_ms);
 
 /**
- * Disables TLS. The last call between this function and any TLS setter wins.
- * A later TLS setter enables TLS again with all TLS settings accumulated on
- * this builder. No-op on null.
+ * Disables TLS. TLS is on by default. The last call between this function
+ * and any TLS setter wins: a later TLS setter turns TLS on again with the
+ * settings of all earlier TLS setters. No-op on null.
  */
 void zerobus_sdk_builder_disable_tls(struct CZerobusSdkBuilder *builder);
 
 /**
- * Adds a CA certificate in PEM format. Repeat this call to add more CAs. The
- * bytes are checked when a stream connects. This setter enables TLS, and the
- * last call between this function and `zerobus_sdk_builder_disable_tls` wins.
+ * Adds a CA certificate in PEM format for the Zerobus channel. Repeat this
+ * call to add more CAs. `pem` must point to `pem_len` readable bytes; they are
+ * copied before return. The data is checked when a stream connects: PEM data
+ * with no certificate is ignored, and fails with a non-retryable error only
+ * when no trusted CA is left (system CA certificates off). This setter turns
+ * TLS on, and the last call between it and `zerobus_sdk_builder_disable_tls`
+ * wins.
  */
 bool zerobus_sdk_builder_tls_ca_certificate_pem(struct CZerobusSdkBuilder *builder,
                                                 const uint8_t *pem,
@@ -1383,12 +1387,16 @@ bool zerobus_sdk_builder_tls_ca_certificate_pem(struct CZerobusSdkBuilder *build
                                                 struct CResult *result);
 
 /**
- * Adds CA certificates from a PEM file. Repeat this call to add more files.
- * Files must be regular files no larger than 1 MiB. They are read again on
- * each connect; a changed file is used on the next connect or reconnect. The
- * contents are checked when a stream connects. This setter enables TLS, and
- * the last call between this function and `zerobus_sdk_builder_disable_tls`
- * wins.
+ * Adds CA certificates from a PEM file for the Zerobus channel. Repeat this
+ * call to add more files. The path is copied before return. The file is read
+ * when a stream connects and again on each connect, so a changed file is used
+ * on the next connect or reconnect. A missing, unreadable or non-regular file,
+ * or one larger than 1 MiB, fails with a non-retryable invalid-argument error.
+ * Content the SDK cannot use fails with a retryable channel-creation error. If
+ * the SDK cannot read or use the file when it reuses a gRPC channel, it keeps
+ * that channel and logs a warning. Use an absolute path, because the SDK
+ * resolves a relative path when it opens the channel. This setter turns TLS
+ * on, and the last call between it and `zerobus_sdk_builder_disable_tls` wins.
  */
 bool zerobus_sdk_builder_tls_ca_certificate_file(struct CZerobusSdkBuilder *builder,
                                                  const char *path,
@@ -1396,9 +1404,11 @@ bool zerobus_sdk_builder_tls_ca_certificate_file(struct CZerobusSdkBuilder *buil
 
 /**
  * Sets the client certificate chain and private key for mutual TLS, in PEM
- * bytes. This replaces any earlier identity. The bytes are checked when a
- * stream connects. This setter enables TLS, and the last call between this
- * function and `zerobus_sdk_builder_disable_tls` wins.
+ * bytes. This replaces any earlier identity. `cert` and `key` must point to
+ * `cert_len` and `key_len` readable bytes; they are copied before return. The
+ * data is checked when a stream connects; invalid data fails with a
+ * non-retryable error. This setter turns TLS on, and the last call between it
+ * and `zerobus_sdk_builder_disable_tls` wins.
  */
 bool zerobus_sdk_builder_tls_client_identity_pem(struct CZerobusSdkBuilder *builder,
                                                  const uint8_t *cert,
@@ -1409,11 +1419,18 @@ bool zerobus_sdk_builder_tls_client_identity_pem(struct CZerobusSdkBuilder *buil
 
 /**
  * Sets the client certificate chain and private key for mutual TLS from two
- * PEM files. Files must be regular files no larger than 1 MiB. They are read
- * again on each connect; changed files are used on the next connect or
- * reconnect. Their contents are checked when a stream connects. This replaces
- * any earlier identity. This setter enables TLS, and the last call between
- * this function and `zerobus_sdk_builder_disable_tls` wins.
+ * PEM files. This replaces any earlier identity. The paths are copied before
+ * return. The files are read when a stream connects and again on each
+ * connect, so changed files are used on the next connect or reconnect. A
+ * missing, unreadable or non-regular file, or one larger than 1 MiB, fails with
+ * a non-retryable invalid-argument error. Content the SDK cannot use fails
+ * with a retryable channel-creation error. If the SDK cannot read or use the
+ * files when it reuses a gRPC channel, it keeps that channel and logs a
+ * warning. Replace the certificate and the key together: write both into a
+ * new directory, then switch a symbolic link to that directory. Use absolute
+ * paths, because the SDK resolves a relative path when it opens the channel.
+ * This setter turns TLS on, and the last call between it and
+ * `zerobus_sdk_builder_disable_tls` wins.
  */
 bool zerobus_sdk_builder_tls_client_identity_files(struct CZerobusSdkBuilder *builder,
                                                    const char *cert_path,
@@ -1421,20 +1438,24 @@ bool zerobus_sdk_builder_tls_client_identity_files(struct CZerobusSdkBuilder *bu
                                                    struct CResult *result);
 
 /**
- * Sets the name the server certificate is checked against. This replaces any
- * earlier domain name. The value is checked when a stream connects. This setter
- * enables TLS, and the last call between this function and
- * `zerobus_sdk_builder_disable_tls` wins.
+ * Sets the name the server certificate is checked against: a DNS name or an
+ * IP address, with no scheme or port. This replaces any earlier domain name.
+ * The value is copied before return. Any other value, such as
+ * `https://host:443`, fails at once with a non-retryable invalid-argument
+ * error that names the value. This setter turns TLS on, and the last call
+ * between it and `zerobus_sdk_builder_disable_tls` wins.
  */
 bool zerobus_sdk_builder_tls_domain_name(struct CZerobusSdkBuilder *builder,
                                          const char *domain_name,
                                          struct CResult *result);
 
 /**
- * Stops the TLS channel from trusting operating-system CA certificates. This
- * replaces the earlier roots setting. Add a CA certificate if the system roots
- * are disabled. This setter enables TLS, and the last call between this
- * function and `zerobus_sdk_builder_disable_tls` wins.
+ * Stops the Zerobus channel from trusting the system CA certificates. Add a CA
+ * certificate when you use it: with no CA certificate, opening a stream fails
+ * with a non-retryable invalid-argument error. There is no call that turns the
+ * system CA certificates on again. It does not change the OAuth token request
+ * to the workspace URL. This setter turns TLS on, and the last call between
+ * it and `zerobus_sdk_builder_disable_tls` wins.
  */
 bool zerobus_sdk_builder_tls_without_native_roots(struct CZerobusSdkBuilder *builder,
                                                   struct CResult *result);
