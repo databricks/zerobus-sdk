@@ -51,9 +51,10 @@
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
 
-- On 32-bit targets, `maxInflightRequests` above 268,435,455 and `maxInflightBatches` above
-  536,870,911 now make stream creation reject with a non-retryable error. Before, such
-  values crashed the process.
+- A `maxInflightRequests` value whose memory cannot be reserved now makes stream creation
+  reject with a non-retryable error. On 32-bit targets, so do `maxInflightRequests` above
+  268,435,455 and `maxInflightBatches` above 536,870,911. Before, such values crashed the
+  process.
 
 ### Documentation
 
