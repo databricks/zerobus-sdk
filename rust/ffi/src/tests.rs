@@ -613,6 +613,54 @@ fn temporary_headers_provider_failures_use_first_open_retry_budget() {
     }
 }
 
+// A headers callback still running at the attempt timeout fails the create
+// with a retryable error. The retry waits for that callback instead of
+// starting a second one, and `free_user_data` runs only after it returns.
+#[test]
+fn create_times_out_while_headers_callback_runs() {
+    let (_server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+
+    let state = SlowHeadersCallback::leaked();
+    let mut opts = default_stream_configuration_options();
+    opts.record_type = 2;
+    opts.recovery_timeout_ms = 200;
+    opts.recovery_backoff_ms = 0;
+    opts.has_create_retries = true;
+    opts.create_retries = 1;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        slow_headers_callback,
+        state.user_data(),
+        Some(count_slow_headers_free),
+        &opts,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert!(!result.success);
+    assert!(result.is_retryable);
+    zerobus_free_error_message(result.error_message);
+    assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 1);
+    assert!(!state.overlapped.load(AtomicOrdering::SeqCst));
+    assert_eq!(state.freed.load(AtomicOrdering::SeqCst), 0);
+
+    state.release.store(true, AtomicOrdering::SeqCst);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    wait_for_slow_headers(&state.freed, 1);
+    assert!(state.released_in_callback.load(AtomicOrdering::SeqCst));
+}
+
 #[test]
 fn recreate_stream_uses_saved_create_retries() {
     use zerobus_test_support::grpc::MockResponse;
