@@ -727,8 +727,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
 
         // Ownership transfer point: this call hands the bridge GCHandle to the
-        // FFI as user_data. On failure, the native side has already invoked the
-        // free callback; on success, it owns cleanup for the full stream lifetime.
+        // FFI as user_data. The native side invokes the free callback after the
+        // last callback returns, which can be after a failed create returns.
         var createTask = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
                 _ptr,
                 tableName,

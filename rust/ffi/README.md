@@ -399,8 +399,9 @@ Never derive it from a pointer, which can be reused. Any kind may supply
 struct size is at least the minimum and at most 4096, the FFI calls it exactly
 once, even when a tail or field check rejects the struct. A null struct, or one
 with a size below the minimum or above 4096, leaves `user_data` with the caller.
-Without a free hook, the caller keeps `user_data`
-valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
+A null `free_user_data` gives no signal that the
+last callback has returned: `user_data` and the callback must then stay valid
+for the life of the process. See `CStreamAuth` in the header for sizes,
 callback lifetime, and threading rules.
 The existing per-auth create functions remain available.
 

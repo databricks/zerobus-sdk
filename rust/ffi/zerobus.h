@@ -2145,8 +2145,8 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  *
  * Ownership of `user_data` follows `zerobus_sdk_create_stream_with_headers_provider`:
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
- * is set it runs exactly once, on every path, including failure. The caller
- * must not free `user_data` itself.
+ * is set it runs exactly once, on every path, including failure, which can be
+ * after this call returns. The caller must not free `user_data` itself.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,

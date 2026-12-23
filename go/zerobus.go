@@ -423,6 +423,9 @@ func (s *ZerobusSdk) CreateStream(
 // internal SDK worker thread, so implementations must be safe to use from a
 // goroutine other than the one that created the stream.
 //
+// One call runs at a time per stream; the SDK cannot interrupt it, so put a
+// timeout inside it.
+//
 // A header name or value containing a NUL byte, an error, or a panic in
 // GetHeaders fails the request; the SDK sends no headers for it.
 type HeadersProvider interface {

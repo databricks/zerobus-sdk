@@ -20,15 +20,18 @@ namespace zerobus {
 ///
 /// Thread safety: `get_headers()` runs on an internal blocking thread. For one
 /// stream, the SDK runs one call at a time: a later call waits for the earlier
-/// one. A provider shared by multiple streams can receive concurrent calls, so
-/// implementations must protect their shared state.
+/// one. The SDK cannot interrupt a call, so put a timeout inside it. A provider
+/// shared by multiple streams can receive concurrent calls, so implementations
+/// must protect their shared state.
 ///
 /// Lifetime: you pass the provider as a `shared_ptr` and its ownership is
 /// handed to the SDK, which keeps it alive until the Rust core is done with it
 /// — after any in-flight `get_headers()` call (including one running during
 /// connection recovery) has returned. You therefore do not need to keep your
 /// own reference alive past `create_stream`, and a slow `get_headers()` racing
-/// stream teardown can no longer be invoked on a freed provider.
+/// stream teardown can no longer be invoked on a freed provider. A
+/// `get_headers()` call can still be running after `create_stream` throws;
+/// state it uses must stay valid until it returns.
 ///
 /// Because the SDK owns the provider, its **destructor may run on an internal
 /// SDK worker thread** (whichever thread drops the last reference), not the

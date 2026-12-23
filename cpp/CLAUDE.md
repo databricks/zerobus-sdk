@@ -118,7 +118,8 @@ When using a custom `HeadersProvider`:
   provider `free_user_data` destroy callback.
 - The FFI invokes `zerobus_cpp_headers_free` exactly once, on every path (on
   success after the core's last reference drops — i.e. after any in-flight
-  `get_headers()` has returned; on a failed create before returning). This is
+  `get_headers()` has returned; on a failed create after the last callback
+  returns, which can be after the create returns). This is
   what closes the recovery-vs-teardown use-after-free: a slow `get_headers()`
   racing stream teardown can no longer run on a freed provider. Because the FFI
   owns the provider, the `Stream` / `ArrowStream` no longer keeps a

@@ -1821,7 +1821,7 @@ type HeadersProvider interface {
 }
 ```
 
-`GetHeaders` may be called from an internal SDK thread. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
+`GetHeaders` may be called from an internal SDK thread. One call runs at a time per stream; the SDK cannot interrupt it, so put a timeout inside it. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
 
 **Example implementation:**
 ```go
