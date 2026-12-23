@@ -23,6 +23,12 @@
   `ProtoSchema::from_uc_json` now checks the native library's ABI version first
   and throws `ZerobusException` naming the expected and the actual version when
   the linked `libzerobus_ffi` is incompatible.
+- Configure up to n first-open retries independently of reconnect retries for
+  gRPC and Arrow streams. Unset preserves existing behavior; zero fails fast.
+  Before this option, turning off first-open retries meant setting the recovery retry
+  count to 0 (which also removes reconnect retries) or disabling recovery (no
+  reconnects). Temporary headers-provider errors on the first open use this limit
+  too, even when recovery is off.
 
 - Arrow Flight streams now compress IPC payloads with ZSTD by default.
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
@@ -159,6 +165,11 @@
 
 ### API Changes
 
+- Added `create_retries` to `StreamOptions` and `ArrowStreamOptions`. The FFI
+  fields are appended to growable configuration structs; callers built against
+  an older header continue to work with the previous retry behavior. To enable
+  `create_retries`, use a library that knows the new fields; an older FFI library
+  rejects non-zero unknown fields instead of reading beyond its known layout.
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
 - Added `zerobus::PersonalAccessToken` and the

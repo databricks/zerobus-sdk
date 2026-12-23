@@ -287,9 +287,14 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 pub struct CStreamConfigurationOptions {
     pub struct_size: usize,
     pub max_inflight_requests: u64,
+    /// Enable reconnects. When create retries are unset, disabling recovery also
+    /// disables retries on the first open. An explicit create retry count still
+    /// applies to the first open when recovery is disabled.
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
+    /// Reconnect retry count; also used for first open when create retries are
+    /// unset and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
@@ -351,16 +356,46 @@ pub struct CStreamConfigurationOptions {
     /// support ignores a seed above 0, and the stream then fails on its first
     /// record.
     pub offset_id_seed: i64,
+    /// Whether create_retries is set. False (default) uses recovery_retries
+    /// for first open when recovery is enabled, otherwise no retries.
+    pub has_create_retries: bool,
+    /// First-open retry count when has_create_retries is true: up to this many
+    /// retries; 0 fails fast, including on auth rejection without credential
+    /// refresh. This also bounds persistent create and resume. A retried
+    /// persistent create is not idempotent: because the request carries no
+    /// client-supplied stream ID, a lost response can leave an orphaned stream.
+    /// Set has_create_retries = true and create_retries = 0 to keep create to
+    /// one attempt; a resume retry reuses the stream ID and is safe. Reconnects
+    /// still use recovery_retries when recovery is enabled. Each first-open
+    /// attempt is bounded by recovery_timeout_ms, except while a headers
+    /// callback runs synchronously: a slow callback holds the attempt until it
+    /// returns. Each retry waits as recovery_backoff_ms sets; both apply even
+    /// with recovery disabled.
+    pub create_retries: u32,
+}
+
+pub(crate) fn optional_create_retries(has: bool, value: u32) -> Option<u32> {
+    has.then_some(value)
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an
 // opaque user_data pointer whose synchronization remains the caller's contract.
 unsafe impl Send for CStreamConfigurationOptions {}
 
-// The new bool must sit right after the original layout, not in its tail padding.
+// Appended fields begin at the previous size, not in its tail padding.
 const _: () = assert!(
     std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
         == STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+);
+const _: () = assert!(
+    std::mem::offset_of!(CStreamConfigurationOptions, has_offset_id_seed)
+        == std::mem::offset_of!(CStreamConfigurationOptions, max_ingest_payload_bytes)
+            + std::mem::size_of::<u64>()
+);
+const _: () = assert!(
+    std::mem::offset_of!(CStreamConfigurationOptions, has_create_retries)
+        == std::mem::offset_of!(CStreamConfigurationOptions, offset_id_seed)
+            + std::mem::size_of::<i64>()
 );
 
 // Helper to convert C string to Rust String
@@ -392,9 +427,11 @@ pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
 
-// The struct and README docs name this size for 64-bit targets.
+// The minimum is documented for 64-bit targets; pin the full layout too.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CStreamConfigurationOptions>() == 168);
 
 /// End of the last `CStreamConfigurationOptions` field this library writes.
 /// When appending a field, raise this to its end (not the minimum). Give the
@@ -405,7 +442,7 @@ const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
 /// must not end in tail padding (add an explicit reserved field instead), so
 /// `struct_size` tells the layouts apart.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    std::mem::offset_of!(CStreamConfigurationOptions, offset_id_seed) + std::mem::size_of::<i64>();
+    std::mem::offset_of!(CStreamConfigurationOptions, create_retries) + std::mem::size_of::<u32>();
 
 // The struct ends at its last field, with no tail padding.
 const _: () = assert!(
@@ -436,6 +473,8 @@ pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOpti
         max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES as u64,
         has_offset_id_seed: false,
         offset_id_seed: 0,
+        has_create_retries: false,
+        create_retries: 0,
     }
 }
 
@@ -491,7 +530,7 @@ pub(crate) unsafe fn read_stream_configuration_options(
     if options.is_null() {
         return Ok(None);
     }
-    read_sized_struct(
+    let mut read = read_sized_struct(
         options,
         STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         default_stream_configuration_options(),
@@ -520,9 +559,19 @@ pub(crate) unsafe fn read_stream_configuration_options(
                 offset_of!(CStreamConfigurationOptions, has_offset_id_seed),
                 "has_offset_id_seed",
             ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_create_retries),
+                "has_create_retries",
+            ),
         ],
-    )
-    .map(Some)
+    )?;
+    if read.struct_size
+        < offset_of!(CStreamConfigurationOptions, create_retries) + std::mem::size_of::<u32>()
+    {
+        read.has_create_retries = false;
+        read.create_retries = 0;
+    }
+    Ok(Some(read))
 }
 
 /// Largest `struct_size` accepted by the sized-struct helpers.
@@ -676,7 +725,9 @@ pub struct CHeader {
 ///
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
-/// temporary error the SDK retries when recovery is enabled.
+/// temporary error. First-open retries follow `create_retries` (or, when unset,
+/// `recovery_retries` if recovery is enabled); reconnect retries follow recovery
+/// and `recovery_retries`.
 /// `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
 /// because a null `error_message` means success.
 ///
@@ -701,8 +752,8 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// the SDK value in the same header.
 /// Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
 /// A plain `error_message` reports a permanent error; one built with
-/// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
-/// retries when recovery is enabled.
+/// `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
+/// limits follow the first-open and reconnect options described by `CHeaders`.
 pub type HeadersProviderCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
@@ -1092,9 +1143,9 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
 const RETRYABLE_ERROR_MARKER: &str = "\x1fzerobus:retryable\x1f";
 
 /// Build a retryable error message for a headers callback to store in
-/// `CHeaders.error_message`, reporting a temporary failure the SDK retries when
-/// recovery is enabled (a message from `zerobus_alloc_cstring` reports a
-/// permanent error).
+/// `CHeaders.error_message`, reporting a temporary failure. Retry limits follow
+/// the first-open and reconnect options described by `CHeaders` (a message from
+/// `zerobus_alloc_cstring` reports a permanent error).
 ///
 /// The result is `len` bytes from `data` prefixed with a private marker the SDK
 /// strips. A null `data` or `len` of 0 yields a marker-only message. Interior

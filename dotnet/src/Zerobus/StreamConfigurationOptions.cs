@@ -24,7 +24,10 @@ public sealed record StreamConfigurationOptions
     public ulong? MaxInflightRequests { get; init; }
 
     /// <summary>
-    /// Enable automatic stream recovery on retryable failures.
+    /// Enable automatic reconnects on retryable failures. When
+    /// <see cref="CreateRetries"/> is null, disabling recovery also disables retries
+    /// on the first open. An explicit <see cref="CreateRetries"/> still applies to
+    /// the first open when recovery is disabled.
     /// Default: true.
     /// </summary>
     public bool Recovery { get; init; } = true;
@@ -33,7 +36,8 @@ public sealed record StreamConfigurationOptions
     /// Timeout for each stream creation or recovery attempt. <c>null</c> uses the native
     /// default of 15 seconds. <see cref="TimeSpan.Zero"/> gives the attempt no time to wait.
     /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected when creating a stream.
+    /// Negative values are rejected when creating a stream. A synchronous headers callback
+    /// can hold the attempt past the timeout until it returns.
     /// </summary>
     public TimeSpan? RecoveryTimeout { get; init; }
 
@@ -50,11 +54,24 @@ public sealed record StreamConfigurationOptions
     public TimeSpan? RecoveryBackoff { get; init; }
 
     /// <summary>
-    /// Maximum number of recovery retry attempts.
-    /// <c>null</c> uses the SDK default.
-    /// Default: 4.
+    /// Maximum reconnect retry attempts; also used for first open when
+    /// <see cref="CreateRetries"/> is null and recovery is enabled.
+    /// <c>null</c> uses the SDK default. Default: 4.
     /// </summary>
     public uint? RecoveryRetries { get; init; }
+
+    /// <summary>
+    /// Allows up to this many retries of the first open, independently of recovery.
+    /// Default <c>null</c> uses <see cref="RecoveryRetries"/> when recovery is
+    /// enabled, otherwise no retries. Zero fails fast, including on auth rejection
+    /// without a credential refresh. Recreating a stream with
+    /// <c>ZerobusSdk.RecreateStream</c> is also a first open and uses this setting.
+    /// Reconnects still use <see cref="RecoveryRetries"/> when recovery is enabled.
+    /// Each first-open attempt is bounded by <see cref="RecoveryTimeout"/>, except while a
+    /// headers callback runs synchronously: a slow callback holds the attempt until it returns.
+    /// Each retry waits as <see cref="RecoveryBackoff"/> sets; both apply even with recovery disabled.
+    /// </summary>
+    public uint? CreateRetries { get; init; }
 
     /// <summary>
     /// Server acknowledgment timeout. <c>null</c> uses the native default of 60 seconds.

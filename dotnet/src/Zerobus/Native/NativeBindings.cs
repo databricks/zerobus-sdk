@@ -114,6 +114,11 @@ internal struct CStreamConfigurationOptions
     public bool HasOffsetIdSeed;
 
     public long OffsetIdSeed;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasCreateRetries;
+
+    public uint CreateRetries;
 }
 
 /// <summary>

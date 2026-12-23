@@ -83,6 +83,8 @@ typedef struct CStreamConfigurationOptions {
     uint64_t max_ingest_payload_bytes;
     bool has_offset_id_seed;
     int64_t offset_id_seed;
+    bool has_create_retries;
+    uint32_t create_retries;
 } CStreamConfigurationOptions;
 
 // Forward declare functions we need
@@ -572,7 +574,7 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		hasStreamPausedMaxWait = C.bool(true)
 	}
 
-	return C.CStreamConfigurationOptions{
+	config := C.CStreamConfigurationOptions{
 		struct_size:                        C.sizeof_CStreamConfigurationOptions,
 		max_inflight_requests:              C.uint64_t(maxInflight),
 		recovery:                           C.bool(recovery),
@@ -596,6 +598,11 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		has_offset_id_seed:           hasOffsetIDSeed,
 		offset_id_seed:               offsetIDSeed,
 	}
+	if opts.CreateRetries != nil {
+		config.has_create_retries = C.bool(true)
+		config.create_retries = C.uint32_t(*opts.CreateRetries)
+	}
+	return config
 }
 
 // setBuilderString wraps the cgo allocate/set/free boilerplate used by the C
