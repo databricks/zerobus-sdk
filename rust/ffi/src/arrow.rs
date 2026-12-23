@@ -77,9 +77,10 @@ pub struct CArrowStreamConfigurationOptions {
     /// Maximum number of batches that can be in-flight (sent but not
     /// acknowledged). Default 1,000.
     ///
-    /// Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets: a
-    /// larger value fails with a non-retryable error before any connection is
-    /// opened.
+    /// Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
+    /// targets: a larger value fails with a non-retryable error before any
+    /// connection is opened. In-flight batches allocate nothing up front, so a
+    /// huge value below the maximum does not reserve memory.
     pub max_inflight_batches: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -222,13 +223,13 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
 impl CArrowStreamConfigurationOptions {
     /// Returns `max_inflight_batches` as the core's `usize`, bounded by the
     /// core maximum: a huge value panics the bounded channel and the
-    /// semaphore (far below `Semaphore::MAX_PERMITS` on 64-bit targets).
+    /// semaphore.
     pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
         databricks_zerobus_ingest_sdk::internal::check_max_inflight_batches(
             self.max_inflight_batches,
         )?;
-        // The core maximum is below `u32::MAX`, so a value that passed the
-        // check always fits `usize`.
+        // The cast is safe after the check: on 32-bit targets the maximum is
+        // below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
         Ok(self.max_inflight_batches as usize)
     }
 }

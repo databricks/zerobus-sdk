@@ -147,6 +147,13 @@
   `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
   no longer return a retryable timeout error for an offset that the server acknowledged
   just before the timeout, so a retry does not write the record twice.
+- `CStreamConfigurationOptions.max_inflight_requests` above 576,460,752,303,423,487 on 64-bit
+  targets and `CArrowStreamConfigurationOptions.max_inflight_batches` above
+  2,305,843,009,213,693,951 on 64-bit targets (both lower on 32-bit targets: 268,435,455
+  and 536,870,911) now fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not
+  retryable). Before, such values
+  panicked the core. A huge value below the maximum can still fail stream creation for lack
+  of memory; in-flight batches allocate nothing up front.
 - The async entry points whose completion callback must run exactly once — the
   stream-create entry points (OAuth, `CStreamAuth`, personal access token,
   headers provider), recreate, ingest (single record and batch, protobuf and
@@ -284,13 +291,6 @@
 
 ### Breaking Changes
 
-- `CStreamConfigurationOptions.max_inflight_requests` above 10,000,000 and
-  `CArrowStreamConfigurationOptions.max_inflight_batches` above 1,000,000,000 (on
-  64-bit targets; lower on 32-bit targets) now fail stream creation with
-  `ZEROBUS_ERROR_INVALID_ARGUMENT` (not retryable).
-  Before, such values were accepted and either preallocated a very large queue or
-  panicked in the core.
-  Migration: set a value at or below the limit; the defaults are far below it.
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
   only fields covered by the supplied size, set `struct_size` to the size

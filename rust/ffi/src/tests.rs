@@ -1315,16 +1315,14 @@ fn test_create_stream_options_struct_size_zero_rejected() {
     zerobus_sdk_free(sdk);
 }
 
-// A `max_inflight_requests` above the core maximum must fail both create
+// A `max_inflight_requests` above the core crash bound must fail both create
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
 // the landing zone preallocates 32 bytes per slot, and a huge value panics
 // the core (`VecDeque::with_capacity` / `Semaphore::new`). The async entry
-// point reports the same error through its callback. The limit mirrors the
-// core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`, reached through
-// the internal check helper).
+// point reports the same error through its callback.
 #[test]
 fn test_create_stream_rejects_max_inflight_requests_above_limit() {
-    let limit: usize = 10_000_000;
+    let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let id = CString::new("client-id").unwrap();
@@ -2632,12 +2630,10 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 
 #[test]
 fn test_max_inflight_requests_conversion_is_checked() {
-    // The reader accepts the documented maximum and rejects anything above it:
+    // The reader accepts the core crash bound and rejects anything above it:
     // the landing zone preallocates 32 bytes per slot, and a huge value panics
-    // `VecDeque::with_capacity` or `Semaphore::new` in the core. The maximum
-    // mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`,
-    // reached here through the internal check helper).
-    let limit: u64 = 10_000_000;
+    // `VecDeque::with_capacity` or `Semaphore::new` in the core.
+    let limit: u64 = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
     let mut options = default_config();
     options.max_inflight_requests = limit;
     assert_eq!(
@@ -2668,11 +2664,9 @@ fn test_max_inflight_requests_conversion_is_checked() {
 
 #[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
-    // The reader accepts the documented maximum and rejects anything above it:
+    // The reader accepts the core crash bound and rejects anything above it:
     // a huge bound panics the bounded channel and the semaphore in the core.
-    // The maximum mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`),
-    // bounded by `Semaphore::MAX_PERMITS` on 32-bit targets.
-    let limit = 1_000_000_000_u64.min(tokio::sync::Semaphore::MAX_PERMITS as u64);
+    let limit = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_BATCHES_LIMIT as u64;
     let mut options = default_arrow_config();
     options.max_inflight_batches = limit;
     assert_eq!(

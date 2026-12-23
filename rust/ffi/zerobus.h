@@ -329,9 +329,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * Maximum number of batches that can be in-flight (sent but not
    * acknowledged). Default 1,000.
    *
-   * Maximum 1,000,000,000 on 64-bit targets and lower on 32-bit targets: a
-   * larger value fails with a non-retryable error before any connection is
-   * opened.
+   * Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
+   * targets: a larger value fails with a non-retryable error before any
+   * connection is opened. In-flight batches allocate nothing up front, so a
+   * huge value below the maximum does not reserve memory.
    */
   uint64_t max_inflight_batches;
   /**
@@ -585,8 +586,10 @@ typedef struct CStreamConfigurationOptions {
    * Maximum number of requests that can be sending or pending
    * acknowledgement at any given time. Default 1,000,000.
    *
-   * Maximum 10,000,000: a larger value fails with a non-retryable error
-   * before any connection is opened.
+   * Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
+   * targets: a larger value fails with a non-retryable error before any
+   * connection is opened. A huge value below the maximum can still fail
+   * stream creation for lack of memory.
    */
   uint64_t max_inflight_requests;
   /**

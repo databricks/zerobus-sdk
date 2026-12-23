@@ -288,8 +288,10 @@ pub struct CStreamConfigurationOptions {
     /// Maximum number of requests that can be sending or pending
     /// acknowledgement at any given time. Default 1,000,000.
     ///
-    /// Maximum 10,000,000: a larger value fails with a non-retryable error
-    /// before any connection is opened.
+    /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
+    /// targets: a larger value fails with a non-retryable error before any
+    /// connection is opened. A huge value below the maximum can still fail
+    /// stream creation for lack of memory.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -490,14 +492,14 @@ impl CStreamConfigurationOptions {
     }
 
     /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
-    /// core maximum: the landing zone preallocates 32 bytes per slot, and a
-    /// huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
+    /// core maximum: the landing zone preallocates about 32 bytes per slot,
+    /// and a huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
         databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
             self.max_inflight_requests,
         )?;
-        // The core maximum is below `u32::MAX`, so a value that passed the
-        // check always fits `usize`.
+        // The cast is safe after the check: on 32-bit targets the maximum is
+        // below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
         Ok(self.max_inflight_requests as usize)
     }
 
