@@ -43,7 +43,9 @@ public final class NativeLoader {
   private static final String LIBRARY_NAME = "zerobus_jni";
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
-  // Bumped with the Rust NATIVE_ABI_VERSION whenever the JNI registration contract changes.
+  // Bumped with Rust's NATIVE_ABI_VERSION when native signatures, registration behavior, or Java
+  // option members read by native code change. Check the last java/v* release tag before adding to
+  // the current version; a shipped version must be bumped. The history is in rust/jni/src/sdk.rs.
   static final int EXPECTED_NATIVE_ABI = 9;
 
   private static volatile boolean loaded = false;
@@ -165,7 +167,8 @@ public final class NativeLoader {
                 + resourcePath
                 + ". Platform: "
                 + platform
-                + ". Include the matching native resource beside NativeLoader or in a classpath JAR.");
+                + ". Include the matching native resource beside NativeLoader or in a classpath"
+                + " JAR.");
       }
 
       File tempFile = extractToTempFile(in, libraryFileName);

@@ -2,6 +2,7 @@ package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.OptionalInt;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
@@ -22,10 +23,46 @@ public class StreamConfigurationOptionsTest {
     assertEquals(15000, options.recoveryTimeoutMs());
     assertEquals(2000, options.recoveryBackoffMs());
     assertEquals(4, options.recoveryRetries());
+    assertEquals(OptionalInt.empty(), options.createRetries());
     assertEquals(300000, options.flushTimeoutMs());
     assertEquals(60000, options.serverLackOfAckTimeoutMs());
     assertFalse(options.ackCallback().isPresent());
     assertFalse(options.getNewAckCallback().isPresent());
+  }
+
+  @Test
+  void createRetriesIsUnsetByDefault() {
+    assertFalse(StreamConfigurationOptions.getDefault().createRetries().isPresent());
+    assertFalse(StreamConfigurationOptions.builder().build().createRetries().isPresent());
+  }
+
+  @Test
+  void createRetriesZeroIsSetAndDistinctFromUnset() {
+    StreamConfigurationOptions options =
+        StreamConfigurationOptions.builder().setCreateRetries(0).build();
+
+    assertTrue(options.createRetries().isPresent());
+    assertEquals(0, options.createRetries().getAsInt());
+    assertNotEquals(
+        StreamConfigurationOptions.getDefault().createRetries(), options.createRetries());
+  }
+
+  @Test
+  void createRetriesPositiveValueRoundTrips() {
+    StreamConfigurationOptions options =
+        StreamConfigurationOptions.builder().setCreateRetries(3).setRecoveryRetries(9).build();
+
+    assertEquals(OptionalInt.of(3), options.createRetries());
+    assertEquals(9, options.recoveryRetries());
+  }
+
+  @Test
+  void createRetriesRejectsNegativeValues() {
+    StreamConfigurationOptions.StreamConfigurationOptionsBuilder builder =
+        StreamConfigurationOptions.builder();
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> builder.setCreateRetries(-1));
+    assertEquals("createRetries must not be negative, got: -1", ex.getMessage());
   }
 
   @Test
