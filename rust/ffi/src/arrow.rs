@@ -75,9 +75,14 @@ pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 pub struct CArrowStreamConfigurationOptions {
     pub struct_size: usize,
     pub max_inflight_batches: u64,
+    /// Enable reconnects. When create retries are unset, disabling recovery also
+    /// disables retries on the first open. An explicit create retry count still
+    /// applies to the first open when recovery is disabled.
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
+    /// Reconnect retries; also used for first open when create retries are unset
+    /// and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
@@ -99,6 +104,17 @@ pub struct CArrowStreamConfigurationOptions {
     /// Must be 0; another value fails stream creation with a non-retryable
     /// error. Ends the struct at its last field, with no tail padding.
     pub reserved0: u32,
+    /// Whether create_retries is set. False (default) uses recovery_retries
+    /// for first open when recovery is enabled, otherwise no retries.
+    pub has_create_retries: bool,
+    /// First-open retry count when has_create_retries is true: up to this many
+    /// retries; 0 fails fast, including on auth rejection without credential
+    /// refresh. Reconnects still use recovery_retries when recovery is enabled.
+    /// Each first-open attempt is bounded by recovery_timeout_ms, except while a
+    /// headers callback runs synchronously: a slow callback holds the attempt
+    /// until it returns. Each retry waits as recovery_backoff_ms sets; both apply
+    /// even with recovery disabled.
+    pub create_retries: u32,
 }
 
 pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
@@ -153,18 +169,26 @@ const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
 /// end in tail padding (add an explicit reserved field instead), so
 /// `struct_size` tells the layouts apart.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0) + std::mem::size_of::<u32>();
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
+        + std::mem::size_of::<u32>();
 
-// The first appended field starts at the original sizeof, and the struct ends
-// at its last field.
+// Appended fields begin at the previous size, not in its tail padding, and the
+// struct ends at its last field.
 const _: () = assert!(
     std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
         == ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
 );
 const _: () = assert!(
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, has_create_retries)
+        == std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
+            + std::mem::size_of::<u32>()
+);
+const _: () = assert!(
     std::mem::size_of::<CArrowStreamConfigurationOptions>()
         == ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END
 );
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CArrowStreamConfigurationOptions>() == 104);
 
 /// Returns the default Arrow stream options written by the default-config function.
 pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
@@ -184,6 +208,8 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
         stream_paused_max_wait_time_ms: 0,
         dictionary_handling: ZEROBUS_ARROW_DICTIONARY_HYDRATE,
         reserved0: 0,
+        has_create_retries: false,
+        create_retries: 0,
     }
 }
 
@@ -210,7 +236,7 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
     if options.is_null() {
         return Ok(None);
     }
-    let read = read_sized_struct(
+    let mut read = read_sized_struct(
         options,
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         default_arrow_stream_configuration_options(),
@@ -227,6 +253,10 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
                 ),
                 "has_stream_paused_max_wait_time_ms",
             ),
+            (
+                std::mem::offset_of!(CArrowStreamConfigurationOptions, has_create_retries),
+                "has_create_retries",
+            ),
         ],
     )?;
     if read.reserved0 != 0 {
@@ -234,6 +264,13 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
             "CArrowStreamConfigurationOptions.reserved0 is {}; it must be 0",
             read.reserved0
         )));
+    }
+    if read.struct_size
+        < std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
+            + std::mem::size_of::<u32>()
+    {
+        read.has_create_retries = false;
+        read.create_retries = 0;
     }
     Ok(Some(read))
 }
@@ -307,7 +344,7 @@ pub(crate) fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {
-    Ok(builder
+    let builder = builder
         .max_inflight_batches(c.max_inflight_batches_usize()?)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
@@ -318,7 +355,12 @@ pub(crate) fn apply_c_arrow_stream_options<'a>(
         .connection_timeout_ms(c.connection_timeout_ms)
         .compression(c_to_compression(c.ipc_compression)?)
         .dictionary_handling(c_to_dictionary_handling(c.dictionary_handling)?)
-        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c)))
+        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c));
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+    Ok(builder)
 }
 
 pub(crate) async fn build_arrow_stream_from_parts(

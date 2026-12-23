@@ -134,6 +134,11 @@ fn apply_persistent_options<'a>(
         None => builder,
     };
 
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
         let gate = Arc::clone(callback.gate());
@@ -386,6 +391,12 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
 /// required for protobuf records and may be NULL for JSON. `options` may be NULL
 /// for defaults. `stream_paused_max_wait_time_ms` has no effect on a persistent
 /// stream. A set value is ignored, and the SDK logs a warning.
+///
+/// `create_retries` bounds both the create and the resume. A retried create is
+/// not idempotent: the request carries no client-supplied ID, so a lost response
+/// can leave an orphaned stream. Set `has_create_retries = true` and
+/// `create_retries = 0` to keep create to one attempt; a resume retry reuses the
+/// stream ID and is safe.
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.

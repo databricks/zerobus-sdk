@@ -56,6 +56,11 @@ func newPersistentStream(ptr unsafe.Pointer) *ZerobusPersistentStream {
 //     RecordTypeJson for JSON records. StreamPausedMaxWaitTimeMs has no effect on a
 //     persistent stream: the SDK ignores it and logs a warning. OffsetIDSeed sets the
 //     offset of the first record; see StreamConfigurationOptions.OffsetIDSeed.
+//     CreateRetries also bounds ResumePersistentStream, where a retry reuses the
+//     stream ID and is safe, so pass resume options without CreateRetries = 0.
+//     A retried create is not idempotent: the request carries no client-supplied ID,
+//     so a lost response can leave an orphaned stream. Set CreateRetries to 0 to
+//     keep the create to one attempt.
 //
 // Example:
 //
@@ -111,6 +116,8 @@ func (s *ZerobusSdk) CreatePersistentStream(
 //   - clientSecret: OAuth client secret
 //   - options: Stream configuration options (nil for defaults). OffsetIDSeed must be
 //     nil: a resumed stream continues at its committed offset, and a set value fails.
+//     CreateRetries also bounds resume retries; each retry reuses the stream ID and is
+//     safe, so pass resume options without CreateRetries = 0.
 //
 // Example:
 //

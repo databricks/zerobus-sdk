@@ -44,6 +44,11 @@
   application name is not ASCII. A `user-agent` from a headers provider must be ASCII: the SDK
   does not check it, and the server drops a non-ASCII `user-agent`. A blank id means no
   producer id, and the last `WithProducerID` wins.
+- Configure up to n first-open retries independently of reconnect retries for
+  gRPC and Arrow streams, and persistent streams (in development). Unset preserves
+  existing behavior; zero fails fast. Before this option, the only way to stop
+  first-open retries was to disable recovery, which also stops reconnects.
+  (`RecoveryRetries = 0` means the default of 4 in Go, so it never limited them.)
 
 ### Deprecations
 
@@ -101,3 +106,9 @@
   only by `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider`
   (in development). A seed above 0 makes `ResumeWatermark()` return the seed minus
   one. Other calls return an error when it is set. The native ABI is unchanged.
+- Added `CreateRetries *uint32` to `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`. The FFI fields are appended to growable
+  configuration structs; callers built against an older header continue to work
+  with the previous retry behavior. To enable `CreateRetries`, link against an
+  FFI library that knows the new fields; an older library rejects non-zero
+  unknown fields instead of reading beyond its known layout.

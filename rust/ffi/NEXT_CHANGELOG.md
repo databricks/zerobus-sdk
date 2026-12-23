@@ -30,12 +30,18 @@
 - Added `zerobus_sdk_create_stream_with_auth` and
   `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
   including asynchronous federated authentication.
-
 - Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams. PAT is
   not supported for Arrow streams.
 - Added `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
   (`eos`, in development). PAT requires the `pat-auth` feature; federated
   authentication is not supported.
+- Configure up to n first-open retries separately from reconnect retries for gRPC,
+  Arrow, and persistent (in development) streams. Unset preserves existing behavior; zero
+  fails fast. For gRPC, `zerobus_sdk_recreate_stream` is also a first open and reuses the
+  stream's saved options. A persistent `build` or `resume` uses the same limit. Before this option, turning off first-open retries meant setting the
+  recovery retry count to 0 (which also removes reconnect retries) or disabling
+  recovery (no reconnects). Temporary headers-provider errors on the first open
+  use this limit too, even when recovery is off.
 
 - Added `zerobus_arrow_stream_ingest_batch_async`,
   `zerobus_arrow_stream_ingest_c_data_async`,
@@ -338,6 +344,12 @@
   `CreateArrowStreamAsyncCallback` for closed Arrow stream recovery; the
   `zerobus.h` change is additive.
 
+- Appended `has_create_retries` and `create_retries` to both growable options
+  structs. A caller using an older header's `struct_size` continues to work and
+  gets the previous retry behavior because uncovered fields use their defaults.
+  A caller enabling the new option must use a library that knows those fields;
+  an older library rejects non-zero unknown fields instead of reading beyond its
+  known layout.
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the
   off-by-default `pat-auth` feature; `zerobus.h` gains two prototypes under
