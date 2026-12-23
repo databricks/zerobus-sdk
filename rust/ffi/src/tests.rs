@@ -650,7 +650,9 @@ fn create_times_out_while_headers_callback_runs() {
     assert!(!result.success);
     assert!(result.is_retryable);
     zerobus_free_error_message(result.error_message);
-    assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 1);
+    // The blocking pool may start the callback late on a loaded runner, so wait
+    // for it. The held guard keeps a second call from starting before release.
+    wait_for_slow_headers(&state.calls, 1);
     assert!(!state.overlapped.load(AtomicOrdering::SeqCst));
     assert_eq!(state.freed.load(AtomicOrdering::SeqCst), 0);
 
