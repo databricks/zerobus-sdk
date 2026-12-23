@@ -13,7 +13,7 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
     ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
 
 // Create SDK instance.
-using var sdk = ZerobusSdk.CreateBuilder()
+await using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
     .ProducerId("orders-writer")

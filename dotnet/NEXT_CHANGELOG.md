@@ -160,6 +160,19 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
+- `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
+  methods wait synchronously for a `RecreateStream` that has started its native
+  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
+  native work. They are safe to call more than once. After disposal, SDK calls
+  throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
+- `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
+  default implementation that returns `GetHeaders()`, so existing providers work
+  unchanged. Implement it to await I/O when you fetch headers. The callback is
+  synchronous, so an SDK runtime thread waits for the returned value either way. The
+  SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
+  permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
+  from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
 ### Deprecations
 
@@ -305,6 +318,9 @@
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
+- Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
+  of the SDK's native worker threads while they run, so a provider must not wait on
+  SDK calls such as `ZerobusSdk.GetToken`: they can deadlock or fail.
 
 ### Internal Changes
 
@@ -360,3 +376,5 @@
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
+- `ZerobusSdk` now implements `IAsyncDisposable` and adds `DisposeAsync()`.
+  `IHeadersProvider` adds a default `GetHeadersAsync(CancellationToken)` member.

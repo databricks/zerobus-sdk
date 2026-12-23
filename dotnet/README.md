@@ -84,11 +84,26 @@ To use PAT authentication with a pre-built library, build it with the FFI's
 ### `ZerobusSdk`
 
 The main entry point. Manages the connection to Zerobus and Unity Catalog.
-Do not dispose the SDK while its calls are running. A recreate waiting for its
-source stream to close is still running until its task completes.
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .Build();
+```
+
+Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
+frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
+are running. An async create counts as returned when the method returns its task: a create
+still pending at disposal completes as usual. A recreate waiting for its source stream to
+close is still running until its task completes. Both methods wait synchronously for a
+`RecreateStream` that has started its native recreate to finish; they do not wait for
+`RecreateStreamAsync` once it has scheduled its native work. Streams created before
+disposal keep working. A new stream, or `RecreateStream`, after disposal throws
+`ObjectDisposedException`.
+
+```csharp
+await using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
     .Build();
@@ -626,6 +641,50 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 `Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
+To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
+instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK runtime thread.
+It currently passes `CancellationToken.None`, so bound your own wait, for example with
+a timeout on the `HttpClient`.
+A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
+A provider that implements only `GetHeaders()` needs no change.
+While either method runs, it holds one of the SDK's native worker threads (one per
+CPU core), so a slow fetch can delay other streams. Do not wait on SDK calls, such as
+`ZerobusSdk.GetToken` or a stream method, inside the provider: they need a free worker
+and can deadlock or fail.
+See [`examples/JsonHeadersProvider`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonHeadersProvider) for a runnable version.
+
+```csharp
+public class AsyncHeadersProvider : IHeadersProvider
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    // Not called by the SDK when GetHeadersAsync is overridden.
+    public IDictionary<string, string> GetHeaders() =>
+        GetHeadersAsync().AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask<IDictionary<string, string>> GetHeadersAsync(
+        CancellationToken cancellationToken = default)
+    {
+        string token;
+        try
+        {
+            token = await _http.GetStringAsync("https://token.example.com/token", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            // HttpClient.Timeout elapsed; let the SDK retry.
+            throw new ZerobusException($"The token request timed out: {ex.Message}", isRetryable: true);
+        }
+        return new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer " + token,
+            ["x-databricks-zerobus-table-name"] = "catalog.schema.table",
+        };
+    }
+}
+```
+
 ### `StreamAuth`
 
 The authentication value for the stream create functions that take one, with four
@@ -1085,6 +1144,7 @@ dotnet/
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
+    ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

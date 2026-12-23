@@ -65,6 +65,42 @@ public class HeadersProviderBridgeTests
         Assert.DoesNotThrow(() => HeadersProviderBridge.NativeFree(IntPtr.Zero));
     }
 
+    private sealed class ContextCapturingProvider : IHeadersProvider
+    {
+        public SynchronizationContext? CapturedContext { get; private set; }
+
+        public IDictionary<string, string> GetHeaders() => throw new NotSupportedException();
+
+        public ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            CapturedContext = SynchronizationContext.Current;
+            return ValueTask.FromResult<IDictionary<string, string>>(new Dictionary<string, string>());
+        }
+    }
+
+    [Test]
+    public unsafe void NativeCallback_ClearsAndRestoresSynchronizationContext()
+    {
+        var provider = new ContextCapturingProvider();
+        var bridge = new HeadersProviderBridge(provider);
+        var previousContext = SynchronizationContext.Current;
+        var callerContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(callerContext);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(bridge);
+
+            Assert.That(provider.CapturedContext, Is.Null);
+            Assert.That(SynchronizationContext.Current, Is.SameAs(callerContext));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
     // Shrinks in both read paths the bridge could take: enumeration, and the
     // Count + CopyTo pair that Enumerable.ToArray() uses. A revert to ToArray()
     // must see the same shrink as the enumerating snapshot.
@@ -349,6 +385,79 @@ public class HeadersProviderBridgeTests
         {
             NativeMethods.FreeHeaders(ref result);
             NativeMethods.FreeErrorMessage(expected);
+        }
+    }
+
+    // Completes after a yield, so the bridge takes the pending (AsTask) path.
+    private sealed class DelayedAsyncProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(50, cancellationToken);
+            return new Dictionary<string, string> { ["authorization"] = "Bearer async" };
+        }
+    }
+
+    private sealed class DelayedThrowingAsyncProvider : IHeadersProvider
+    {
+        private readonly Exception _exception;
+
+        public DelayedThrowingAsyncProvider(Exception exception) => _exception = exception;
+
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            throw _exception;
+        }
+    }
+
+    [Test]
+    public void NativeCallback_AsyncProvider_BlocksUntilHeadersReady()
+    {
+        var bridge = new HeadersProviderBridge(new DelayedAsyncProvider());
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(bridge);
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)1));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeCallback_AsyncException_ReturnsSameMessageAsSync(bool retryable)
+    {
+        var exception = retryable
+            ? new ZerobusException("boom", isRetryable: true)
+            : (Exception)new InvalidOperationException("boom");
+        var syncResult = default(CHeaders);
+        var asyncResult = default(CHeaders);
+        try
+        {
+            syncResult = InvokeCallback(exception);
+            asyncResult = InvokeCallback(new HeadersProviderBridge(new DelayedThrowingAsyncProvider(exception)));
+
+            Assert.That(asyncResult.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(asyncResult.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(asyncResult.ErrorMessage),
+                Is.EqualTo(Marshal.PtrToStringUTF8(syncResult.ErrorMessage)));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref syncResult);
+            NativeMethods.FreeHeaders(ref asyncResult);
         }
     }
 }

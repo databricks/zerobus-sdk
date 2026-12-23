@@ -15,14 +15,6 @@ public class CancellationTests : IntegrationTestBase
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private static StreamAuth HeadersAuth() => StreamAuth.Headers(new TestHeadersProvider());
 
-    private static async Task WaitForActiveStreamsAsync(MockZerobusServer server, int expected, string becauseMessage)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-        while (DateTime.UtcNow < deadline && server.GetActiveEphemeralStreamCount() != expected)
-            await Task.Delay(50);
-        Assert.That(server.GetActiveEphemeralStreamCount(), Is.EqualTo(expected), becauseMessage);
-    }
-
     [Test]
     public async Task CreateAsync_PreCanceledToken_CancelsWithoutReachingServer()
     {
