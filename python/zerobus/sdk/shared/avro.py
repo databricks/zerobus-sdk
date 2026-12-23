@@ -8,9 +8,9 @@ Records can be passed as dicts (encoded to bytes via fastavro) or pre-encoded by
 Pre-encoded bytes pass through without importing fastavro.
 
 fastavro value conventions:
-- Union values: fastavro writes the first branch whose type matches the value;
-  disambiguate an ambiguous union (e.g. ``["int", "long"]``) with an explicit
-  ``(branch_name, value)`` tuple.
+- Union values: fastavro picks the branch (not always the first), and the choice can change the
+  value (an ``int`` on ``["float", "long"]`` lands in ``float`` and is rounded); pass an explicit
+  ``(branch_name, value)`` tuple for a deterministic, exact choice.
 - Decimal scale must match the schema definition.
 - Naive ``datetime`` values are treated as UTC.
 - UUID fields on fixed(16) receive 16 raw bytes; fixed-length fields are enforced.

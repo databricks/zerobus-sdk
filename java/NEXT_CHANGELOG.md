@@ -49,6 +49,11 @@
 
 ### Documentation
 
+- Added `examples/avro/README.md`, documenting the pre-encoded `byte[]` datum contract (a bare
+  Avro binary datum written with the writer schema — not a container file, single-object, or
+  Confluent-framed) and that union branch selection for an untagged scalar is
+  implementation-defined and differs across SDKs.
+
 ### Internal Changes
 
 - Bumped the native JNI ABI version to 9 for the producer id option and the persistent

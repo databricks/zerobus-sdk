@@ -111,6 +111,11 @@
   not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
   the endpoint needs it; Arrow Flight streams set that header themselves and
   ignore the provider's value.
+- Documented the pre-encoded Avro datum contract (a bare Avro binary datum written with the
+  writer schema — not a container file, single-object, or Confluent-framed), added a raw-bytes
+  example, and noted that union branch selection for an untagged scalar is implementation-defined
+  and differs across SDKs (use a `(branch_name, value)` tuple to be explicit), in
+  `examples/README.md` and `examples/sync_example_avro.py`.
 
 ### Internal Changes
 

@@ -74,12 +74,27 @@ Notes:
   A `Date` carries only millisecond resolution on `timestamp-micros` and `local-timestamp-micros`,
   so pass a `BigInt` of microseconds when you need sub-millisecond precision.
 - **`local-timestamp`:** a `Date` is read by its UTC value, not a local wall-clock.
-- **Numeric unions:** a `long` beside another numeric branch (`["int","long"]`,
-  `["long","double"]`) takes a `BigInt`, so a `number` is unambiguously the other branch. A
-  union of two non-`long` numeric branches (e.g. `["float","double"]`) is still ambiguous and
-  takes the wrapped form `{ double: 1.5 }`.
+- **Numeric unions:** a `long` beside any other numeric branch always takes a `BigInt`, never a
+  `number`. With exactly one other numeric branch (`["int","long"]`, `["long","double"]`) the
+  union is unwrapped — a bare `BigInt` is the `long`, a bare `number` is unambiguously the other
+  branch. When two branches share a JS type — two non-`long` numerics (`["float","double"]`), or a
+  `long` beside two of them (`["long","int","double"]`) — avsc wraps the whole union, so every
+  value takes its wrapped form, e.g. `{ long: 5n }` (see Union branch selection below).
 - **`decimal` / `uuid` / `date`:** extra fractional digits, precision overflow, a malformed
   UUID, and an impossible calendar day are all rejected.
+- **Union branch selection (cross-SDK):** for an untagged scalar in a multi-branch union, the
+  branch written is implementation-defined and differs across SDKs — e.g. for
+  `["long","int","string"]` the value `5` goes to `long` in the Python SDK but `int` in the
+  Java, Rust, and TypeScript SDKs. For a union that maps to a Delta struct the branch sets which
+  member (`member0`, `member1`, …) is filled, and the choice can change the value (an integer
+  written to a `float` branch is rounded). When no two branches take the same JS type, pick the
+  branch with the JS type — `5` selects `int`, `5n` selects `long`; otherwise (e.g.
+  `["float","double"]` or `["long","int","double"]`) avsc wraps the whole union and every value
+  takes the wrapped form, e.g. `{ long: 5n }`. avsc doesn't count a logical branch (`date`,
+  `decimal`, `uuid`, `timestamp-*`) when it decides to wrap, so a value that branch and another
+  both accept is rejected with `ambiguous conversion` — as `'2025-01-01'` is on
+  `["string", {"type":"int","logicalType":"date"}]`; a `Date` still selects `date`, but for the
+  `string` branch pass a pre-encoded datum.
 
 ## Examples
 

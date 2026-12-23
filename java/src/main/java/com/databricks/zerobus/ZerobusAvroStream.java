@@ -96,6 +96,11 @@ public class ZerobusAvroStream extends BaseZerobusStream {
   /**
    * Ingests an Avro record, encoding it against the writer schema, and returns the offset.
    *
+   * <p>For a multi-branch union, which branch an untagged value is written to is
+   * implementation-defined and can differ across SDKs; give the value the Java type of the branch
+   * you want (e.g. an {@code Integer} for {@code int}, a {@code Long} for {@code long}) for a
+   * deterministic, exact result.
+   *
    * @param record the record to ingest
    * @return the offset ID assigned to this record
    * @throws NonRetriableException if the stream was closed, or failed with a terminal cause

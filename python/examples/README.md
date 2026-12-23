@@ -147,6 +147,41 @@ offset = stream.ingest_record_offset({"device_name": "sensor-1", "temp": 25})
 stream.flush()
 ```
 
+**Pre-encoded datum contract.** Pre-encoded `bytes` must be a **bare Avro binary datum**
+encoded with the writer schema (the Avro binary-encoding spec), positional and complete —
+every writer field present. Avro container/object-container files, single-object encoding
+(the `C3 01` + fingerprint framing), and Confluent/schema-registry-framed bytes (the
+magic-byte + schema-id prefix) are **not** accepted.
+
+```python
+import io
+import fastavro
+
+schema = {
+    "type": "record",
+    "name": "AirQuality",
+    "fields": [
+        {"name": "device_name", "type": "string"},
+        {"name": "temp", "type": "int"},
+    ],
+}
+parsed = fastavro.parse_schema(schema)
+buf = io.BytesIO()
+fastavro.schemaless_writer(buf, parsed, {"device_name": "sensor-1", "temp": 25})
+offset = stream.ingest_record_offset(buf.getvalue())  # pre-encoded bare datum
+stream.flush()
+```
+
+**Union branch selection.** For an untagged scalar in a multi-branch union, the branch written
+is implementation-defined and differs across SDKs — e.g. for `["long","int","string"]` the
+value `5` goes to `long` in the Python SDK but `int` in the Java, Rust, and TypeScript SDKs. For
+a union that maps to a Delta struct the branch sets which member (`member0`, `member1`, …) is
+filled, and the choice can change the value: fastavro writes `16777217` on `["float","long"]` to
+`float` and stores `16777216.0`. (fastavro does not always take the first branch — it widens a
+Python `float` to `double`, and for records picks the one with the most matching fields.) For a
+deterministic, exact result, select the branch with a `(branch_name, value)` tuple, e.g.
+`("long", 16777217)`.
+
 ### Synchronous vs Asynchronous APIs
 
 All record type modes are available in both synchronous and asynchronous variants:

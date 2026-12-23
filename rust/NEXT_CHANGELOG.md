@@ -42,6 +42,10 @@
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
   docs: a `user-agent` value returned by a headers provider is sent before the
   SDK value, not ignored.
+- Documented the pre-encoded `AvroBytes` datum contract (a bare Avro binary datum written with
+  the writer schema — not a container file, single-object, or Confluent-framed) and that union
+  branch selection for an untagged scalar is implementation-defined and differs across SDKs, in
+  `examples/avro/README.md`.
 
 ### Internal Changes
 

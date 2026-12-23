@@ -45,6 +45,10 @@ The SDK supports two approaches for passing Avro data:
 - **`AvroRecord`** - The default. Build an `AvroValue` (`apache_avro`'s value type, re-exported by the SDK) and the stream resolves + encodes it against the writer schema. It covers **every** Avro type — records, arrays, maps, unions, enums, `fixed`, `decimal`, and logical types.
 - **`AvroBytes`** - When you already hold an Avro-encoded datum (e.g. produced upstream) and want to pass the raw bytes through unchanged.
 
+**Pre-encoded datum contract.** `AvroBytes` must be a **bare Avro binary datum** encoded with the writer schema (the Avro binary-encoding spec), positional and complete — every writer field present. Avro container/object-container files, single-object encoding (the `C3 01` + fingerprint framing), and Confluent/schema-registry-framed bytes (the magic-byte + schema-id prefix) are **not** accepted.
+
+**Union branch selection.** For an untagged scalar in a multi-branch union, the branch written is implementation-defined and differs across SDKs — e.g. for `["long","int","string"]` the value `5` goes to `long` in the Python SDK but `int` in the Java, Rust, and TypeScript SDKs. For a union that maps to a Delta struct the branch sets which member (`member0`, `member1`, …) is filled, and the choice can change the value (an integer written to a `float` branch is rounded). `resolve` picks the branch from the inner value's variant, so select it with that variant — `AvroValue::Int(5)` vs `AvroValue::Long(5)`; the index in `AvroValue::Union(idx, …)` does not force it. A record value goes to the first record branch it resolves against, and fields that branch lacks are dropped, so a value built for a later branch can land in an earlier one; for a union of records, encode the datum yourself and pass `AvroBytes`.
+
 This example crate is excluded from the Cargo workspace (so the `avro` feature doesn't leak into the other crates), so run the examples from this directory with `--example`, not with `-p`.
 
 ## Single-Record Example

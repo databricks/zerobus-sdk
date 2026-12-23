@@ -39,6 +39,11 @@
   `timestamp-micros`), not silently truncated — use a `BigInt`. Also noted that a `Date` carries
   only millisecond resolution on `timestamp-micros` / `local-timestamp-micros`; pass a `BigInt` of
   microseconds for sub-millisecond precision.
+- Documented that union branch selection for an untagged scalar is implementation-defined and
+  differs across SDKs (when no two branches take the same JS type, pick the branch with the JS
+  type — `5` for `int`, `5n` for `long`; otherwise the wrapped form applies to every branch,
+  though a logical branch isn't counted in that decision and can force an `ambiguous conversion`),
+  in `examples/avro/README.md`. The pre-encoded datum contract was already documented there.
 
 ### Internal Changes
 
