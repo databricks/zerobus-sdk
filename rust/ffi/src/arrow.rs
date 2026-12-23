@@ -852,8 +852,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
 ///
 /// # Safety
 ///
-/// Each non-null pointer must point to a valid, unreleased Arrow C Data struct that the
-/// caller passed to the FFI, and must not be used again after this call.
+/// Each non-null pointer must be valid and readable as an Arrow C Data struct. A struct
+/// that is already released is allowed: dropping it does nothing. The storage stays with
+/// the caller, and its release callback is cleared after this call.
 unsafe fn release_c_data_pair(array: *mut CArrowArray, schema: *mut CArrowSchema) {
     if !array.is_null() && !schema.is_null() {
         unsafe {
