@@ -42,9 +42,9 @@
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
 - The async methods now declare the `CancellationToken` parameter in their
-  signature. Direct calls that compile today keep compiling, but method-group
-  conversions may not. Migration: recompile callers and use a lambda such as
-  `() => stream.FlushAsync()` for method-group conversions.
+  signature. Most direct calls keep compiling; method-group conversions and
+  calls inside expression trees may not. Migration: recompile, and use a lambda
+  such as `() => stream.FlushAsync()` or pass `default` for the token.
 
 ### New Features and Improvements
 

@@ -315,7 +315,7 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Recreate_SourceDisposedBeforeHandoff_DisposesReplacement()
+    public async Task Recreate_SourceDisposedBeforeHandoff_DisposesReplacement([Values] bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -325,7 +325,7 @@ public class CancellationTests : IntegrationTestBase
         var source = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await source.CloseAsync();
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "source must close first");
-        var recreate = sdk.RecreateStreamAsync(source);
+        var recreate = useAsync ? sdk.RecreateStreamAsync(source) : Task.Run(() => sdk.RecreateStream(source));
         await WaitForActiveStreamsAsync(fixture.MockServer, 1, "replacement must reach the server");
         await source.DisposeAsync();
         Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
