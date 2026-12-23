@@ -397,11 +397,14 @@ pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_pem(
 /// when a stream connects and again on each connect, so a changed file is used
 /// on the next connect or reconnect. A missing, unreadable or non-regular file,
 /// or one larger than 1 MiB, fails with a non-retryable invalid-argument error.
-/// Content the SDK cannot use fails with a retryable channel-creation error. If
-/// the SDK cannot read or use the file when it reuses a gRPC channel, it keeps
-/// that channel and logs a warning. Use an absolute path, because the SDK
-/// resolves a relative path when it opens the channel. This setter turns TLS
-/// on, and the last call between it and `zerobus_sdk_builder_disable_tls` wins.
+/// Content the SDK cannot use, such as a malformed certificate, fails with a
+/// retryable channel-creation error. A file with no certificate is ignored like
+/// CA PEM data, unless it leaves no trusted CA; then it fails with that
+/// retryable error. If the SDK cannot read or use the file when it reuses a
+/// gRPC channel, it keeps that channel and logs a warning. Use an absolute
+/// path, because the SDK resolves a relative path when it opens the channel.
+/// This setter turns TLS on, and the last call between it and
+/// `zerobus_sdk_builder_disable_tls` wins.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_file(
     builder: *mut CZerobusSdkBuilder,
@@ -434,8 +437,9 @@ pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_file(
 /// bytes. This replaces any earlier identity. `cert` and `key` must point to
 /// `cert_len` and `key_len` readable bytes; they are copied before return. The
 /// data is checked when a stream connects; invalid data fails with a
-/// non-retryable error. This setter turns TLS on, and the last call between it
-/// and `zerobus_sdk_builder_disable_tls` wins.
+/// non-retryable error, unless the settings also use files (then the error is
+/// retryable). This setter turns TLS on, and the last call between it and
+/// `zerobus_sdk_builder_disable_tls` wins.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_tls_client_identity_pem(
     builder: *mut CZerobusSdkBuilder,
@@ -493,12 +497,13 @@ pub extern "C" fn zerobus_sdk_builder_tls_client_identity_pem(
 /// return. The files are read when a stream connects and again on each
 /// connect, so changed files are used on the next connect or reconnect. A
 /// missing, unreadable or non-regular file, or one larger than 1 MiB, fails with
-/// a non-retryable invalid-argument error. Content the SDK cannot use fails
-/// with a retryable channel-creation error. If the SDK cannot read or use the
-/// files when it reuses a gRPC channel, it keeps that channel and logs a
-/// warning. Replace the certificate and the key together: write both into a
-/// new directory, then switch a symbolic link to that directory. Use absolute
-/// paths, because the SDK resolves a relative path when it opens the channel.
+/// a non-retryable invalid-argument error. Content the SDK cannot use, such as
+/// a certificate that does not match its key, fails with a retryable
+/// channel-creation error. If the SDK cannot read or use the files when it
+/// reuses a gRPC channel, it keeps that channel and logs a warning. Replace
+/// the certificate and the key together: write both into a new directory, then
+/// switch a symbolic link to that directory. Use absolute paths, because the
+/// SDK resolves a relative path when it opens the channel.
 /// This setter turns TLS on, and the last call between it and
 /// `zerobus_sdk_builder_disable_tls` wins.
 #[no_mangle]
@@ -573,17 +578,14 @@ pub extern "C" fn zerobus_sdk_builder_tls_domain_name(
             }
             // The core checks the name the same way when a stream connects.
             Ok(name) => {
-                match rustls_pki_types::ServerName::try_from(name.as_str()) {
-                    Ok(_) => name,
-                    Err(err) => {
-                        write_invalid_argument(
-                        result,
-                        &format!("TLS domain name {name:?} is not a DNS name or an IP address: {err}"),
-                        false,
+                if let Err(err) = rustls_pki_types::ServerName::try_from(name.as_str()) {
+                    let message = format!(
+                        "TLS domain name {name:?} is not a DNS name or an IP address: {err}"
                     );
-                        return false;
-                    }
+                    write_invalid_argument(result, &message, false);
+                    return false;
                 }
+                name
             }
             Err(err) => {
                 write_result(result, err);

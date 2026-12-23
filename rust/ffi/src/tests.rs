@@ -3140,11 +3140,25 @@ fn test_tls_builder_setters_reject_null_builder() {
 fn test_tls_builder_validation_errors_keep_prior_settings() {
     type BytesSetter = fn(*mut crate::CZerobusSdkBuilder, *const u8, usize, &mut CResult) -> bool;
     type StrSetter = fn(*mut crate::CZerobusSdkBuilder, *const c_char, &mut CResult) -> bool;
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let (cert, key) = (client.cert.pem(), client.key_pair.serialize_pem());
     let (_server, endpoint, ca_pem) = crate::common::RUNTIME
-        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .block_on(zerobus_test_support::grpc::start_mock_mtls_server(
+            cert.as_bytes(),
+        ))
         .unwrap();
     let builder = new_tls_builder(&endpoint);
     tls_trust_only(builder, &ca_pem);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_pem(
+            builder,
+            cert.as_ptr(),
+            cert.len(),
+            key.as_ptr(),
+            key.len(),
+            r,
+        )
+    });
     let check = |call: &dyn Fn(&mut CResult) -> bool, code, message: &str| {
         let mut result = presumed_success_result();
         assert!(!call(&mut result), "accepted: {message}");
@@ -3264,7 +3278,8 @@ fn test_tls_ca_file_trusts_the_mock_certificate() {
     let ca_path = ca_file.c_path();
     let builder = new_tls_builder(&endpoint);
     tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, ca_path.as_ptr(), r));
-    tls_roots_off_localhost(builder);
+    // No domain name override: the endpoint host is checked.
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
     assert_tls_connects(builder, "the CA file should trust the mock certificate");
 }
 

@@ -610,8 +610,7 @@ request to the workspace URL.
   No call turns the system CA certificates on again.
 
 ```c
-CResult result = {0};
-result.struct_size = sizeof(CResult);
+CResult result = { .struct_size = sizeof(CResult) };
 CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
 zerobus_sdk_builder_endpoint(builder, "<zerobus-endpoint>");
 zerobus_sdk_builder_unity_catalog_url(builder, "<workspace-url>");
@@ -640,9 +639,11 @@ The SDK checks PEM data and files when a stream connects:
   certificate added also fails this way.
 - A file that is missing, unreadable, not a regular file, or larger than 1 MiB
   fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
-- File content the SDK cannot use, such as a file with no certificate, fails
-  with a retryable `ZEROBUS_ERROR_CHANNEL_CREATION`, because a rotation may be in
-  progress. When the settings mix files and PEM data and the SDK cannot tell
+- File content the SDK cannot use, such as a certificate that does not match
+  its key, fails with a retryable `ZEROBUS_ERROR_CHANNEL_CREATION`, because a
+  rotation may be in progress. A CA file with no certificate is ignored like CA
+  PEM data with no certificate; when it leaves no trusted CA, it fails with this
+  retryable error. When the settings mix files and PEM data and the SDK cannot tell
   which input it cannot use, the error is also retryable.
 
 The SDK reads the files again on each connect. A changed file is used on the
