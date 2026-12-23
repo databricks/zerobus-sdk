@@ -778,6 +778,195 @@ func TestCreateStreamReusesFreshConnectionAfterOpenTimeout(t *testing.T) {
 	waitForTrackedTCPConnClose(t, conn)
 }
 
+// stallingHeadersProvider stalls its second GetHeaders call until the attempt's
+// context expires, and answers every other call at once.
+type stallingHeadersProvider struct {
+	calls   atomic.Int64
+	stalled chan struct{}
+}
+
+func (p *stallingHeadersProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
+	if p.calls.Add(1) == 2 {
+		close(p.stalled)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return map[string]string{"authorization": "Bearer test"}, nil
+}
+
+func (p *stallingHeadersProvider) Invalidate(context.Context, string) {}
+
+// TestCreateStreamKeepsConnectionWhenHeadersStall ends a live stream so recovery
+// starts, then stalls the first recovery attempt while it fetches headers, before
+// its RPC starts. The connection was up, but the RPC never started on it, so the
+// retry must reuse it.
+func TestCreateStreamKeepsConnectionWhenHeadersStall(t *testing.T) {
+	clientConns := make(chan *trackedTCPConn, 4)
+	server := &echoServer{
+		streamID:       "keep-on-header-stall",
+		endAfterCreate: 1,
+		peers:          make(chan string, 4),
+	}
+	listener := serveEchoServer(t, server)
+
+	dial := func() (*transport.Conn, error) {
+		return transport.Dial("passthrough:///headers-stall-test",
+			transport.WithGRPCDialOptions(
+				grpc.WithContextDialer(trackedTCPDialer(listener.Addr().String(), clientConns)),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			))
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc",
+		zerobus.WithConnectionPerStream(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+
+	headers := &stallingHeadersProvider{stalled: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", headers,
+		zerobus.WithJSON(),
+		zerobus.WithWaitForReady(),
+		zerobus.WithRecoveryTimeout(redialTestRecoveryTimeout),
+		zerobus.WithRecoveryBackoff(time.Millisecond),
+	)
+	cancel()
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+
+	select {
+	case <-headers.stalled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the recovery attempt to fetch headers")
+	}
+	conn := waitForTrackedTCPConn(t, clientConns)
+
+	ingestCtx, cancelIngest := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelIngest()
+	off, err := st.IngestRecordOffset([]byte(`{"id":1}`))
+	if err != nil {
+		t.Fatalf("IngestRecordOffset after recovery: %v", err)
+	}
+	if err := st.WaitForOffsetContext(ingestCtx, off); err != nil {
+		t.Fatalf("WaitForOffset after recovery: %v", err)
+	}
+
+	var peers [2]string
+	for i := range peers {
+		select {
+		case peers[i] = <-server.peers:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for create attempt %d", i+1)
+		}
+	}
+	if peers[0] != peers[1] || conn.LocalAddr().String() != peers[0] {
+		t.Fatalf("create attempts used peers %q and %q, want the one connection %q",
+			peers[0], peers[1], conn.LocalAddr())
+	}
+	if n := len(clientConns); n != 0 {
+		t.Fatalf("TCP dials = %d, want 1", n+1)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Stream.Close: %v", err)
+	}
+	waitForTrackedTCPConnClose(t, conn)
+}
+
+// TestSharedConnectionSurvivesTimedOutSecondStream opens a second stream on a
+// shared connection that the first stream is using, and holds its first open
+// past the timeout. The timeout must not close the shared connection, so the
+// first stream keeps working.
+func TestSharedConnectionSurvivesTimedOutSecondStream(t *testing.T) {
+	clientConns := make(chan *trackedTCPConn, 4)
+	server := &echoServer{
+		streamID:   "shared-connection-stall",
+		holdCreate: 2,
+		peers:      make(chan string, 8),
+	}
+	listener := serveEchoServer(t, server)
+
+	dial := func() (*transport.Conn, error) {
+		return transport.Dial("passthrough:///shared-stall-test",
+			transport.WithGRPCDialOptions(
+				grpc.WithContextDialer(trackedTCPDialer(listener.Addr().String(), clientConns)),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			))
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc",
+		zerobus.WithConnectionPerStream(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	first, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(),
+		zerobus.WithWaitForReady(),
+		zerobus.WithRecoveryTimeout(redialTestRecoveryTimeout),
+	)
+	cancel()
+	if err != nil {
+		t.Fatalf("first CreateStreamWithProvider: %v", err)
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	second, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(),
+		zerobus.WithWaitForReady(),
+		zerobus.WithRecoveryTimeout(redialTestRecoveryTimeout),
+		zerobus.WithRecoveryBackoff(time.Millisecond),
+		zerobus.WithCreateRetries(1),
+	)
+	cancel()
+	if err != nil {
+		t.Fatalf("second CreateStreamWithProvider: %v", err)
+	}
+
+	var peers [3]string
+	for i := range peers {
+		select {
+		case peers[i] = <-server.peers:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for create attempt %d", i+1)
+		}
+	}
+	if peers[0] != peers[1] || peers[1] != peers[2] {
+		t.Fatalf("create attempts used peers %q, %q, %q, want one shared connection",
+			peers[0], peers[1], peers[2])
+	}
+	conn := waitForTrackedTCPConn(t, clientConns)
+	if n := len(clientConns); n != 0 {
+		t.Fatalf("TCP dials = %d, want 1", n+1)
+	}
+	select {
+	case <-conn.closed:
+		t.Fatal("shared connection closed by a timed-out open")
+	default:
+	}
+
+	ingestCtx, cancelIngest := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelIngest()
+	off, err := first.IngestRecordOffset([]byte(`{"id":1}`))
+	if err != nil {
+		t.Fatalf("first stream IngestRecordOffset: %v", err)
+	}
+	if err := first.WaitForOffsetContext(ingestCtx, off); err != nil {
+		t.Fatalf("first stream WaitForOffset: %v", err)
+	}
+
+	if err := second.Close(); err != nil {
+		t.Fatalf("second Stream.Close: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("first Stream.Close: %v", err)
+	}
+}
+
 // TestCreateStreamKeepsDialInProgressAfterOpenTimeout blocks the first TCP dial
 // past the first open attempt's timeout. The retry must reuse that dial instead
 // of discarding the connection, so only one dial happens.

@@ -926,7 +926,7 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		// classification, still decides.
 		if openTimedOut && lifecycleCtx.Err() == nil && !openingCtxDone &&
 			!transport.IsTerminalStatus(err) && !deniesRetry(err) {
-			// Let the opener drop a connection that is up but not answering.
+			// Let the opener drop a connection whose stream RPC went unanswered.
 			if opener, ok := cs.opener.(interface{ OpenTimedOut() }); ok {
 				opener.OpenTimedOut()
 			}

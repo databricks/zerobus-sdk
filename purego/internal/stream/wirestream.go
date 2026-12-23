@@ -78,10 +78,12 @@ type ephemeralOpener struct {
 	mu   sync.Mutex
 	conn *transport.Conn
 	dial func() (*transport.Conn, error)
-	// readyAtOpen records whether conn was already up when the latest Open
-	// started. Only such a conn is discarded on timeout; one that came up during
-	// the attempt has just finished dialing, so the retry reuses it.
-	readyAtOpen bool
+	// upAtRPCStart is the conn the latest attempt's stream RPC started on while that
+	// conn was up. Only that conn is discarded on timeout, so an attempt that timed
+	// out waiting for headers or on a conn still dialing leaves it for the retry.
+	upAtRPCStart *transport.Conn
+	// closing tracks connections dropped by OpenTimedOut that are still closing.
+	closing sync.WaitGroup
 }
 
 // NewEphemeralOpener returns an opener backed by conn.
@@ -91,6 +93,7 @@ func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
 
 func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
 	o.mu.Lock()
+	o.upAtRPCStart = nil
 	if o.conn == nil {
 		if o.dial == nil {
 			o.mu.Unlock()
@@ -104,9 +107,15 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 		o.conn = conn
 	}
 	conn := o.conn
-	o.readyAtOpen = conn.Ready()
 	o.mu.Unlock()
 
+	p.OnRPCStart = func() {
+		o.mu.Lock()
+		if conn.Ready() {
+			o.upAtRPCStart = conn
+		}
+		o.mu.Unlock()
+	}
 	s, err := conn.Open(ctx, p)
 	if err != nil {
 		return nil, err
@@ -114,30 +123,37 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 	return s, nil
 }
 
-// OpenTimedOut discards a connection that was up when the timed-out attempt
-// started and is still up but did not answer. Other connections are kept, so
-// the next attempt reuses or completes them.
+// OpenTimedOut discards the connection when the timed-out attempt's stream RPC
+// started on it while it was up and it is still up. Other connections are kept,
+// so the next attempt reuses or completes them.
 func (o *ephemeralOpener) OpenTimedOut() {
 	if o.dial == nil {
 		return
 	}
 	o.mu.Lock()
 	conn := o.conn
-	if conn == nil || !o.readyAtOpen || !conn.Ready() {
+	if conn == nil || conn != o.upAtRPCStart || !conn.Ready() {
 		o.mu.Unlock()
 		return
 	}
 	o.conn = nil
+	o.closing.Add(1)
 	o.mu.Unlock()
-	// ClientConn.Close can wait on a stalled writer; keep that off the retry path.
-	go func() { _ = conn.Close() }()
+	// ClientConn.Close can wait on a stalled writer, so close off the retry path.
+	go func() {
+		defer o.closing.Done()
+		_ = conn.Close()
+	}()
 }
 
+// Close closes the current connection and waits for connections dropped by
+// OpenTimedOut to finish closing.
 func (o *ephemeralOpener) Close() error {
 	o.mu.Lock()
 	conn := o.conn
 	o.conn = nil
 	o.mu.Unlock()
+	defer o.closing.Wait()
 	if conn == nil {
 		return nil
 	}
@@ -160,8 +176,8 @@ func NewProtoJSONStream(
 }
 
 // NewProtoJSONStreamWithDial redials a dedicated connection after an open timeout
-// on a connection that is up. The returned closer owns whichever connection the
-// stream currently uses.
+// when the attempt's RPC started on a connection that was up. The returned closer
+// owns whichever connection the stream currently uses.
 func NewProtoJSONStreamWithDial(
 	openingCtx context.Context,
 	conn *transport.Conn,

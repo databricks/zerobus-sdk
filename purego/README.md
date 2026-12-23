@@ -68,10 +68,10 @@ sdk, err := zerobus.New(serverEndpoint, workspaceURL,
 
 Pass `WithConnectionPerStream(true)` to select dedicated connections explicitly.
 A stream keeps a shared connection through recovery. With a dedicated
-connection, an open attempt that times out on a connection that was already up
-when the attempt started makes the stream dial a new one. Unacknowledged
-records are resent in order either way, so ordering within the stream is
-unchanged.
+connection, an open attempt that times out after its stream RPC started on a
+connection that was up at that moment makes the stream dial a new one.
+Unacknowledged records are resent in order either way, so ordering within the
+stream is unchanged.
 
 ## Producer id
 

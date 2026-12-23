@@ -6,12 +6,13 @@
 
 ### Bug Fixes
 
-- A stream open attempt that times out on a dedicated per-stream connection that was
-  already up when the attempt started now closes that connection, so the next retry
-  dials a new one. Previously every retry reused a connection that had stopped
-  responding, so each attempt waited its full timeout and stream creation or recovery
-  failed after all retries. A connection that is still being dialed, or that only came
-  up during the attempt, is kept, so the retry continues or reuses it.
+- A stream open attempt that times out after its stream RPC started on a dedicated
+  per-stream connection that was up at that moment now closes that connection, so the
+  next retry dials a new one. Previously every retry reused a connection that had
+  stopped responding, so each attempt waited its full timeout and stream creation or
+  recovery failed after all retries. An attempt that times out while still fetching
+  headers, or on a connection that is still being dialed or only came up during the
+  attempt, keeps the connection, so the retry reuses it or continues the dial.
 
 ### Documentation
 
