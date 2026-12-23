@@ -191,8 +191,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(clientSecret);
 
         ValidateStreamConfiguration(tableProperties, options);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ZerobusStream>(cancellationToken);
 
         return CreateStreamCoreAsync(tableProperties, clientId, clientSecret, options, cancellationToken);
     }
@@ -266,8 +264,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Json);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<JsonZerobusStream>(cancellationToken);
         return WrapJsonStreamAsync(CreateStreamCoreAsync(
                 tableProperties,
                 clientId,
@@ -353,8 +349,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName, descriptorProto);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Proto);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ProtoZerobusStream>(cancellationToken);
         return WrapProtoStreamAsync(CreateStreamCoreAsync(
                 tableProperties,
                 clientId,
@@ -392,6 +386,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamConfigurationOptions? options,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
         var createTask = NativeInterop.SdkCreateStreamAsync(
@@ -529,8 +524,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(headersProvider);
 
         ValidateStreamConfiguration(tableProperties, options);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ZerobusStream>(cancellationToken);
 
         return CreateStreamWithHeadersProviderCoreAsync(tableProperties, headersProvider, options, cancellationToken);
     }
@@ -594,8 +587,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Json);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<JsonZerobusStream>(cancellationToken);
         return WrapJsonStreamAsync(CreateStreamWithHeadersProviderCoreAsync(
                 tableProperties,
                 headersProvider,
@@ -670,8 +661,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName, descriptorProto);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Proto);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ProtoZerobusStream>(cancellationToken);
         return WrapProtoStreamAsync(CreateStreamWithHeadersProviderCoreAsync(
                 tableProperties,
                 headersProvider,
@@ -733,6 +722,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamConfigurationOptions? options,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
         var bridge = new HeadersProviderBridge(headersProvider);
@@ -865,8 +855,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(token);
 
         ValidateStreamConfiguration(tableProperties, options);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ZerobusStream>(cancellationToken);
 
         return CreateStreamWithPersonalAccessTokenCoreAsync(tableProperties, token, options, cancellationToken);
     }
@@ -955,8 +943,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Json);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<JsonZerobusStream>(cancellationToken);
         return WrapJsonStreamAsync(CreateStreamWithPersonalAccessTokenCoreAsync(
                 tableProperties,
                 token,
@@ -1064,8 +1050,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName, descriptorProto);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Proto);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ProtoZerobusStream>(cancellationToken);
         return WrapProtoStreamAsync(CreateStreamWithPersonalAccessTokenCoreAsync(
                 tableProperties,
                 token,
@@ -1099,6 +1083,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamConfigurationOptions? options,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
         var createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
@@ -1210,8 +1195,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
         ValidateStreamConfiguration(tableProperties, options);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ZerobusStream>(cancellationToken);
 
         return CreateStreamWithAuthCoreAsync(tableProperties, auth, options, cancellationToken);
     }
@@ -1292,8 +1275,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Json);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<JsonZerobusStream>(cancellationToken);
         return WrapJsonStreamAsync(CreateStreamWithAuthCoreAsync(
                 tableProperties,
                 auth,
@@ -1387,8 +1368,6 @@ public sealed class ZerobusSdk : IDisposable
         var tableProperties = new TableProperties(tableName, descriptorProto);
         var normalizedOptions = NormalizeStreamOptions(options, RecordType.Proto);
         ValidateStreamConfiguration(tableProperties, normalizedOptions);
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ProtoZerobusStream>(cancellationToken);
         return WrapProtoStreamAsync(CreateStreamWithAuthCoreAsync(
                 tableProperties,
                 auth,
@@ -1422,6 +1401,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamConfigurationOptions? options,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
         var createTask = NativeInterop.SdkCreateStreamWithAuthAsync(
@@ -1507,8 +1487,6 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
         stream.ValidateNotDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<ZerobusStream>(cancellationToken);
         return RecreateStreamCoreAsync(stream, cancellationToken);
     }
 
@@ -1516,6 +1494,7 @@ public sealed class ZerobusSdk : IDisposable
         ZerobusStream stream,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         stream.ClaimRecreate();
         IntPtr ptr;
         try
