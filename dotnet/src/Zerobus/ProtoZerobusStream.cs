@@ -21,8 +21,8 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// An already-canceled token starts no native work. Otherwise, cancellation stops
-    /// the wait only; the record may still become durable.
+    /// An already-canceled token starts no native work. Cancellation stops the wait only;
+    /// the record may still become durable, so a retry can write it twice.
     /// </exception>
     public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
@@ -46,8 +46,8 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// An already-canceled token starts no native work. Otherwise, cancellation stops
-    /// the wait only; the records may still become durable.
+    /// An already-canceled token starts no native work. Cancellation stops the wait only;
+    /// the records may still become durable, so a retry can write them twice.
     /// </exception>
     public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
