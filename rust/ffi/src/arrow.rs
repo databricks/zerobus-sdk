@@ -776,7 +776,9 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// Do not call any function on this handle concurrently with free. Already-scheduled
 /// operations and their completion callbacks may run; a completion callback may free its
 /// stream. After C Data import, do not call free from a C Data release, headers-provider,
-/// or token callback of this stream: shutdown waits for those callbacks.
+/// or token callback of this stream. Shutdown waits for C Data release callbacks, not for
+/// headers-provider or token callbacks: one of those can still be running when free returns,
+/// and `free_user_data` runs after it returns.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {

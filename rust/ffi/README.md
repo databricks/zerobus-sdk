@@ -229,7 +229,9 @@ completes. Without a `free_user_data` hook, nothing tells the caller when
 `user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
 after the last headers-provider or token callback has returned. For a C Data stream,
 free aborts them: pending operations fail, except an ingest that already queued its
-batch, which still reports its offset. Do not call any function on a handle
+batch, which still reports its offset. A headers-provider or token callback can
+still be running when free returns; `free_user_data` runs after it returns. Do
+not call any function on a handle
 concurrently with free. Already-scheduled work and its completion callbacks may
 continue. The header describes the C Data shutdown requirements.
 
@@ -584,6 +586,8 @@ connection overhead.
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.
+A headers-provider callback can still be running when free returns;
+`free_user_data` runs after it returns.
 Call close only after every other call on this handle has returned (an async
 call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
 background task after it returns, and nothing signals when that task ends: do

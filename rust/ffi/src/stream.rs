@@ -1513,6 +1513,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
 /// recreate has completed). A free called from inside the ack callback does
 /// not wait for that callback.
 ///
+/// Free does not wait for a headers-provider callback: one can still be running
+/// when free returns, and `free_user_data` runs after it returns.
+///
 /// Do not free the handle while `zerobus_stream_close` or
 /// `zerobus_stream_close_async` is running. Do not race free with the start of
 /// any stream operation.

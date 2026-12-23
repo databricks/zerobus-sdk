@@ -1027,7 +1027,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * Do not call any function on this handle concurrently with free. Already-scheduled
  * operations and their completion callbacks may run; a completion callback may free its
  * stream. After C Data import, do not call free from a C Data release, headers-provider,
- * or token callback of this stream: shutdown waits for those callbacks.
+ * or token callback of this stream. Shutdown waits for C Data release callbacks, not for
+ * headers-provider or token callbacks: one of those can still be running when free returns,
+ * and `free_user_data` runs after it returns.
  */
 void zerobus_arrow_stream_free(struct CArrowStream *stream);
 
@@ -1661,6 +1663,9 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
  * recreate has completed). A free called from inside the ack callback does
  * not wait for that callback.
  *
+ * Free does not wait for a headers-provider callback: one can still be running
+ * when free returns, and `free_user_data` runs after it returns.
+ *
  * Do not free the handle while `zerobus_stream_close` or
  * `zerobus_stream_close_async` is running. Do not race free with the start of
  * any stream operation.
@@ -2279,7 +2284,9 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  * records are flushed. No other call on this handle may still be running.
  * If an ack callback runs now, free waits until it returns; no ack callback
  * runs after free returns. A free called from inside the ack callback does
- * not wait for that callback.
+ * not wait for that callback. Free does not wait for a headers-provider
+ * callback: one can still be running when free returns, and `free_user_data`
+ * runs after it returns.
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
