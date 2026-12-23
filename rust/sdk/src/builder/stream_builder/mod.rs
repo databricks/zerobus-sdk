@@ -475,8 +475,9 @@ impl<'a> StreamBuilder<'a> {
     ///
     /// The maximum is 2,305,843,009,213,693,951 on 64-bit targets and lower on
     /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built. In-flight batches allocate nothing up front, so a
-    /// huge value below the maximum does not reserve memory.
+    /// the stream is built. For a mux, the maximum applies to each lane's
+    /// share. In-flight batches allocate nothing up front, so a huge value
+    /// below the maximum does not reserve memory.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;
@@ -612,8 +613,9 @@ impl<'a> StreamBuilder<'a> {
         }
         // gRPC streams reserve the landing zone from `max_inflight_requests`
         // at build; reject a value above the maximum in validate(), before any
-        // setup work. Arrow streams use `max_inflight_batches` instead, checked
-        // in `validate_arrow`.
+        // setup work. Arrow streams use `max_inflight_batches` instead:
+        // `validate_arrow` rejects 0, and `build_arrow` and each stream check the
+        // maximum (for a mux, each lane checks its share).
         #[cfg(not(feature = "arrow-flight"))]
         crate::stream_options::check_max_inflight_requests(
             self.settings.max_inflight_requests as u64,

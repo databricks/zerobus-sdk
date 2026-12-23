@@ -1318,8 +1318,8 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 // A `max_inflight_requests` above the core crash bound must fail both create
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
 // a huge value panics the core (`Semaphore::new`) or exceeds what the landing
-// zone can hold. The async entry
-// point reports the same error through its callback.
+// zone can hold. The async entry point reports the same error through its
+// callback.
 #[test]
 fn test_create_stream_rejects_max_inflight_requests_above_limit() {
     let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;

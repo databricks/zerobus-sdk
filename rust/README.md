@@ -983,7 +983,8 @@ accepts one batch encoded as Arrow IPC via `ingest_ipc_batch()`. Both return a
 `MessageId` containing the lane and its local batch offset. There is no global
 ordering. A selected lane waits up to 30 seconds for capacity; a capacity timeout
 leaves the mux usable. `max_inflight_batches / stream_count` bounds pending
-batches on each lane, with any remainder unused. The budget must cover all lanes.
+batches on each lane, with any remainder unused. The budget must cover all lanes. The
+`max_inflight_batches` maximum applies to each lane's share.
 
 Retryable failures recover within the affected lane. An observed terminal lane
 failure poisons new ingestion, while `wait_for_message_id()` remains lane-specific

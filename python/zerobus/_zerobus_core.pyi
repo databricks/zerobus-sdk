@@ -107,8 +107,8 @@ class StreamConfigurationOptions:
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000).
 
     On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable
-    error, and so does a value whose memory cannot be reserved. On Linux, the OS can still
-    kill the process later if it overcommits memory.
+    error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS
+    can still kill the process later if it overcommits memory.
     """
 
     recovery: bool

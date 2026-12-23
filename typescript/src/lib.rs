@@ -58,9 +58,9 @@ macro_rules! define_stream_configuration_options {
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
             /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
-            /// reject with a non-retryable error, and so does a value whose memory cannot be
-            /// reserved. On Linux, the OS can still kill the process later if it overcommits
-            /// memory.
+            /// reject with a non-retryable error. On any target, so does a value whose memory
+            /// cannot be reserved. On Linux, the OS can still kill the process later if it
+            /// overcommits memory.
             pub max_inflight_requests: Option<u32>,
 
             /// Enable automatic stream recovery on transient failures.
