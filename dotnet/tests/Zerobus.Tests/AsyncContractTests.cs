@@ -324,15 +324,15 @@ public class AsyncContractTests
     [TestCase("oauth")]
     [TestCase("headers")]
     [TestCase("pat")]
-    public void CreateAsync_PreCanceledToken_DescriptorValidationStillThrowsAtCall(string kind)
+    public void CreateAsync_PreCanceledToken_ValidatesThenCancelsWithoutNativeWork(string kind)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var tableProperties = new TableProperties("table", [1]);
-        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+        var jsonOptions = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 #pragma warning disable ZEROBUS0001
-        Task Call() => kind switch
+        Task Call(StreamConfigurationOptions? options) => kind switch
         {
             "auth" => sdk.CreateStreamAsync(tableProperties, StreamAuth.OAuth("id", "secret"), options, cts.Token),
             "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", options, cts.Token),
@@ -341,34 +341,9 @@ public class AsyncContractTests
             _ => throw new InvalidOperationException(),
         };
 #pragma warning restore ZEROBUS0001
-        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call(jsonOptions));
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
-    }
-
-    [TestCase("auth")]
-    [TestCase("oauth")]
-    [TestCase("headers")]
-    [TestCase("pat")]
-    public void CreateAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork(string kind)
-    {
-        using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var tableProperties = new TableProperties("table", [1]);
-        var auth = StreamAuth.OAuth("id", "secret");
-        var provider = new Provider();
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-#pragma warning disable ZEROBUS0001
-        Task Call() => kind switch
-        {
-            "auth" => sdk.CreateStreamAsync(tableProperties, auth, null, cts.Token),
-            "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", null, cts.Token),
-            "headers" => sdk.CreateStreamWithHeadersProviderAsync(tableProperties, provider, null, cts.Token),
-            "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", null, cts.Token),
-            _ => throw new InvalidOperationException(),
-        };
-#pragma warning restore ZEROBUS0001
-        var task = Call();
-        Assert.That(task.IsCanceled, Is.True);
+        Assert.That(Call(null).IsCanceled, Is.True);
     }
 
     [TestCase("untyped")]
