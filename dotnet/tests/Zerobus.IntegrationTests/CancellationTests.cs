@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -11,6 +12,7 @@ namespace Databricks.Zerobus.IntegrationTests;
 [Parallelizable(ParallelScope.Children)]
 public class CancellationTests : IntegrationTestBase
 {
+    private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private static StreamAuth HeadersAuth() => StreamAuth.Headers(new TestHeadersProvider());
 
     private static async Task WaitForActiveStreamsAsync(MockZerobusServer server, int expected, string becauseMessage)
@@ -107,8 +109,7 @@ public class CancellationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", Private)!.GetValue(stream)!;
         var flush = Task.Run(stream.Flush);
         Assert.That(SpinWait.SpinUntil(() => lifetimeLock.CurrentReadCount > 0, TimeSpan.FromSeconds(3)), Is.True,
             "sync flush must hold the read lock");
@@ -119,7 +120,7 @@ public class CancellationTests : IntegrationTestBase
         cts.Cancel();
         await flush.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.CatchAsync<OperationCanceledException>(async () => await close.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.That(typeof(ZerobusStream).GetField("_pendingClose", flags)!.GetValue(stream), Is.Null,
+        Assert.That(typeof(ZerobusStream).GetField("_pendingClose", Private)!.GetValue(stream), Is.Null,
             "cancellation while waiting for the lock must not start close");
     }
 
@@ -327,9 +328,13 @@ public class CancellationTests : IntegrationTestBase
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "source must close first");
         var recreate = useAsync ? sdk.RecreateStreamAsync(source) : Task.Run(() => sdk.RecreateStream(source));
         await WaitForActiveStreamsAsync(fixture.MockServer, 1, "replacement must reach the server");
-        await source.DisposeAsync();
+        // A sync Dispose waits for the native call and then races the handoff, so mark the source disposed.
+        var disposed = typeof(ZerobusStream).GetField("_disposed", Private)!;
+        if (useAsync) await source.DisposeAsync(); else disposed.SetValue(source, 1);
         Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "replacement must be disposed after failed handoff");
+        disposed.SetValue(source, 0);
+        await source.DisposeAsync();
     }
 
     [Test]
@@ -343,8 +348,7 @@ public class CancellationTests : IntegrationTestBase
             CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await stream.IngestRecordAsync("record"u8.ToArray());
         var close = Task.Run(stream.Close);
-        var pendingClose = typeof(ZerobusStream).GetField("_pendingClose",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var pendingClose = typeof(ZerobusStream).GetField("_pendingClose", Private)!;
         Assert.That(SpinWait.SpinUntil(() => pendingClose.GetValue(stream) != null, TimeSpan.FromSeconds(3)), Is.True,
             "sync close must start");
         Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
@@ -392,15 +396,14 @@ public class CancellationTests : IntegrationTestBase
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
         await using var caller = await sdk.CreateStreamAsync(
             CreateTableProperties(), StreamAuth.Headers(new CloseOnHeadersProvider(target)), CreateDefaultOptions());
-        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
-        var failed = (Task)typeof(ZerobusStream).GetField("_pendingClose", flags)!.GetValue(target)!;
+        var failed = (Task)typeof(ZerobusStream).GetField("_pendingClose", Private)!.GetValue(target)!;
         await target.IngestRecordAsync("record"u8.ToArray());
         using var cts = new CancellationTokenSource();
         var retry = target.CloseAsync(cts.Token);
         cts.Cancel();
         Assert.CatchAsync<OperationCanceledException>(async () => await retry);
         // A waiter of the failed close that resumes only now must not mark the retry as observed.
-        var late = (Task)typeof(ZerobusStream).GetMethod("ObserveCloseAsync", flags)!.Invoke(target, [failed, CancellationToken.None])!;
+        var late = (Task)typeof(ZerobusStream).GetMethod("ObserveCloseAsync", Private)!.Invoke(target, [failed, CancellationToken.None])!;
         Assert.CatchAsync<ZerobusException>(async () => await late);
         Assert.Throws<ZerobusException>(target.Dispose, "the retry failed and no wait observed it");
     }
@@ -412,11 +415,10 @@ public class CancellationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancel_after_close"), MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
-        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         var close = new TaskCompletionSource(
             new System.Runtime.CompilerServices.StrongBox<int>(1), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(ZerobusStream).GetField("_pendingClose", flags)!.SetValue(stream, close.Task);
-        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        typeof(ZerobusStream).GetField("_pendingClose", Private)!.SetValue(stream, close.Task);
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField("_lifetimeLock", Private)!.GetValue(stream)!;
         using var cts = new CancellationTokenSource();
         var canceled = stream.IngestRecordAsync("canceled"u8.ToArray(), cts.Token);
         lifetimeLock.EnterWriteLock();
@@ -500,9 +502,7 @@ public class CancellationTests : IntegrationTestBase
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await close);
         }
-        var waits = (List<Task>)typeof(ZerobusStream)
-            .GetField("_closeWaits", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-            .GetValue(stream)!;
+        var waits = (List<Task>)typeof(ZerobusStream).GetField("_closeWaits", Private)!.GetValue(stream)!;
         Assert.That(waits, Has.Count.EqualTo(1), "finished close waits must not accumulate");
         await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
     }
