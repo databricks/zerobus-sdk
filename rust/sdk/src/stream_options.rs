@@ -39,6 +39,7 @@ pub mod defaults {
     /// 64-bit targets (on 32-bit targets `Semaphore::MAX_PERMITS` is
     /// 536,870,911); a bounded channel and a semaphore only count this many
     /// permits, so they allocate nothing up front.
+    #[cfg(feature = "arrow-flight")]
     pub(crate) const MAX_INFLIGHT_BATCHES_LIMIT: usize = 1_000_000_000;
 }
 
@@ -69,6 +70,7 @@ pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
 /// `u64` so a native binding can check its value before narrowing it to
 /// `usize`; the effective maximum is below `u32::MAX`, so a value at or below
 /// it always casts.
+#[cfg(feature = "arrow-flight")]
 pub(crate) fn check_max_inflight_batches(value: u64) -> ZerobusResult<()> {
     let limit = usize::min(
         defaults::MAX_INFLIGHT_BATCHES_LIMIT,
