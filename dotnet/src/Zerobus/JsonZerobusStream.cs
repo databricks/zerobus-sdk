@@ -78,7 +78,7 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// </returns>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">Thrown if retrieval fails. The returned task reports this error.</exception>
-    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed. Thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
