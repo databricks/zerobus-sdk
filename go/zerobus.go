@@ -424,7 +424,8 @@ func (s *ZerobusSdk) CreateStream(
 // goroutine other than the one that created the stream.
 //
 // One call runs at a time per stream; the SDK cannot interrupt it, so put a
-// timeout inside it.
+// timeout inside it. A GetHeaders call can still be running after a failed
+// create returns; state it uses must stay valid until it returns.
 //
 // A header name or value containing a NUL byte, an error, or a panic in
 // GetHeaders fails the request; the SDK sends no headers for it.

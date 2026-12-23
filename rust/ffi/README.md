@@ -458,7 +458,7 @@ recovery is enabled); reconnect retries follow recovery and `recovery_retries`.
 A message from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
 The SDK runs a headers provider callback on a blocking thread, so a slow
-callback no longer blocks a runtime worker; it holds one blocking-pool thread
+callback does not block a runtime worker. It holds one blocking-pool thread
 until it returns. A stream runs one callback at a time: a call that starts
 while an earlier one still runs waits for it. The SDK cannot interrupt a
 callback, so one that does not return blocks later header fetches for that
