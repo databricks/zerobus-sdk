@@ -63,6 +63,11 @@ pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
     Ok(())
 }
 
+/// The largest `max_inflight_batches` a stream accepts: the semaphore permit
+/// limit (see [`check_max_inflight_batches`]).
+#[cfg(feature = "arrow-flight")]
+pub(crate) const MAX_INFLIGHT_BATCHES_LIMIT: usize = tokio::sync::Semaphore::MAX_PERMITS;
+
 /// Rejects a `max_inflight_batches` above the core crash bound, on every path
 /// that builds the bounded channel or the semaphore and in the native options
 /// readers.
@@ -75,7 +80,7 @@ pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
 /// bound is below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
 #[cfg(feature = "arrow-flight")]
 pub(crate) fn check_max_inflight_batches(value: u64) -> ZerobusResult<()> {
-    let limit = tokio::sync::Semaphore::MAX_PERMITS as u64;
+    let limit = MAX_INFLIGHT_BATCHES_LIMIT as u64;
     if value > limit {
         return Err(ZerobusError::InvalidArgument(format!(
             "max_inflight_batches {value} exceeds the maximum {limit}"

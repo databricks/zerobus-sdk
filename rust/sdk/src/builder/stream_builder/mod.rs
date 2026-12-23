@@ -615,7 +615,7 @@ impl<'a> StreamBuilder<'a> {
         // at build; reject a value above the maximum in validate(), before any
         // setup work. Arrow streams use `max_inflight_batches` instead:
         // `validate_arrow` rejects 0, and `build_arrow` and each stream check the
-        // maximum (for a mux, each lane checks its share).
+        // maximum (a mux checks each lane's share in its `validate`).
         #[cfg(not(feature = "arrow-flight"))]
         crate::stream_options::check_max_inflight_requests(
             self.settings.max_inflight_requests as u64,
@@ -760,7 +760,8 @@ impl<'a> StreamBuilder<'a> {
         // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in
         // the shared validate() since it is irrelevant to JSON/proto build().
         // The upper bound is checked per stream: a multiplexed stream divides
-        // this budget across its lanes, and each lane checks its own share.
+        // this budget across its lanes and checks each lane's share before any
+        // lane opens.
         if self.settings.max_inflight_batches == 0 {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".into(),

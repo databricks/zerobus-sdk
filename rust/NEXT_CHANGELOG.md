@@ -64,7 +64,8 @@
   non-retryable `InvalidArgument`. Before, such values panicked the core. A value below the
   maximum whose memory cannot be reserved also fails stream creation with a non-retryable
   `InvalidArgument`; on Linux, the OS can still kill the process later if it overcommits
-  memory. In-flight batches allocate nothing up front.
+  memory. In-flight batches allocate nothing up front. A multiplexed Arrow stream checks
+  each lane's share of `max_inflight_batches` in `validate()`, before any lane opens.
 
 ### Documentation
 

@@ -130,10 +130,20 @@ impl<'a> MultiplexedStreamBuilder<'a> {
                     "stats_exporter is not supported for multiplexed Arrow Flight streams".into(),
                 ));
             }
-            if self.max_inflight_batches_per_stream().is_none() {
+            let Some(share) = self.max_inflight_batches_per_stream() else {
                 return Err(ZerobusError::InvalidArgument(format!(
                     "max_inflight_batches ({}) must be at least stream_count ({}) for multiplexed streams",
                     self.inner.settings.max_inflight_batches, self.stream_count
+                )));
+            };
+            // Each lane builds its channel and semaphore from its share; check
+            // it here so no lane opens before a share above the maximum fails.
+            if crate::stream_options::check_max_inflight_batches(share as u64).is_err() {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "max_inflight_batches ({}) over stream_count ({}) gives each stream {share}, above the maximum {}",
+                    self.inner.settings.max_inflight_batches,
+                    self.stream_count,
+                    crate::stream_options::MAX_INFLIGHT_BATCHES_LIMIT
                 )));
             }
             return Ok(());

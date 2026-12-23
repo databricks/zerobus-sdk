@@ -851,8 +851,10 @@ async fn arrow_mux_validates_format_callbacks_and_mux_wide_capacity() {
         (1, 1, true),
         (2, 5, true),
         (64, 64, true),
-        // The mux-wide budget has no upper bound of its own; each lane checks its share.
+        // The mux-wide budget has no upper bound of its own; validate checks each
+        // lane's share. 8 lanes get exactly the maximum, 4 lanes get twice it.
         (8, usize::MAX, true),
+        (4, usize::MAX, false),
     ] {
         // A gRPC-specific bound has no effect on an Arrow mux.
         let mux = builder()
@@ -872,6 +874,15 @@ async fn arrow_mux_validates_format_callbacks_and_mux_wide_capacity() {
             ));
         }
     }
+    let limit = tokio::sync::Semaphore::MAX_PERMITS;
+    assert!(matches!(
+        builder().max_inflight_batches(usize::MAX).multiplexed(4).validate(),
+        Err(ZerobusError::InvalidArgument(msg)) if msg == format!(
+            "max_inflight_batches ({}) over stream_count (4) gives each stream {}, above the maximum {limit}",
+            usize::MAX,
+            usize::MAX / 4
+        )
+    ));
     assert!(
         matches!(builder().multiplexed(2).build().await, Err(ZerobusError::InvalidArgument(msg)) if msg.contains("build_arrow"))
     );
