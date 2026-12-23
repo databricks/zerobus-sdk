@@ -4169,9 +4169,11 @@ mod standard_operation_and_state_management_tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn test_flush_timeout_ack_race_returns_success() -> Result<(), Box<dyn std::error::Error>>
-    {
+    /// Ingests `records` records, parks a flush after its timeout fires, delivers the ACK for
+    /// offset 0, then lets the flush check the watermark. Returns the flush result.
+    async fn flush_after_timeout_with_ack_zero(
+        records: usize,
+    ) -> Result<Result<(), ZerobusError>, Box<dyn std::error::Error>> {
         setup_tracing();
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -4206,9 +4208,11 @@ mod standard_operation_and_state_management_tests {
             .flush_timeout_ms(100)
             .build()
             .await?;
-        let offset = stream
-            .ingest_record_offset(b"timeout-boundary".to_vec())
-            .await?;
+        for _ in 0..records {
+            stream
+                .ingest_record_offset(b"timeout-boundary".to_vec())
+                .await?;
+        }
         let (timeout_reached, timeout_proceed) = stream.arm_wait_timeout_barrier().await;
 
         tokio::time::pause();
@@ -4224,12 +4228,34 @@ mod standard_operation_and_state_management_tests {
         }
 
         ack_gate.release();
-        run_with_paused_time_watchdog(stream.wait_for_offset(offset)).await?;
+        run_with_paused_time_watchdog(stream.wait_for_offset(0)).await?;
         timeout_proceed.notify_one();
-        run_with_paused_time_watchdog(flush).await?;
+        let result = run_with_paused_time_watchdog(flush).await;
 
         tokio::time::resume();
-        stream.close().await?;
+        if result.is_ok() {
+            stream.close().await?;
+        }
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn test_flush_timeout_ack_race_returns_success() -> Result<(), Box<dyn std::error::Error>>
+    {
+        flush_after_timeout_with_ack_zero(1).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_flush_timeout_with_older_ack_still_times_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match flush_after_timeout_with_ack_zero(2).await? {
+            Err(ZerobusError::StreamClosedError(status)) => {
+                assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                assert_eq!(status.message(), "Flush timed out");
+            }
+            other => panic!("an ACK for offset 0 must not confirm offset 1, got {other:?}"),
+        }
         Ok(())
     }
 
