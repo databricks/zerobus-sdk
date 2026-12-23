@@ -752,10 +752,8 @@ Call it once at startup. The setting is process-wide; the last call wins.
 | `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
 | any other target                            | `Databricks.Zerobus.Native`              |
 
-Only the two root categories (`Databricks.Zerobus.Core` and
-`Databricks.Zerobus.Native`) are stable. The suffixes follow internal native
-module paths and can change in any release, so set filters on the root
-categories.
+Only the two root categories are stable. The suffixes follow native module
+paths and can change in any release, so set filters on the root categories.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
@@ -763,10 +761,9 @@ Information, Debug and Trace.
 Debug or Trace on the Zerobus root categories emits a native event per ingest
 call and reduces throughput. Use Information or higher in production.
 
-The native minimum level is probed once, at set time, on the two root categories
-(`Databricks.Zerobus.Core` and `Databricks.Zerobus.Native`); the most verbose
-enabled level wins. If no level is enabled, the callback still registers at
-Error. Two consequences:
+The native minimum level is probed once, at set time, on the two root
+categories; the most verbose enabled level wins. If no level is enabled, the
+callback still registers at Error. Two consequences:
 
 - Call `ZerobusSdk.SetLoggerFactory` again after a logging configuration change.
 - A child category that is more verbose than its root has no effect until the
@@ -781,9 +778,8 @@ Error. Two consequences:
   `Databricks.Zerobus.Native`.
 - Records are text only. The message holds the event fields as `key=value`.
   There are no scopes and no structured state.
-- When `SetLoggerFactory` returns, the old factory gets no more calls; you may
-  then dispose it.
-- Call `SetLoggerFactory(null)` before you dispose the factory that is set.
+- When `SetLoggerFactory` returns, the old factory gets no more calls and you
+  may dispose it. Unset the current factory before you dispose it.
 - The call waits for a running log call. Do not call it while you hold a lock
   that your provider takes, or from a thread that your provider waits for.
 - After an unset, queued records are dropped. Spans made while a factory was

@@ -62,9 +62,8 @@
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
   dependency on Microsoft.Extensions.Logging.Abstractions 8.0.3 or later, which
   brings Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2 or later.
-  Apps on older versions of these packages move up to these versions. A project
-  that references either package directly at a lower version must raise it, or
-  restore fails with NU1605.
+  Apps on older versions move up. A project that references either package
+  directly at a lower version must raise it, or restore fails with NU1605.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -251,8 +250,7 @@
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version
   check first with a non-retryable `ZerobusException`. A library that passes
-  that check but lacks the callback export gets a message that names the
-  required FFI version.
+  it but lacks the export gets a message that names the required FFI version.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
