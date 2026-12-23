@@ -3,7 +3,7 @@ mod utils;
 use std::sync::Arc;
 use std::time::Duration;
 
-use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
+use databricks_zerobus_ingest_sdk::{GrpcCode, NoTlsConfig, ZerobusError, ZerobusSdk};
 use prost_types::DescriptorProto;
 use tokio::time::timeout;
 use utils::{BinaryHeadersProvider, TestHeadersProvider};
@@ -80,6 +80,63 @@ async fn create_ingest_flush_and_resume_continues_offsets() {
         server.persistent_committed_offset(&stream_id).await,
         Some(2)
     );
+}
+
+#[tokio::test]
+async fn failed_precondition_stops_persistent_recovery() {
+    let (server, endpoint) = start_mock_server().await.expect("start mock");
+    let sdk = sdk(endpoint);
+    let builder = || {
+        sdk.persistent_stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .recovery(true)
+            .recovery_retries(3)
+            .recovery_backoff_ms(0)
+    };
+    let stream = builder().build().await.expect("create persistent stream");
+    let stream_id = stream.stream_id().expect("stream id").to_owned();
+    stream
+        .ingest_record_offset(r#"{"id":1}"#.to_string())
+        .await
+        .unwrap();
+    stream.flush().await.expect("flush accepted record");
+    server
+        .reject_next_persistent_write(tonic::Status::failed_precondition(
+            "workspace ingestion blocked",
+        ))
+        .await;
+    stream
+        .ingest_record_offset(r#"{"id":2}"#.to_string())
+        .await
+        .unwrap();
+    let error = timeout(Duration::from_secs(60), stream.flush())
+        .await
+        .expect("the flush hung")
+        .expect_err("flush must fail");
+    assert!(
+        matches!(&error, ZerobusError::StreamClosedError(status)
+        if status.code() == GrpcCode::FailedPrecondition
+            && status.message() == "workspace ingestion blocked"),
+        "{error:?}"
+    );
+    assert!(!error.is_retryable());
+    assert!(stream.is_closed());
+    assert_eq!(server.get_auth_headers().await.len(), 1, "no reconnect");
+    assert_eq!(
+        server.persistent_committed_offset(&stream_id).await,
+        Some(0)
+    );
+
+    let mut resumed = builder().resume(stream_id).await.expect("resume stream");
+    assert_eq!(resumed.resume_watermark(), Some(0));
+    resumed
+        .ingest_record_offset(r#"{"id":2}"#.to_string())
+        .await
+        .unwrap();
+    resumed.flush().await.expect("flush resumed stream");
+    resumed.close().await.expect("close resumed stream");
 }
 
 #[tokio::test]

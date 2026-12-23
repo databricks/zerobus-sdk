@@ -1507,6 +1507,7 @@ Require manual intervention:
 - `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions
+- `Code::FailedPrecondition` - The server is not in the state the operation requires, for example ingestion blocked for the workspace. Reconnecting cannot change that state; correct the condition before retrying or reopening
 
 `Code::Unauthenticated` and `Code::PermissionDenied` remain globally non-retryable and
 require manual intervention. The SDK invalidates the rejected credentials on every such

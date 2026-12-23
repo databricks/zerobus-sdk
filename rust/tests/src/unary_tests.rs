@@ -787,6 +787,7 @@ async fn does_not_retry_non_retryable_codes() {
         Status::not_found("no table"),
         Status::out_of_range("too large"),
         Status::unimplemented("no rpc"),
+        Status::failed_precondition("workspace ingestion blocked"),
     ] {
         let (server, url) = start_mock_server().await.unwrap();
         let code = status.code();

@@ -1474,8 +1474,7 @@ func TestIsRetryable(t *testing.T) {
 		{name: "status not found", err: status.Error(codes.NotFound, "gone"), want: false},
 		{name: "status wrapped invalid argument", err: fmt.Errorf("recv: %w", status.Error(codes.InvalidArgument, "bad")), want: false},
 		{name: "status unavailable", err: status.Error(codes.Unavailable, "try later"), want: true},
-		// Terminal here but retryable in the Rust core; pinned so the divergence
-		// cannot change silently.
+		// Terminal here and in the Rust core; pinned so that cannot change silently.
 		{name: "status failed precondition", err: status.Error(codes.FailedPrecondition, "schema changed"), want: false},
 		// A server-sent Canceled status is not the caller's context.Canceled.
 		{name: "status canceled", err: status.Error(codes.Canceled, "server canceled"), want: true},
