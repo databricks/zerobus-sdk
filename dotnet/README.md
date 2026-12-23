@@ -436,7 +436,7 @@ cancellation only before the native recreate is scheduled, including while it wa
 for the source to close. After that, await the result and use the returned stream or
 handle the exception. If the source is disposed before the handoff, the recreate closes
 the replacement and reports `ObjectDisposedException`. That close may already have
-written the source's unacknowledged records, so do not re-send them without checking.
+written the source's unacknowledged records, so sending them again can duplicate them.
 While a recreate of a source stream runs, another recreate of the same source fails
 with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
