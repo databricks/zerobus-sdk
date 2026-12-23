@@ -121,6 +121,11 @@ mod tests {
         assert!(!result.success);
         assert!(!result.is_retryable);
         assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+        assert!(!result.error_message.is_null());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(result.error_message) }.to_bytes(),
+            b"Callback must not be NULL"
+        );
         assert!(array.release().is_none());
         assert!(schema_ffi.release().is_none());
         assert_eq!(releases.load(Ordering::SeqCst), 1);
