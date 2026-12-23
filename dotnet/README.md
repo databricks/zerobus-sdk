@@ -594,6 +594,11 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+`GetHeaders()` may be called from an internal SDK thread. One call runs at a
+time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
+can still be running after a failed create returns; state it uses must stay
+valid until it returns.
+
 An exception from `GetHeaders()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with
 `isRetryable: true`. First-open retries use `CreateRetries` (or `RecoveryRetries`

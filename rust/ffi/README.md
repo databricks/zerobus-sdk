@@ -397,7 +397,8 @@ federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
 `user_data` and `free_user_data`. If `free_user_data` is set and its
 struct size is at least the minimum and at most 4096, the FFI calls it exactly
-once, even when a tail or field check rejects the struct. A null struct, or one
+once, even when a tail or field check rejects the struct. It runs after the
+last callback returns, which can be after a failed create returns. A null struct, or one
 with a size below the minimum or above 4096, leaves `user_data` with the caller.
 A null `free_user_data` gives no signal that the
 last callback has returned: `user_data` and the callback must then stay valid
@@ -650,8 +651,9 @@ create call; do not free it while a call is starting. Free does not cancel
 pending creates, which may still return a stream. Keep `callback_user_data` valid
 until the completion callback. `CStreamAuth.user_data` follows the ownership
 rule above: the FFI calls `free_user_data` after the last auth callback, or at
-once when no callback owns the data. Without a free hook, keep it valid until
-the last auth callback returns.
+once when no callback owns the data. A null `free_user_data` gives no signal
+that the last callback has returned, so `user_data` and the callback must stay
+valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

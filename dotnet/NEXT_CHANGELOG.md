@@ -257,7 +257,9 @@
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
-  it ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
+  it. A `GetHeaders` call can still be running after a failed create returns; state it
+  uses must stay valid until it returns
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - A `null` record in an async batch no longer leaks a native callback handle.
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the

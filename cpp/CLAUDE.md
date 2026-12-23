@@ -202,7 +202,8 @@ callback](#ack-callback)).
   access externally (same contract as the Rust core).
 - A `HeadersProvider::get_headers()` may be invoked from an internal worker
   thread; the core runs one call at a time per stream but implementations should
-  be thread-safe with respect to their own state.
+  be thread-safe with respect to their own state. The SDK cannot interrupt a
+  call, so the provider needs its own timeout.
 - A single `ProtoSchema` may be used by concurrent readers
   (`descriptor_bytes`, `encode_json`); destruction must not race those calls.
   `tests/concurrency_test.cpp` exercises this under ThreadSanitizer (which

@@ -420,6 +420,10 @@ typedef struct CResult {
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
  * limits follow the first-open and reconnect options described by `CHeaders`.
+ * It runs on an internal blocking thread, one call at a time per stream. The
+ * SDK cannot interrupt it, so put a timeout inside it. A call can still be
+ * running after a failed create returns; state it uses must stay valid until
+ * it returns.
  */
 typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 

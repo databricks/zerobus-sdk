@@ -181,7 +181,8 @@
   of the shared runtime, so a slow callback no longer stalls other streams. A
   stream still runs one callback at a time: a call that starts while an earlier
   one still runs (for example after a stream creation timeout) waits for it,
-  instead of failing with a concurrent-callback error
+  instead of failing with a concurrent-callback error. The SDK cannot interrupt
+  a callback, so put a timeout inside it
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.

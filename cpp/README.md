@@ -326,6 +326,11 @@ auto provider = std::make_shared<MyProvider>();
 zerobus::Stream stream = sdk.create_stream(table, provider, options);
 ```
 
+`get_headers()` may be called from an internal SDK thread. One call runs at a
+time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
+can still be running after `create_stream` throws; state it uses must stay valid
+until it returns.
+
 An exception from `get_headers()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with `is_retryable` set
 to true. First-open retries use `create_retries` (or `recovery_retries` when
