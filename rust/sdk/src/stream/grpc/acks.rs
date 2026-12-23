@@ -5,7 +5,11 @@
 //! the IO tasks report back.
 
 use std::sync::atomic::Ordering;
+#[cfg(feature = "test-hooks")]
+use std::sync::Arc;
 
+#[cfg(feature = "test-hooks")]
+use tokio::sync::Notify;
 use tokio::time::Duration;
 use tracing::{debug, error, instrument, trace};
 
@@ -279,17 +283,12 @@ impl ZerobusStream {
     /// Test-only: pauses a wait after its timeout fires and before it checks the ACK watermark.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
-    pub async fn arm_wait_timeout_barrier(
-        &self,
-    ) -> (
-        std::sync::Arc<tokio::sync::Notify>,
-        std::sync::Arc<tokio::sync::Notify>,
-    ) {
-        let reached = std::sync::Arc::new(tokio::sync::Notify::new());
-        let proceed = std::sync::Arc::new(tokio::sync::Notify::new());
+    pub async fn arm_wait_timeout_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
         *self.test_hooks.wait_timeout.lock().await = Some(super::TestBarrier {
-            reached: std::sync::Arc::clone(&reached),
-            proceed: std::sync::Arc::clone(&proceed),
+            reached: Arc::clone(&reached),
+            proceed: Arc::clone(&proceed),
         });
         (reached, proceed)
     }
