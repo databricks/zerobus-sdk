@@ -41,8 +41,8 @@ internal static unsafe class NativeLogBridge
     // still calls into it. Written only under s_lock.
     private static GCHandle s_keepAlive;
     private static bool s_unloadHandlerRegistered;
-    // Written with a volatile write before UnsetOnUnload queues the unset;
-    // the setter reads it under s_lock.
+    // Written with a volatile write before UnsetOnUnload starts the unset
+    // thread; the setter reads it under s_lock.
     private static bool s_unloading;
 
     [ThreadStatic]
@@ -409,12 +409,12 @@ internal static unsafe class NativeLogBridge
 
     /// <summary>
     /// The unload handler. Runs the unset on its own background thread and
-    /// waits for it for at most <see cref="UnloadUnsetWait"/>. The unset clears the native
-    /// callback only when this copy of the SDK has a registration. A copy that
-    /// never set a factory, or last set <c>null</c>, leaves the native
-    /// callback alone, so it does not clear a callback that another load
-    /// context set. Never throws. The task completes when the unset is done;
-    /// the unload handler ignores it.
+    /// waits for it for at most <see cref="UnloadUnsetWait"/>. The unset
+    /// clears the native callback only when this copy of the SDK has a
+    /// registration. A copy that never set a factory, or last set
+    /// <c>null</c>, leaves the native callback alone, so it does not clear a
+    /// callback that another load context set. Never throws. The task
+    /// completes when the unset is done; the unload handler ignores it.
     /// </summary>
     internal static Task UnsetOnUnload()
     {
