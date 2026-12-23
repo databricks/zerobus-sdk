@@ -783,24 +783,29 @@ func TestCreateStreamReusesFreshConnectionAfterOpenTimeout(t *testing.T) {
 type stallingHeadersProvider struct {
 	calls   atomic.Int64
 	stalled chan struct{}
+	// cachedAfterDone makes the stalled call return cached headers with a nil
+	// error once its context is done, instead of the context error.
+	cachedAfterDone bool
 }
 
 func (p *stallingHeadersProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
+	headers := map[string]string{"authorization": "Bearer test"}
 	if p.calls.Add(1) == 2 {
 		close(p.stalled)
 		<-ctx.Done()
+		if p.cachedAfterDone {
+			return headers, nil
+		}
 		return nil, ctx.Err()
 	}
-	return map[string]string{"authorization": "Bearer test"}, nil
+	return headers, nil
 }
 
 func (p *stallingHeadersProvider) Invalidate(context.Context, string) {}
 
-// TestCreateStreamKeepsConnectionWhenHeadersStall ends a live stream so recovery
-// starts, then stalls the first recovery attempt while it fetches headers, before
-// its RPC starts. The connection was up, but the RPC never started on it, so the
-// retry must reuse it.
-func TestCreateStreamKeepsConnectionWhenHeadersStall(t *testing.T) {
+// runHeadersStallRecovery ends a live stream so recovery starts, then stalls the
+// first recovery attempt while it fetches headers, before its RPC starts.
+func runHeadersStallRecovery(t *testing.T, cachedAfterDone bool) {
 	clientConns := make(chan *trackedTCPConn, 4)
 	server := &echoServer{
 		streamID:       "keep-on-header-stall",
@@ -823,7 +828,7 @@ func TestCreateStreamKeepsConnectionWhenHeadersStall(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sdk.Close() })
 
-	headers := &stallingHeadersProvider{stalled: make(chan struct{})}
+	headers := &stallingHeadersProvider{stalled: make(chan struct{}), cachedAfterDone: cachedAfterDone}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", headers,
 		zerobus.WithJSON(),
@@ -873,6 +878,20 @@ func TestCreateStreamKeepsConnectionWhenHeadersStall(t *testing.T) {
 		t.Fatalf("Stream.Close: %v", err)
 	}
 	waitForTrackedTCPConnClose(t, conn)
+}
+
+// TestCreateStreamKeepsConnectionWhenHeadersStall covers a headers fetch that
+// fails with the attempt's context error. The retry must reuse the connection.
+func TestCreateStreamKeepsConnectionWhenHeadersStall(t *testing.T) {
+	runHeadersStallRecovery(t, false)
+}
+
+// TestCreateStreamKeepsConnectionWhenHeadersReturnAfterDeadline covers a headers
+// provider that returns cached headers with a nil error after the attempt's
+// context expires. The attempt must still count as timed out, without starting an
+// RPC, and the retry must reuse the connection.
+func TestCreateStreamKeepsConnectionWhenHeadersReturnAfterDeadline(t *testing.T) {
+	runHeadersStallRecovery(t, true)
 }
 
 // TestSharedConnectionSurvivesTimedOutSecondStream opens a second stream on a
