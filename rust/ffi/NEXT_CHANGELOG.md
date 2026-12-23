@@ -33,6 +33,8 @@
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
   rejects sources that imported C Data.
+- Added `zerobus_set_log_callback` to route native logs to a callback with a
+  configurable level.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -306,6 +308,10 @@
   using `BoolAsyncCallback`.
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
+- Added `CLogLevel`, `CLogRecord`, `CLogCallback`, `ZEROBUS_STRUCT_LOG_RECORD`
+  for `zerobus_ffi_struct_size`, and `zerobus_set_log_callback`. Its optional
+  `free_user_data` hook releases owned data after the last delivery or when
+  registration fails.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

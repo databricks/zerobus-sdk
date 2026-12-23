@@ -34,9 +34,9 @@ use crate::{
     ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS,
     ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
     ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
-    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
-    ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH,
-    ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
+    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
+    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
     ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
@@ -5709,6 +5709,7 @@ fn test_every_extern_c_entry_point_is_guarded() {
         #[cfg(feature = "eos")]
         ("persistent_stream.rs", include_str!("persistent_stream.rs")),
         ("version.rs", include_str!("version.rs")),
+        ("logging.rs", include_str!("logging.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
     // constants, returns static data, does nothing, or is a pure allocator that only copies bytes
@@ -6004,6 +6005,10 @@ fn ffi_struct_size_matches_each_public_struct() {
     assert_eq!(
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_AUTH),
         std::mem::size_of::<CStreamAuth>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
+        std::mem::size_of::<crate::logging::CLogRecord>()
     );
 }
 
@@ -7353,5 +7358,748 @@ mod stream_auth {
             assert_eq!(frees.load(Ordering::SeqCst), 1, "{what}: free_user_data");
         }
         zerobus_sdk_free(fixture.sdk);
+    }
+}
+
+mod log_callback {
+    use super::*;
+    use crate::logging::{
+        take_drop_report, zerobus_set_log_callback, CLogCallback, CLogLevel, CLogRecord,
+        LOG_QUEUE_CAPACITY,
+    };
+    use crate::{ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_NONE};
+    use std::ffi::{c_char, c_void};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread;
+    use std::time::Instant;
+
+    const LEVEL_ERROR: i32 = 1;
+    const LEVEL_WARN: i32 = 2;
+    const LEVEL_DEBUG: i32 = 4;
+    const WAIT: Duration = Duration::from_secs(5);
+
+    // The callback registration is process-wide, so these tests run one at a time.
+    static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Clone, Debug)]
+    struct LogRec {
+        level: i32,
+        target: String,
+        message: String,
+        struct_size: usize,
+        thread: String,
+    }
+
+    // Runs on the forwarder thread after each record is stored.
+    type Hook = Box<dyn Fn(&str) + Send + Sync>;
+
+    struct Inner {
+        records: Mutex<Vec<LogRec>>,
+        arrived: Condvar,
+        hook: Option<Hook>,
+        free_calls: Arc<AtomicUsize>,
+    }
+
+    // Owns the recorder that a registration points at. Drop clears the global
+    // callback first, so drop a sink only at the end of its test.
+    struct LogSink(Box<Inner>);
+
+    impl LogSink {
+        fn new(hook: Option<Hook>) -> Self {
+            Self::with_free_calls(hook, Arc::new(AtomicUsize::new(0)))
+        }
+        fn with_free_calls(hook: Option<Hook>, free_calls: Arc<AtomicUsize>) -> Self {
+            Self(Box::new(Inner {
+                records: Mutex::new(Vec::new()),
+                arrived: Condvar::new(),
+                hook,
+                free_calls,
+            }))
+        }
+        fn ptr(&self) -> *mut c_void {
+            &*self.0 as *const Inner as *mut c_void
+        }
+        // Waits up to 5 s until `done` holds, then returns the records so far.
+        fn wait_until(&self, done: impl Fn(&[LogRec]) -> bool) -> Vec<LogRec> {
+            let guard = self.0.records.lock().unwrap_or_else(|e| e.into_inner());
+            let (guard, timeout) = self
+                .0
+                .arrived
+                .wait_timeout_while(guard, WAIT, |recs: &mut Vec<LogRec>| !done(recs.as_slice()))
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(!timeout.timed_out(), "timed out waiting for log records");
+            guard.clone()
+        }
+        fn wait_for(&self, pred: impl Fn(&LogRec) -> bool) -> LogRec {
+            let recs = self.wait_until(|recs| recs.iter().any(&pred));
+            recs.into_iter().find(|r| pred(r)).expect("matched record")
+        }
+        fn count(&self, text: &str) -> usize {
+            self.0
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .filter(|r| r.message == text)
+                .count()
+        }
+        // Emits an ERROR sentinel on this thread. Once it arrives, every record
+        // queued before it has been delivered.
+        fn sync(&self, tag: &str) {
+            let text = format!("{tag}-sync");
+            tracing::error!(target: "zerobus_ffi::test", "{text}");
+            self.wait_for(|r| r.message == text);
+        }
+    }
+
+    impl Drop for LogSink {
+        fn drop(&mut self) {
+            set_log(None, LEVEL_WARN, ptr::null_mut(), None);
+        }
+    }
+
+    struct SetOutcome {
+        ok: bool,
+        success: bool,
+        error_code: i32,
+        is_retryable: bool,
+        message: String,
+    }
+
+    fn set_log(
+        callback: CLogCallback,
+        level: i32,
+        user_data: *mut c_void,
+        free_user_data: Option<extern "C" fn(*mut c_void)>,
+    ) -> SetOutcome {
+        let mut result = CResult::zeroed();
+        let ok = zerobus_set_log_callback(
+            callback,
+            CLogLevel(level),
+            user_data,
+            free_user_data,
+            &mut result,
+        );
+        let message = if result.error_message.is_null() {
+            String::new()
+        } else {
+            let text = unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(result.error_message);
+            text
+        };
+        SetOutcome {
+            ok,
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+            message,
+        }
+    }
+
+    fn assert_ok(outcome: &SetOutcome) {
+        assert!(
+            outcome.ok && outcome.success && outcome.error_code == ZEROBUS_ERROR_NONE,
+            "set failed: {}",
+            outcome.message
+        );
+    }
+
+    fn register(sink: &LogSink, level: i32) {
+        assert_ok(&set_log(Some(record_log), level, sink.ptr(), None));
+    }
+
+    fn register_with_free(sink: &LogSink, level: i32) {
+        assert_ok(&set_log(
+            Some(record_log),
+            level,
+            sink.ptr(),
+            Some(free_log_user_data),
+        ));
+    }
+
+    extern "C" fn free_log_user_data(user_data: *mut c_void) {
+        let sink = unsafe { &*(user_data as *const Inner) };
+        sink.free_calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    // The recorder never asserts or panics: it runs on the forwarder thread.
+    extern "C" fn record_log(record: *const CLogRecord, user_data: *mut c_void) {
+        let sink = unsafe { &*(user_data as *const Inner) };
+        let record = unsafe { &*record };
+        let text = |p: *const c_char| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        let rec = LogRec {
+            level: record.level.0,
+            target: text(record.target),
+            message: text(record.message),
+            struct_size: record.struct_size,
+            thread: thread::current().name().unwrap_or("").to_owned(),
+        };
+        let message = rec.message.clone();
+        sink.records
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(rec);
+        sink.arrived.notify_all();
+        if let Some(hook) = &sink.hook {
+            hook(&message);
+        }
+    }
+
+    // Blocks the callback until the test opens it. Waits are bounded, so a
+    // failed test cannot hang.
+    #[derive(Default)]
+    struct Gate {
+        // (entered, open, timed_out)
+        state: Mutex<(bool, bool, bool)>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn pass(&self) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = true;
+            self.changed.notify_all();
+            let (mut state, timeout) = self
+                .changed
+                .wait_timeout_while(state, WAIT, |s| !s.1)
+                .unwrap_or_else(|e| e.into_inner());
+            state.2 = timeout.timed_out();
+        }
+        fn wait_entered(&self) {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (state, timeout) = self
+                .changed
+                .wait_timeout_while(state, WAIT, |s| !s.0)
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(
+                !timeout.timed_out() && state.0,
+                "callback never reached the gate"
+            );
+        }
+        fn open(&self) {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+            self.changed.notify_all();
+        }
+        fn timed_out(&self) -> bool {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).2
+        }
+    }
+
+    // One callsite for every debug event in the level-change test.
+    fn emit_debug(text: &str) {
+        tracing::debug!(target: "zerobus_ffi::test", "{text}");
+    }
+
+    #[test]
+    fn log_callback_receives_ffi_event_with_fields() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sink = LogSink::new(None);
+        register(&sink, LEVEL_ERROR);
+        // A real event of this crate, with a field. No base FFI path logs one
+        // without a panicking C callback, and that aborts.
+        tracing::error!(panic = %"l2-field", "FFI event with a field");
+        let rec = sink.wait_for(|r| r.message.contains("l2-field"));
+        assert_eq!(rec.level, LEVEL_ERROR);
+        assert_eq!(rec.target, "zerobus_ffi::tests::log_callback");
+        assert_eq!(rec.message, "FFI event with a field panic=l2-field");
+    }
+
+    #[test]
+    fn log_callback_level_change_takes_effect_both_ways() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let sink = LogSink::new(None);
+        register(&sink, LEVEL_WARN);
+        emit_debug("l3-m1");
+        sink.sync("l3a");
+        assert_eq!(sink.count("l3-m1"), 0);
+        register(&sink, LEVEL_DEBUG);
+        emit_debug("l3-m2");
+        assert_eq!(sink.wait_for(|r| r.message == "l3-m2").level, LEVEL_DEBUG);
+        register(&sink, LEVEL_WARN);
+        emit_debug("l3-m3");
+        sink.sync("l3b");
+        assert_eq!(sink.count("l3-m3"), 0);
+    }
+
+    #[test]
+    fn log_callback_set_from_other_thread_waits_for_running_call() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[derive(Default)]
+        struct State {
+            gate: Gate,
+            in_call: AtomicUsize,
+            returned: AtomicBool,
+            after_return: AtomicUsize,
+        }
+        let state = Arc::new(State::default());
+        let hook: Hook = {
+            let state = state.clone();
+            Box::new(move |message: &str| {
+                state.in_call.fetch_add(1, Ordering::SeqCst);
+                if state.returned.load(Ordering::SeqCst) {
+                    state.after_return.fetch_add(1, Ordering::SeqCst);
+                }
+                if message == "l4-m1" {
+                    state.gate.pass();
+                }
+                state.in_call.fetch_sub(1, Ordering::SeqCst);
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        register(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l4-m1");
+        state.gate.wait_entered();
+        for m in ["l4-m2", "l4-m3", "l4-m4"] {
+            tracing::warn!(target: "zerobus_ffi::test", "{m}");
+        }
+        let (calling_tx, calling_rx) = mpsc::channel();
+        let setter = thread::spawn({
+            let state = state.clone();
+            move || {
+                let _ = calling_tx.send(());
+                let outcome = set_log(None, LEVEL_WARN, ptr::null_mut(), None);
+                let in_call_at_return = state.in_call.load(Ordering::SeqCst);
+                state.returned.store(true, Ordering::SeqCst);
+                (outcome, in_call_at_return)
+            }
+        });
+        calling_rx
+            .recv_timeout(WAIT)
+            .expect("setter thread started");
+        // No observable "blocked in set" state: give the setter time to reach
+        // the lock, then check that it is still waiting for the callback.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!setter.is_finished(), "set returned while a callback ran");
+        state.gate.open();
+        let (outcome, in_call_at_return) = setter.join().expect("setter thread");
+        assert_ok(&outcome);
+        assert_eq!(in_call_at_return, 0, "set returned during a callback");
+        assert_eq!(
+            state.after_return.load(Ordering::SeqCst),
+            0,
+            "callback ran after set"
+        );
+        tracing::warn!(target: "zerobus_ffi::test", "l4-m5");
+        let b = LogSink::new(None);
+        register(&b, LEVEL_WARN);
+        b.sync("l4");
+        assert_eq!(b.count("l4-m5"), 0);
+        assert_eq!(a.count("l4-m5"), 0);
+        assert_eq!(a.count("l4-m1"), 1);
+    }
+
+    #[test]
+    fn log_callback_clear_frees_user_data_once() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        let b = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        assert_ok(&set_log(
+            None,
+            LEVEL_WARN,
+            b.ptr(),
+            Some(free_log_user_data),
+        ));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn log_callback_reregistering_same_user_data_keeps_it() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        register_with_free(&a, LEVEL_DEBUG);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        emit_debug("l20-m1");
+        a.wait_for(|r| r.message == "l20-m1");
+        let failed = set_log(Some(record_log), 0, a.ptr(), Some(free_log_user_data));
+        assert_eq!(failed.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        emit_debug("l20-m2");
+        a.wait_for(|r| r.message == "l20-m2");
+        assert_ok(&set_log(
+            None,
+            LEVEL_WARN,
+            a.ptr(),
+            Some(free_log_user_data),
+        ));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn log_callback_replacement_frees_after_last_delivery() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = Arc::new(Gate::default());
+        let hook: Hook = {
+            let gate = gate.clone();
+            Box::new(move |message: &str| {
+                if message == "l14-running" {
+                    gate.pass();
+                }
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        let b = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l14-running");
+        gate.wait_entered();
+
+        let b_ptr = b.ptr() as usize;
+        let setter = thread::spawn(move || {
+            set_log(Some(record_log), LEVEL_WARN, b_ptr as *mut c_void, None)
+        });
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !setter.is_finished(),
+            "replacement returned during a callback"
+        );
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+
+        gate.open();
+        assert_ok(&setter.join().expect("setter thread"));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        tracing::warn!(target: "zerobus_ffi::test", "l14-new-registration");
+        b.wait_for(|r| r.message == "l14-new-registration");
+        assert_eq!(a.count("l14-new-registration"), 0);
+    }
+
+    #[test]
+    fn log_callback_set_from_inside_callback_routes_queued_records() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = Arc::new(Gate::default());
+        let finish_gate = Arc::new(Gate::default());
+        let free_calls = Arc::new(AtomicUsize::new(0));
+        let b = LogSink::new(None);
+        let b_ptr = b.ptr() as usize;
+        let (tx, rx) = mpsc::channel();
+        let hook: Hook = {
+            let gate = gate.clone();
+            let finish_gate = finish_gate.clone();
+            let free_calls = free_calls.clone();
+            Box::new(move |message: &str| {
+                if message == "l6-m1" {
+                    gate.pass();
+                    let outcome =
+                        set_log(Some(record_log), LEVEL_ERROR, b_ptr as *mut c_void, None);
+                    let result = (
+                        outcome.ok && outcome.success,
+                        free_calls.load(Ordering::SeqCst),
+                    );
+                    let _ = tx.send(result);
+                    finish_gate.pass();
+                }
+            })
+        };
+        let a = LogSink::with_free_calls(Some(hook), free_calls.clone());
+        register_with_free(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l6-m1");
+        gate.wait_entered();
+        tracing::warn!(target: "zerobus_ffi::test", "l6-m2");
+        tracing::error!(target: "zerobus_ffi::test", "l6-m3");
+        gate.open();
+        let (set_succeeded, free_calls_before_callback_return) =
+            rx.recv_timeout(WAIT).expect("set must return");
+        assert!(set_succeeded);
+        assert_eq!(free_calls_before_callback_return, 0);
+        finish_gate.wait_entered();
+        assert_eq!(free_calls.load(Ordering::SeqCst), 0);
+        finish_gate.open();
+        b.sync("l6");
+        assert_eq!(free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.count("l6-m3"), 1);
+        assert_eq!(b.count("l6-m2"), 0);
+        assert_eq!(a.count("l6-m1"), 1);
+        assert_eq!(a.count("l6-m2") + a.count("l6-m3"), 0);
+    }
+
+    #[test]
+    fn log_callback_nested_event_from_callback_does_not_recurse() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = mpsc::channel();
+        let hook: Hook = Box::new(move |message: &str| {
+            if message == "l7-m1" {
+                tracing::warn!(target: "zerobus_ffi::test", "l7-inner");
+                let _ = tx.send(());
+            }
+        });
+        let a = LogSink::new(Some(hook));
+        register(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l7-m1");
+        rx.recv_timeout(WAIT).expect("callback must finish");
+        a.sync("l7");
+        assert_eq!(a.count("l7-m1"), 1);
+        assert_eq!(a.count("l7-inner"), 0);
+    }
+
+    #[test]
+    fn log_callback_invalid_level_is_rejected_and_keeps_registration() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        let b = LogSink::new(None);
+        let zero = set_log(Some(record_log), 0, b.ptr(), Some(free_log_user_data));
+        assert_eq!(zero.message, "min_level must be ERROR through TRACE");
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
+        for outcome in [
+            zero,
+            set_log(Some(record_log), 6, b.ptr(), None),
+            set_log(Some(record_log), -1, b.ptr(), None),
+        ] {
+            assert!(
+                !outcome.ok
+                    && !outcome.success
+                    && outcome.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT
+                    && !outcome.is_retryable,
+                "{}",
+                outcome.message
+            );
+        }
+        tracing::warn!(target: "zerobus_ffi::test", "l8-m1");
+        a.sync("l8");
+        assert_eq!(a.count("l8-m1"), 1);
+        assert_eq!(b.count("l8-m1"), 0);
+        // A clear ignores the level.
+        assert_ok(&set_log(None, 0, ptr::null_mut(), None));
+    }
+
+    #[test]
+    fn log_callback_invalid_result_size_frees_data_and_keeps_registration() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = LogSink::new(None);
+        let incoming = LogSink::new(None);
+        register(&previous, LEVEL_WARN);
+        let message = CString::new("untouched").unwrap();
+        let mut result = CResult {
+            struct_size: 0,
+            success: true,
+            error_message: message.as_ptr().cast_mut(),
+            is_retryable: true,
+            error_code: 123,
+            grpc_code: 456,
+        };
+        assert!(!zerobus_set_log_callback(
+            Some(record_log),
+            CLogLevel(LEVEL_WARN),
+            incoming.ptr(),
+            Some(free_log_user_data),
+            &mut result,
+        ));
+        assert_eq!(incoming.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(result.struct_size, 0);
+        assert!(result.success);
+        assert_eq!(result.error_message, message.as_ptr().cast_mut());
+        assert!(result.is_retryable);
+        assert_eq!(result.error_code, 123);
+        assert_eq!(result.grpc_code, 456);
+        tracing::warn!(target: "zerobus_ffi::test", "invalid-result-size");
+        previous.sync("invalid-result-size");
+        assert_eq!(previous.count("invalid-result-size"), 1);
+        assert_eq!(incoming.count("invalid-result-size"), 0);
+    }
+
+    #[test]
+    fn log_callback_clear_and_same_user_data_from_callback_keeps_it() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let data = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel();
+        let hook: Hook = {
+            let data = data.clone();
+            Box::new(move |message: &str| {
+                if message == "l31-m1" {
+                    let data = data.load(Ordering::SeqCst) as *mut c_void;
+                    let cleared = set_log(None, LEVEL_WARN, ptr::null_mut(), None);
+                    let set = set_log(Some(record_log), LEVEL_WARN, data, Some(free_log_user_data));
+                    let _ = tx.send(cleared.ok && set.ok);
+                }
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        data.store(a.ptr() as usize, Ordering::SeqCst);
+        register_with_free(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l31-m1");
+        assert!(rx.recv_timeout(WAIT).expect("callback must finish"));
+        // The delivery that held the old registration has ended.
+        a.sync("l31");
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn log_callback_absent_or_cleared_prints_events_to_stderr() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let printed = |text: &str| {
+            let captured = crate::logging::test_stderr::CAPTURED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            String::from_utf8_lossy(&captured).contains(text)
+        };
+        // No callback is set; this clear only installs the subscriber.
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        if !tracing::enabled!(target: "zerobus_ffi::test", tracing::Level::ERROR) {
+            return; // RUST_LOG filters out this target.
+        }
+        tracing::error!(target: "zerobus_ffi::test", "l32-unset");
+        assert!(printed("l32-unset"));
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        a.sync("l32");
+        assert!(!printed("l32-sync"));
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        tracing::error!(target: "zerobus_ffi::test", "l32-cleared");
+        assert!(printed("l32-cleared"));
+        assert_eq!(a.count("l32-cleared"), 0);
+    }
+
+    // Counts forwarded flood events and the dropped events in drop reports.
+    fn flood_totals(recs: &[LogRec], prefix: &str) -> (u64, u64) {
+        let mut totals = (0, 0);
+        for rec in recs {
+            if rec.message.starts_with(prefix) {
+                totals.0 += 1;
+            } else if rec.target == "zerobus_ffi" && rec.level == LEVEL_WARN {
+                totals.1 += rec
+                    .message
+                    .strip_prefix("dropped ")
+                    .and_then(|s| s.split(' ').next())
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .unwrap_or(0);
+            }
+        }
+        totals
+    }
+
+    fn run_log_flood(level: i32, tag: &str) {
+        const FLOOD: u64 = LOG_QUEUE_CAPACITY as u64 + 100;
+        let gate = Arc::new(Gate::default());
+        let gate_message = format!("{tag}-gate");
+        let hook: Hook = {
+            let gate = gate.clone();
+            Box::new(move |message: &str| {
+                if message == gate_message {
+                    gate.pass();
+                }
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        register(&a, level);
+        if level == LEVEL_ERROR {
+            tracing::error!(target: "zerobus_ffi::test", "{tag}-gate");
+        } else {
+            tracing::warn!(target: "zerobus_ffi::test", "{tag}-gate");
+        }
+        gate.wait_entered();
+        // The forwarder is blocked, so the queue fills and the rest is dropped.
+        for i in 0..FLOOD {
+            if level == LEVEL_ERROR {
+                tracing::error!(target: "zerobus_ffi::test", "{tag}-flood-{i}");
+            } else {
+                tracing::warn!(target: "zerobus_ffi::test", "{tag}-flood-{i}");
+            }
+        }
+        assert!(
+            !gate.timed_out(),
+            "the flood loop blocked until the callback gate timed out"
+        );
+        gate.open();
+        let prefix = format!("{tag}-flood-");
+        let recs = a.wait_until(|recs| {
+            let (delivered, dropped) = flood_totals(recs, &prefix);
+            dropped >= 100 && delivered + dropped >= FLOOD
+        });
+        let (delivered, dropped) = flood_totals(&recs, &prefix);
+        assert!(dropped >= 100, "expected a drop report, got {dropped}");
+        assert!(delivered + dropped >= FLOOD);
+        // The drop report comes from the forwarder, not from the flooding thread.
+        assert!(recs
+            .iter()
+            .filter(|r| r.message.starts_with("dropped "))
+            .all(|r| r.thread == "zerobus-ffi-log"));
+    }
+
+    #[test]
+    fn log_callback_full_queue_drops_without_blocking_and_reports_count() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        run_log_flood(LEVEL_WARN, "l9-warn");
+        run_log_flood(LEVEL_ERROR, "l9-error");
+    }
+
+    #[test]
+    fn log_callback_drop_report_is_rate_limited() {
+        let dropped = AtomicU64::new(5);
+        let base = Instant::now();
+        let mut last = base;
+        let half_second = base + Duration::from_millis(500);
+        assert!(take_drop_report(&dropped, &mut last, half_second).is_none());
+        assert_eq!(dropped.load(Ordering::SeqCst), 5);
+        let one_second = base + Duration::from_secs(1);
+        assert_eq!(
+            take_drop_report(&dropped, &mut last, one_second),
+            Some((5, one_second))
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        assert_eq!(last, one_second);
+        let later = one_second + Duration::from_secs(2);
+        assert!(take_drop_report(&dropped, &mut last, later).is_none());
+    }
+
+    #[test]
+    fn log_callback_log_crate_records_pass_bridge_and_level() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        log::warn!(target: "zerobus_ffi::test", "l11-m1");
+        let m1 = a.wait_for(|r| r.message == "l11-m1");
+        assert_eq!(m1.level, LEVEL_WARN);
+        assert_eq!(m1.target, "zerobus_ffi::test");
+        log::warn!(target: "rustls::test", "l11-m2");
+        log::debug!(target: "zerobus_ffi::test", "l11-m3");
+        a.sync("l11");
+        assert_eq!(a.count("l11-m2") + a.count("l11-m3"), 0);
+        register(&a, LEVEL_DEBUG);
+        log::debug!(target: "zerobus_ffi::test", "l11-m4");
+        assert_eq!(a.wait_for(|r| r.message == "l11-m4").level, LEVEL_DEBUG);
+    }
+
+    #[test]
+    fn log_callback_target_allowlist_matches_path_boundary() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        tracing::warn!(target: "h2", "l12-h2");
+        tracing::warn!(target: "tonic::transport", "l12-tonic");
+        tracing::warn!(target: "zerobus_ffi_x", "l12-ffi-x");
+        tracing::warn!(target: "databricks_zerobus_ingest_sdkx::a", "l12-sdkx");
+        a.sync("l12");
+        for text in ["l12-h2", "l12-tonic", "l12-ffi-x", "l12-sdkx"] {
+            assert_eq!(a.count(text), 0, "{text} must not be forwarded");
+        }
+        tracing::warn!(target: "zerobus_ffi", "l12-ffi");
+        tracing::warn!(target: "databricks_zerobus_ingest_sdk::stream", "l12-sdk");
+        let ffi = a.wait_for(|r| r.message == "l12-ffi");
+        assert_eq!(ffi.target, "zerobus_ffi");
+        assert_eq!(ffi.struct_size, std::mem::size_of::<CLogRecord>());
+        assert_eq!(ffi.thread, "zerobus-ffi-log");
+        let sdk = a.wait_for(|r| r.message == "l12-sdk");
+        assert_eq!(sdk.target, "databricks_zerobus_ingest_sdk::stream");
+    }
+
+    #[test]
+    fn log_callback_replaces_nul_in_target_and_message() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        register(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::a\0b", k = "v", n = 7, "a\0b l13");
+        let rec = a.wait_for(|r| r.message.starts_with("a\u{fffd}b l13"));
+        assert_eq!(rec.target, "zerobus_ffi::a\u{fffd}b");
+        assert_eq!(rec.message, "a\u{fffd}b l13 k=\"v\" n=7");
     }
 }
