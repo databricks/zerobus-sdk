@@ -130,7 +130,7 @@ JSON, Protocol Buffers, and Avro use one row-based stream API; Arrow Flight is a
 | TypeScript | Available | Beta | Available since 1.3.0 |
 | Java | Available | Beta | Available since 1.6.0 |
 | C++ | Available | In development | Available since 0.3.0 |
-| .NET (C#) | Available | Beta | Not available |
+| .NET (C#) | Available | Beta | [Available](dotnet/README.md#arrow-flight-ingestion) |
 
 ### JSON and Protocol Buffers ingestion
 

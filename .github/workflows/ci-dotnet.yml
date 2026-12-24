@@ -171,6 +171,10 @@ jobs:
         working-directory: dotnet/examples/JsonHeadersProvider
         run: dotnet build
 
+      - name: Test Arrow batch example builds
+        working-directory: dotnet/examples/ArrowBatch
+        run: dotnet build
+
       - name: Test Avro batch example builds
         working-directory: dotnet/examples/AvroBatch
         run: dotnet build

@@ -2,6 +2,16 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
+      "Apache.Arrow.Flight.AspNetCore": {
+        "type": "Direct",
+        "requested": "[23.0.0, 23.0.0]",
+        "resolved": "23.0.0",
+        "contentHash": "h+gMias/rlrppWSjhqw9XgmuO2w5BSD0iz2SajOGozfazeY3+PIwBGEV8Wm12IxwewvwicECy3ZxKNWTXsUEug==",
+        "dependencies": {
+          "Apache.Arrow.Flight": "23.0.0",
+          "Grpc.AspNetCore.Server": "2.71.0"
+        }
+      },
       "Google.Protobuf": {
         "type": "Direct",
         "requested": "[3.33.5, )",
@@ -50,6 +60,21 @@
           "Microsoft.Testing.Extensions.VSTestBridge": "1.9.0",
           "Microsoft.Testing.Platform.MSBuild": "1.9.0"
         }
+      },
+      "Apache.Arrow.Flight": {
+        "type": "Transitive",
+        "resolved": "23.0.0",
+        "contentHash": "WU0yG9x1Xj/Fl/5V8Ti9fo84b5FORWgmjbfpZT1wxh4oUAAVqjngRVdkH5n5pVTeMconQQZ1PdMFUW/KxMrRfw==",
+        "dependencies": {
+          "Apache.Arrow": "23.0.0",
+          "Google.Protobuf": "3.31.1",
+          "Grpc.Net.Client": "2.71.0"
+        }
+      },
+      "Apache.Arrow.Scalars": {
+        "type": "Transitive",
+        "resolved": "23.0.0",
+        "contentHash": "i53VmQ505ASXsStf7y29Z5qvhN6PGgFGNb6UUU7z1WmbzEgSjKQuIJkKKVbh+K5rtXRiKyr1Ah3Rmvbeb2BEHQ=="
       },
       "Grpc.AspNetCore.Server": {
         "type": "Transitive",
@@ -284,7 +309,17 @@
       "Databricks.Zerobus.Ingest.Sdk": {
         "type": "Project",
         "dependencies": {
+          "Apache.Arrow": "[23.0.0, 23.0.0]",
           "Microsoft.Extensions.Logging.Abstractions": "[8.0.3, )"
+        }
+      },
+      "Apache.Arrow": {
+        "type": "CentralTransitive",
+        "requested": "[23.0.0, 23.0.0]",
+        "resolved": "23.0.0",
+        "contentHash": "cU4Zm7byFwnb82Ea9ZRvVnq2nJNf/TF9j+rj/MHlvu9RBYMqYtu4sJaR1JmMh3MmSIuwMafVg7PfJxPAMv9dGw==",
+        "dependencies": {
+          "Apache.Arrow.Scalars": "23.0.0"
         }
       },
       "Microsoft.Extensions.Logging.Abstractions": {
@@ -298,6 +333,16 @@
       }
     },
     "net8.0": {
+      "Apache.Arrow.Flight.AspNetCore": {
+        "type": "Direct",
+        "requested": "[23.0.0, 23.0.0]",
+        "resolved": "23.0.0",
+        "contentHash": "h+gMias/rlrppWSjhqw9XgmuO2w5BSD0iz2SajOGozfazeY3+PIwBGEV8Wm12IxwewvwicECy3ZxKNWTXsUEug==",
+        "dependencies": {
+          "Apache.Arrow.Flight": "23.0.0",
+          "Grpc.AspNetCore.Server": "2.71.0"
+        }
+      },
       "Google.Protobuf": {
         "type": "Direct",
         "requested": "[3.33.5, )",
@@ -346,6 +391,21 @@
           "Microsoft.Testing.Extensions.VSTestBridge": "1.9.0",
           "Microsoft.Testing.Platform.MSBuild": "1.9.0"
         }
+      },
+      "Apache.Arrow.Flight": {
+        "type": "Transitive",
+        "resolved": "23.0.0",
+        "contentHash": "WU0yG9x1Xj/Fl/5V8Ti9fo84b5FORWgmjbfpZT1wxh4oUAAVqjngRVdkH5n5pVTeMconQQZ1PdMFUW/KxMrRfw==",
+        "dependencies": {
+          "Apache.Arrow": "23.0.0",
+          "Google.Protobuf": "3.31.1",
+          "Grpc.Net.Client": "2.71.0"
+        }
+      },
+      "Apache.Arrow.Scalars": {
+        "type": "Transitive",
+        "resolved": "23.0.0",
+        "contentHash": "i53VmQ505ASXsStf7y29Z5qvhN6PGgFGNb6UUU7z1WmbzEgSjKQuIJkKKVbh+K5rtXRiKyr1Ah3Rmvbeb2BEHQ=="
       },
       "Grpc.AspNetCore.Server": {
         "type": "Transitive",
@@ -580,7 +640,17 @@
       "Databricks.Zerobus.Ingest.Sdk": {
         "type": "Project",
         "dependencies": {
+          "Apache.Arrow": "[23.0.0, 23.0.0]",
           "Microsoft.Extensions.Logging.Abstractions": "[8.0.3, )"
+        }
+      },
+      "Apache.Arrow": {
+        "type": "CentralTransitive",
+        "requested": "[23.0.0, 23.0.0]",
+        "resolved": "23.0.0",
+        "contentHash": "cU4Zm7byFwnb82Ea9ZRvVnq2nJNf/TF9j+rj/MHlvu9RBYMqYtu4sJaR1JmMh3MmSIuwMafVg7PfJxPAMv9dGw==",
+        "dependencies": {
+          "Apache.Arrow.Scalars": "23.0.0"
         }
       },
       "Microsoft.Extensions.Logging.Abstractions": {
