@@ -81,6 +81,10 @@
   and protobuf factories that accept a `ReadOnlyMemory<byte>` descriptor. Canceling
   a wait leaves the native operation running.
 
+- Added per-stream `GetStats()` snapshots and the `Databricks.Zerobus` meter
+  for delivery counters and in-flight records. The existing process-wide
+  logger also receives acknowledgment callback and stream disposal errors.
+
 - Builder setters for the endpoint, workspace URL, SDK identifier and application name
   now reject embedded NUL characters.
 - Added `IAsyncHeadersProvider` and async credential suppliers via `StreamAuth.HeadersAsync` and
@@ -446,6 +450,7 @@
   `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`,
   `ArrowDictionaryHandling` and `ArrowExtensions`. The extensions accept
   Apache Arrow `Schema` and `RecordBatch` values.
+- Added `StreamStats` and `GetStats()` on typed, untyped and Arrow streams.
 
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).

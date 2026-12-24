@@ -47,4 +47,8 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 // Wait once for the entire batch to be acknowledged.
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
+var stats = stream.GetStats();
+Console.WriteLine($"Acknowledged offset {stats.LastAcknowledgedOffset?.ToString() ?? "none"}, reconnects {stats.Reconnects}");
+// Explicit close reports errors before the using declaration frees the stream.
+stream.Close();
 Console.WriteLine("Batch successfully acknowledged!");

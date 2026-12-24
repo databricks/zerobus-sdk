@@ -1104,7 +1104,54 @@ replacement stream or an exception. Await the result to learn the outcome.
 Except for `CloseAsync`, passing no token (or `CancellationToken.None`) adds no
 extra cancellation task or registration.
 
+## Stream statistics and metrics
+
+Call `stream.GetStats()` to read the local state of a JSON, protobuf, Avro, or
+Arrow stream. The call returns immediately and leaves errors and queued records
+intact. `LastAcknowledgedOffset` is null until the first full batch is acknowledged.
+`LastError` is a `ZerobusException` retained across successful reconnects. Check
+`LastErrorTimestamp` and `LastErrorRetryDelay` for its UTC time and any retry
+delay the server suggested. A snapshot can span concurrent updates.
+
+For JSON, protobuf, and Avro streams, `GetStats()` waits for an ongoing close
+to finish. The final snapshot remains available until you dispose the stream.
+
+```csharp
+var stats = stream.GetStats();
+Console.WriteLine($"{stats.RecordsInFlight} records pending, {stats.Reconnects} reconnects");
+if (stats.LastError is { } error)
+    Console.WriteLine($"{stats.LastErrorTimestamp:u} {error.ErrorCode}");
+```
+
+### Metrics
+
+Subscribe to the `Databricks.Zerobus` meter with a `System.Diagnostics.Metrics`
+listener or OpenTelemetry before creating streams. Once enabled for a stream,
+collection stays active for subsequent streams in the process. Already-open
+streams are excluded. All instruments are process-wide and have no table labels.
+
+| Instrument | Meaning |
+| --- | --- |
+| `zerobus.records.sent` | Records accepted for sending |
+| `zerobus.bytes.sent` | Payload bytes accepted for sending |
+| `zerobus.records.acknowledged` | Acknowledged records |
+| `zerobus.bytes.acknowledged` | Acknowledged payload bytes |
+| `zerobus.records.in_flight` | Gauge of records awaiting acknowledgement |
+| `zerobus.reconnects` | Successful automatic reconnects |
+| `zerobus.errors` | Updates to streams' last errors, which can include multiple reports of one failure |
+
+Counters exclude automatic replays. Explicit stream recreation counts as a new
+stream. Byte counts use encoded record sizes for gRPC and estimated buffer sizes
+for Arrow. A partial Arrow acknowledgement credits individual records. Bytes
+are credited when the full batch is acknowledged.
+
 ## Logging
+
+The same `ZerobusSdk.SetLoggerFactory` registration also receives exceptions
+from acknowledgment callbacks and stream disposal under the
+`Databricks.Zerobus` category. These errors still go to `Trace`. The SDK
+forwards them on a worker thread and drops new errors when 1,024 are queued.
+Replacing or removing the factory discards pending errors for that registration.
 
 The Rust core logs through the native `log`/`tracing` stack. By default it writes
 to stderr, filtered by the `RUST_LOG` environment variable. To route those events

@@ -101,7 +101,7 @@ internal static partial class NativeInterop
 
     // A rejected result struct can leave both fields at zero. Do not report
     // that unwritten gRPC value as OK on a failed call.
-    private static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
+    internal static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
     {
         // Native code values come from ZEROBUS_ERROR_* in rust/ffi/zerobus.h.
         var code = errorCode switch
