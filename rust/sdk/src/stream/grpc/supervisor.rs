@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, error, info, instrument, warn};
 
+use super::connection::OpenAttempt;
 use super::transport::GrpcConnectionMode;
 use super::types::{CallbackMessage, OneshotMap, RecordLandingZone};
 use super::{ZerobusStream, STREAM_TEARDOWN_DRAIN_TIMEOUT_MS};
@@ -174,7 +175,9 @@ impl ZerobusStream {
                         Err(e) => Err(e),
                         Ok(lease) => {
                             let channel = lease.client.clone();
-                            let waiting_on_server = AtomicBool::new(false);
+                            let attempt = OpenAttempt::new(Duration::from_millis(
+                                options.recovery_timeout_ms,
+                            ));
                             let result = if is_initial {
                                 Self::create_initial_stream_connection(
                                     channel,
@@ -182,7 +185,7 @@ impl ZerobusStream {
                                     &headers_provider,
                                     record_type,
                                     kind,
-                                    &waiting_on_server,
+                                    &attempt,
                                     options.recovery_timeout_ms,
                                 )
                                 .await
@@ -195,7 +198,7 @@ impl ZerobusStream {
                                         &headers_provider,
                                         record_type,
                                         kind,
-                                        &waiting_on_server,
+                                        &attempt,
                                     ),
                                 )
                                 .await
@@ -212,7 +215,7 @@ impl ZerobusStream {
                                 // it waited on the server. A connection that stopped
                                 // answering without closing never errors, so every later
                                 // attempt on it would time out too.
-                                Err(_) if waiting_on_server.load(Ordering::Relaxed) => {
+                                Err(_) if attempt.ended_waiting_on_server() => {
                                     channel_source.discard(&lease).await;
                                 }
                                 Err(_) => {}
