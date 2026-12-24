@@ -2503,12 +2503,6 @@ mod ffi_async_tests {
                 .await;
                 body_reached.notified().await;
                 body_gate.release();
-                expect_ordered(
-                    &mut probe,
-                    ArrowAsyncValue::Offset(-1),
-                    ZEROBUS_ERROR_INVALID_ARGUMENT,
-                )
-                .await;
                 expect_ordered(&mut flush, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
                 // Batches 1 to 63 were submitted before flush, so flush ends only after
                 // the last one is acknowledged. A flush that captured offset 0 ends while
@@ -2518,6 +2512,12 @@ mod ffi_async_tests {
                     64,
                     "flush ended before every earlier batch was sent"
                 );
+                expect_ordered(
+                    &mut probe,
+                    ArrowAsyncValue::Offset(-1),
+                    ZEROBUS_ERROR_INVALID_ARGUMENT,
+                )
+                .await;
                 for (i, recorder) in pending.iter_mut().enumerate().skip(1) {
                     expect_ordered(
                         recorder,
@@ -2564,21 +2564,31 @@ mod ffi_async_tests {
         let mut held = ingest_and_hold(stream, ipc.clone()).await?;
         let mut blocked = schedule_ingest_ipc_recorded(stream, &ipc);
         let mut flush = schedule_flush_recorded(stream);
-        let mut close = schedule_close_recorded(stream);
         let mut wait = schedule_wait_recorded(stream, 0);
 
         expect_bool_err(&mut flush.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
-        // Close publishes without its turn, which wakes the blocked ingest.
-        expect_bool_err(&mut close.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
-        expect_offset_err(&mut blocked.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
-        // The wait shares the same budget, so it fails once its turn expires too.
         let outcome = next_outcome(&mut wait.receiver).await;
         assert!(!outcome.success, "wait behind an expired turn must fail");
         assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
-        // The expired waiters left the queue, so a later call still completes.
+        // The held batch never acks, and close has not been scheduled to wake ingest.
+        assert_eq!(
+            blocked.calls.load(Ordering::SeqCst),
+            0,
+            "blocked ingest callback ran before close"
+        );
+
+        // Close publishes without its turn, which wakes the blocked ingest.
+        let mut close = schedule_close_recorded(stream);
+        expect_bool_err(&mut close.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        expect_offset_err(&mut blocked.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
+
+        // Expired waiters leave later queue entries free to complete.
         let mut later = schedule_flush_recorded(stream);
         let outcome = next_outcome(&mut later.receiver).await;
         assert!(!outcome.success, "flush after close must fail, not wait");
+        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+        let mut after_close = schedule_ingest_ipc_recorded(stream, &ipc);
+        expect_offset_err(&mut after_close.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
 
         held.release();
         free_ffi_handles(sdk, stream).await;
