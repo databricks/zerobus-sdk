@@ -56,7 +56,7 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
-- While `CloseAsync` runs, other calls on the stream wait until the close ends:
+- While `CloseAsync` runs, calls other than ingests on the stream wait until the close ends:
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
@@ -64,6 +64,12 @@
   `FlushAsync` waits for earlier async calls, so a flush queued behind a
   slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
   async flush queues behind slow async calls.
+- New ingests fail immediately with a non-retryable `InvalidState` error while
+  close is in progress. Other operations wait for close to finish. Stop writers
+  before closing. Call `Close()` or `CloseAsync()` to observe delivery errors.
+  `Dispose()` and `DisposeAsync()` log unobserved close failures through the factory
+  set by `SetLoggerFactory` (category `Databricks.Zerobus.Stream`), or to stderr when none is set,
+  and release the stream without throwing those errors.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
@@ -75,6 +81,10 @@
 - Building from source now requires Rust 1.89 or newer (was 1.88), because the
   bundled native build enables the FFI's `avro` feature. NuGet consumers are not
   affected. Migration: update the Rust toolchain before running `make build`.
+- `Close()` and `CloseAsync()` on a stream that failed with unacknowledged records
+  now throw `ZerobusException`; before, they returned without error. Migration:
+  catch the exception and call `GetUnackedRecords()` to recover the records. A
+  later close returns without error.
 
 ### New Features and Improvements
 
@@ -111,8 +121,9 @@
   twice. A create canceled after scheduling disposes any stream delivered later.
   Recreate honors cancellation only before native scheduling, including while it
   waits for the source to close; after that it returns a stream or an exception.
-  Disposal waits for canceled native operations and reports a close failure if
-  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  Disposal waits for canceled native operations and logs any unobserved
+  close failure through the factory set by `SetLoggerFactory`, or to stderr when
+  none is set. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
@@ -489,6 +500,7 @@
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 - The bundled native libraries enable `pat-auth` and `avro` for personal access token authentication and Avro ingestion.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
+- Stack-allocation size checks for batch records compare the record count without multiplying, avoiding int overflow on very large batches.
 
 ### API Changes
 

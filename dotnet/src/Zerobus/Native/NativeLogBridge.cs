@@ -47,11 +47,11 @@ internal static unsafe class NativeLogBridge
     private static bool s_inProbe;
 
     /// <summary>
-    /// True while a native log trampoline or a managed callback-failure log runs
-    /// on this thread. Logging providers must not
-    /// call <see cref="SetLoggerFactory"/> from a callback; the native set
-    /// cannot keep its "the old callback is not called again" promise for the
-    /// call that is still running.
+    /// True while a native log trampoline or a managed log call (an ack callback
+    /// failure or a disposal close failure) runs on this thread. Logging providers
+    /// must not call <see cref="SetLoggerFactory"/> from a callback; the native set
+    /// cannot keep its "the old callback is not called again" promise for the call
+    /// that is still running, and the setter would wait for itself.
     /// </summary>
     [ThreadStatic]
     private static bool s_inCallback;
@@ -195,7 +195,19 @@ internal static unsafe class NativeLogBridge
 
     /// <summary>Logs a managed callback failure through the configured SDK logger.</summary>
     /// <returns><c>true</c> when a configured logger handled the failure.</returns>
-    internal static bool TryLogManagedCallbackFailure(string message, Exception exception)
+    internal static bool TryLogManagedCallbackFailure(string message, Exception exception) =>
+        TryLogManaged("Databricks.Zerobus",
+            logger => logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state));
+
+    /// <summary>
+    /// Logs an error for an SDK-owned category through the configured SDK logger on the
+    /// calling thread, as <see cref="TryLogManagedCallbackFailure"/> does.
+    /// </summary>
+    /// <returns><c>true</c> when a configured logger handled the error.</returns>
+    internal static bool TryLogError(string category, Exception exception, string message, params object?[] args) =>
+        TryLogManaged(category, logger => logger.LogError(exception, message, args));
+
+    private static bool TryLogManaged(string category, Action<ILogger> log)
     {
         // Count the log on its registration, then check that it is still current, so
         // SetLoggerFactory either drains this log or this log sees the swap and retries.
@@ -216,13 +228,12 @@ internal static unsafe class NativeLogBridge
         s_inCallback = true;
         try
         {
-            const string category = "Databricks.Zerobus";
             var logger = registration.Loggers.GetOrAdd(
                 category,
                 static (name, factory) => factory.CreateLogger(name),
                 registration.Factory);
             if (logger.IsEnabled(LogLevel.Error))
-                logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state);
+                log(logger);
             return true;
         }
         catch

@@ -13,6 +13,7 @@ public class NativeLogBridgeTests
 {
     private const string Core = NativeLogBridge.CoreCategory;
     private const string Native = NativeLogBridge.NativeCategory;
+    private const string StreamCategory = "Databricks.Zerobus.Stream";
 
     [Test]
     public void ManagedCallbackFailure_UsesSdkLogger() => WithCleanup(() =>
@@ -258,6 +259,52 @@ public class NativeLogBridgeTests
     });
 
     [Test]
+    public void SetLoggerFactory_WaitsForRunningDisposalLog() => WithCleanup(() =>
+    {
+        using var entered = new ManualResetEventSlim();
+        using var gate = new ManualResetEventSlim();
+        var factory = new StubLoggerFactory
+        {
+            OnLog = category =>
+            {
+                if (category != StreamCategory) return;
+                entered.Set();
+                gate.Wait(TimeSpan.FromSeconds(10));
+            },
+        };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var logging = Task.Run(() => StreamDiagnostics.LogDisposeFailure(new ZerobusException("close failed", false, ZerobusErrorCode.InvalidState, null)));
+        Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+        var clear = Task.Run(() => ZerobusSdk.SetLoggerFactory(null));
+        Assert.That(clear.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
+            "SetLoggerFactory must not return while a disposal log call still uses the old factory");
+        gate.Set();
+        Assert.That(clear.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(logging.Wait(TimeSpan.FromSeconds(10)), Is.True);
+        Assert.That(factory.Entries.Any(e => e.Category == StreamCategory), Is.True);
+    });
+
+    [Test]
+    public void SetLoggerFactory_FromRunningDisposalLogThrowsInsteadOfWaiting() => WithCleanup(() =>
+    {
+        Exception? captured = null;
+        var factory = new StubLoggerFactory
+        {
+            OnLog = category =>
+            {
+                if (category != StreamCategory) return;
+                try { ZerobusSdk.SetLoggerFactory(null); }
+                catch (Exception ex) { captured = ex; }
+            },
+        };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var logging = Task.Run(() => StreamDiagnostics.LogDisposeFailure(new ZerobusException("close failed", false, ZerobusErrorCode.InvalidState, null)));
+        Assert.That(logging.Wait(TimeSpan.FromSeconds(10)), Is.True, "a provider that re-enters the setter must not deadlock");
+        Assert.That(captured, Is.TypeOf<InvalidOperationException>());
+    });
+
+    [Test]
     public void Unset_TwiceStopsCallbackDelivery() => WithCleanup(() =>
     {
         var factory = new StubLoggerFactory();
@@ -429,6 +476,46 @@ public class NativeLogBridgeTests
         Invoke(CLogLevel.Info, "failed", "message");
         Assert.That(first.Entries, Does.Contain((Core + ".failed", LogLevel.Information, "message")));
         Assert.That(second.Entries.Any(e => e.Category == Core + ".failed"), Is.False);
+    });
+
+    [Test]
+    public void FailedNativeSet_WaitsForLogCallOnRejectedFactory() => WithCleanup(() =>
+    {
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        using var entered = new ManualResetEventSlim();
+        using var gate = new ManualResetEventSlim();
+        using var finished = new ManualResetEventSlim();
+        var candidate = new StubLoggerFactory
+        {
+            OnLog = category =>
+            {
+                if (category != StreamCategory) return;
+                entered.Set();
+                gate.Wait(TimeSpan.FromSeconds(10));
+                finished.Set();
+            },
+        };
+        var real = NativeLogBridge.NativeSetHook;
+        Task? logging = null;
+        NativeLogBridge.NativeSetHook = (_, _) =>
+        {
+            // The candidate is registered during the native set, so this log call reads it.
+            logging = Task.Run(() => StreamDiagnostics.LogDisposeFailure(new ZerobusException("close failed", false, ZerobusErrorCode.InvalidState, null)));
+            Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            _ = Task.Run(() => { Thread.Sleep(300); gate.Set(); });
+            return new CResult { Success = false, IsRetryable = false, ErrorCode = 12 };
+        };
+        try
+        {
+            Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(candidate));
+        }
+        finally
+        {
+            NativeLogBridge.NativeSetHook = real;
+        }
+        // Set before the log call releases the registration, so the setter can't return first.
+        Assert.That(finished.IsSet, Is.True, "the failed set must wait for a log call on the rejected factory");
+        Assert.That(logging!.Wait(TimeSpan.FromSeconds(10)), Is.True);
     });
 
     [Test]

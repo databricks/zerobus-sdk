@@ -55,10 +55,10 @@ namespace Databricks.Zerobus;
 /// Later callbacks still run.
 /// </para>
 /// <para>
-/// Known limit: disposing a failed (closed) stream, or recreating from it, frees it without
-/// closing it.
-/// Queued <see cref="OnAck"/> and <see cref="OnError"/> calls can both be lost. Check the flush or
-/// ingest result as well.
+/// Known limit: a close on a failed (closed) stream does not run queued callbacks, so disposing
+/// it, with or without an earlier <c>Close()</c>, or recreating from it can drop queued
+/// <see cref="OnAck"/> and <see cref="OnError"/> calls. Disposing after any finished close frees
+/// the stream without another close. Check the flush or ingest result.
 /// </para>
 /// </remarks>
 public interface IAckCallback

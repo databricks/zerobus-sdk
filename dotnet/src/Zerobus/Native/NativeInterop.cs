@@ -1120,10 +1120,10 @@ internal static class NativeInterop
         // Pin all record buffers and collect pointers.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -1187,10 +1187,10 @@ internal static class NativeInterop
         });
         var callbackHandle = default(GCHandle);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -1264,7 +1264,7 @@ internal static class NativeInterop
         // Encode each string as null-terminated UTF-8 and pin.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
@@ -1329,7 +1329,7 @@ internal static class NativeInterop
         });
         var callbackHandle = default(GCHandle);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
