@@ -3209,11 +3209,19 @@ mod ffi_async_tests {
         Ok(())
     }
 
-    /// What an unacked-batch callback saw: success, error code, and a copy of
-    /// each IPC batch. The callback frees the array, and the stream when set.
+    /// What an unacked-batch callback saw. The callback frees the array, and
+    /// the stream when set.
+    struct UnackedRead {
+        success: bool,
+        error_code: i32,
+        is_retryable: bool,
+        null_pointers: bool,
+        copies: Vec<Vec<u8>>,
+    }
+
     struct UnackedReadState {
         free_stream: Option<usize>,
-        sender: tokio::sync::mpsc::UnboundedSender<(bool, i32, Vec<Vec<u8>>)>,
+        sender: tokio::sync::mpsc::UnboundedSender<UnackedRead>,
     }
 
     extern "C" fn record_unacked_batches(
@@ -3230,13 +3238,18 @@ mod ffi_async_tests {
                     .to_vec()
             })
             .collect();
+        let null_pointers = batches.batches.is_null() && batches.lengths.is_null();
         zerobus_arrow_free_batch_array(batches);
         if let Some(stream) = state.free_stream {
             zerobus_arrow_stream_free(stream as *mut _);
         }
-        let _ = state
-            .sender
-            .send((result.success, result.error_code, copies));
+        let _ = state.sender.send(UnackedRead {
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+            null_pointers,
+            copies,
+        });
     }
 
     fn decode_ipc_batch(bytes: &[u8]) -> RecordBatch {
@@ -3285,6 +3298,34 @@ mod ffi_async_tests {
                     0
                 );
             }
+            // A read of an open stream fails in the callback with an empty array.
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let user_data = Box::into_raw(Box::new(UnackedReadState {
+                free_stream: None,
+                sender,
+            }));
+            let mut result = async_scheduling_result();
+            assert!(zerobus_arrow_stream_get_unacked_batches_async(
+                stream as *mut _,
+                Some(record_unacked_batches),
+                user_data.cast(),
+                &mut result,
+            ));
+            assert_scheduled(&result);
+            let read = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+                .await
+                .expect("the unacked-batch callback must run")
+                .expect("callback signal");
+            assert_eq!(
+                (read.success, read.is_retryable, read.error_code),
+                (false, false, ZEROBUS_ERROR_INVALID_STATE),
+                "c_data={c_data}"
+            );
+            assert!(
+                read.copies.is_empty() && read.null_pointers,
+                "c_data={c_data}"
+            );
+
             assert!(close_ffi_stream(stream).await.is_err(), "c_data={c_data}");
 
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -3300,15 +3341,14 @@ mod ffi_async_tests {
                 &mut result,
             ));
             assert_scheduled(&result);
-            let (success, error_code, copies) =
-                tokio::time::timeout(Duration::from_secs(20), receiver.recv())
-                    .await
-                    .expect("the unacked-batch callback must run and free its stream")
-                    .expect("callback signal");
-            assert!(success, "c_data={c_data}");
-            assert_eq!(error_code, ZEROBUS_ERROR_NONE);
-            assert_eq!(copies.len(), 1, "c_data={c_data}");
-            assert_eq!(decode_ipc_batch(&copies[0]), batch, "c_data={c_data}");
+            let read = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+                .await
+                .expect("the unacked-batch callback must run and free its stream")
+                .expect("callback signal");
+            assert!(read.success, "c_data={c_data}");
+            assert_eq!(read.error_code, ZEROBUS_ERROR_NONE);
+            assert_eq!(read.copies.len(), 1, "c_data={c_data}");
+            assert_eq!(decode_ipc_batch(&read.copies[0]), batch, "c_data={c_data}");
             if let Some(counted) = counted {
                 // Freeing a C Data stream releases the imported buffers.
                 counted.wait_for_array_release(1).await;
