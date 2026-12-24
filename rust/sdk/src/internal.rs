@@ -233,17 +233,6 @@ pub async fn close_arrow_stream_ordered(
     stream.close_for_ffi(Some(ticket)).await
 }
 
-/// Wait for an offset in submission order. Shares the `flush_timeout_ms` budget that
-/// `ticket`'s submission starts.
-#[doc(hidden)]
-pub async fn wait_arrow_stream_for_offset_ordered(
-    stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::Ticket,
-    offset: crate::offset_generator::OffsetId,
-) -> crate::ZerobusResult<()> {
-    stream.wait_for_offset_ordered(ticket, offset).await
-}
-
 /// Marks that an Arrow stream may retain foreign Arrow C Data owners.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]

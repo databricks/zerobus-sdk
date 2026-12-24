@@ -1074,24 +1074,6 @@ impl ZerobusArrowStream {
             .await
     }
 
-    /// Ordered async wait: the admission wait and the acknowledgment wait share one
-    /// budget counted from submission. If admission uses it all, the wait still returns
-    /// success when the offset is already acknowledged, and otherwise times out.
-    #[cfg(feature = "internal-arrow-c-data")]
-    pub(crate) async fn wait_for_offset_ordered(
-        &self,
-        ticket: crate::internal::arrow_admission::Ticket,
-        offset: OffsetId,
-    ) -> ZerobusResult<()> {
-        let submitted_at = ticket.issued_at();
-        let deadline = self.admission_deadline(submitted_at)?;
-        // The turn orders this wait after earlier async calls, as the FFI docs
-        // promise. It is released at once, so later calls do not wait for the ack.
-        drop(ticket.wait_until(deadline).await);
-        self.wait_for_offset_internal(offset, "Waiting for acknowledgement", submitted_at)
-            .await
-    }
-
     /// Flushes pending work, stops background I/O, and retains unacknowledged batches for
     /// retrieval.
     ///

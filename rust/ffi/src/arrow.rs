@@ -16,7 +16,6 @@ use databricks_zerobus_ingest_sdk::internal::{
     arrow_stream_has_ingested_c_data, close_arrow_stream, close_arrow_stream_ordered,
     enqueue_validated_arrow_batch, flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice,
     mark_arrow_stream_c_data_ingested, prepare_arrow_ipc_batch,
-    wait_arrow_stream_for_offset_ordered,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
@@ -751,9 +750,10 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// Frees an Arrow Flight stream instance. Free does not flush, and it drops
 /// unacknowledged batches for both stream kinds.
 ///
-/// To keep the data: wait until every ingest callback has run, then call
-/// `zerobus_arrow_stream_close` or wait for a successful
-/// `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
+/// To keep the data: call `zerobus_arrow_stream_close` after every ingest callback has
+/// run, or wait for a successful `zerobus_arrow_stream_close_async` callback (it covers
+/// every async ingest that returned before close was called; wait for the callbacks of
+/// ingests that may still be starting on other threads), then free. If close fails, read
 /// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
 /// callback.
 ///
@@ -1063,7 +1063,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
 }
 
 /// Flushes pending batches and waits for their acknowledgment. Only ingests that
-/// have an offset when the call starts are covered.
+/// have an offset when the call starts are covered. Not ordered with async calls; wait
+/// for their ingest callbacks first.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush(
     stream: *mut CArrowStream,
@@ -1094,7 +1095,8 @@ pub extern "C" fn zerobus_arrow_stream_flush(
 }
 
 /// Gracefully closes the stream, flushing pending batches first. Only ingests
-/// that have an offset when the call starts are covered. Call close only after
+/// that have an offset when the call starts are covered. Not ordered with async calls;
+/// wait for their ingest callbacks first. Call close only after
 /// every other call on this handle has returned, and every async call after its
 /// callback has run. On failure, unacknowledged batches stay readable with
 /// `zerobus_arrow_stream_get_unacked_batches` until free.
@@ -1359,11 +1361,11 @@ pub(crate) fn spawn_arrow_bool(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Sequential async calls on this stream are admitted in submission order: a call is
-/// ordered after every async call on the same stream that returned before it started,
-/// on any thread. Callbacks may run in a different order. The callback offset means
-/// the batch is queued, not durable; see `zerobus_arrow_stream_free` for how to keep
-/// the data.
+/// Sequential async ingest, flush and close calls on this stream are admitted in
+/// submission order: a call is ordered after every such call on the same stream that
+/// returned before it started, on any thread. Callbacks may run in a different order.
+/// The callback offset means the batch is queued, not durable; see
+/// `zerobus_arrow_stream_free` for how to keep the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1440,11 +1442,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Sequential async calls on this stream are admitted in submission order: a call is
-/// ordered after every async call on the same stream that returned before it started,
-/// on any thread. Callbacks may run in a different order. The callback offset means
-/// the batch is queued, not durable; see `zerobus_arrow_stream_free` for how to keep
-/// the data.
+/// Sequential async ingest, flush and close calls on this stream are admitted in
+/// submission order: a call is ordered after every such call on the same stream that
+/// returned before it started, on any thread. Callbacks may run in a different order.
+/// The callback offset means the batch is queued, not durable; see
+/// `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     stream: *mut CArrowStream,
@@ -1520,13 +1522,10 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Sequential async calls on this stream are admitted in submission order: a call is
-/// ordered after every async call on the same stream that returned before it started,
-/// on any thread. The acknowledgment wait does not block later admissions. Callbacks
-/// may run out of order.
-/// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
-/// counted from this call. If the budget runs out before the offset is acknowledged, the
-/// callback reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
+/// The wait does not take a turn after earlier async calls, so an acknowledged offset
+/// succeeds at once, and the wait does not block later calls. Callbacks may run out of
+/// order. If the offset is not acknowledged within `flush_timeout_ms`, the callback
+/// reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1550,9 +1549,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        let ticket = arrow_admission_ticket_timed(&stream);
         spawn_arrow_bool(
-            async move { wait_arrow_stream_for_offset_ordered(&stream, ticket, offset).await },
+            async move { stream.wait_for_offset(offset).await },
             callback,
             user_data,
         );
