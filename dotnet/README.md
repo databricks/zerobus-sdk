@@ -42,6 +42,34 @@ for (int id = 1; id <= 100; id++)
 stream.Flush();
 ```
 
+### Protobuf from a Unity Catalog table
+
+Get the table metadata JSON with an access token using
+`GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+The SDK does not fetch this JSON. Pass the response body to `ProtoSchema`.
+Use a table name in the form `catalog.schema.table`.
+
+```csharp
+using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
+using var stream = sdk.CreateProtoStream(
+    new TableProperties(tableName, schema.DescriptorProto),
+    StreamAuth.OAuth(clientId, clientSecret));
+foreach (var json in records)
+{
+    stream.IngestRecord(schema.EncodeJson(json));
+}
+await stream.FlushAsync();
+```
+
+`EncodeJson` ignores unknown keys. Dates and timestamps use integer days and
+microseconds. Decimal and variant values use strings; binary uses base64.
+Use strings for integers above 2^53. Missing required scalar or struct fields
+fail locally. An omitted required array or map encodes as empty. Encode calls
+can run concurrently; disposal waits for active calls. In
+[`examples/ProtoDynamic`](examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
+to the path of a file with the table JSON. Change the record to match your table.
+
 ### Acknowledgments and throughput
 
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
@@ -1082,6 +1110,7 @@ dotnet/
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
+│       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/
 │       │   └── AssemblyInfo.cs
 │       └── Native/                            # P/Invoke layer (internal)
@@ -1103,6 +1132,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
+    ├── ProtoDynamic/                          # Protobuf from table JSON
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     └── JsonPat/                               # JSON ingestion with a personal access token
