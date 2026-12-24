@@ -199,19 +199,7 @@ public sealed record StreamConfigurationOptions
         init => StreamPausedMaxWaitTime = FromMilliseconds(value);
     }
 
-    /// <summary>
-    /// Callback for acknowledgments and errors, without waiting with
-    /// <see cref="TypedZerobusStream.WaitForOffset(long)"/> after each record. Still call
-    /// <see cref="TypedZerobusStream.Flush()"/> once at the end. <c>null</c> (the default) sets
-    /// no callback.
-    /// </summary>
-    /// <remarks>
-    /// Beta: this API may change in a minor release before it is stable. See <see cref="IAckCallback"/>.
-    /// The SDK keeps the callback alive until the stream is disposed. A callback that references
-    /// its stream keeps the stream alive until you dispose it; always dispose the stream.
-    /// The callback must be thread-safe when one instance serves more than one stream, as with
-    /// a reused options object or a recreated stream.
-    /// </remarks>
+    /// <summary>Beta: callback for acknowledgments and errors; <c>null</c> (default) disables it. See <see cref="IAckCallback"/>.</summary>
     public IAckCallback? AckCallback { get; init; }
 
     /// <summary>

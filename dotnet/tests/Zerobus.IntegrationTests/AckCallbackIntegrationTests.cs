@@ -1,5 +1,6 @@
 #pragma warning disable ZEROBUS0001 // Exercise the untyped stream APIs where they are the only option.
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -139,13 +140,56 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task OnError_ReportsFailedOffsetWithCoreText()
+    public async Task FailedRecreate_ReleasesCallbackAndSourceCanRetry()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
         [
+            MockResponses.CreateStreamResponse("ack_recreate_failure"),
+            MockResponses.ErrorResponse(StatusCode.Unavailable, "recreate unavailable"),
+            MockResponses.CreateStreamResponse("ack_recreate_retry"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var weakCallback = FailRecreateAndRetry(sdk);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.That(weakCallback.IsAlive, Is.False, "The callback registration was not released.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailRecreateAndRetry(ZerobusSdk sdk)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        using var source = sdk.CreateJsonStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
+        source.Close();
+
+        var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(source));
+        Assert.That(ex!.IsRetryable, Is.True);
+        using (var retried = sdk.RecreateStream(source))
+        {
+            _ = retried.IngestRecord("{\"id\":0}");
+            retried.Flush();
+        }
+        Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0 }));
+        return weakCallback;
+    }
+
+    [Test]
+    public async Task OnError_ReportsFailedOffsetWithCoreText()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        // The mock sends this status text for errors after stream creation.
+        const string statusText = "mock response indicated stop";
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
             MockResponses.CreateStreamResponse("ack_error"),
-            MockResponses.ErrorResponse(StatusCode.Internal, "injected server failure"),
+            MockResponses.ErrorResponse(StatusCode.Internal, statusText),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         var callback = new RecordingAckCallback();
@@ -165,7 +209,6 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         await WaitUntilAsync(() => !callback.Errors.IsEmpty, "The callback did not report the failed record.");
         var error = callback.Errors.ToArray().First();
         Assert.That(error.Offset, Is.EqualTo(0L));
-        // The core reports the closed stream with the server status code.
-        Assert.That(error.Message, Does.StartWith("Stream is closed: code: 'Internal error'"));
+        Assert.That(error.Message, Is.Not.Empty.And.Contains(statusText));
     }
 }

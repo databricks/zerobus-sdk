@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -66,35 +67,9 @@ public class AckCallbackTests
     {
         var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
 
+        Assert.That(AckCallbackRegistration.Attach(null, ref native), Is.Null);
         Assert.That(native.AckOnAck, Is.EqualTo(IntPtr.Zero));
         Assert.That(native.AckOnError, Is.EqualTo(IntPtr.Zero));
-        Assert.That(native.AckUserData, Is.EqualTo(IntPtr.Zero));
-    }
-
-    [Test]
-    public void Attach_WithCallback_SetsPointersAndReleasesOnce()
-    {
-        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
-        var callback = new RecordingCallback();
-
-        var registration = AckCallbackRegistration.Attach(callback, ref native);
-
-        Assert.That(registration, Is.Not.Null);
-        Assert.That(native.AckOnAck, Is.Not.EqualTo(IntPtr.Zero));
-        Assert.That(native.AckOnError, Is.Not.EqualTo(IntPtr.Zero));
-        Assert.That(native.AckUserData, Is.Not.EqualTo(IntPtr.Zero));
-        registration!.Release();
-    }
-
-    [Test]
-    public void Attach_NullCallback_ReturnsNullAndLeavesPointersNull()
-    {
-        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
-
-        var registration = AckCallbackRegistration.Attach(null, ref native);
-
-        Assert.That(registration, Is.Null);
-        Assert.That(native.AckOnAck, Is.EqualTo(IntPtr.Zero));
         Assert.That(native.AckUserData, Is.EqualTo(IntPtr.Zero));
     }
 
@@ -123,6 +98,7 @@ public class AckCallbackTests
     }
 
     [Test]
+    [NonParallelizable]
     public void Trampolines_ContainCallbackExceptions_AndKeepDelivering()
     {
         var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
@@ -131,16 +107,24 @@ public class AckCallbackTests
         var onAck = Marshal.GetDelegateForFunctionPointer<AckOnAckDelegate>(native.AckOnAck);
         var onError = Marshal.GetDelegateForFunctionPointer<AckOnErrorDelegate>(native.AckOnError);
         var message = Marshal.StringToCoTaskMemUTF8("core failure");
+        var factory = new NativeLogBridgeTests.StubLoggerFactory();
         try
         {
+            ZerobusSdk.SetLoggerFactory(factory);
             // Each call must return normally even though the callback throws.
             Assert.DoesNotThrow(() => onAck(1, native.AckUserData));
             Assert.DoesNotThrow(() => onError(2, message, native.AckUserData));
             callback.ThrowOnAck = false;
             Assert.DoesNotThrow(() => onAck(3, native.AckUserData));
+            Assert.That(factory.Entries, Is.EqualTo(new[]
+            {
+                ("Databricks.Zerobus", LogLevel.Error, "Zerobus: IAckCallback.OnAck threw for offset 1."),
+                ("Databricks.Zerobus", LogLevel.Error, "Zerobus: IAckCallback.OnError threw for offset 2."),
+            }));
         }
         finally
         {
+            ZerobusSdk.SetLoggerFactory(null);
             Marshal.FreeCoTaskMem(message);
             registration.Release();
         }
@@ -186,9 +170,13 @@ public class AckCallbackTests
         var weakCallback = new WeakReference(callback);
         var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
         var registration = AckCallbackRegistration.Attach(callback, ref native)!;
+        var onAck = Marshal.GetDelegateForFunctionPointer<AckOnAckDelegate>(native.AckOnAck);
         registration.AddRef();
         registration.Release();
+        onAck(1, native.AckUserData);
+        Assert.That(callback.Acks, Is.EqualTo(new long[] { 1 }));
         registration.Release();
+        Assert.DoesNotThrow(() => onAck(2, IntPtr.Zero));
         return weakCallback;
     }
 
@@ -221,24 +209,5 @@ public class AckCallbackTests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
-    }
-
-    [Test]
-    public void Release_AfterLastReference_FreesHandleAndTrampolineIgnoresNull()
-    {
-        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
-        var callback = new RecordingCallback();
-        var registration = AckCallbackRegistration.Attach(callback, ref native)!;
-        var userData = native.AckUserData;
-        var onAck = Marshal.GetDelegateForFunctionPointer<AckOnAckDelegate>(native.AckOnAck);
-
-        registration.AddRef();
-        registration.Release();
-        onAck(1, userData);
-        registration.Release();
-
-        // A null user_data is ignored rather than dereferenced.
-        Assert.DoesNotThrow(() => onAck(2, IntPtr.Zero));
-        Assert.That(callback.Acks, Is.EqualTo(new long[] { 1 }));
     }
 }

@@ -2,7 +2,8 @@ namespace Databricks.Zerobus;
 
 /// <summary>
 /// Receives acknowledgments and errors for a stream without polling.
-/// Set it on <see cref="StreamConfigurationOptions.AckCallback"/>.
+/// Set it on <see cref="StreamConfigurationOptions.AckCallback"/>. Call
+/// <see cref="TypedZerobusStream.Flush()"/> after ingesting records.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -11,20 +12,21 @@ namespace Databricks.Zerobus;
 /// <para>
 /// The SDK calls these methods on one of its runtime threads, in offset order per stream, one
 /// call at a time per stream. A recreated stream starts its offsets again at zero. On a stream
-/// failure, <see cref="OnError"/> runs for each pending record.
-/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays those records, so an error
-/// does not always mean that the record was lost. Keep the
+/// failure, <see cref="OnError"/> runs for each pending ingest submission; one batch is one
+/// submission. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays those records,
+/// so an error does not always mean that the records were lost. Keep the
 /// callbacks short. A slow callback delays later callbacks of that stream.
 /// One instance that serves more than one stream, as with a reused options object or a
 /// recreated stream, can be called by those streams at the same time, so it must be thread-safe.
 /// </para>
 /// <para>
-/// A callback that references its stream keeps the stream alive until you dispose it. Always
-/// dispose the stream.
+/// The SDK keeps the callback alive until the stream is disposed. A callback that references its
+/// stream keeps the stream alive until you dispose it. Always dispose the stream.
 /// </para>
 /// <para>
-/// Do not call back into the owning stream from a callback, and do not wait for anything that
-/// the thread closing or disposing the stream holds: dispose and the finalizer wait for a running
+/// Do not call the owning stream from a callback. Do not call a synchronous SDK method from a
+/// callback, on any stream. Hand that work to another thread. Do not wait for anything that the
+/// thread closing or disposing the stream holds: dispose and the finalizer wait for a running
 /// callback, so either can block them. A running callback can still run after close returns.
 /// </para>
 /// <para>
@@ -49,8 +51,9 @@ public interface IAckCallback
     void OnAck(long offset);
 
     /// <summary>
-    /// Called when the SDK reports an error for an offset. A stream failure reports each
-    /// pending record; a recreated stream can replay that record with a new offset.
+    /// Called when the SDK reports an error for an offset. A stream failure reports each pending
+    /// ingest submission; one batch is one submission. A recreated stream can replay its records
+    /// with an offset in the new stream.
     /// </summary>
     /// <param name="offset">The offset the error applies to.</param>
     /// <param name="message">The error text from the SDK core, as reported.</param>

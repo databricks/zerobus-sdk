@@ -50,7 +50,7 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
 stream.Dispose(); // Drain pending callbacks before reading their count.
-Console.WriteLine($"Flush completed; received {ackCallback.AckCount} ack callbacks.");
+Console.WriteLine($"Flush completed; received {ackCallback.AckCount} ack callback(s) for the batch.");
 
 sealed class BatchAckCallback : IAckCallback
 {

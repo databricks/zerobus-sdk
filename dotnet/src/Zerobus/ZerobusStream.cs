@@ -367,7 +367,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// Callers already waiting for that close still receive its failure. Other calls on the stream
     /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
     /// calls return. If the stream is disposed during that wait, an async call's task reports
-    /// <see cref="ObjectDisposedException"/>.
+    /// <see cref="ObjectDisposedException"/>. With an ack callback, close also waits up to
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (default 5 seconds; no bound
+    /// for <see cref="Timeout.InfiniteTimeSpan"/>).
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
@@ -508,15 +510,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
+    /// <inheritdoc cref="Dispose()" path="/summary"/>
     /// <remarks>
-    /// Waits asynchronously for canceled async native operations. After a canceled flush,
-    /// disposal can wait about twice FlushTimeout (about ten minutes with the default), because
-    /// close flushes again. With an ack callback, close also waits up to
-    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> for queued callbacks;
-    /// <see cref="Timeout.InfiniteTimeSpan"/> removes that bound. The timeout does not stop a
-    /// callback that is already running, so disposal waits for it to return. If every close wait
-    /// was canceled, disposal reports a close failure after freeing the stream.
+    /// <inheritdoc cref="Dispose()" path="/remarks/node()"/>
+    /// Waits asynchronously for canceled async native operations.
     /// </remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()

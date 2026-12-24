@@ -553,7 +553,7 @@ public class NativeLogBridgeTests
         }
     }
 
-    private sealed class StubLoggerFactory(Func<string, LogLevel, bool>? enabled = null) : ILoggerFactory
+    internal sealed class StubLoggerFactory(Func<string, LogLevel, bool>? enabled = null) : ILoggerFactory
     {
         private readonly Func<string, LogLevel, bool>? _enabled = enabled;
         public ConcurrentQueue<(string Category, LogLevel Level, string Message)> Entries { get; } = new();

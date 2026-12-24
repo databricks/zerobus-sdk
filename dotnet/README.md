@@ -78,9 +78,10 @@ sealed class AckLogger : IAckCallback
 
 - Callbacks run on an SDK thread, in offset order per stream, one at a time. Keep them short:
   a slow callback delays later callbacks of that stream.
-- Do not call the owning stream from a callback. Do not wait in a callback for anything the
-  closing or disposing thread holds. Dispose waits for a callback that is already running; a
-  callback can still run after close returns.
+- Do not call the owning stream from a callback. Do not call a synchronous SDK method from a
+  callback, on any stream. Hand that work to another thread. Do not wait in a callback for
+  anything the closing or disposing thread holds. Dispose waits for a callback that is already
+  running; a callback can still run after close returns.
 - An exception thrown by a callback is caught, reported through the configured SDK logger when
   set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
 - The SDK keeps the callback alive until the stream is disposed. A callback that references its
@@ -88,8 +89,9 @@ sealed class AckLogger : IAckCallback
   that serves more than one stream, as with a reused options object or a recreated stream, can
   be called by those streams at the same time. Make it thread-safe.
 - `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
-  from 0. On a stream failure, `OnError` runs for each pending record. `RecreateStream` replays
-  those records, so an `OnError` does not always mean the record was lost.
+  from 0. On a stream failure, `OnError` runs for each pending ingest submission; one batch is
+  one submission. `RecreateStream` replays those records, so an `OnError` does not always mean
+  the records were lost.
 - Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open
   stream, close or dispose runs queued callbacks, within `CallbackMaxWaitTime`. The default is
   5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
@@ -864,9 +866,11 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 `CloseAsync` and `DisposeAsync` also block the caller thread until running sync calls return.
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
-(about ten minutes with the default timeout), plus close overhead. `DisposeAsync` waits
-for async operations and the close without blocking. If every wait for a close was
-canceled and that close fails, disposal frees the stream and then reports the failure.
+(about ten minutes with the default timeout), plus close overhead. With an ack callback, close
+also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
+`Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
+blocking. If every wait for a close was canceled and that close fails, disposal frees the
+stream and then reports the failure.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits
@@ -909,15 +913,16 @@ Call it once at startup. The setting is process-wide; the last call wins.
 
 ### Categories and levels
 
-| Native target                               | ILogger category                         |
+| Source / native target                      | ILogger category                         |
 | ------------------------------------------- | ---------------------------------------- |
 | `databricks_zerobus_ingest_sdk`             | `Databricks.Zerobus.Core`                |
 | `databricks_zerobus_ingest_sdk::<a>::<b>`   | `Databricks.Zerobus.Core.<a>.<b>`        |
 | `zerobus_ffi`                               | `Databricks.Zerobus.Native`              |
 | `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
 | any other target                            | `Databricks.Zerobus.Native`              |
+| managed callback failures                   | `Databricks.Zerobus`                     |
 
-Only the two root categories are stable. The suffixes follow native module
+The three categories without suffixes are stable. The native suffixes follow module
 paths and can change in any release, so set filters on the root categories.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
