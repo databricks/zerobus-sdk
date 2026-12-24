@@ -16,6 +16,7 @@ namespace Databricks.Zerobus.Native;
 internal sealed class HeadersProviderBridge
 {
     private readonly IHeadersProvider _provider;
+    private readonly CancellationToken _cancellationToken;
     private static readonly nuint HeadersMinSize =
         (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
 
@@ -40,9 +41,10 @@ internal sealed class HeadersProviderBridge
     public HeadersProviderCallback Callback { get; }
     public HeadersProviderFreeCallback FreeCallback { get; }
 
-    public HeadersProviderBridge(IHeadersProvider provider)
+    public HeadersProviderBridge(IHeadersProvider provider, CancellationToken cancellationToken = default)
     {
         _provider = provider;
+        _cancellationToken = cancellationToken;
         Callback = NativeCallback;
         FreeCallback = NativeFree;
     }
@@ -135,25 +137,7 @@ internal sealed class HeadersProviderBridge
             // Enumerate instead of ToArray(): ToArray() reads Count and then copies, so a
             // ConcurrentDictionary that changes between the two gives null keys or throws.
             var headers = new List<KeyValuePair<string, string>>();
-            // The native thread blocks here until the provider finishes, for sync and
-            // async providers alike. A completed ValueTask (the default GetHeadersAsync)
-            // is read without allocating a Task. GetResult rethrows the provider's own
-            // exception, not an AggregateException, so the catch below reports it as before.
-            ValueTask<IDictionary<string, string>> pending;
-            var synchronizationContext = SynchronizationContext.Current;
-            try
-            {
-                SynchronizationContext.SetSynchronizationContext(null);
-                pending = _provider.GetHeadersAsync();
-            }
-            finally
-            {
-                SynchronizationContext.SetSynchronizationContext(synchronizationContext);
-            }
-
-            var source = pending.IsCompleted
-                ? pending.GetAwaiter().GetResult()
-                : pending.AsTask().GetAwaiter().GetResult();
+            var source = GetSource();
             if (source != null)
             {
                 foreach (var header in source)
@@ -232,6 +216,34 @@ internal sealed class HeadersProviderBridge
         }
 
         return result;
+    }
+
+    // The native thread blocks here until the provider finishes, for sync and async
+    // providers alike. A completed ValueTask (the default GetHeadersAsync) is read without
+    // allocating a Task. GetResult rethrows the provider's own exception, not an
+    // AggregateException, so the caller reports it as before. Once the token is canceled,
+    // the provider is not called, and its cancellation is reported as the canceled error.
+    private IDictionary<string, string>? GetSource()
+    {
+        if (_cancellationToken.IsCancellationRequested)
+            throw StreamAuth.CanceledCredentialError();
+        var synchronizationContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            var pending = _provider.GetHeadersAsync(_cancellationToken);
+            return pending.IsCompleted
+                ? pending.GetAwaiter().GetResult()
+                : pending.AsTask().GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+        {
+            throw StreamAuth.CanceledCredentialError();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+        }
     }
 
     // A non-null message always signals an error: a NULL ErrorMessage means success.

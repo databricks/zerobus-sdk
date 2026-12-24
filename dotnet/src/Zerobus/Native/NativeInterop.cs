@@ -878,7 +878,7 @@ internal static class NativeInterop
                 case StreamAuth.HeadersProviderAuth headers:
                     // The handle roots the bridge, and with it both delegates,
                     // until the FFI calls FreeUserData.
-                    var bridge = new HeadersProviderBridge(headers.Provider);
+                    var bridge = new HeadersProviderBridge(headers.Provider, headers.CancellationToken);
                     native.Kind = CStreamAuthKind.HeadersProvider;
                     native.HeadersCallback = Marshal.GetFunctionPointerForDelegate(bridge.Callback);
                     native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);

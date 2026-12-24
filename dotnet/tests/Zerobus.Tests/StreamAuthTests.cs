@@ -12,6 +12,45 @@ namespace Databricks.Zerobus.Tests;
 [NonParallelizable]
 public class StreamAuthTests
 {
+    [Test]
+    public void TokenRefreshBufferRejectsOnlyNegativeValues()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+        Assert.DoesNotThrow(() => builder.TokenRefreshBuffer(TimeSpan.FromTicks(1)));
+        Assert.DoesNotThrow(() => builder.TokenRefreshBuffer(TimeSpan.MaxValue));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.TokenRefreshBuffer(TimeSpan.FromSeconds(-1)));
+        builder.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenCacheEnabled(true));
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenRefreshBuffer(TimeSpan.Zero));
+    }
+
+    [Test]
+    public void AsyncFactoriesValidateSuppliers()
+    {
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.Headers(null!, CancellationToken.None));
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.Federated((Func<CancellationToken, Task<string>>)null!));
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.Federated((Func<CancellationToken, Task<string>>)null!, "clientId"));
+        Assert.Throws<ArgumentException>(() => StreamAuth.Federated(_ => Task.FromResult("external"), " "));
+    }
+
+    // Compile-level check: the async and sync Federated overloads resolve for lambdas,
+    // method groups and named arguments without ambiguity.
+    [Test]
+    public void FederatedOverloadsResolveForSyncAndAsyncSuppliers()
+    {
+        static string Sync() => "external";
+        static Task<string> Async(CancellationToken _) => Task.FromResult("external");
+        var token = CancellationToken.None;
+        Assert.That(StreamAuth.Federated(Sync), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(() => "external"), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(Sync, "clientId"), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(Async), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(_ => Task.FromResult("external")), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(Async, "clientId"), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(Async, cancellationToken: token), Is.InstanceOf<StreamAuth.FederatedAuth>());
+        Assert.That(StreamAuth.Federated(Async, "clientId", token), Is.InstanceOf<StreamAuth.FederatedAuth>());
+    }
+
     [TestCase(null, "secret", "clientId", true)]
     [TestCase("id", null, "clientSecret", true)]
     [TestCase("", "secret", "clientId", false)]

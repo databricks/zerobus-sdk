@@ -1092,6 +1092,12 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
     public static extern void SdkBuilderFree(IntPtr builder);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    internal static extern void SdkBuilderTokenCacheEnabled(IntPtr builder, [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    internal static extern void SdkBuilderTokenRefreshBufferMs(IntPtr builder, ulong bufferMs);
+
     // --- Dynamic protobuf schema ---
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_from_uc_json")]

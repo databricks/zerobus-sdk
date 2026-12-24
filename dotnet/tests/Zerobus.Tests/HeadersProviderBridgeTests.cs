@@ -460,4 +460,145 @@ public class HeadersProviderBridgeTests
             NativeMethods.FreeHeaders(ref asyncResult);
         }
     }
+
+    private sealed class ThrowingAsyncHeadersProvider(Exception exception) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            throw exception;
+        }
+    }
+
+    // The token given to StreamAuth.Headers is canceled during the call; the provider observes
+    // it, and the cancellation is terminal with the canceled message.
+    private sealed class CancelingHeadersProvider(CancellationTokenSource lifetime) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            lifetime.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            return new Dictionary<string, string>();
+        }
+    }
+
+    private sealed class CountingHeadersProvider : IHeadersProvider
+    {
+        public int Calls;
+
+        public IDictionary<string, string> GetHeaders()
+        {
+            Interlocked.Increment(ref Calls);
+            return new Dictionary<string, string>();
+        }
+    }
+
+    [Test]
+    public void Headers_CanceledBeforeCall_IsTerminalAndProviderIsNotCalled()
+    {
+        using var lifetime = new CancellationTokenSource();
+        lifetime.Cancel();
+        var provider = new CountingHeadersProvider();
+        var auth = (StreamAuth.HeadersProviderAuth)StreamAuth.Headers(provider, lifetime.Token);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(auth.Provider, auth.CancellationToken));
+
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Contain("The credential supplier was canceled."));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Not.Contain("retryable"));
+            Assert.That(provider.Calls, Is.Zero);
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    [Test]
+    public void Headers_CanceledDuringCall_IsTerminal()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var auth = (StreamAuth.HeadersProviderAuth)StreamAuth.Headers(new CancelingHeadersProvider(lifetime), lifetime.Token);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(auth.Provider, auth.CancellationToken));
+
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Contain("The credential supplier was canceled."));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Not.Contain("retryable"));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    // An OperationCanceledException from the provider while the token is live keeps the
+    // permanent classification of any other exception.
+    [Test]
+    public void Headers_CancellationWhileLive_KeepsPermanentClassification()
+    {
+        using var lifetime = new CancellationTokenSource();
+        var auth = (StreamAuth.HeadersProviderAuth)StreamAuth.Headers(
+            new ThrowingAsyncHeadersProvider(new OperationCanceledException("provider timed out")), lifetime.Token);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(auth.Provider, auth.CancellationToken));
+
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("provider timed out"));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    // StreamAuth.Headers adapts the provider to the synchronous bridge. Its exceptions
+    // keep the retry classification of IHeadersProvider: a retryable ZerobusException is
+    // marked temporary, any other exception is a plain permanent message.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void Headers_ProviderException_SetsNativeRetryFlag(bool retryable)
+    {
+        var exception = retryable
+            ? new ZerobusException("boom", isRetryable: true)
+            : (Exception)new InvalidOperationException("boom");
+        var auth = (StreamAuth.HeadersProviderAuth)StreamAuth.Headers(new ThrowingAsyncHeadersProvider(exception));
+        var result = default(CHeaders);
+        var expected = IntPtr.Zero;
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(auth.Provider));
+
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            var text = Marshal.PtrToStringUTF8(result.ErrorMessage);
+            if (retryable)
+            {
+                expected = ExpectedRetryableMessage("boom");
+                Assert.That(text, Is.EqualTo(Marshal.PtrToStringUTF8(expected)));
+            }
+            else
+            {
+                Assert.That(text, Is.EqualTo("boom"));
+            }
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+            if (expected != IntPtr.Zero) NativeMethods.FreeErrorMessage(expected);
+        }
+    }
 }
