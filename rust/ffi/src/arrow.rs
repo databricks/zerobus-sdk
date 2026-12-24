@@ -1654,14 +1654,9 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
         spawn_arrow(
             async move {
                 let batches = stream.get_unacked_batches().await?;
-                // IPC encoding is CPU work; keep it off the runtime workers. The
-                // batches drop in the closure, before this task drops `stream`,
-                // as C Data free requires.
-                match tokio::task::spawn_blocking(move || arrow_batches_to_ipc(batches)).await {
-                    Ok(batches) => batches,
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(_) => unreachable!("the static FFI runtime is never dropped"),
-                }
+                // The batches drop in the encoder, before this task drops
+                // `stream`, as C Data free requires.
+                encode_off_runtime(batches, arrow_batches_to_ipc).await
             },
             callback,
             user_data,
@@ -1672,7 +1667,21 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
     })
 }
 
-fn invoke_batch_array_async_callback(
+// IPC encoding is CPU work, so `encode` runs off the runtime workers and drops
+// `batches` there. A panic in `encode` resumes on the calling task, so
+// `spawn_arrow` reports it as `ZEROBUS_ERROR_PANIC`.
+pub(crate) async fn encode_off_runtime(
+    batches: Vec<RecordBatch>,
+    encode: fn(Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>>,
+) -> ZerobusResult<Vec<Box<[u8]>>> {
+    match tokio::task::spawn_blocking(move || encode(batches)).await {
+        Ok(batches) => batches,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => unreachable!("the static FFI runtime is never dropped"),
+    }
+}
+
+pub(crate) fn invoke_batch_array_async_callback(
     callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut c_void),
     batches: Vec<Box<[u8]>>,
     result: CResult,

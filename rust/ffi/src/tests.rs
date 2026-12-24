@@ -1,5 +1,6 @@
 use crate::arrow::{
-    default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
+    default_arrow_stream_configuration_options, encode_off_runtime,
+    invoke_batch_array_async_callback, read_arrow_stream_configuration_options, spawn_arrow,
     spawn_arrow_bool, spawn_arrow_offset, ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
@@ -4656,6 +4657,28 @@ extern "C" fn record_create_panic(
     );
 }
 
+// Records an empty array as -1, so `assert_panic_outcome` checks it.
+extern "C" fn record_batch_array_panic(
+    batches: CArrowBatchArray,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let is_empty = batches.batches.is_null() && batches.lengths.is_null() && batches.count == 0;
+    record_panic_outcome(
+        user_data,
+        if is_empty { -1 } else { batches.count as i64 },
+        false,
+        result,
+    );
+}
+
+#[allow(clippy::result_large_err)]
+fn panicking_ipc_encoder(
+    _batches: Vec<databricks_zerobus_ingest_sdk::RecordBatch>,
+) -> ZerobusResult<Vec<Box<[u8]>>> {
+    panic!("arrow async ipc encode boom");
+}
+
 fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
     assert_eq!(outcome.int_value, -1);
     assert!(!outcome.bool_value);
@@ -4698,6 +4721,26 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the create callback");
     assert_panic_outcome(&outcome, "arrow async create task boom");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(receiver.try_recv().is_err(), "callback must run only once");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
+
+    // The unacked read encodes on a blocking thread; its panic must reach the
+    // task, so the callback gets PANIC and an empty array.
+    let (user_data, receiver) = panic_recorder();
+    let callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut std::ffi::c_void) =
+        record_batch_array_panic;
+    spawn_arrow(
+        encode_off_runtime(Vec::new(), panicking_ipc_encoder),
+        callback,
+        user_data,
+        Vec::new(),
+        invoke_batch_array_async_callback,
+    );
+    let outcome = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a panicking encoder must still invoke the batch array callback");
+    assert_panic_outcome(&outcome, "arrow async ipc encode boom");
     std::thread::sleep(Duration::from_millis(100));
     assert!(receiver.try_recv().is_err(), "callback must run only once");
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
