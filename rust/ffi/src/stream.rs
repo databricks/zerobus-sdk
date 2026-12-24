@@ -364,7 +364,7 @@ async fn catch_create_panic<T>(
     catch_task_panic(async move { create.await.map_err(CResult::error) }, Err).await
 }
 
-fn invoke_create_stream_async_callback<T>(
+pub(crate) fn invoke_create_stream_async_callback<T>(
     callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
     stream: *mut T,
     result: CResult,
@@ -378,7 +378,7 @@ fn invoke_create_stream_async_callback<T>(
     }))
     .is_err()
     {
-        tracing::error!("async create_stream callback panicked; contained at FFI boundary");
+        tracing::error!("async callback panicked; contained at FFI boundary");
     }
 
     if !callback_result.error_message.is_null() {

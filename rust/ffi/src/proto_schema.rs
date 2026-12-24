@@ -1,7 +1,7 @@
 //! Dynamic protobuf schema FFI surface.
 
 use crate::common::*;
-use crate::stream::SendPtr;
+use crate::stream::{invoke_create_stream_async_callback, SendPtr};
 use databricks_zerobus_ingest_sdk::schema::{
     descriptor_from_uc_schema, fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions,
     UcTableSchema,
@@ -9,7 +9,7 @@ use databricks_zerobus_ingest_sdk::schema::{
 use futures::FutureExt;
 use prost::Message;
 use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor};
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 use std::ptr;
@@ -139,6 +139,17 @@ const MAX_SCHEMA_FETCH_TIMEOUT_MS: u64 = u32::MAX as u64;
 /// the schema is NULL. The callback result and its error message are borrowed;
 /// copy the message before the callback returns. Do not free it.
 ///
+/// workspace_url must use https; http is accepted only for a loopback IP
+/// address, for tests. Errors the core finds after scheduling reach the
+/// callback, not the return value: ZEROBUS_ERROR_INVALID_TABLE_NAME unless
+/// table_name is catalog.schema.table, and ZEROBUS_ERROR_INVALID_UC_ENDPOINT
+/// for a malformed or non-https workspace_url. A failed token request gives
+/// ZEROBUS_ERROR_TOKEN_FETCH or ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+/// (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN. A
+/// failed table request gives ZEROBUS_ERROR_SCHEMA_FETCH, retryable for
+/// network errors, timeouts, 5xx (except 501), 408 and 429. A column type the
+/// SDK cannot map gives a non-retryable ZEROBUS_ERROR_INVALID_ARGUMENT.
+///
 /// timeout_ms applies to each HTTP request. 0 selects the 30 s default. The
 /// maximum is 4294967295 ms. A fetch cannot be cancelled.
 #[no_mangle]
@@ -217,18 +228,7 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
                     CResult::message(&panic_message(payload.as_ref()), false, ZEROBUS_ERROR_PANIC),
                 ),
             };
-            if std::panic::catch_unwind(AssertUnwindSafe(|| {
-                callback(schema, &callback_result, user_data.get());
-            }))
-            .is_err()
-            {
-                tracing::error!("async schema fetch callback panicked; contained at FFI boundary");
-            }
-            if !callback_result.error_message.is_null() {
-                unsafe {
-                    drop(CString::from_raw(callback_result.error_message));
-                }
-            }
+            invoke_create_stream_async_callback(callback, schema, callback_result, user_data.get());
         });
         true
     })

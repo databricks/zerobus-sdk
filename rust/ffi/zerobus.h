@@ -2143,6 +2143,17 @@ struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_tab
  * the schema is NULL. The callback result and its error message are borrowed;
  * copy the message before the callback returns. Do not free it.
  *
+ * workspace_url must use https; http is accepted only for a loopback IP
+ * address, for tests. Errors the core finds after scheduling reach the
+ * callback, not the return value: ZEROBUS_ERROR_INVALID_TABLE_NAME unless
+ * table_name is catalog.schema.table, and ZEROBUS_ERROR_INVALID_UC_ENDPOINT
+ * for a malformed or non-https workspace_url. A failed token request gives
+ * ZEROBUS_ERROR_TOKEN_FETCH or ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+ * (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN. A
+ * failed table request gives ZEROBUS_ERROR_SCHEMA_FETCH, retryable for
+ * network errors, timeouts, 5xx (except 501), 408 and 429. A column type the
+ * SDK cannot map gives a non-retryable ZEROBUS_ERROR_INVALID_ARGUMENT.
+ *
  * timeout_ms applies to each HTTP request. 0 selects the 30 s default. The
  * maximum is 4294967295 ms. A fetch cannot be cancelled.
  */

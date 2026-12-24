@@ -675,6 +675,20 @@ Use `zerobus_proto_schema_fetch_async` to fetch table metadata with OAuth client
 credentials and build a schema. See the [workspace URL format](../../README.md#1-connection-urls-and-workspace-id).
 A `timeout_ms` of 0 uses the 30-second default. The maximum is 4294967295 ms,
 and the timeout applies to each HTTP request. The fetch cannot be cancelled.
+The workspace URL must use `https`; `http` is accepted only for a loopback IP
+address, for tests.
+
+Errors found after scheduling reach the callback, not the return value:
+
+- `ZEROBUS_ERROR_INVALID_TABLE_NAME` unless the name is `catalog.schema.table`,
+  and `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` for a malformed or non-`https` URL.
+- A failed token request: `ZEROBUS_ERROR_TOKEN_FETCH` or
+  `ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE` (both retryable), or
+  a non-retryable `ZEROBUS_ERROR_INVALID_UC_TOKEN`.
+- A failed table request: `ZEROBUS_ERROR_SCHEMA_FETCH`, retryable for network
+  errors, timeouts, 5xx (except 501), 408 and 429.
+- A column type the SDK cannot map: non-retryable
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 
 A true return means the callback runs exactly once on an SDK runtime thread,
 possibly before the call returns. A false return means no callback. Keep
