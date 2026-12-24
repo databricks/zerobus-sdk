@@ -46,7 +46,12 @@ from typing import Any, List, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
-from zerobus.sdk.shared.auth import FederatedToken, OAuthCredentials, PersonalAccessToken
+from zerobus.sdk.shared.auth import (
+    FederatedToken,
+    OAuthCredentials,
+    PersonalAccessToken,
+    _require_non_empty_token,
+)
 from zerobus.sdk.shared.config import UnaryClientOptions
 from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
@@ -604,11 +609,13 @@ class ZerobusSdk:
             A :class:`UnaryClient`.
 
         Raises:
-            ValueError: ``auth`` is not one of the types above, or an option is out
-                of range (see :class:`UnaryClientOptions`).
-            NonRetriableException: The table name is empty or the endpoint cannot
-                be parsed. Credentials are first used on the first call.
+            ValueError: ``table_name`` is not a string or is empty or whitespace-only,
+                ``auth`` is not one of the types above, or an option is out of range
+                (see :class:`UnaryClientOptions`).
+            NonRetriableException: The endpoint cannot be parsed. Credentials are
+                first used on the first call.
         """
+        _require_non_empty_token(table_name, name="table_name")
         if isinstance(auth, OAuthCredentials):
             rust_client = await self._inner.create_unary_client(
                 table_name, options, client_id=auth.client_id, client_secret=auth.client_secret

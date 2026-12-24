@@ -99,10 +99,19 @@ async def test_non_json_record_type_raises_at_await():
         await make_client(1, UnaryClientOptions(record_type=RecordType.PROTO))
 
 
+@pytest.mark.parametrize("bad", ["", " ", None])
+async def test_create_rejects_empty_table_name(bad):
+    sdk = sdk_with_fake()
+    with pytest.raises(ValueError) as info:
+        await sdk.create_unary_client(bad, Headers())
+    assert str(info.value) == "table_name must be a non-empty string"
+    assert sdk._inner.calls == []
+
+
 async def test_native_create_maps_invalid_table_error():
-    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    native = core.aio.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
     with pytest.raises(NonRetriableException):
-        await sdk.create_unary_client("", Headers())
+        await native.create_unary_client("", headers_provider=Headers())
 
 
 async def test_native_auth_modes():
