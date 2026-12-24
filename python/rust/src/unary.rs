@@ -348,6 +348,8 @@ impl UnaryClient {
 /// An async client that ingests JSON records into one table without opening a
 /// stream. Each call sends its batch in one request and resolves once the server
 /// confirms the records are durable. There are no offsets, `flush()` or `close()`.
+/// An exception raised by `HeadersProvider.get_headers()` is not retried; the
+/// call raises `NonRetriableException`.
 #[pyclass(name = "UnaryClient")]
 pub struct AsyncUnaryClient {
     inner: Arc<RustUnaryClient>,

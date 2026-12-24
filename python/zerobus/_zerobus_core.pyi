@@ -789,6 +789,8 @@ class aio:
         """Ingests JSON records into one table without opening a stream (async).
 
         One client can be shared by many tasks; concurrent calls run in parallel.
+        An exception raised by HeadersProvider.get_headers() is not retried; the
+        call raises NonRetriableException.
         """
 
         def ingest_records(self, records: List[str] | List[Any]) -> Awaitable[UnaryIngestResult]:
