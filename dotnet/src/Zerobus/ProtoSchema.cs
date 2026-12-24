@@ -15,6 +15,8 @@ public sealed class ProtoSchema : IDisposable
     private IntPtr _ptr;
     private byte[] _descriptorProto = [];
 
+    private static readonly TimeSpan MaxFetchTimeout = TimeSpan.FromTicks(uint.MaxValue * TimeSpan.TicksPerMillisecond);
+
     private ProtoSchema() { }
 
 #if DEBUG
@@ -23,6 +25,73 @@ public sealed class ProtoSchema : IDisposable
     internal static Action? InsideEncodeJsonForTest;
     internal int WaitingDisposeCountForTest => _lifetimeLock.WaitingWriteCount;
 #endif
+
+    /// <summary>
+    /// Fetches the schema of a Unity Catalog table and builds a schema from it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The workspace URL must use <c>https</c>. Plain <c>http</c> is accepted only for a loopback IP
+    /// address, for tests. The SDK mints a token with the client credentials. The token needs
+    /// <c>USE CATALOG</c> and <c>USE SCHEMA</c> on the parents and <c>SELECT</c> on the table.
+    /// </para>
+    /// <para>
+    /// <see cref="SchemaFetchOptions.Timeout"/> applies to each HTTP request. The default is 30 seconds.
+    /// </para>
+    /// <para>
+    /// Errors: <c>InvalidTableName</c> and <c>InvalidUcEndpoint</c> are not retryable. <c>TokenFetch</c>
+    /// and <c>TokenTemporarilyUnavailable</c> are retryable. <c>InvalidUcToken</c> is not retryable.
+    /// <c>SchemaFetch</c> is retryable for network errors, timeouts, and HTTP 5xx except 501, 408, and 429.
+    /// A column type the SDK cannot map gives a non-retryable <c>InvalidArgument</c>.
+    /// </para>
+    /// <para>
+    /// The fetch runs on an SDK runtime thread. Cancellation ends the task with
+    /// <see cref="OperationCanceledException"/>, but does not stop the HTTP requests. A schema that
+    /// the fetch delivers after cancellation is disposed.
+    /// </para>
+    /// </remarks>
+    /// <param name="workspaceUrl">The workspace URL. See the connection URL table in the README.</param>
+    /// <param name="tableName">The table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="clientId">OAuth 2.0 client ID.</param>
+    /// <param name="clientSecret">OAuth 2.0 client secret.</param>
+    /// <param name="options">Fetch options. Pass <c>null</c> to use the defaults.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only. The HTTP requests continue.</param>
+    /// <returns>A task that returns a schema that owns native resources.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">
+    /// A string contains a NUL character, or <paramref name="clientId"/> or <paramref name="clientSecret"/> is empty; thrown at the call.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="SchemaFetchOptions.Timeout"/> is not greater than zero or exceeds 4,294,967,295 ms; thrown at the call.
+    /// </exception>
+    /// <exception cref="ZerobusException">The returned task reports a fetch or conversion failure.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the task is canceled and the HTTP requests continue.</exception>
+    public static Task<ProtoSchema> FetchAsync(
+        string workspaceUrl,
+        string tableName,
+        string clientId,
+        string clientSecret,
+        SchemaFetchOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(workspaceUrl);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
+        ArgumentException.ThrowIfNullOrEmpty(clientSecret);
+        ThrowIfContainsNul(workspaceUrl, nameof(workspaceUrl), "workspace URL");
+        ThrowIfContainsNul(tableName, nameof(tableName), "table name");
+        ThrowIfContainsNul(clientId, nameof(clientId), "client ID");
+        ThrowIfContainsNul(clientSecret, nameof(clientSecret), "client secret");
+        var timeoutMs = ToTimeoutMilliseconds(options?.Timeout);
+
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<ProtoSchema>(cancellationToken);
+
+        NativeMethods.EnsureFfiAbi();
+        var fetchTask = NativeInterop.ProtoSchemaFetchAsync(
+            workspaceUrl, tableName, clientId, clientSecret, timeoutMs, FromOwnedHandle);
+        return AwaitFetchAsync(fetchTask, cancellationToken);
+    }
 
     /// <summary>
     /// Builds a schema from the JSON response for a Unity Catalog table.
@@ -45,6 +114,12 @@ public sealed class ProtoSchema : IDisposable
             throw error ?? new ZerobusException("Failed to build proto schema", isRetryable: false);
         }
 
+        return FromOwnedHandle(ptr);
+    }
+
+    // Copies the descriptor and takes ownership of ptr. On failure, frees ptr before it rethrows.
+    private static ProtoSchema FromOwnedHandle(IntPtr ptr)
+    {
         try
         {
             var bytes = NativeMethods.ProtoSchemaDescriptorBytes(ptr, out var length);
@@ -151,9 +226,54 @@ public sealed class ProtoSchema : IDisposable
     /// <summary>Frees the native schema if it was not disposed.</summary>
     ~ProtoSchema() => DisposeCore();
 
-    private static void ThrowIfContainsNul(string value, string paramName)
+    // Maps the timeout to whole milliseconds, rounding up. The FFI reads 0 as the 30 s default,
+    // so a positive value must never become 0.
+    private static ulong ToTimeoutMilliseconds(TimeSpan? timeout)
+    {
+        if (timeout is not { } value)
+            return 0;
+        if (value <= TimeSpan.Zero || value > MaxFetchTimeout)
+            throw new ArgumentOutOfRangeException(
+                "options", value, "Timeout must be greater than zero and no more than 4294967295 milliseconds.");
+        return (ulong)((value.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+    }
+
+    // A cancel only ends the wait. The continuation disposes a schema that the fetch delivers later.
+    private static Task<ProtoSchema> AwaitFetchAsync(Task<ProtoSchema> fetchTask, CancellationToken cancellationToken)
+    {
+        return cancellationToken.CanBeCanceled
+            ? AwaitCancellableFetchAsync(fetchTask, cancellationToken)
+            : fetchTask;
+    }
+
+    private static async Task<ProtoSchema> AwaitCancellableFetchAsync(
+        Task<ProtoSchema> fetchTask,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await fetchTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = fetchTask.ContinueWith(
+                static t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                        t.Result.Dispose();
+                    else if (t.IsFaulted)
+                        _ = t.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    private static void ThrowIfContainsNul(string value, string paramName, string subject = "JSON")
     {
         if (value.Contains('\0'))
-            throw new ArgumentException("The JSON contains a NUL character.", paramName);
+            throw new ArgumentException($"The {subject} contains a NUL character.", paramName);
     }
 }

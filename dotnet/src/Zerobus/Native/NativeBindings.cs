@@ -372,6 +372,14 @@ internal static class FfiArrowDictionaryHandling
 }
 
 /// <summary>
+/// Callback for <c>zerobus_proto_schema_fetch_async</c>. The schema is owned by the callee
+/// and is NULL on failure. The result is borrowed for the duration of the callback.
+/// Matches: void (*ProtoSchemaFetchAsyncCallback)(CZerobusProtoSchema* schema, const CResult* result, void* user_data)
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void ProtoSchemaFetchAsyncCallback(IntPtr schema, IntPtr result, IntPtr userData);
+
+/// <summary>
 /// Struct kinds accepted by zerobus_ffi_struct_size, for the structs this SDK
 /// mirrors. The values must match the ZEROBUS_STRUCT_* defines in zerobus.h.
 /// </summary>
@@ -959,6 +967,18 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_free")]
     internal static extern void ProtoSchemaFree(IntPtr schema);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_fetch_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool ProtoSchemaFetchAsync(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceUrl,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
+        ulong timeoutMs,
+        ProtoSchemaFetchAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
 
     // --- OAuth token ---
 

@@ -77,6 +77,93 @@ public class ProtoSchemaTests
         Assert.That(Assert.Throws<ArgumentException>(() => schema.EncodeJson("{}\0{}"))!.ParamName, Is.EqualTo("recordJson"));
     }
 
+    private const string FetchWorkspaceUrl = "http://127.0.0.1:1";
+    private const string FetchTableName = "main.analytics.events";
+
+    [Test]
+    public void FetchAsyncRejectsNullAndNulArgumentsAtTheCall()
+    {
+        Assert.That(Assert.Throws<ArgumentNullException>(() =>
+            ProtoSchema.FetchAsync(null!, FetchTableName, "id", "secret"))!.ParamName, Is.EqualTo("workspaceUrl"));
+        Assert.That(Assert.Throws<ArgumentNullException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, null!, "id", "secret"))!.ParamName, Is.EqualTo("tableName"));
+        Assert.That(Assert.Throws<ArgumentNullException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, null!, "secret"))!.ParamName, Is.EqualTo("clientId"));
+        Assert.That(Assert.Throws<ArgumentNullException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", null!))!.ParamName, Is.EqualTo("clientSecret"));
+
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl + '\0', FetchTableName, "id", "secret"))!.ParamName, Is.EqualTo("workspaceUrl"));
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName + '\0', "id", "secret"))!.ParamName, Is.EqualTo("tableName"));
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id\0", "secret"))!.ParamName, Is.EqualTo("clientId"));
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "sec\0ret"))!.ParamName, Is.EqualTo("clientSecret"));
+
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "", "secret"))!.ParamName, Is.EqualTo("clientId"));
+        Assert.That(Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", ""))!.ParamName, Is.EqualTo("clientSecret"));
+    }
+
+    [Test]
+    public void FetchAsyncRejectsTimeoutOutsideRange()
+    {
+        foreach (var timeout in new[] { TimeSpan.Zero, TimeSpan.FromMilliseconds(-1), TimeSpan.FromTicks(-1) })
+        {
+            var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
+                ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "secret",
+                    new SchemaFetchOptions { Timeout = timeout }));
+            Assert.That(ex!.Message, Does.Contain("greater than zero"));
+        }
+
+        var tooLong = TimeSpan.FromTicks((long)uint.MaxValue * TimeSpan.TicksPerMillisecond + 1);
+        var over = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "secret",
+                new SchemaFetchOptions { Timeout = tooLong }));
+        Assert.That(over!.Message, Does.Contain("4294967295"));
+    }
+
+    [Test]
+    public void FetchAsyncPreCanceledTokenCancelsWithoutNativeWork()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        // The workspace URL is invalid. A native call would fault the task instead of canceling it.
+        var task = ProtoSchema.FetchAsync("ftp://example.com", FetchTableName, "id", "secret", cancellationToken: cts.Token);
+        Assert.That(task.IsCanceled, Is.True);
+    }
+
+    [Test]
+    public void FetchAsyncInvalidTableNameIsNotRetryable()
+    {
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
+            await ProtoSchema.FetchAsync(FetchWorkspaceUrl, "bad", "id", "secret"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidTableName));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Does.Contain("catalog.schema.table"));
+    }
+
+    [Test]
+    public void FetchAsyncNonHttpsNonLoopbackUrlIsNotRetryable()
+    {
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
+            await ProtoSchema.FetchAsync("http://example.com", FetchTableName, "id", "secret"));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidUcEndpoint));
+        Assert.That(ex.IsRetryable, Is.False);
+    }
+
+    [Test]
+    public void FetchAsyncUnreachableLoopbackIsRetryable()
+    {
+        var options = new SchemaFetchOptions { Timeout = TimeSpan.FromSeconds(5) };
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
+            await ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "secret", options));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.TokenFetch));
+        Assert.That(ex.IsRetryable, Is.True);
+    }
+
 #if DEBUG
     // Uses the DEBUG-only ProtoSchema test hooks.
     [Test]

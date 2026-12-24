@@ -77,6 +77,8 @@
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
+- Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
+  Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example

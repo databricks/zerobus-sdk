@@ -10,10 +10,8 @@ var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET"
     ?? throw new InvalidOperationException("DATABRICKS_CLIENT_SECRET not set");
 var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
     ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
-var schemaPath = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_SCHEMA_FILE")
-    ?? throw new InvalidOperationException("ZEROBUS_TABLE_SCHEMA_FILE not set");
 
-using var schema = ProtoSchema.FromUnityCatalogJson(await File.ReadAllTextAsync(schemaPath));
+using var schema = await ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret);
 await using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)

@@ -44,19 +44,14 @@ stream.Flush();
 
 ### Protobuf from a Unity Catalog table
 
-Get the table metadata JSON with
-`GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL, where `{table}` is
-the full `catalog.schema.table` name. See the
-[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
-Use a workspace OAuth token or a personal access token for a principal with
-`USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. The token
-the SDK uses for streams and the token from `GetToken` do not work: they allow only
-Zerobus writes, and Unity Catalog rejects them.
-The SDK does not fetch this JSON. Pass the response body to `ProtoSchema`.
-Use the same table in `TableProperties` and in the JSON request.
+`ProtoSchema.FetchAsync` gets the table schema from Unity Catalog and builds the
+protobuf descriptor. Pass the workspace URL, a table name in the form
+`catalog.schema.table`, and the client credentials. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL format.
 
 ```csharp
-using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
+using var schema = await ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret);
 using var stream = sdk.CreateProtoStream(
     new TableProperties(tableName, schema.DescriptorProto),
     StreamAuth.OAuth(clientId, clientSecret));
@@ -65,6 +60,26 @@ foreach (var json in records)
     stream.IngestRecord(schema.EncodeJson(json));
 }
 await stream.FlushAsync();
+```
+
+The fetch mints a workspace OAuth token with the client credentials. The principal
+needs `USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. The
+workspace URL must use `https`. `http` is accepted only for a loopback IP address,
+for tests. `SchemaFetchOptions.Timeout` sets the timeout for each HTTP
+request. The default is 30 seconds. See the `ProtoSchema` API reference for errors and
+cancellation.
+
+Alternative: if your code already has the table JSON from
+`GET /api/2.1/unity-catalog/tables/{table}`, where `{table}` is the full
+`catalog.schema.table` name, pass the response body to
+`ProtoSchema.FromUnityCatalogJson` instead. The SDK does not make the request in this
+case. Use a workspace OAuth token or a personal access token for a principal with the
+same privileges. The token the SDK uses for streams and the token from `GetToken` do
+not work: they allow only Zerobus writes, and Unity Catalog rejects them. Use the same
+table in `TableProperties` and in the JSON request.
+
+```csharp
+using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
 ```
 
 `EncodeJson` ignores unknown keys, so a misspelled or extra key is dropped without
@@ -82,8 +97,10 @@ JSON arrays; maps and structs are JSON objects. Use strings for integers above
 2^53. A missing non-nullable scalar or struct column
 fails locally, at any depth. An omitted non-nullable array or map encodes as
 empty. Encode calls can run concurrently; disposal waits for active calls. In
-[`examples/ProtoDynamic`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
-to the path of a file with the table JSON. Change the record to match your table.
+[`examples/ProtoDynamic`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic), set
+`ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`,
+`DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`. Change the record to match
+your table.
 
 ### Acknowledgments and throughput
 
@@ -754,13 +771,35 @@ for that table. See [Protobuf from a Unity Catalog table](#protobuf-from-a-unity
 ```csharp
 public sealed class ProtoSchema : IDisposable
 {
+    public static Task<ProtoSchema> FetchAsync(
+        string workspaceUrl, string tableName, string clientId, string clientSecret,
+        SchemaFetchOptions? options = null, CancellationToken cancellationToken = default);
     public static ProtoSchema FromUnityCatalogJson(string tableJson);
     public ReadOnlyMemory<byte> DescriptorProto { get; }
     public byte[] EncodeJson(string recordJson);
     public void Dispose();
 }
+
+public sealed class SchemaFetchOptions
+{
+    public TimeSpan? Timeout { get; init; }   // null: 30 seconds
+}
 ```
 
+- `FetchAsync` runs the token request and the table request on an SDK runtime thread.
+  The task returns the schema, or a `ZerobusException` with the native `ErrorCode`
+  and `IsRetryable`. Errors: `InvalidTableName` and `InvalidUcEndpoint` are not retryable;
+  `TokenFetch` and `TokenTemporarilyUnavailable` are retryable; `InvalidUcToken` is not
+  retryable; `SchemaFetch` is retryable for network errors, timeouts, and HTTP 5xx except
+  501, 408, and 429. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
+- `Timeout` applies to each HTTP request. It must be greater than zero and at most
+  4,294,967,295 milliseconds. A value below 1 ms rounds up to 1 ms. Otherwise,
+  `FetchAsync` throws `ArgumentOutOfRangeException` at the call.
+- `FetchAsync` throws `ArgumentNullException` for a null argument, `ArgumentException` for
+  a NUL character or an empty client ID or secret, at the call.
+- Cancellation ends the task with `OperationCanceledException`. A token that is already
+  canceled starts no native work. Cancellation does not stop the HTTP requests. A schema
+  that the fetch delivers after cancellation is disposed by the SDK.
 - `FromUnityCatalogJson` takes the response body of
   `GET /api/2.1/unity-catalog/tables/{table}`. It throws `ArgumentNullException` for
   null, `ArgumentException` for a NUL character, and a non-retryable `ZerobusException`
