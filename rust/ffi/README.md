@@ -242,9 +242,9 @@ reports the flush timeout, or the stream's own error if the stream has failed. I
 budget runs out before a close gets its turn, close publishes anyway, so every earlier
 async ingest that has not yet queued its batch (still waiting for its turn or for
 capacity) fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds only if the
-batches it covers are already acknowledged. A wait or flush still running when close starts can fail; use the
-close result instead. Synchronous calls are not ordered with async calls. Before a
-synchronous flush or close, wait for all earlier ingest callbacks.
+batches it covers are already acknowledged. A wait or flush still running when close
+starts can fail; use the close result instead. Synchronous calls are not ordered with
+async calls. Before a synchronous flush or close, wait for all earlier ingest callbacks.
 
 For an IPC-only stream, pending operations still run after free, and the
 stream runs with them, headers-provider and token callbacks included, until the
