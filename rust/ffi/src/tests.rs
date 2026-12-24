@@ -7946,15 +7946,11 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
         }
     }
 
-    fn ipc_bytes(
-        batch: Option<&arrow_array::RecordBatch>,
-        schema: &arrow_schema::Schema,
-    ) -> Vec<u8> {
+    fn ipc_bytes(batch: &arrow_array::RecordBatch) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, schema).unwrap();
-        if let Some(batch) = batch {
-            writer.write(batch).unwrap();
-        }
+        let mut writer =
+            arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &batch.schema()).unwrap();
+        writer.write(batch).unwrap();
         writer.finish().unwrap();
         drop(writer);
         bytes
@@ -8001,7 +7997,7 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
     assert!(result.success && !sdk.is_null(), "SDK build should succeed");
 
     let table_c = CString::new(table).unwrap();
-    let schema_bytes = ipc_bytes(None, &schema);
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut opts = default_arrow_config();
     opts.recovery = false;
     let mut result = unwritten_result();
@@ -8020,7 +8016,7 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
 
     // Batch 0 is acknowledged; batch 1 stays unacknowledged after the failed flush.
     for (id, expect_flush_ok) in [(0, true), (1, false)] {
-        let bytes = ipc_bytes(Some(&batch(id)), &schema);
+        let bytes = ipc_bytes(&batch(id));
         let mut result = unwritten_result();
         let offset = crate::zerobus_arrow_stream_ingest_batch(
             stream,
