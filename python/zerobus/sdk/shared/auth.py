@@ -64,13 +64,14 @@ class FederatedToken:
     _cache_identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False, compare=False)
 
 
-def _require_non_empty_token(token: str) -> str:
+def _require_non_empty_token(token: str, name: str = "personal access token") -> str:
     """Return ``token`` unchanged if it is a string that is not empty or whitespace-only.
 
     Never echoes the token in the error. As in the Rust core, only the check strips it.
+    ``name`` names the value in the error message.
     """
     if not isinstance(token, str) or not token.strip():
-        raise ValueError("personal access token must be a non-empty string")
+        raise ValueError(f"{name} must be a non-empty string")
     return token
 
 
@@ -131,10 +132,8 @@ class OAuthCredentials:
     client_secret: str = field(repr=False)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.client_id, str) or not self.client_id.strip():
-            raise ValueError("client_id must be a non-empty string")
-        if not isinstance(self.client_secret, str) or not self.client_secret.strip():
-            raise ValueError("client_secret must be a non-empty string")
+        _require_non_empty_token(self.client_id, name="client_id")
+        _require_non_empty_token(self.client_secret, name="client_secret")
 
 
 __all__ = [
