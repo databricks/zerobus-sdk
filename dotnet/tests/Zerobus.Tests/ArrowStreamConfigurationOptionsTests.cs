@@ -98,12 +98,12 @@ public class ArrowStreamConfigurationOptionsTests
 
     [Test]
     public void InvalidCreateInput_ThrowsAtCall(
-        [Values("table", "name", "auth", "schema", "compression", "dictionary")] string invalid,
+        [Values("table", "name", "nul", "auth", "schema", "compression", "dictionary")] string invalid,
         [Values] bool useAsync)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         ArrowTableProperties? table = invalid == "table" ? null : new(
-            invalid == "name" ? null! : "catalog.schema.table",
+            invalid == "name" ? null! : invalid == "nul" ? "catalog.schema.table\0x" : "catalog.schema.table",
             invalid == "schema" ? ReadOnlyMemory<byte>.Empty : SchemaBytes);
         var auth = invalid == "auth" ? null : StreamAuth.OAuth("id", "secret");
         var options = invalid switch
@@ -120,6 +120,7 @@ public class ArrowStreamConfigurationOptionsTests
         {
             "table" or "name" or "auth" => Throws.TypeOf<ArgumentNullException>(),
             "schema" => Throws.TypeOf<ArgumentException>().With.Message.StartsWith("Arrow streams require a non-empty SchemaIpc."),
+            "nul" => Throws.TypeOf<ArgumentException>().With.Message.StartsWith("TableName must not contain a NUL character."),
             _ => Throws.TypeOf<ArgumentOutOfRangeException>(),
         });
     }
