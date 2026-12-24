@@ -1569,7 +1569,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// counted from this call. When it runs out, the callback reports the flush timeout
 /// (`ZEROBUS_ERROR_STREAM_CLOSED`, the same error as a flush that misses its
 /// acknowledgments). If the budget runs out before the flush's turn, the flush covers
-/// nothing and fails with the flush timeout.
+/// nothing and fails with the flush timeout, or with the stream's own error if the
+/// stream has failed.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

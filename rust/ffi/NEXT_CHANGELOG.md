@@ -58,7 +58,8 @@
   the operation share one `flush_timeout_ms` budget, counted from the call.
   `zerobus_arrow_stream_wait_for_offset_async` takes no turn and waits only for the
   acknowledgment. If the budget runs out before a flush gets its turn, the flush covers
-  nothing and fails with the flush timeout. A close publishes anyway, so every earlier
+  nothing and fails with the flush timeout, or with the stream's own error if the stream
+  has failed. A close publishes anyway, so every earlier
   async ingest that has not yet queued its batch fails with
   `ZEROBUS_ERROR_INVALID_STATE`.
 - Added `zerobus_sdk_recreate_arrow_stream`,

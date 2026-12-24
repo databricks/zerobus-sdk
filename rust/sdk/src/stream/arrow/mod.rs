@@ -1014,7 +1014,8 @@ impl ZerobusArrowStream {
     }
 
     /// Ordered async flush: waits for its turn, then flushes. If the turn takes the whole
-    /// budget, flush fails with the flush timeout error and never snapshots a target.
+    /// budget, flush fails with the stream's terminal error if one is set, else with the
+    /// flush timeout error. It never snapshots a target.
     #[cfg(feature = "internal-arrow-c-data")]
     pub(crate) async fn flush_ordered(
         &self,
@@ -1026,7 +1027,8 @@ impl ZerobusArrowStream {
             Ok(admission) => admission,
             Err(_expired) => {
                 error!(target: LOG_TARGET, "Flush timed out before its admission turn");
-                return Err(CloseCoordinator::flush_timeout_error());
+                let terminal_error = self.server_error_rx.borrow().clone();
+                return Err(terminal_error.unwrap_or_else(CloseCoordinator::flush_timeout_error));
             }
         };
         self.flush_with_admission(Some(submitted_at), move || drop(admission))

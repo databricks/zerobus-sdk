@@ -2752,6 +2752,89 @@ mod ffi_async_tests {
         .await
     }
 
+    /// Paused time. A stream that already failed with a terminal error must report that
+    /// error when its ordered flush times out waiting for its turn, not the retryable
+    /// "Flush timed out" error.
+    #[tokio::test]
+    async fn ordered_flush_timeout_returns_terminal_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        const FLUSH_BUDGET_MS: u64 = 3000;
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (mock_server, server_url) = start_mock_flight_server().await?;
+                let schema = create_test_arrow_schema();
+                mock_server
+                    .inject_responses(
+                        TABLE_NAME,
+                        vec![MockFlightResponse::Error {
+                            status: Status::invalid_argument("Permanent failure"),
+                            delay_ms: 0,
+                        }],
+                    )
+                    .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(crate::utils::TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .recovery(false)
+                    .flush_timeout_ms(FLUSH_BUDGET_MS)
+                    .build_arrow()
+                    .await?;
+                let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+                let offset = stream.ingest_batch(batch).await?;
+                // Confirm the failure is published before the flush starts.
+                let waited = stream
+                    .wait_for_offset(offset)
+                    .await
+                    .expect_err("terminal failure must surface as an error");
+                assert!(waited.to_string().contains("Permanent failure"));
+
+                tokio::time::pause();
+                let held = arrow_admission_ticket(&stream).wait().await;
+                let later = arrow_admission_ticket_timed(&stream);
+                let flush = flush_arrow_stream_ordered(&stream, later);
+                tokio::pin!(flush);
+                assert!(
+                    futures::poll!(flush.as_mut()).is_pending(),
+                    "flush must wait for the held turn"
+                );
+                tokio::time::advance(Duration::from_millis(FLUSH_BUDGET_MS + 1)).await;
+                let result = flush.as_mut().await;
+                drop(held);
+
+                let err = result.expect_err("flush must fail when its turn times out");
+                assert!(
+                    !err.to_string().contains("Flush timed out"),
+                    "flush must not hide the terminal error, got: {err}"
+                );
+                assert!(
+                    err.to_string().contains("Permanent failure"),
+                    "flush must return the real server error, got: {err}"
+                );
+                assert!(
+                    matches!(
+                        &err,
+                        databricks_zerobus_ingest_sdk::ZerobusError::StreamClosedError(status)
+                            if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::InvalidArgument
+                    ),
+                    "flush must keep the terminal status code, got: {err:?}"
+                );
+                assert_eq!(err.to_string(), waited.to_string());
+                assert_eq!(err.is_retryable(), waited.is_retryable());
+                assert!(!err.is_retryable(), "terminal error must not be retryable");
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
     /// The SDK drains for 500 ms after the close deadline before it finishes close.
     /// Copies the private `ROTATION_DRAIN_TIMEOUT_MS` in rust/sdk/src/stream/arrow/acks.rs.
     const CLOSE_DRAIN_MS: u64 = 500;
