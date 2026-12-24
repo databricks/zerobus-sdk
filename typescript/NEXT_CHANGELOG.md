@@ -47,6 +47,10 @@
 
 ### Bug Fixes
 
+- `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
+  an offset that the server acknowledged just before the timeout, so a retry does not
+  write the record twice.
+
 ### Documentation
 
 - Corrected the Avro value conventions in the README and `examples/avro/README.md`: a plain

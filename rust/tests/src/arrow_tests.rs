@@ -3362,6 +3362,104 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        /// Ingests `batches` batches, parks a wait for the last one after its timeout fires,
+        /// delivers the ACK for offset 0, then lets the wait check the watermark.
+        async fn wait_after_timeout_with_ack_zero(
+            batches: usize,
+        ) -> Result<Result<(), ZerobusError>, Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 200,
+                            ack_up_to_records: 1,
+                        },
+                        // Never triggers, so the mock does not auto-ack later batches.
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: i64::MAX,
+                            delay_ms: 0,
+                            ack_up_to_records: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .flush_timeout_ms(100)
+                .build_arrow()
+                .await?;
+
+            let delayed_ack_armed = mock_server.delayed_ack_armed();
+            tokio::time::pause();
+            let mut offset = 0;
+            for _ in 0..batches {
+                let batch = create_test_record_batch(
+                    schema.clone(),
+                    vec![1],
+                    vec![Some("timeout-boundary")],
+                );
+                offset = stream.ingest_batch(batch).await?;
+            }
+            run_with_paused_time_watchdog(delayed_ack_armed.notified()).await;
+
+            let (timeout_reached, timeout_proceed) = stream.arm_wait_timeout_barrier().await;
+            let mut wait = Box::pin(stream.wait_for_offset(offset));
+            assert!(
+                futures::poll!(wait.as_mut()).is_pending(),
+                "wait_for_offset must wait while the mock delays the ACK"
+            );
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+            tokio::select! {
+                result = &mut wait => panic!("wait returned before its timeout barrier: {result:?}"),
+                _ = timeout_reached.notified() => {}
+            }
+
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+            run_with_paused_time_watchdog(stream.wait_for_offset(0)).await?;
+            timeout_proceed.notify_one();
+            let result = run_with_paused_time_watchdog(wait).await;
+
+            tokio::time::resume();
+            if result.is_ok() {
+                stream.close().await?;
+            }
+            Ok(result)
+        }
+
+        #[tokio::test]
+        async fn test_wait_for_offset_timeout_ack_race_returns_success(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            wait_after_timeout_with_ack_zero(1).await??;
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_wait_for_offset_timeout_with_older_ack_still_times_out(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            match wait_after_timeout_with_ack_zero(2).await? {
+                Err(ZerobusError::StreamClosedError(status)) => {
+                    assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                }
+                other => panic!("an ACK for offset 0 must not confirm offset 1, got {other:?}"),
+            }
+            Ok(())
+        }
     }
 
     mod lifecycle_tests {

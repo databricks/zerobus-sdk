@@ -81,6 +81,9 @@
 - The deprecated `recreateStream(ZerobusStream)` now re-ingests the unacknowledged records of a
   stream that failed on its own and was not closed first. It previously replayed none of them,
   losing them. If they can't be read, its future fails.
+- `flush()` and `waitForOffset()` no longer throw a retryable timeout error for an
+  offset that the server acknowledged just before the timeout, so a retry does not
+  write the record twice.
 
 ### Documentation
 

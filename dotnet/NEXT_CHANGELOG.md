@@ -271,6 +271,9 @@
   unacknowledged records, so sending them again can duplicate them.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
+- `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
+  throw a retryable timeout `ZerobusException` for an offset that the server
+  acknowledged just before the timeout, so a retry does not write the record twice.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
