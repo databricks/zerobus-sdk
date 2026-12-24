@@ -139,7 +139,7 @@ def test_native_oauth_uses_client_credentials():
             )
             with pytest.raises(NonRetriableException):
                 client.ingest_records([{"id": 1}])
-            assert endpoint.attempts >= 1
+            assert endpoint.attempts == 1
             assert len(token_endpoint.requests) == 1
             request = token_endpoint.requests[0]
             assert request["form"]["grant_type"] == "client_credentials"
@@ -160,7 +160,7 @@ def test_native_pat_skips_token_endpoint():
             )
             with pytest.raises(NonRetriableException):
                 client.ingest_records([{"id": 1}])
-            assert endpoint.attempts >= 1
+            assert endpoint.attempts == 1
             assert token_endpoint.requests == []
     finally:
         token_endpoint.close()
