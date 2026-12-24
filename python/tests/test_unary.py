@@ -345,6 +345,23 @@ def test_headers_provider_is_called_on_every_attempt():
     assert provider.calls == 3
 
 
+def test_headers_provider_error_is_not_retried():
+    class FailingHeaders(Headers):
+        calls = 0
+
+        def get_headers(self):
+            self.calls += 1
+            raise RuntimeError("token refresh failed")
+
+    provider = FailingHeaders()
+    with RefusingEndpoint(GRPC_UNAVAILABLE) as endpoint:
+        client = _client(endpoint.port, _fast_retries(), provider)
+        with pytest.raises(NonRetriableException, match="HeadersProvider"):
+            client.ingest_record({"id": 1})
+        assert endpoint.attempts == 0
+    assert provider.calls == 1
+
+
 def test_one_client_serves_two_threads_in_parallel():
     barrier = threading.Barrier(2, timeout=10)
     broken = []
