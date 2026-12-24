@@ -202,6 +202,15 @@
   ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
   Migration: ack callbacks must return, and must not wait on the thread that
   frees or closes the stream.
+- Token request errors now include only the HTTP status and the OAuth `error`
+  and `error_description` fields (or the Databricks `error_code` and `message`
+  fields), each capped at 256 characters with control, whitespace and invisible
+  format characters flattened to single spaces, instead of the raw response
+  body. A response without these fields is reported as `response body omitted`,
+  and one that could not be read as `response body unreadable`. HTTP 408 and 429
+  are unchanged: they report the status and any `Retry-After` hint.
+  Migration: code that matched the server's raw error text should match those
+  fields instead.
 
 ### Documentation
 

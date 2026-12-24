@@ -53,6 +53,8 @@
 
 ### Bug Fixes
 
+- Token request errors, other than HTTP 408 and 429 (which report the status and any `Retry-After` hint without reading the body), now include only the HTTP status and the OAuth `error` and `error_description` fields, or the Databricks `error_code` and `message` fields, instead of the raw response body. Each value is capped at 256 characters, with control characters, whitespace and invisible format characters (such as bidi and zero-width characters) flattened to single spaces. A transport error's text, which names the URL (for example after too many redirects), is capped and cleaned the same way. The SDK buffers at most 16 KiB of an error response and omits the details once a chunk would go past that. A response without these fields, or one over that size, is reported as `response body omitted`, and one that could not be read as `response body unreadable`.
+
 ### Documentation
 
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
