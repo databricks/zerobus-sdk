@@ -91,8 +91,9 @@
   `max_ingest_payload_bytes` and `record_type`, with the Rust defaults. The timeout and the
   payload limit must be greater than 0 and `record_type` must be `UNSPECIFIED` or `JSON`,
   else creating the client raises `ValueError`. An integer option outside the 64-bit range
-  raises `ValueError` and a `bool` raises `TypeError`, both at once. With recovery on, a retried batch can be
-  written more than once (at-least-once). The async SDK does not have it yet.
+  raises `ValueError` and a `bool` raises `TypeError`, both at once. With recovery on, a
+  retried batch can be written more than once (at-least-once). The async SDK does not
+  have it yet.
 
 ### Bug Fixes
 
