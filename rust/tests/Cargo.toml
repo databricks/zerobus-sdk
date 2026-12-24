@@ -64,6 +64,10 @@ path = "src/log_callback_invalid_state_ffi_tests.rs"
 name = "avro_ffi_tests"
 path = "src/avro_ffi_tests.rs"
 
+[[test]]
+name = "stream_stats_tests"
+path = "src/stream_stats_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true

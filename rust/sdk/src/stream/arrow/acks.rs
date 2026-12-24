@@ -17,19 +17,21 @@ use tracing::{debug, error, info, warn};
 use super::batch::{
     oldest_pending_ack_deadline, PendingAckDeadline, PendingBatch, PendingBatchIdentity,
 };
-use super::close::{CloseCoordinator, CloseRequest, CloseState};
+use super::close::{CloseCoordinator, CloseRequest, CloseState, ErrorSource};
 use super::connection::{FlightResponseStream, RequestBodyControl};
 use super::metadata::FlightAckMetadata;
 use super::{ArrowStreamConfigurationOptions, BatchSender, ZerobusArrowStream};
 #[cfg(feature = "test-hooks")]
 use super::{TestHooks, TestNotifyGate};
 use crate::errors::ZerobusError;
-use crate::grpc_status::GrpcStatus;
+use crate::grpc_status::{GrpcCode, GrpcStatus};
 use crate::offset_generator::OffsetId;
 use crate::stats::{ReconnectReason, StatsExporter, StreamStat};
+use crate::stream_stats::{ServerErrorSender, StreamStatsState};
 use crate::ZerobusResult;
 
 const ROTATION_DRAIN_TIMEOUT_MS: u64 = 500;
+const ROTATION_MESSAGE: &str = "Server requested graceful stream rotation";
 const MAX_SERVER_ROTATION_GRACE: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// Owns the shared stream state and configuration used while processing ACKs.
@@ -39,7 +41,7 @@ pub(super) struct AckProcessor {
     pending_batches: Arc<Mutex<Vec<PendingBatch>>>,
     pending_notify: Arc<Notify>,
     request_send_failure: Arc<RequestSendFailure>,
-    server_error_tx: watch::Sender<Option<ZerobusError>>,
+    server_error_tx: ServerErrorSender,
     submitted_records: Arc<AtomicU64>,
     last_acked_records: Arc<AtomicU64>,
     is_paused: Arc<AtomicBool>,
@@ -48,6 +50,7 @@ pub(super) struct AckProcessor {
     options: ArrowStreamConfigurationOptions,
     close: CloseCoordinator,
     stats_exporter: Option<Arc<dyn StatsExporter>>,
+    stream_stats: Arc<StreamStatsState>,
     #[cfg(feature = "test-hooks")]
     test_hooks: Arc<TestHooks>,
 }
@@ -70,15 +73,24 @@ struct CloseDrain {
     /// The first observed ACK, concrete error, or deadline result.
     /// This remains unset only for an empty close target.
     selected: Option<ZerobusResult<()>>,
+    source: ErrorSource,
 }
 
 impl CloseDrain {
     fn new(request: CloseRequest, selected: Option<ZerobusResult<()>>) -> Self {
-        Self { request, selected }
+        Self {
+            request,
+            selected,
+            source: ErrorSource::Stream,
+        }
     }
 
-    fn selected(request: CloseRequest, outcome: ZerobusResult<()>) -> Self {
-        Self::new(request, Some(outcome))
+    fn local(request: CloseRequest, outcome: ZerobusResult<()>) -> Self {
+        Self {
+            request,
+            selected: Some(outcome),
+            source: ErrorSource::Local,
+        }
     }
 
     fn empty_target(request: CloseRequest) -> Self {
@@ -86,11 +98,11 @@ impl CloseDrain {
     }
 
     fn flush_timeout(request: CloseRequest) -> Self {
-        Self::selected(request, Err(CloseCoordinator::flush_timeout_error()))
+        Self::local(request, Err(CloseCoordinator::flush_timeout_error()))
     }
 
     fn rotation_interrupted(request: CloseRequest) -> Self {
-        Self::selected(request, Err(AckProcessor::rotation_error()))
+        Self::local(request, Err(AckProcessor::rotation_error()))
     }
 }
 
@@ -136,6 +148,7 @@ pub(super) enum AckProcessOutcome {
     Close {
         request: CloseRequest,
         outcome: ZerobusResult<()>,
+        source: ErrorSource,
     },
 }
 
@@ -231,6 +244,7 @@ struct AckProgress<'a> {
     last_ack_tx: &'a watch::Sender<Option<OffsetId>>,
     close: &'a CloseCoordinator,
     stats_exporter: Option<&'a Arc<dyn StatsExporter>>,
+    stream_stats: &'a StreamStatsState,
     #[cfg(feature = "test-hooks")]
     ack_applied_gate: &'a TestNotifyGate,
 }
@@ -244,7 +258,7 @@ impl AckProgress<'_> {
         // `ack_up_to_records` is the durability boundary. Derive completed SDK offsets
         // from local pending ranges so an inconsistent `ack_up_to_offset` cannot advance
         // a waiter; keep the server-provided offset only for diagnostics.
-        let (effective_acked_records, max_acked_offset, acked_offsets) = {
+        let (effective_acked_records, max_acked_offset, acked_offsets, newly_acked_records) = {
             // Ingest publishes submitted_records and commits to the active sender while
             // holding this same lock. Validation therefore cannot observe a submitted
             // watermark before its handoff, or a handoff before its watermark.
@@ -260,6 +274,7 @@ impl AckProgress<'_> {
                 .last_acked_records
                 .fetch_max(acked_records, Ordering::AcqRel);
             let effective_acked_records = previous_acked_records.max(acked_records);
+            let newly_acked_records = effective_acked_records - previous_acked_records;
             let mut max_acked_offset: Option<OffsetId> = None;
             let mut acked_offsets: Vec<OffsetId> = Vec::new();
             pending.retain(|pending_batch| {
@@ -275,7 +290,12 @@ impl AckProgress<'_> {
                     true
                 }
             });
-            (effective_acked_records, max_acked_offset, acked_offsets)
+            (
+                effective_acked_records,
+                max_acked_offset,
+                acked_offsets,
+                newly_acked_records,
+            )
         };
         let applied_at = Instant::now();
 
@@ -302,7 +322,9 @@ impl AckProgress<'_> {
             }
         }
 
+        self.stream_stats.record_acked_records(newly_acked_records);
         if let Some(offset) = max_acked_offset {
+            self.stream_stats.record_acked_offset(offset);
             let _ = self.last_ack_tx.send(Some(offset));
             self.close.observe_ack(offset, applied_at);
         }
@@ -378,6 +400,7 @@ impl AckProcessor {
             options: stream.options.clone(),
             close: stream.close.clone(),
             stats_exporter: stream.stats_exporter.clone(),
+            stream_stats: Arc::clone(&stream.stream_stats),
             #[cfg(feature = "test-hooks")]
             test_hooks: Arc::clone(&stream.test_hooks),
         }
@@ -390,8 +413,13 @@ impl AckProcessor {
         last_acked_records: Arc<AtomicU64>,
         is_paused: bool,
     ) -> (Self, RequestBodyControl, watch::Receiver<Option<OffsetId>>) {
+        // Fixtures ack batches they never admitted through the stream. Prime the in-flight
+        // count with the submitted total, which bounds every acknowledgment `apply` accepts.
+        let stream_stats = Arc::new(StreamStatsState::default());
+        stream_stats.record_admitted(submitted_records.load(Ordering::Acquire));
         let (last_ack_tx, last_ack_rx) = watch::channel(None);
         let (server_error_tx, _server_error_rx) = watch::channel(None);
+        let server_error_tx = ServerErrorSender::new(server_error_tx, Arc::clone(&stream_stats));
         let processor = Self {
             is_closed: Arc::new(AtomicBool::new(false)),
             last_ack_tx,
@@ -410,6 +438,7 @@ impl AckProcessor {
             },
             close: CloseCoordinator::new(),
             stats_exporter: None,
+            stream_stats,
             #[cfg(feature = "test-hooks")]
             test_hooks: Arc::new(TestHooks::default()),
         };
@@ -421,9 +450,17 @@ impl AckProcessor {
     }
 
     pub(super) fn rotation_error() -> ZerobusError {
-        ZerobusError::StreamClosedError(GrpcStatus::unavailable(
-            "Server requested graceful stream rotation",
-        ))
+        ZerobusError::StreamClosedError(GrpcStatus::unavailable(ROTATION_MESSAGE))
+    }
+
+    /// Whether `error` is the rotation sentinel. It is routine, and unrecorded, when the caller closed
+    /// during the rotation; a rotation that ends the stream without a caller close is recorded.
+    pub(super) fn is_rotation_error(error: &ZerobusError) -> bool {
+        matches!(
+            error,
+            ZerobusError::StreamClosedError(status)
+                if status.code() == GrpcCode::Unavailable && status.message() == ROTATION_MESSAGE
+        )
     }
 
     /// The error value a recovery uses for control flow (retry gating, finalization).
@@ -540,7 +577,7 @@ impl AckProcessor {
         ConnectionState::Draining(DrainState::explicit_close(
             deadline,
             false,
-            CloseDrain::selected(request, outcome),
+            CloseDrain::local(request, outcome),
         ))
     }
 
@@ -607,7 +644,7 @@ impl AckProcessor {
                 Ok(ConnectionState::Draining(DrainState::explicit_close(
                     deadline,
                     response_finished,
-                    CloseDrain::selected(request, Err(error)),
+                    CloseDrain::new(request, Some(Err(error))),
                 )))
             }
         }
@@ -621,12 +658,19 @@ impl AckProcessor {
             Some(CloseDrain {
                 request,
                 selected: Some(outcome),
-            }) => Ok(AckProcessOutcome::Close { request, outcome }),
+                source,
+            }) => Ok(AckProcessOutcome::Close {
+                request,
+                outcome,
+                source,
+            }),
             Some(CloseDrain {
                 request,
                 selected: None,
+                ..
             }) => Ok(AckProcessOutcome::Close {
                 request,
+                source: ErrorSource::Stream,
                 outcome: terminal_error.map_or(Ok(()), Err),
             }),
             None => {
@@ -743,6 +787,7 @@ impl AckProcessor {
             last_ack_tx: &self.last_ack_tx,
             close: &self.close,
             stats_exporter: self.stats_exporter.as_ref(),
+            stream_stats: self.stream_stats.as_ref(),
             #[cfg(feature = "test-hooks")]
             ack_applied_gate: &self.test_hooks.ack_applied,
         }
@@ -1473,6 +1518,7 @@ mod tests {
                     ..
                 },
                 outcome: Ok(()),
+                ..
             }
         ));
     }
@@ -1677,6 +1723,7 @@ mod tests {
                         ..
                     },
                 outcome: Err(error),
+                ..
             }) => {
                 assert!(!error.is_retryable());
                 match error {
@@ -2081,6 +2128,7 @@ mod tests {
             let AckProcessOutcome::Close {
                 request: retained,
                 outcome,
+                ..
             } = process.await.expect("rotation drain outcome")
             else {
                 panic!("close did not preserve the active rotation")
