@@ -1747,7 +1747,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_stalled_tls_file_read_is_not_started_again_by_the_next_attempt() {
+    async fn the_next_attempt_waits_for_a_stalled_tls_file_read_and_uses_it() {
         let dir = tempfile::tempdir().unwrap();
         let ca = dir.path().join("ca.pem");
         std::fs::write(&ca, "not a certificate").unwrap();
@@ -1803,7 +1803,11 @@ mod tests {
         release.send(()).unwrap();
         drop(release_second);
         watchdog(second).await.unwrap().unwrap();
-        assert_eq!(file_read.reads_for_test(), 2);
+        assert_eq!(
+            file_read.reads_for_test(),
+            1,
+            "the read the first attempt gave up on must be used, not read again"
+        );
     }
 
     #[tokio::test]

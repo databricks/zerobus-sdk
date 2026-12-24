@@ -74,13 +74,13 @@
   longer stalls other tasks on the async runtime or the streams that share a
   gRPC channel. A stream attempt's `recovery_timeout_ms` now also bounds getting
   its channel, so a read that hangs fails the attempt instead of hanging
-  `build()` or recovery.
+  `build()` or recovery, and the next attempt uses that read once it ends.
 - A rotated client certificate and key no longer replace a working gRPC channel
   before the new one reaches the server. The replaced channel is kept as a
   fallback until the new one gets a response, for streams and unary calls alike.
   A change to the CA certificates, the native roots or the domain name keeps no
-  fallback, so a removed CA is not trusted again; see the TLS Configuration
-  section of the Rust README.
+  fallback, so a removed CA is not trusted again, even when the new settings
+  can't be used; see the TLS Configuration section of the Rust README.
 
 ### Documentation
 

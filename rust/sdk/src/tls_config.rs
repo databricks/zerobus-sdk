@@ -99,7 +99,9 @@ pub trait TlsConfig: Send + Sync {
 /// - An Arrow Flight stream opens a channel on every connection and reconnection.
 ///
 /// When the SDK can't read or use the files before it reuses a gRPC channel, it
-/// keeps the channel it has and logs a warning.
+/// keeps the channel it has and logs a warning, unless the new settings change
+/// the CA certificates, the native roots or the domain name: then the attempt
+/// fails with the error.
 ///
 /// When only the client identity changed, the SDK may keep the gRPC channel it
 /// replaced as a fallback until the new one reaches the server. A change to the
@@ -108,7 +110,9 @@ pub trait TlsConfig: Send + Sync {
 ///
 /// The SDK reads the files on a blocking thread, one read at a time per gRPC
 /// channel and per Arrow Flight stream, so a slow volume doesn't stall the async
-/// runtime. A change inside a file takes effect once the SDK has read it.
+/// runtime. When the attempt that started a read gives up first, the next
+/// attempt uses that read. A change inside a file takes effect once the SDK has
+/// read it.
 ///
 /// Replace the certificate and the key together: write both into a new
 /// directory, then switch a symbolic link to that directory, as Kubernetes
@@ -224,7 +228,7 @@ fn read_pem_file(path: &Path) -> ZerobusResult<Vec<u8>> {
 }
 
 /// PEM-encoded client certificate chain and private key for mutual TLS.
-#[derive(Clone)]
+#[derive(Clone, Hash)]
 struct ClientIdentity {
     cert_pem: PemSource,
     key_pem: PemSource,
@@ -388,20 +392,30 @@ impl TlsSettings {
         self.resolve()?.apply(endpoint)
     }
 
-    /// Runs `read` on a copy of the settings on a blocking thread.
-    pub(crate) async fn resolve_on_blocking_thread(
+    /// Runs `work` on a copy of the settings on a blocking thread.
+    pub(crate) async fn on_blocking_thread<T: Send + 'static>(
         &self,
-        read: impl FnOnce(&TlsSettings) -> ZerobusResult<ResolvedTls> + Send + 'static,
-    ) -> ZerobusResult<ResolvedTls> {
+        work: impl FnOnce(&TlsSettings) -> T + Send + 'static,
+    ) -> ZerobusResult<T> {
         let settings = self.clone();
-        tokio::task::spawn_blocking(move || read(&settings))
+        tokio::task::spawn_blocking(move || work(&settings))
             .await
-            .unwrap_or_else(|err| match err.try_into_panic() {
+            .map_err(|err| match err.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
-                Err(err) => Err(ZerobusError::ChannelCreationError(format!(
+                Err(err) => ZerobusError::ChannelCreationError(format!(
                     "reading the TLS files did not finish: {err}"
-                ))),
+                )),
             })
+    }
+
+    /// The settings as given, compared without reading any file.
+    pub(crate) fn inputs(&self) -> SettingsInputs {
+        let mut hasher = DefaultHasher::new();
+        self.trust_inputs().hash(&mut hasher);
+        self.client_identity.hash(&mut hasher);
+        #[cfg(test)]
+        self.test_identity.hash(&mut hasher);
+        SettingsInputs(hasher.finish())
     }
 
     /// The trust settings, compared without reading any file.
@@ -487,8 +501,13 @@ pub(crate) struct TrustFingerprint(u64);
 
 /// Identifies the trust settings as given, before any file is read: the CA
 /// certificates as PEM data or file paths, the native roots and the domain name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TrustInputs(u64);
+
+/// Identifies the settings as given, before any file is read: the trust inputs
+/// and the client identity as PEM data or file paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsInputs(u64);
 
 impl ResolvedTls {
     pub(crate) fn fingerprint(&self) -> TlsFingerprint {
