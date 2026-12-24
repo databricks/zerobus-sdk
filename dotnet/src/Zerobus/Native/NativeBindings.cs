@@ -402,6 +402,23 @@ internal static class FfiStructKind
 }
 
 /// <summary>
+/// Options for <c>zerobus_proto_schema_fetch_async</c>.
+/// Matches: typedef struct CSchemaFetchOptions { uintptr_t struct_size; uint32_t timeout_ms; }
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CSchemaFetchOptions
+{
+    public nuint StructSize;
+
+    /// <summary>Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.</summary>
+    public uint TimeoutMs;
+
+    private static readonly nuint Size = (nuint)Marshal.SizeOf<CSchemaFetchOptions>();
+
+    public static CSchemaFetchOptions Create(uint timeoutMs) => new() { StructSize = Size, TimeoutMs = timeoutMs };
+}
+
+/// <summary>
 /// Checks the loaded library once after a successful ABI query. Failed checks
 /// are retried on the next call, including concurrent calls.
 /// </summary>
@@ -975,7 +992,7 @@ internal static partial class NativeMethods
         [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
-        ulong timeoutMs,
+        in CSchemaFetchOptions options,
         ProtoSchemaFetchAsyncCallback callback,
         IntPtr userData,
         ref CResult result);

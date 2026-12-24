@@ -37,6 +37,8 @@ public sealed class ProtoSchema : IDisposable
     /// </para>
     /// <para>
     /// <see cref="SchemaFetchOptions.Timeout"/> applies to each HTTP request. The default is 30 seconds.
+    /// The fetch sends two requests (token, then table), so it can take up to twice the timeout:
+    /// 60 seconds by default.
     /// </para>
     /// <para>
     /// Errors: <c>InvalidTableName</c> and <c>InvalidUcEndpoint</c> are not retryable. <c>TokenFetch</c>
@@ -228,14 +230,14 @@ public sealed class ProtoSchema : IDisposable
 
     // Maps the timeout to whole milliseconds, rounding up. The FFI reads 0 as the 30 s default,
     // so a positive value must never become 0.
-    private static ulong ToTimeoutMilliseconds(TimeSpan? timeout)
+    private static uint ToTimeoutMilliseconds(TimeSpan? timeout)
     {
         if (timeout is not { } value)
             return 0;
         if (value <= TimeSpan.Zero || value > MaxFetchTimeout)
             throw new ArgumentOutOfRangeException(
                 "options", value, "Timeout must be greater than zero and no more than 4294967295 milliseconds.");
-        return (ulong)((value.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
+        return (uint)((value.Ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond);
     }
 
     // A cancel only ends the wait. The continuation disposes a schema that the fetch delivers later.

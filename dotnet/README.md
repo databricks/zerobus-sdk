@@ -66,7 +66,8 @@ The fetch mints a workspace OAuth token with the client credentials. The princip
 needs `USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. The
 workspace URL must use `https`. `http` is accepted only for a loopback IP address,
 for tests. `SchemaFetchOptions.Timeout` sets the timeout for each HTTP
-request. The default is 30 seconds. See the `ProtoSchema` API reference for errors and
+request. The default is 30 seconds. The fetch sends two requests (token, then
+table), so `FetchAsync` can take up to twice the timeout: 60 seconds by default. See the `ProtoSchema` API reference for errors and
 cancellation.
 
 Alternative: if your code already has the table JSON from
@@ -792,7 +793,8 @@ public sealed class SchemaFetchOptions
   `TokenFetch` and `TokenTemporarilyUnavailable` are retryable; `InvalidUcToken` is not
   retryable; `SchemaFetch` is retryable for network errors, timeouts, HTTP 408 and 429,
   and HTTP 5xx except 501. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
-- `Timeout` applies to each HTTP request. It must be greater than zero and at most
+- `Timeout` applies to each HTTP request. `FetchAsync` sends two requests, so it can
+  take up to twice the timeout: 60 seconds by default. It must be greater than zero and at most
   4,294,967,295 milliseconds. A value below 1 ms rounds up to 1 ms. Otherwise,
   `FetchAsync` throws `ArgumentOutOfRangeException` at the call.
 - `FetchAsync` throws `ArgumentNullException` for a null argument, `ArgumentException` for

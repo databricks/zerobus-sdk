@@ -191,7 +191,7 @@ internal static class NativeInterop
         string tableName,
         string clientId,
         string clientSecret,
-        ulong timeoutMs,
+        uint timeoutMs,
         Func<IntPtr, T> fromHandle)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -227,7 +227,7 @@ internal static class NativeInterop
                 tableName,
                 clientId,
                 clientSecret,
-                timeoutMs,
+                CSchemaFetchOptions.Create(timeoutMs),
                 callbackDelegate,
                 IntPtr.Zero,
                 ref result))
