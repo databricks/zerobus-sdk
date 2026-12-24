@@ -100,7 +100,7 @@ internal sealed class HeadersProviderBridge
 
     /// <summary>
     /// The native callback that can be passed as a function pointer to Rust.
-    /// Called from native code on the Rust runtime thread. The callback blocks
+    /// Called from native code on an internal blocking thread. The callback blocks
     /// that thread until the provider's <see cref="IHeadersProvider.GetHeadersAsync"/>
     /// completes.
     /// </summary>

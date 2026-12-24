@@ -13,7 +13,6 @@ use std::mem::offset_of;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Runtime;
 
@@ -98,7 +97,7 @@ pub const ZEROBUS_ERROR_UNARY_INGEST: i32 = 17;
 pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 /// The FFI caught a panic.
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
-/// Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+/// Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
 /// Reserved for blocking calls in multiplexed ack callbacks; unused.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
@@ -286,6 +285,14 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of requests that can be sending or pending
+    /// acknowledgement at any given time. Default 1,000,000.
+    ///
+    /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
+    /// targets: a larger value fails with a non-retryable error before any
+    /// connection is opened, and so does a value below the maximum whose
+    /// memory cannot be reserved. On Linux, the OS can still kill the process
+    /// later if it overcommits memory.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -367,10 +374,10 @@ pub struct CStreamConfigurationOptions {
     /// Set has_create_retries = true and create_retries = 0 to keep create to
     /// one attempt; a resume retry reuses the stream ID and is safe. Reconnects
     /// still use recovery_retries when recovery is enabled. Each first-open
-    /// attempt is bounded by recovery_timeout_ms, except while a headers
-    /// callback runs synchronously: a slow callback holds the attempt until it
-    /// returns. Each retry waits as recovery_backoff_ms sets; both apply even
-    /// with recovery disabled.
+    /// attempt is bounded by recovery_timeout_ms, also while a headers callback
+    /// runs: a callback still running at the timeout keeps running, and the next
+    /// attempt waits for it. Each retry waits as recovery_backoff_ms sets; both
+    /// apply even with recovery disabled.
     pub create_retries: u32,
 }
 
@@ -485,15 +492,16 @@ impl CStreamConfigurationOptions {
         self.has_offset_id_seed.then_some(self.offset_id_seed)
     }
 
-    /// Returns `max_inflight_requests` as the core's `usize`.
+    /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
+    /// core maximum: no landing zone deque holds more than `isize::MAX` bytes,
+    /// and a huge value panics `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
-        usize::try_from(self.max_inflight_requests).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                self.max_inflight_requests,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
+            self.max_inflight_requests,
+        )?;
+        // The cast is safe after the check: on 32-bit targets the maximum is
+        // below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
+        Ok(self.max_inflight_requests as usize)
     }
 
     /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or
@@ -754,20 +762,25 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
 /// limits follow the first-open and reconnect options described by `CHeaders`.
+/// It runs on an internal blocking thread, one call at a time per stream. The
+/// SDK cannot interrupt it, so put a timeout inside it. A call can still be
+/// running after a failed create returns; state it uses must stay valid until
+/// it returns. A call from a failed create can still be running when a later
+/// create passes the same `user_data`, so calls can overlap; make the callback
+/// safe for concurrent calls.
 pub type HeadersProviderCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
 ///
-/// The FFI owns `user_data`: this is invoked exactly once, when the last `Arc`
-/// referencing the provider drops. Because the supervisor task holds its own
-/// `Arc` clone across an in-flight `get_headers` call, that drop is guaranteed
-/// to happen only after any synchronous callback has returned — closing the
-/// use-after-free window that a wrapper freeing `user_data` right after
-/// `close()` would otherwise leave open.
+/// The FFI owns `user_data`: this is invoked exactly once, when the last
+/// reference to the provider drops. A running headers callback holds its own
+/// reference, so the free runs only after that callback has returned, even when
+/// the create failed or the stream was freed first.
 ///
-/// May run on an internal SDK thread (a tokio worker, not necessarily the
-/// thread that created the stream), so it must be safe to call from any thread.
+/// May run on an internal SDK thread (a runtime or blocking-pool thread, not
+/// necessarily the thread that created the stream), so it must be safe to call
+/// from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
 /// Authentication kind for `CStreamAuth`. Zero is not a valid kind.
@@ -809,8 +822,9 @@ impl CStreamAuthKind {
 /// `free_user_data` is set, even if another size or field check rejects the
 /// struct. The hook runs exactly once: at once if no callback owner takes
 /// `user_data`; otherwise after the last owner drops and its callbacks return,
-/// which can be after a failed create returns. Without
-/// the hook, the caller must keep `user_data` alive until all callbacks finish.
+/// which can be after a failed create returns. A null hook gives no signal that
+/// the last callback has returned, so `user_data` and the callbacks must then
+/// stay valid for the life of the process.
 /// Callbacks and the free hook may run on internal threads, must be thread-safe,
 /// and must not unwind across the C boundary.
 /// Strings and the struct need only remain valid until the create call returns.
@@ -891,54 +905,86 @@ pub(crate) unsafe fn read_stream_auth(
 
 /// Function pointer type for async stream creation completion.
 ///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
+///
 /// `stream` is non-null on success and null on failure. `result` points to a
 /// `CResult` valid only for the duration of the call; copy any error text during
 /// the callback if you need to retain it.
 ///
 /// Invoked from a background task, so it must be thread-safe and must not
 /// unwind across the FFI boundary.
-pub type CreateStreamAsyncCallback = extern "C" fn(
-    stream: *mut CZerobusStream,
-    result: *const CResult,
-    user_data: *mut std::ffi::c_void,
-);
+pub type CreateStreamAsyncCallback = Option<
+    extern "C" fn(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut std::ffi::c_void,
+    ),
+>;
 
 /// Function pointer type for async offset-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
 pub type OffsetAsyncCallback =
-    extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async bool-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
 pub type BoolAsyncCallback =
-    extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async `CRecordArray`-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// On success, ownership of `records` transfers to the callback recipient, who
 /// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
 /// valid only for the duration of the call; copy any error text during the
 /// callback if you need to retain it.
-pub type RecordArrayAsyncCallback =
-    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void);
+pub type RecordArrayAsyncCallback = Option<
+    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void),
+>;
 
 /// Rust struct that wraps a Go/C callback and implements HeadersProvider.
 ///
-/// Owns `user_data` when `free_user_data` is set: the destroy callback fires
-/// from `Drop`, i.e. once every task that could call `get_headers` is gone.
+/// The callback runs on a blocking thread, so a slow callback does not stall
+/// the runtime's worker threads. The callback lock lets only one call run at a
+/// time: its guard moves into the blocking closure and is released only when
+/// the callback returns, so a call that starts after a timed-out one waits for
+/// the lock instead of running the callback a second time at once.
 pub(crate) struct CallbackHeadersProvider {
+    state: Arc<CallbackHeadersState>,
+    callback_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The callback and its `user_data`, shared with the blocking task that runs
+/// the callback.
+///
+/// Owns `user_data` when `free_user_data` is set: the destroy callback fires
+/// from `Drop`, i.e. once every task that could call the callback is gone,
+/// including a blocking task whose caller has stopped waiting for it.
+struct CallbackHeadersState {
     callback: HeadersProviderCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
-    in_use: AtomicBool, // Track concurrent access to detect thread-safety issues
 }
 
 impl CallbackHeadersProvider {
@@ -948,15 +994,17 @@ impl CallbackHeadersProvider {
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
         Self {
-            callback,
-            user_data,
-            free_user_data,
-            in_use: AtomicBool::new(false),
+            state: Arc::new(CallbackHeadersState {
+                callback,
+                user_data,
+                free_user_data,
+            }),
+            callback_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
 
-impl Drop for CallbackHeadersProvider {
+impl Drop for CallbackHeadersState {
     fn drop(&mut self) {
         if let Some(free) = self.free_user_data {
             let user_data = self.user_data;
@@ -970,30 +1018,37 @@ impl Drop for CallbackHeadersProvider {
     }
 }
 
-// Safety: We assume the headers provider callback is thread-safe, but we
-// validate it at runtime.
-unsafe impl Send for CallbackHeadersProvider {}
-unsafe impl Sync for CallbackHeadersProvider {}
+// Safety: the callback must be callable from any thread; the callback lock in
+// CallbackHeadersProvider keeps calls from overlapping.
+unsafe impl Send for CallbackHeadersState {}
+unsafe impl Sync for CallbackHeadersState {}
 
 #[async_trait]
 impl HeadersProvider for CallbackHeadersProvider {
     async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
-        // Check for concurrent access (indicates thread-safety issue)
-        if self.in_use.swap(true, Ordering::SeqCst) {
-            return Err(ZerobusError::InvalidArgument(
-                "Concurrent headers provider callback detected - the callback must be thread-safe"
-                    .to_string(),
-            ));
-        }
+        let guard = Arc::clone(&self.callback_lock).lock_owned().await;
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            state.call()
+        })
+        .await
+        .map_err(|error| {
+            ZerobusError::TokenFetchError(format!(
+                "Headers provider error: callback task failed: {error}"
+            ))
+        })?
+    }
+}
 
-        // Call the callback synchronously with a zeroed, library-owned buffer.
+impl CallbackHeadersState {
+    /// Calls the callback and converts its result. Runs on a blocking thread.
+    fn call(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        // Call the callback with a zeroed, library-owned buffer.
         let buffer_size = std::mem::size_of::<CHeaders>();
         let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
         c_headers.struct_size = buffer_size;
         (self.callback)(self.user_data, &mut c_headers);
-
-        // Release the lock before processing
-        self.in_use.store(false, Ordering::SeqCst);
 
         // Do not use read_sized_struct here: an oversize value must not make
         // us read past the buffer we actually gave to the callback.
@@ -1473,7 +1528,7 @@ impl Drop for CallbackAckCallback {
             self.user_data as *const u8,
             &ACK_DROP_SENTINEL_CREATE_FAIL_TESTS,
         ) {
-            ACK_CALLBACK_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+            ACK_CALLBACK_DROP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -1570,6 +1625,16 @@ pub(crate) fn input_error_code(is_null: bool) -> i32 {
     } else {
         ZEROBUS_ERROR_INVALID_ARGUMENT
     }
+}
+
+/// Write the non-retryable invalid-pointer error for a NULL async callback.
+pub(crate) fn write_null_callback(result: *mut CResult) {
+    write_error_code(
+        result,
+        "Callback must not be NULL",
+        false,
+        ZEROBUS_ERROR_INVALID_POINTER,
+    );
 }
 
 /// Write an invalid-argument error.

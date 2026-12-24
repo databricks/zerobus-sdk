@@ -74,6 +74,13 @@ pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of batches that can be in-flight (sent but not
+    /// acknowledged). Default 1,000.
+    ///
+    /// Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
+    /// targets: a larger value fails with a non-retryable error before any
+    /// connection is opened. In-flight batches allocate nothing up front, so a
+    /// huge value below the maximum does not reserve memory.
     pub max_inflight_batches: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -110,10 +117,10 @@ pub struct CArrowStreamConfigurationOptions {
     /// First-open retry count when has_create_retries is true: up to this many
     /// retries; 0 fails fast, including on auth rejection without credential
     /// refresh. Reconnects still use recovery_retries when recovery is enabled.
-    /// Each first-open attempt is bounded by recovery_timeout_ms, except while a
-    /// headers callback runs synchronously: a slow callback holds the attempt
-    /// until it returns. Each retry waits as recovery_backoff_ms sets; both apply
-    /// even with recovery disabled.
+    /// Each first-open attempt is bounded by recovery_timeout_ms, also while a
+    /// headers callback runs: a callback still running at the timeout keeps
+    /// running, and the next attempt waits for it. Each retry waits as
+    /// recovery_backoff_ms sets; both apply even with recovery disabled.
     pub create_retries: u32,
 }
 
@@ -214,15 +221,16 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
 }
 
 impl CArrowStreamConfigurationOptions {
-    /// Returns `max_inflight_batches` as the core's `usize`.
+    /// Returns `max_inflight_batches` as the core's `usize`, bounded by the
+    /// core maximum: a huge value panics the bounded channel and the
+    /// semaphore.
     pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
-        usize::try_from(self.max_inflight_batches).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {}",
-                self.max_inflight_batches,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_batches(
+            self.max_inflight_batches,
+        )?;
+        // The cast is safe after the check: on 32-bit targets the maximum is
+        // below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
+        Ok(self.max_inflight_batches as usize)
     }
 }
 
@@ -468,9 +476,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 ///
 /// Ownership of `user_data` / `free_user_data` follows
 /// `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
-/// `user_data` and invokes `free_user_data` exactly once on every path (on
-/// success after any in-flight `get_headers` returns; on failure before
-/// returning null). The caller must never free `user_data` itself.
+/// `user_data` and invokes `free_user_data` exactly once on every path, after
+/// the last owner drops and its callbacks return, which can be after a failed
+/// create returns. The caller must never free `user_data` itself. A null hook
+/// gives no signal that the last callback has returned, so `user_data` and the
+/// callback must then stay valid for the life of the process.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -765,16 +775,17 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// process rather than returning without that guarantee.
 ///
 /// Do not call this function from the only thread, event loop, or runtime lock that a C Data
-/// release, headers-provider, or token callback needs in order to complete. For example, a
-/// caller must not hold the Python GIL if a release callback must reacquire it, or block a
-/// single-threaded event loop/runtime used by that callback. Offload this synchronous function
-/// to a blocking or OS thread, release any required runtime locks, and continue servicing the
-/// event loop until the call completes.
+/// release callback needs in order to complete. For example, a caller must not hold the Python
+/// GIL if a release callback must reacquire it, or block a single-threaded event loop/runtime
+/// used by that callback. Offload this synchronous function to a blocking or OS thread, release
+/// any required runtime locks, and continue servicing the event loop until the call completes.
 ///
 /// Do not call any function on this handle concurrently with free. Already-scheduled
 /// operations and their completion callbacks may run; a completion callback may free its
 /// stream. After C Data import, do not call free from a C Data release, headers-provider,
-/// or token callback of this stream: shutdown waits for those callbacks.
+/// or token callback of this stream. Shutdown waits for C Data release callbacks, not for
+/// headers-provider or token callbacks: one of those can still be running when free returns,
+/// and `free_user_data` runs after it returns.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -848,6 +859,23 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
     })
 }
 
+/// Releases a C Data pair the caller handed over, when both pointers are non-null.
+///
+/// # Safety
+///
+/// Each non-null pointer must be valid for reads and writes and point to an initialized
+/// Arrow C Data struct. A struct that is already released is allowed: dropping it does
+/// nothing. The storage stays with the caller, and its release callback is cleared after
+/// this call.
+unsafe fn release_c_data_pair(array: *mut CArrowArray, schema: *mut CArrowSchema) {
+    if !array.is_null() && !schema.is_null() {
+        unsafe {
+            drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+            drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+        }
+    }
+}
+
 fn with_imported_c_data<R: Copy>(
     stream: *mut CArrowStream,
     array: *mut CArrowArray,
@@ -858,12 +886,7 @@ fn with_imported_c_data<R: Copy>(
     ingest: impl FnOnce(&ZerobusArrowStream, RecordBatch) -> R,
 ) -> R {
     if !result_size_valid(result) {
-        if !array.is_null() && !schema.is_null() {
-            unsafe {
-                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
-                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
-            }
-        }
+        unsafe { release_c_data_pair(array, schema) };
         return failure;
     }
     ffi_guard(result, failure, move || {
@@ -1296,7 +1319,7 @@ pub(crate) fn spawn_arrow<T: Send + 'static, C: Send + 'static>(
 
 pub(crate) fn spawn_arrow_offset(
     future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
-    callback: OffsetAsyncCallback,
+    callback: extern "C" fn(i64, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     spawn_arrow(
@@ -1310,7 +1333,7 @@ pub(crate) fn spawn_arrow_offset(
 
 pub(crate) fn spawn_arrow_bool(
     future: impl Future<Output = ZerobusResult<()>> + Send + 'static,
-    callback: BoolAsyncCallback,
+    callback: extern "C" fn(bool, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     spawn_arrow(
@@ -1337,6 +1360,9 @@ pub(crate) fn spawn_arrow_bool(
 /// Calls run concurrently, so offsets can be assigned in a different order than the
 /// calls were made. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     stream: *mut CArrowStream,
@@ -1347,6 +1373,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if ipc_bytes.is_null() || ipc_len == 0 {
             write_error_code(
                 result,
@@ -1389,10 +1420,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// The pair is imported before return and follows the ownership and release rules of
 /// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
 /// the callback runs once on an SDK runtime thread, possibly before this function
-/// returns. The callback must be non-NULL; a null callback is caller undefined behavior.
-/// Invalid result size, null pointers, released or invalid C Data, or a scheduling
-/// panic returns false without a callback. An invalid result size is not written. Later
-/// ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
+/// returns. A NULL callback returns false with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error and does not schedule a task. Invalid
+/// result size, null pointers, released or invalid C Data, or a scheduling panic
+/// returns false without a callback. An invalid result size is not written. Later
+/// ingest errors, including a schema mismatch and an empty batch, arrive in the
+/// callback.
 /// `user_data` must remain valid until the callback returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
@@ -1410,6 +1443,13 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(ptr::null_mut(), false, move || {
+        let Some(callback) = callback else {
+            // Consume the pair as on every other validation failure.
+            unsafe { release_c_data_pair(array, schema) };
+            write_null_callback(result);
+            return false;
+        };
+
         // Keep the C Data import borrow backed until it returns, before scheduling.
         let stream_owner = if result_size_valid(result)
             && !array.is_null()
@@ -1462,6 +1502,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     stream: *mut CArrowStream,
@@ -1471,6 +1514,11 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -1493,6 +1541,9 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Calls run concurrently. Covers only ingests that already have an offset when this
 /// operation starts; an earlier ingest call may not be included.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush_async(
     stream: *mut CArrowStream,
@@ -1501,6 +1552,11 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -1523,6 +1579,9 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// back: a wait or flush still running when close starts fails, so use the close
 /// result instead. On failure, unacknowledged batches stay readable with
 /// `zerobus_arrow_stream_get_unacked_batches` until free.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close_async(
     stream: *mut CArrowStream,
@@ -1531,6 +1590,11 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;

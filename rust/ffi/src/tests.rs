@@ -613,6 +613,60 @@ fn temporary_headers_provider_failures_use_first_open_retry_budget() {
     }
 }
 
+// A headers callback still running at the attempt timeout fails the create
+// with a retryable error. The retry waits for that callback instead of
+// starting a second one, and `free_user_data` runs only after it returns.
+#[test]
+fn create_times_out_while_headers_callback_runs() {
+    let (_server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+
+    let state = SlowHeadersCallback::leaked();
+    let mut opts = default_stream_configuration_options();
+    opts.record_type = 2;
+    opts.recovery_timeout_ms = 200;
+    opts.recovery_backoff_ms = 0;
+    opts.has_create_retries = true;
+    opts.create_retries = 1;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        slow_headers_callback,
+        state.user_data(),
+        Some(count_slow_headers_free),
+        &opts,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert!(!result.success);
+    assert!(result.is_retryable);
+    assert_eq!(
+        (result.error_code, result.grpc_code),
+        (crate::ZEROBUS_ERROR_CREATE_STREAM, 4) // gRPC DEADLINE_EXCEEDED
+    );
+    zerobus_free_error_message(result.error_message);
+    // The blocking pool may start the callback late on a loaded runner, so wait
+    // for it. The held guard keeps a second call from starting before release.
+    wait_for_slow_headers(&state.calls, 1);
+    assert!(!state.overlapped.load(AtomicOrdering::SeqCst));
+    assert_eq!(state.freed.load(AtomicOrdering::SeqCst), 0);
+
+    state.release.store(true, AtomicOrdering::SeqCst);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    wait_for_slow_headers(&state.freed, 1);
+    assert!(state.released_in_callback.load(AtomicOrdering::SeqCst));
+}
+
 #[test]
 fn recreate_stream_uses_saved_create_retries() {
     use zerobus_test_support::grpc::MockResponse;
@@ -1240,7 +1294,7 @@ fn test_create_stream_options_struct_size_zero_rejected() {
         id.as_ptr(),
         id.as_ptr(),
         &options,
-        never_called,
+        Some(never_called),
         ptr::null_mut(),
         &mut async_result,
     );
@@ -1259,6 +1313,276 @@ fn test_create_stream_options_struct_size_zero_rejected() {
         );
     }
     zerobus_sdk_free(sdk);
+}
+
+// A `max_inflight_requests` above the core crash bound must fail both create
+// entry points with a non-retryable INVALID_ARGUMENT before any connection:
+// a huge value panics the core (`Semaphore::new`) or exceeds what the landing
+// zone can hold. The async entry point reports the same error through its
+// callback.
+#[test]
+fn test_create_stream_rejects_max_inflight_requests_above_limit() {
+    let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let mut options = json_stream_config();
+    options.max_inflight_requests = (limit + 1) as u64;
+    let expected = format!(
+        "Invalid argument: max_inflight_requests {} exceeds the maximum {limit}.",
+        limit + 1
+    );
+
+    let mut sync_result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        &mut sync_result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(
+        sync_result.error_code,
+        crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+    );
+    assert_eq!(sync_result.grpc_code, -1);
+    let (success, retryable, message) = drain_result(&mut sync_result);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(message, expected, "{message}");
+
+    let mut async_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
+    let started = zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        Some(send_create_stream_outcome),
+        user_data,
+        &mut async_result as *mut CResult,
+    );
+    assert_create_stream_scheduled(started, user_data, &async_result, "create_stream_async");
+    let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = receiver
+        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+        .expect("callback should be invoked");
+    assert!(stream_is_null);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(grpc_code, -1);
+    assert_eq!(message, expected, "{message}");
+
+    zerobus_sdk_free(sdk);
+}
+
+// A panic inside the async create task must not leave the completion callback
+// unsignaled: the panic guard catches it and reports a non-retryable
+// ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
+// create for the hook's table name panics inside the guarded future
+// (`build_stream_from_parts`); no other test uses that name, so concurrent
+// creates cannot trigger the hook. Covers the OAuth, `CStreamAuth`, personal
+// access token, and headers-provider create entry points: each schedules its
+// task through the same panic guard, and the headers-provider case also proves
+// the FFI-owned provider is freed exactly once.
+#[test]
+fn test_create_stream_async_calls_back_on_task_panic() {
+    fn assert_panic_outcome(outcome: CreateStreamOutcome, entry_point: &str) {
+        let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = outcome;
+        assert!(stream_is_null, "{entry_point}");
+        assert!(!success, "{entry_point}");
+        assert!(!retryable, "{entry_point}");
+        assert_eq!(error_code, crate::ZEROBUS_ERROR_PANIC, "{entry_point}");
+        assert_eq!(grpc_code, -1, "{entry_point}");
+        assert!(
+            message.contains("test-injected async create panic"),
+            "{entry_point}: {message}"
+        );
+    }
+
+    // OAuth.
+    {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let id = CString::new("client-id").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            id.as_ptr(),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // CStreamAuth (OAuth kind).
+    {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let id = CString::new("client-id").unwrap();
+        let options = json_stream_config();
+        let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+        auth.kind = crate::CStreamAuthKind::OAUTH;
+        auth.client_id = id.as_ptr();
+        auth.client_secret = id.as_ptr();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = crate::zerobus_sdk_create_stream_with_auth_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_auth_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_auth_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Headers provider. The FFI owns the provider, so a panicked create must
+    // still free it exactly once.
+    {
+        static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+            unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: ptr::null_mut(),
+                    },
+                )
+            }
+        }
+        extern "C" fn free_user_data(_user_data: *mut std::ffi::c_void) {
+            FREE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_headers_provider_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            headers_callback,
+            ptr::null_mut(),
+            Some(free_user_data),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_headers_provider_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_headers_provider_async",
+        );
+        assert_eq!(
+            FREE_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the FFI must free the headers provider exactly once despite the panic"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Personal access token.
+    #[cfg(feature = "pat-auth")]
+    {
+        use crate::zerobus_sdk_create_stream_with_pat_async;
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let token = CString::new("test-token").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_pat_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
@@ -1313,7 +1637,7 @@ fn test_create_stream_classifies_the_failed_input() {
             id.as_ptr(),
             ptr::null(),
             ptr::null(),
-            never_called,
+            Some(never_called),
             ptr::null_mut(),
             &mut async_result,
         );
@@ -2001,7 +2325,7 @@ mod pat_create_retries {
                         0,
                         token.as_ptr(),
                         &opts,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
@@ -2088,7 +2412,7 @@ mod pat_create_retries {
                         0,
                         &auth,
                         &options,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
@@ -2179,7 +2503,7 @@ mod pat_create_retries {
                     let started = zerobus_sdk_recreate_stream_async(
                         sdk,
                         stream,
-                        send_create_stream_outcome,
+                        Some(send_create_stream_outcome),
                         user_data,
                         &mut result,
                     );
@@ -2305,18 +2629,70 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 }
 
 #[test]
+fn test_max_inflight_requests_conversion_is_checked() {
+    // The reader accepts the core crash bound and rejects anything above it:
+    // a huge value panics `Semaphore::new` in the core or exceeds what the
+    // landing zone can hold.
+    let limit: u64 = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
+    let mut options = default_config();
+    options.max_inflight_requests = limit;
+    assert_eq!(
+        options.max_inflight_requests_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_requests = limit + 1;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_requests = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
+}
+
+#[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
+    // The reader accepts the core crash bound and rejects anything above it:
+    // a huge bound panics the bounded channel and the semaphore in the core.
+    let limit = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_BATCHES_LIMIT as u64;
     let mut options = default_arrow_config();
-    options.max_inflight_batches = usize::MAX as u64;
-    assert_eq!(options.max_inflight_batches_usize().unwrap(), usize::MAX);
-    #[cfg(target_pointer_width = "32")]
-    {
-        options.max_inflight_batches = u64::MAX;
-        assert!(matches!(
-            options.max_inflight_batches_usize(),
-            Err(ZerobusError::InvalidArgument(_))
-        ));
-    }
+    options.max_inflight_batches = limit;
+    assert_eq!(
+        options.max_inflight_batches_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_batches = limit + 1;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_batches = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
 }
 
 // ========================================================================
@@ -2682,7 +3058,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     0,
                     &auth as *const _,
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2699,7 +3075,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     ptr::null_mut(),
                     None,
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2715,7 +3091,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     client_id.as_ptr(),
                     client_secret.as_ptr(),
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2848,7 +3224,7 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
     let started = zerobus_sdk_recreate_stream_async(
         sdk,
         ptr::null_mut(),
-        unscheduled_callback,
+        Some(unscheduled_callback),
         ptr::null_mut(),
         &mut r as *mut CResult,
     );
@@ -3027,7 +3403,7 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
         client_id.as_ptr(),
         client_secret.as_ptr(),
         ptr::null(),
-        send_create_stream_outcome,
+        Some(send_create_stream_outcome),
         user_data,
         &mut create_result as *mut CResult,
     );
@@ -3086,7 +3462,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         ptr::null_mut(),
         None,
         ptr::null(),
-        send_create_stream_outcome,
+        Some(send_create_stream_outcome),
         user_data,
         &mut create_result as *mut CResult,
     );
@@ -3284,7 +3660,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            send_create_stream_outcome,
+            Some(send_create_stream_outcome),
             user_data,
             &mut create_result as *mut CResult,
         );
@@ -3459,7 +3835,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            send_create_stream_outcome,
+            Some(send_create_stream_outcome),
             user_data,
             &mut create_result as *mut CResult,
         );
@@ -3534,7 +3910,7 @@ mod pat_auth {
             0,
             ptr::null(),
             &opts as *const _,
-            unscheduled_callback,
+            Some(unscheduled_callback),
             ptr::null_mut(),
             &mut async_result as *mut CResult,
         );
@@ -3596,7 +3972,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            unscheduled_callback,
+            Some(unscheduled_callback),
             ptr::null_mut(),
             &mut async_result as *mut CResult,
         );
@@ -3611,6 +3987,140 @@ mod pat_auth {
 
         zerobus_sdk_free(sdk);
     }
+}
+
+#[test]
+fn test_async_functions_reject_null_callbacks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    extern "C" fn headers(_user_data: *mut std::ffi::c_void, _out: *mut CHeaders) {}
+
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        unsafe { &*(user_data as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    macro_rules! rejects_null_callback {
+        ($function:ident($($arg:expr),* $(,)?)) => {{
+            let mut result = CResult {
+                is_retryable: true,
+                grpc_code: 42,
+                ..presumed_success_result()
+            };
+            assert!(!$function($($arg,)* None, ptr::null_mut(), &mut result),
+                "{} must fail immediately", stringify!($function));
+            assert!(!result.success, "{}", stringify!($function));
+            assert!(!result.is_retryable, "{}", stringify!($function));
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "{}", stringify!($function));
+            assert_eq!(result.grpc_code, -1, "{}", stringify!($function));
+            assert!(!result.error_message.is_null());
+            assert_eq!(unsafe { CStr::from_ptr(result.error_message) }.to_bytes(),
+                b"Callback must not be NULL", "{}", stringify!($function));
+            zerobus_free_error_message(result.error_message);
+        }};
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let json = CString::new("{}").unwrap();
+    let records = [json.as_ptr()];
+    let bytes = [1_u8];
+    let proto_records = [bytes.as_ptr()];
+    let lengths = [bytes.len()];
+    let stream = ptr::null_mut();
+    let free_count = AtomicUsize::new(0);
+    let provider_data = &free_count as *const AtomicUsize as *mut std::ffi::c_void;
+
+    rejects_null_callback!(zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        ptr::null()
+    ));
+    #[cfg(feature = "pat-auth")]
+    {
+        use crate::zerobus_sdk_create_stream_with_pat_async;
+        rejects_null_callback!(zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            credential.as_ptr(),
+            ptr::null()
+        ));
+    }
+    rejects_null_callback!(zerobus_sdk_create_stream_with_headers_provider_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        headers,
+        provider_data,
+        Some(free_user_data),
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 1);
+    rejects_null_callback!(zerobus_sdk_recreate_stream_async(sdk, stream));
+    rejects_null_callback!(zerobus_stream_ingest_proto_record_async(
+        stream,
+        bytes.as_ptr(),
+        bytes.len()
+    ));
+    rejects_null_callback!(zerobus_stream_ingest_json_record_async(
+        stream,
+        json.as_ptr()
+    ));
+    for count in [0, 1] {
+        rejects_null_callback!(zerobus_stream_ingest_proto_records_async(
+            stream,
+            proto_records.as_ptr(),
+            lengths.as_ptr(),
+            count
+        ));
+        rejects_null_callback!(zerobus_stream_ingest_json_records_async(
+            stream,
+            records.as_ptr(),
+            count
+        ));
+    }
+    rejects_null_callback!(zerobus_stream_wait_for_offset_async(stream, 1));
+    rejects_null_callback!(zerobus_stream_flush_async(stream));
+    rejects_null_callback!(zerobus_stream_get_unacked_records_async(stream));
+    rejects_null_callback!(zerobus_stream_close_async(stream));
+
+    // Rejecting the callback still frees the CStreamAuth user data.
+    use crate::zerobus_sdk_create_stream_with_auth_async;
+    let mut stream_auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    stream_auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    stream_auth.kind = crate::CStreamAuthKind::HEADERS_PROVIDER;
+    stream_auth.headers_callback = Some(headers);
+    stream_auth.user_data = provider_data;
+    stream_auth.free_user_data = Some(free_user_data);
+    rejects_null_callback!(zerobus_sdk_create_stream_with_auth_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        &stream_auth,
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 2);
+
+    let arrow_stream: *mut CArrowStream = ptr::null_mut();
+    rejects_null_callback!(zerobus_sdk_recreate_arrow_stream_async(sdk, arrow_stream));
+    rejects_null_callback!(zerobus_arrow_stream_ingest_batch_async(
+        arrow_stream,
+        bytes.as_ptr(),
+        bytes.len()
+    ));
+    rejects_null_callback!(zerobus_arrow_stream_wait_for_offset_async(arrow_stream, 1));
+    rejects_null_callback!(zerobus_arrow_stream_flush_async(arrow_stream));
+    rejects_null_callback!(zerobus_arrow_stream_close_async(arrow_stream));
+    zerobus_sdk_free(sdk);
 }
 
 #[test]
@@ -3677,7 +4187,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         client_id.as_ptr(),
         client_secret.as_ptr(),
         ptr::null(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3700,7 +4210,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
             0,
             token.as_ptr(),
             ptr::null(),
-            stream_cb,
+            Some(stream_cb),
             ptr::null_mut(),
             &mut r as *mut CResult,
         ));
@@ -3723,7 +4233,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         None,
         ptr::null(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3739,7 +4249,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_sdk_recreate_stream_async(
         ptr::null_mut(),
         ptr::null_mut(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3756,7 +4266,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         ptr::null(),
         0,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3772,7 +4282,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_stream_ingest_json_record_async(
         ptr::null_mut(),
         json.as_ptr(),
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3790,7 +4300,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null(),
         ptr::null(),
         1,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3807,7 +4317,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         ptr::null(),
         1,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3823,7 +4333,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_stream_wait_for_offset_async(
         ptr::null_mut(),
         1,
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3838,7 +4348,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_flush_async(
         ptr::null_mut(),
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3853,7 +4363,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_get_unacked_records_async(
         ptr::null_mut(),
-        records_cb,
+        Some(records_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3868,7 +4378,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_close_async(
         ptr::null_mut(),
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3883,23 +4393,33 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         zerobus_arrow_stream_wait_for_offset_async(
             ptr::null_mut(),
             0,
-            unused_bool_callback,
+            Some(unused_bool_callback),
             ptr::null_mut(),
             r,
         )
     }
     fn flush_async_null(r: &mut CResult) -> bool {
-        zerobus_arrow_stream_flush_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+        zerobus_arrow_stream_flush_async(
+            ptr::null_mut(),
+            Some(unused_bool_callback),
+            ptr::null_mut(),
+            r,
+        )
     }
     fn close_async_null(r: &mut CResult) -> bool {
-        zerobus_arrow_stream_close_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+        zerobus_arrow_stream_close_async(
+            ptr::null_mut(),
+            Some(unused_bool_callback),
+            ptr::null_mut(),
+            r,
+        )
     }
     fn ingest_async_null(bytes: *const u8, len: usize, r: &mut CResult) -> bool {
         zerobus_arrow_stream_ingest_batch_async(
             ptr::null_mut(),
             bytes,
             len,
-            unused_offset_callback,
+            Some(unused_offset_callback),
             ptr::null_mut(),
             r,
         )
@@ -4344,82 +4864,160 @@ fn test_callback_headers_provider_returns_headers() {
     assert!(headers.contains_key("Authorization"));
 }
 
-#[test]
-fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
-    struct BlockingInput {
-        entered: AtomicBool,
-        release: AtomicBool,
+/// State for `slow_headers_callback`, leaked so a callback that outlives its
+/// caller never reads freed memory.
+#[derive(Default)]
+struct SlowHeadersCallback {
+    calls: AtomicUsize,
+    active: AtomicUsize,
+    overlapped: AtomicBool,
+    release: AtomicBool,
+    released_in_callback: AtomicBool,
+    freed: AtomicUsize,
+}
+
+impl SlowHeadersCallback {
+    fn leaked() -> &'static Self {
+        Box::leak(Box::default())
     }
 
-    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
-        let input = unsafe { &*(user_data as *const BlockingInput) };
-        input.entered.store(true, AtomicOrdering::SeqCst);
-        while !input.release.load(AtomicOrdering::SeqCst) {
-            std::thread::yield_now();
-        }
-        unsafe {
-            std::ptr::write(
-                out,
-                CHeaders {
-                    struct_size: std::mem::size_of::<CHeaders>(),
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: ptr::null_mut(),
-                },
-            )
-        }
+    fn user_data(&'static self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
     }
+}
 
-    let input = BlockingInput {
-        entered: AtomicBool::new(false),
-        release: AtomicBool::new(false),
-    };
-    let provider = Arc::new(CallbackHeadersProvider::new(
-        blocking_callback,
-        (&input as *const BlockingInput).cast_mut().cast(),
-        None,
-    ));
-    let in_flight = Arc::clone(&provider);
-    let worker_runtime = tokio::runtime::Runtime::new().unwrap();
-    let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
-
-    while !input.entered.load(AtomicOrdering::SeqCst) {
+/// Waits for `release`, bounded so a callback that blocks the thread its
+/// releaser needs fails the test instead of hanging it.
+extern "C" fn slow_headers_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    let state = unsafe { &*(user_data as *const SlowHeadersCallback) };
+    if state.active.fetch_add(1, AtomicOrdering::SeqCst) > 0 {
+        state.overlapped.store(true, AtomicOrdering::SeqCst);
+    }
+    state.calls.fetch_add(1, AtomicOrdering::SeqCst);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !state.release.load(AtomicOrdering::SeqCst) && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }
+    state.released_in_callback.store(
+        state.release.load(AtomicOrdering::SeqCst),
+        AtomicOrdering::SeqCst,
+    );
+    state.active.fetch_sub(1, AtomicOrdering::SeqCst);
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            },
+        )
+    }
+}
 
-    // Run the second call on its own thread and bound the wait: if the overlap
-    // guard regresses, this call blocks in the callback instead of failing, and
-    // an unbounded wait here would hang the test rather than fail it.
-    let concurrent_provider = Arc::clone(&provider);
-    let (sender, receiver) = mpsc::channel();
-    let concurrent = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _ = sender.send(runtime.block_on(concurrent_provider.get_headers()));
+extern "C" fn count_slow_headers_free(user_data: *mut std::ffi::c_void) {
+    let state = unsafe { &*(user_data as *const SlowHeadersCallback) };
+    state.freed.fetch_add(1, AtomicOrdering::SeqCst);
+}
+
+fn wait_for_slow_headers(counter: &AtomicUsize, expected: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while counter.load(AtomicOrdering::SeqCst) != expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "counter never reached {expected}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+// On a runtime with one thread, another task must still run while the
+// callback waits: the callback must not run on the runtime's thread. The
+// releaser waits until the callback has started, so a callback that runs
+// inline or in a task on that thread never sees the release.
+#[test]
+fn test_headers_provider_callback_does_not_block_runtime_thread() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(slow_headers_callback, state.user_data(), None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+
+    let result = runtime.block_on(async {
+        tokio::spawn(async {
+            while state.calls.load(AtomicOrdering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            state.release.store(true, AtomicOrdering::SeqCst);
+        });
+        provider.get_headers().await
     });
 
-    let concurrent_result = receiver.recv_timeout(Duration::from_secs(10));
-
-    // Release before asserting, so a regressed blocking second call still
-    // returns and both threads can join.
-    input.release.store(true, AtomicOrdering::SeqCst);
-    let worker_result = worker.join();
-    let concurrent_join = concurrent.join();
-
-    assert!(worker_result.is_ok(), "blocking callback worker must join");
+    assert!(result.is_ok(), "get_headers failed: {result:?}");
     assert!(
-        concurrent_join.is_ok(),
-        "concurrent get_headers thread must join"
+        state.released_in_callback.load(AtomicOrdering::SeqCst),
+        "the callback blocked the runtime's only thread"
     );
-    let concurrent_result = concurrent_result.expect(
-        "concurrent get_headers must return; a blocked call means the overlap guard regressed",
+}
+
+// A call that starts while an earlier callback still runs, after a timeout
+// stopped waiting for it, waits for that callback instead of overlapping it.
+#[test]
+fn test_headers_provider_call_after_timeout_waits_for_running_callback() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(slow_headers_callback, state.user_data(), None);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    runtime.block_on(async {
+        let first = tokio::time::timeout(Duration::from_millis(50), provider.get_headers()).await;
+        assert!(first.is_err(), "the first call must time out");
+        wait_for_slow_headers(&state.calls, 1);
+
+        let mut second = provider.get_headers();
+        let waited = tokio::time::timeout(Duration::from_millis(100), &mut second).await;
+        assert!(
+            waited.is_err(),
+            "the second call must wait for the first callback"
+        );
+        assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 1);
+
+        state.release.store(true, AtomicOrdering::SeqCst);
+        let second = tokio::time::timeout(Duration::from_secs(10), second)
+            .await
+            .expect("the second call must finish once the first callback returns");
+        assert!(second.is_ok(), "second call failed: {second:?}");
+    });
+    assert_eq!(state.calls.load(AtomicOrdering::SeqCst), 2);
+    assert!(!state.overlapped.load(AtomicOrdering::SeqCst));
+}
+
+// A callback whose caller stopped waiting keeps `user_data` alive: dropping
+// the provider frees it only after that callback returns.
+#[test]
+fn test_headers_provider_free_waits_for_timed_out_callback() {
+    let state = SlowHeadersCallback::leaked();
+    let provider = CallbackHeadersProvider::new(
+        slow_headers_callback,
+        state.user_data(),
+        Some(count_slow_headers_free),
     );
-    match &concurrent_result {
-        Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
-            message,
-            "Concurrent headers provider callback detected - the callback must be thread-safe"
-        ),
-        other => panic!("expected concurrent-callback InvalidArgument, got {other:?}"),
-    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+
+    runtime.block_on(async {
+        let call = tokio::time::timeout(Duration::from_millis(50), provider.get_headers()).await;
+        assert!(call.is_err(), "the call must time out");
+    });
+    wait_for_slow_headers(&state.calls, 1);
+    drop(provider);
+    assert_eq!(
+        state.freed.load(AtomicOrdering::SeqCst),
+        0,
+        "free must not run while the callback runs"
+    );
+
+    state.release.store(true, AtomicOrdering::SeqCst);
+    wait_for_slow_headers(&state.freed, 1);
 }
 
 // The provider owns `user_data`: dropping it must invoke `free_user_data`
@@ -4466,83 +5064,6 @@ fn test_headers_provider_free_user_data_called_on_drop() {
         FREE_COUNT.load(AtomicOrdering::SeqCst) - before,
         1,
         "free_user_data must run exactly once when the provider drops"
-    );
-}
-
-// Reproduces the recovery-vs-teardown race the fix targets: one Arc clone
-// (the supervisor task) is inside a blocking synchronous get_headers while
-// another Arc (the stream's struct field) is dropped by teardown. free must
-// NOT fire while the callback is in flight, and must fire exactly once once
-// the in-flight clone finally drops. If free ran on the teardown drop, the
-// callback would be touching freed user_data — the original UAF.
-#[test]
-fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
-
-    static ENTERED: AtomicBool = AtomicBool::new(false);
-    static RELEASE: AtomicBool = AtomicBool::new(false);
-    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static SENTINEL: u8 = 0;
-
-    // Blocks in-flight until the main thread releases it, mirroring a slow
-    // get_headers on a worker thread during recovery.
-    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
-        ENTERED.store(true, AtomicOrdering::SeqCst);
-        while !RELEASE.load(AtomicOrdering::SeqCst) {
-            std::thread::yield_now();
-        }
-        unsafe {
-            std::ptr::write(
-                out,
-                CHeaders {
-                    struct_size: std::mem::size_of::<CHeaders>(),
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: ptr::null_mut(),
-                },
-            )
-        }
-    }
-    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
-        if std::ptr::eq(user_data as *const u8, &SENTINEL) {
-            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
-        }
-    }
-
-    let user_data = (&SENTINEL as *const u8) as *mut std::ffi::c_void;
-    let provider = Arc::new(CallbackHeadersProvider::new(
-        blocking_callback,
-        user_data,
-        Some(free_user_data),
-    ));
-    let in_flight = Arc::clone(&provider); // the "supervisor" clone
-
-    let worker = std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _ = rt.block_on(in_flight.get_headers());
-        // in_flight drops here, after the callback returns.
-    });
-
-    // Wait until the callback is in flight, then simulate teardown dropping
-    // the struct-field Arc while the worker still holds its clone.
-    while !ENTERED.load(AtomicOrdering::SeqCst) {
-        std::thread::yield_now();
-    }
-    drop(provider);
-    assert_eq!(
-        FREE_COUNT.load(AtomicOrdering::SeqCst),
-        0,
-        "free must not run while a get_headers callback is in flight"
-    );
-
-    // Let the callback return; the last Arc now drops on the worker.
-    RELEASE.store(true, AtomicOrdering::SeqCst);
-    worker.join().unwrap();
-    assert_eq!(
-        FREE_COUNT.load(AtomicOrdering::SeqCst),
-        1,
-        "free must run exactly once, after the in-flight callback returned"
     );
 }
 
@@ -5825,7 +6346,7 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut result as *mut CResult,
     );
@@ -5909,7 +6430,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         user_data,
         Some(free_user_data),
         &options,
-        never_called,
+        Some(never_called),
         ptr::null_mut(),
         &mut async_result,
     );
@@ -7325,14 +7846,14 @@ fn bad_result_size_still_releases_callback_user_data() {
         let r = &mut result;
         let failed = match entry {
             0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
-            1 => !headers_async(s, t, d, 0, h, u, f, o, no_stream, u, r),
+            1 => !headers_async(s, t, d, 0, h, u, f, o, Some(no_stream), u, r),
             2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
             3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
             4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
             5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
             6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
-            7 => !with_auth_async(s, t, d, 0, &stream_auth, o, no_stream, u, r),
+            7 => !with_auth_async(s, t, d, 0, &stream_auth, o, Some(no_stream), u, r),
             8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
             9 => persistent_with_auth(s, t, d, 0, &stream_auth, t, o, r).is_null(),
@@ -7374,7 +7895,7 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
         assert!(!zerobus_sdk_recreate_arrow_stream_async(
             sdk,
             ptr::null_mut(),
-            record_arrow_create,
+            Some(record_arrow_create),
             completions.user_data(),
             &mut result,
         ));
@@ -7668,7 +8189,7 @@ mod stream_auth {
                     descriptor_len,
                     auth,
                     args.options,
-                    count_completions,
+                    Some(count_completions),
                     completions,
                     result,
                 );
@@ -8014,7 +8535,7 @@ mod stream_auth {
                     args.descriptor.len(),
                     &auth,
                     args.options,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     callback_user_data,
                     &mut result,
                 );
@@ -8149,7 +8670,7 @@ mod stream_auth {
                             args.descriptor.len(),
                             &auth,
                             args.options,
-                            send_create_stream_outcome,
+                            Some(send_create_stream_outcome),
                             callback_user_data,
                             &mut result,
                         );

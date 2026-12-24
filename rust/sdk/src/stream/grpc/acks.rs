@@ -5,7 +5,11 @@
 //! the IO tasks report back.
 
 use std::sync::atomic::Ordering;
+#[cfg(feature = "test-hooks")]
+use std::sync::Arc;
 
+#[cfg(feature = "test-hooks")]
+use tokio::sync::Notify;
 use tokio::time::Duration;
 use tracing::{debug, error, instrument, trace};
 
@@ -68,10 +72,9 @@ impl ZerobusStream {
         offset_to_wait: OffsetId,
         operation_name: &str,
     ) -> ZerobusResult<()> {
+        let mut offset_receiver = self.logical_last_received_offset_id_tx.subscribe();
+        let mut error_rx = self.server_error_rx.clone();
         let wait_operation = async {
-            let mut offset_receiver = self.logical_last_received_offset_id_tx.subscribe();
-            let mut error_rx = self.server_error_rx.clone();
-
             loop {
                 let offset = *offset_receiver.borrow_and_update();
 
@@ -169,6 +172,23 @@ impl ZerobusStream {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e),
             Err(_) => {
+                #[cfg(feature = "test-hooks")]
+                {
+                    let barrier = self.test_hooks.wait_timeout.lock().await.take();
+                    if let Some(barrier) = barrier {
+                        barrier.reached.notify_one();
+                        barrier.proceed.notified().await;
+                    }
+                }
+
+                // The ACK can be published after the wait future is dropped but before this
+                // timeout result is observed. Do not report a retryable error for durable data.
+                if (*offset_receiver.borrow_and_update())
+                    .is_some_and(|offset| offset >= offset_to_wait)
+                {
+                    return Ok(());
+                }
+
                 if let Some(stream_id) = self.stream_id.as_deref() {
                     error!(stream_id = %stream_id, table_name = %self.table_properties.table_name, "{} timed out", operation_name);
                 } else {
@@ -261,6 +281,19 @@ impl ZerobusStream {
     pub async fn wait_for_offset(&self, offset: OffsetId) -> ZerobusResult<()> {
         self.wait_for_offset_internal(offset, "Waiting for acknowledgement")
             .await
+    }
+
+    /// Test-only: pauses a wait after its timeout fires and before it checks the ACK watermark.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_wait_timeout_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let reached = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        *self.test_hooks.wait_timeout.lock().await = Some(super::TestBarrier {
+            reached: Arc::clone(&reached),
+            proceed: Arc::clone(&proceed),
+        });
+        (reached, proceed)
     }
 
     /// Returns all records that were ingested but not acknowledged by the server.

@@ -137,6 +137,35 @@
 
 ### Bug Fixes
 
+- Async functions now reject a NULL callback with a non-retryable
+  `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
+  ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
+  `zerobus.h` signatures do not change.
+
+- `zerobus_stream_flush[_async]`, `zerobus_stream_wait_for_offset[_async]`,
+  `zerobus_arrow_stream_flush[_async]`, `zerobus_arrow_stream_wait_for_offset[_async]`,
+  `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
+  no longer return a retryable timeout error for an offset that the server acknowledged
+  just before the timeout, so a retry does not write the record twice.
+- `CStreamConfigurationOptions.max_inflight_requests` above 576,460,752,303,423,487 on
+  64-bit targets and `CArrowStreamConfigurationOptions.max_inflight_batches` above
+  2,305,843,009,213,693,951 on 64-bit targets (both lower on 32-bit targets: 268,435,455
+  and 536,870,911) now fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not
+  retryable). Before, a `max_inflight_requests` value up to 1,152,921,504,606,846,975 on
+  64-bit targets (536,870,911 on 32-bit targets) aborted the process with no `CResult`
+  written; a larger one, and any `max_inflight_batches` value above its maximum,
+  panicked the core, which the sync creates reported as `ZEROBUS_ERROR_PANIC`. A value
+  below the maximum whose memory cannot be reserved also fails stream creation with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`; on Linux, the OS can still kill the process later
+  if it overcommits memory. In-flight batches allocate nothing up front.
+- The async entry points whose completion callback must run exactly once — the
+  stream-create entry points (OAuth, `CStreamAuth`, personal access token,
+  headers provider), recreate, ingest (single record and batch, protobuf and
+  JSON), `wait_for_offset_async`, `flush_async`, `get_unacked_records_async`,
+  and `close_async` — now catch a panic in their background task and report it
+  once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
+  callback always runs exactly once instead of leaving the caller waiting
+  forever.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
@@ -177,8 +206,15 @@
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
-- The error raised on concurrent headers provider callbacks no longer names a
-  specific language in its text.
+- The headers provider callback now runs on a blocking thread, not on a worker
+  of the shared runtime, so a slow callback no longer stalls other streams. A
+  stream still runs one callback at a time: a call that starts while an earlier
+  one still runs (for example after a stream creation timeout) waits for it,
+  instead of failing with a concurrent-callback error. The SDK cannot interrupt
+  a callback, so put a timeout inside it. A call from a failed create can still
+  be running when a later create passes the same `user_data`, so calls can
+  overlap. Migration: make the callback safe for concurrent calls
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at
@@ -249,6 +285,13 @@
   of being accepted. Migration: a raw C callback must store an array from
   `zerobus_alloc_header_array` with every key and value set in `out`, or set
   `count` to 0.
+- The headers provider `free_user_data` hook can now run after a failed stream
+  creation returns, or after the stream is freed, on an internal thread. It runs
+  after the last headers callback returns. Before, a failed creation called it
+  before returning. With a null `free_user_data`, `user_data` and the callback
+  must now stay valid for the life of the process, not only for the life of the
+  stream. Migration: set `free_user_data` and release `user_data` in it
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 
 ### Breaking Changes
 

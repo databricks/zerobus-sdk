@@ -2126,7 +2126,7 @@ mod ffi_stream_auth_tests {
                         0,
                         &auth,
                         &options,
-                        send_auth_create_outcome,
+                        Some(send_auth_create_outcome),
                         callback_user_data,
                         &mut result,
                     );

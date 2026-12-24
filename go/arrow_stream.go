@@ -39,7 +39,8 @@ const (
 // ArrowStreamConfigurationOptions contains configuration options for creating an Arrow Flight stream.
 type ArrowStreamConfigurationOptions struct {
 	// Maximum number of batches in-flight (pending acknowledgment) at once.
-	// Default: 1,000
+	// Default: 1,000. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on
+	// 32-bit targets (a larger value fails stream creation with a non-retryable error).
 	MaxInflightBatches uint64
 
 	// Enable automatic reconnects on retryable failures. When CreateRetries is nil,
@@ -49,8 +50,8 @@ type ArrowStreamConfigurationOptions struct {
 	Recovery RecoverySetting
 
 	// Timeout for each recovery attempt in milliseconds. It also bounds each first-open
-	// attempt, so it applies even with recovery disabled. A synchronous headers
-	// callback can hold the attempt past the timeout until it returns.
+	// attempt, so it applies even with recovery disabled. A headers callback still
+	// running at the timeout keeps running; the next attempt waits for it.
 	// Default: 15,000
 	RecoveryTimeoutMs uint64
 
@@ -73,10 +74,10 @@ type ArrowStreamConfigurationOptions struct {
 	// retries. RecoveryRetries = 0 uses the default of 4, including for the first
 	// open. An explicit CreateRetries of 0 fails fast, including on auth rejection
 	// without credential refresh. Reconnects still use RecoveryRetries when recovery
-	// is enabled. Each first-open attempt is bounded by RecoveryTimeoutMs, except
-	// while a headers callback runs synchronously: a slow callback holds the attempt
-	// until it returns. Each retry waits as RecoveryBackoffMs sets; both apply even
-	// with recovery disabled.
+	// is enabled. Each first-open attempt is bounded by RecoveryTimeoutMs, also
+	// while a headers callback runs: a callback still running at the timeout keeps
+	// running, and the next attempt waits for it. Each retry waits as
+	// RecoveryBackoffMs sets; both apply even with recovery disabled.
 	CreateRetries *uint32
 
 	// Server acknowledgment timeout in milliseconds.

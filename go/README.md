@@ -520,7 +520,7 @@ it with `go run -tags zerobus_pat .` from that directory.
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`. For the threading, timeout, and lifetime rules of `GetHeaders`, see [`HeadersProvider`](#headersprovider).
 
 > **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
 > of its own, so return the headers your endpoint needs to authenticate the request, usually
@@ -1090,7 +1090,7 @@ if err := stream.Close(); err != nil {
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
+| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets (a larger value fails stream creation with a non-retryable error, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory) |
 | `Recovery` | `bool` | true | Enable reconnects; when `CreateRetries` is nil, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when disabled. To disable, start from `DefaultStreamConfigurationOptions()` and set `Recovery` to false |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1273,7 +1273,7 @@ if err := stream.Flush(); err != nil {
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
+| `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit targets (a larger value fails stream creation with a non-retryable error) |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Enable reconnects; when `CreateRetries` is nil, `RecoveryDisabled` also disables retries on the first open. Explicit `CreateRetries` still applies when disabled |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
@@ -1821,7 +1821,7 @@ type HeadersProvider interface {
 }
 ```
 
-`GetHeaders` may be called from an internal SDK thread. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
+`GetHeaders` may be called from an internal SDK thread. One call runs at a time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call can still be running after a failed create returns; state it uses must stay valid until it returns. A call from a failed create can still be running when a later create calls the same provider, so calls can overlap; make the provider safe for concurrent calls. A provider shared by several streams can also get concurrent calls. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
 
 **Example implementation:**
 ```go

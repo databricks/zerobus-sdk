@@ -18,8 +18,12 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
     /// <c>null</c> uses the SDK default.
-    /// Default: 1,000,000. On a 32-bit process, values above 4,294,967,295 are rejected
-    /// when creating a stream.
+    /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455
+    /// on a 32-bit process (a larger value fails stream creation with a non-retryable
+    /// <see cref="ZerobusException"/>, and so does a value below the maximum whose memory
+    /// cannot be reserved; on Linux, the OS can still kill the process later if it overcommits
+    /// memory). On a 32-bit process, a value above 4,294,967,295 makes stream creation
+    /// throw <see cref="System.ArgumentOutOfRangeException"/> instead.
     /// </summary>
     public ulong? MaxInflightRequests { get; init; }
 
@@ -36,8 +40,8 @@ public sealed record StreamConfigurationOptions
     /// Timeout for each stream creation or recovery attempt. <c>null</c> uses the native
     /// default of 15 seconds. <see cref="TimeSpan.Zero"/> gives the attempt no time to wait.
     /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected when creating a stream. A synchronous headers callback
-    /// can hold the attempt past the timeout until it returns.
+    /// Negative values are rejected when creating a stream. A headers callback still running
+    /// at the timeout keeps running; the next attempt waits for it.
     /// </summary>
     public TimeSpan? RecoveryTimeout { get; init; }
 
@@ -67,8 +71,9 @@ public sealed record StreamConfigurationOptions
     /// without a credential refresh. Recreating a stream with
     /// <c>ZerobusSdk.RecreateStream</c> is also a first open and uses this setting.
     /// Reconnects still use <see cref="RecoveryRetries"/> when recovery is enabled.
-    /// Each first-open attempt is bounded by <see cref="RecoveryTimeout"/>, except while a
-    /// headers callback runs synchronously: a slow callback holds the attempt until it returns.
+    /// Each first-open attempt is bounded by <see cref="RecoveryTimeout"/>, also while a
+    /// headers callback runs: a callback still running at the timeout keeps running, and the
+    /// next attempt waits for it.
     /// Each retry waits as <see cref="RecoveryBackoff"/> sets; both apply even with recovery disabled.
     /// </summary>
     public uint? CreateRetries { get; init; }

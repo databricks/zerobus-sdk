@@ -698,7 +698,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let started = zerobus_sdk_recreate_stream_async(
                     sdk,
                     old_stream,
-                    recreate_completed,
+                    Some(recreate_completed),
                     user_data,
                     &mut result,
                 );
@@ -820,7 +820,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let started = zerobus_sdk_recreate_stream_async(
                     sdk,
                     stream,
-                    recreate_completed,
+                    Some(recreate_completed),
                     user_data,
                     &mut result,
                 );
@@ -1127,7 +1127,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 0,
                 token.as_ptr(),
                 &options,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
@@ -1269,7 +1269,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 ptr::null_mut(),
                 None,
                 &options,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
@@ -1408,7 +1408,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let started = zerobus_sdk_recreate_stream_async(
                 sdk,
                 original,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
@@ -4166,6 +4166,96 @@ mod standard_operation_and_state_management_tests {
             );
         }
 
+        Ok(())
+    }
+
+    /// Ingests `records` records, parks a flush after its timeout fires, delivers the ACK for
+    /// offset 0, then lets the flush check the watermark. Returns the flush result.
+    async fn flush_after_timeout_with_ack_zero(
+        records: usize,
+    ) -> Result<Result<(), ZerobusError>, Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_timeout_ack_race".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 0,
+                        gate: Arc::clone(&ack_gate),
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .flush_timeout_ms(100)
+            .build()
+            .await?;
+        for _ in 0..records {
+            stream
+                .ingest_record_offset(b"timeout-boundary".to_vec())
+                .await?;
+        }
+        let (timeout_reached, timeout_proceed) = stream.arm_wait_timeout_barrier().await;
+
+        tokio::time::pause();
+        let mut flush = Box::pin(stream.flush());
+        assert!(
+            futures::poll!(flush.as_mut()).is_pending(),
+            "flush must wait while the mock holds the ACK"
+        );
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+        tokio::select! {
+            result = &mut flush => panic!("flush returned before its timeout barrier: {result:?}"),
+            _ = timeout_reached.notified() => {}
+        }
+
+        ack_gate.release();
+        run_with_paused_time_watchdog(stream.wait_for_offset(0)).await?;
+        timeout_proceed.notify_one();
+        let result = run_with_paused_time_watchdog(flush).await;
+
+        tokio::time::resume();
+        if result.is_ok() {
+            stream.close().await?;
+        }
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn test_flush_timeout_ack_race_returns_success() -> Result<(), Box<dyn std::error::Error>>
+    {
+        flush_after_timeout_with_ack_zero(1).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_flush_timeout_with_older_ack_still_times_out(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match flush_after_timeout_with_ack_zero(2).await? {
+            Err(ZerobusError::StreamClosedError(status)) => {
+                assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                assert_eq!(status.message(), "Flush timed out");
+            }
+            other => panic!("an ACK for offset 0 must not confirm offset 1, got {other:?}"),
+        }
         Ok(())
     }
 
@@ -8647,6 +8737,133 @@ mod stream_builder_tests {
 
         assert_eq!(mock_server.get_connection_count().await, 0);
         assert!(mock_server.get_auth_headers().await.is_empty());
+    }
+
+    /// A `max_inflight_requests` above the core maximum must be rejected before
+    /// any connection: the landing zone reserves 32 bytes per slot, and a huge
+    /// value panics `Semaphore::new`.
+    #[tokio::test]
+    async fn test_max_inflight_requests_above_limit_rejected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        for value in [limit + 1, usize::MAX] {
+            // Rejected before any connection attempt.
+            let error = match sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(value)
+                .build()
+                .await
+            {
+                Ok(_) => panic!("a value above the maximum must be rejected"),
+                Err(error) => error,
+            };
+
+            assert!(!error.is_retryable(), "{error:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                if message == &format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    value
+                )),
+                "{error:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// A value below the maximum whose landing zone memory cannot be reserved
+    /// fails stream creation with a non-retryable error before any connection,
+    /// instead of aborting the process. 2^55 slots need 2^60 bytes, more than
+    /// any 64-bit address space.
+    #[cfg(target_pointer_width = "64")]
+    #[tokio::test]
+    async fn test_max_inflight_requests_unreservable_value_fails_create(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let value: usize = 1 << 55;
+        assert!(value <= databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT);
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(value)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("an unreservable value must fail stream creation"),
+            Err(error) => error,
+        };
+
+        assert!(!error.is_retryable(), "{error:?}");
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(message)
+            if message.starts_with(&format!(
+                "max_inflight_requests {value}: cannot reserve the landing zone"
+            ))),
+            "{error:?}"
+        );
+
+        Ok(())
+    }
+
+    /// A large value below the core crash bound is accepted end to end. The
+    /// landing zone reserves about 320 MiB once, then the open fails to
+    /// reach the unreachable endpoint; the failure must be that endpoint's
+    /// connection error, not the limit's InvalidArgument.
+    #[tokio::test]
+    async fn test_max_inflight_requests_large_value_accepted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let limit: usize = 10_000_000;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(limit)
+            .recovery(false)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("the unreachable endpoint must fail the open"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::Unavailable),
+            "the large value must pass the guard; expected the closed endpoint's \
+             connection error, got {error:?}"
+        );
+
+        Ok(())
     }
 }
 

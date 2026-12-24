@@ -239,6 +239,8 @@ mod tests {
             dynamic_message_descriptor: None,
             #[cfg(feature = "test-hooks")]
             receiver_teardown: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(feature = "test-hooks")]
+            test_hooks: Arc::new(super::super::TestHooks::default()),
         };
         (stream, error_tx)
     }

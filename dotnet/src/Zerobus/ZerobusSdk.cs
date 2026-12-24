@@ -701,9 +701,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch
         {
-            // On a thrown failure the FFI already invoked the free callback (the
-            // provider is built before any fallible work), so the handle is
-            // already freed — do NOT free it again here (double-free).
+            // On a thrown failure the FFI owns and frees the handle (the provider
+            // is built before any fallible work), possibly after this call
+            // returns — do NOT free it here (double-free).
             throw;
         }
 
@@ -727,8 +727,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
 
         // Ownership transfer point: this call hands the bridge GCHandle to the
-        // FFI as user_data. On failure, the native side has already invoked the
-        // free callback; on success, it owns cleanup for the full stream lifetime.
+        // FFI as user_data. The native side invokes the free callback after the
+        // last callback returns, which can be after a failed create returns.
         var createTask = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
                 _ptr,
                 tableName,

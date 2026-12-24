@@ -456,8 +456,8 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 ///
 /// Ownership of `user_data` follows `zerobus_sdk_create_stream_with_headers_provider`:
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
-/// is set it runs exactly once, on every path, including failure. The caller
-/// must not free `user_data` itself.
+/// is set it runs exactly once, on every path, including failure, which can be
+/// after this call returns. The caller must not free `user_data` itself.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -908,7 +908,9 @@ pub extern "C" fn zerobus_persistent_stream_resume_watermark(
 /// records are flushed. No other call on this handle may still be running.
 /// If an ack callback runs now, free waits until it returns; no ack callback
 /// runs after free returns. A free called from inside the ack callback does
-/// not wait for that callback.
+/// not wait for that callback. Free does not wait for a headers-provider
+/// callback: one can still be running when free returns, and `free_user_data`
+/// runs after it returns.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistentStream) {
     ffi_guard(ptr::null_mut(), (), move || {

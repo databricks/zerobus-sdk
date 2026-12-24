@@ -158,6 +158,13 @@ larger ingest call fails with a non-retryable error before any send; the
 false, the core default of 10,420,224 bytes applies. A value above the default
 passes this check, but the server rejects a request above 10 MiB.
 
+`max_inflight_requests` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
+32-bit targets) fails stream creation with a non-retryable
+`ZEROBUS_ERROR_INVALID_ARGUMENT`, and so does a value below the maximum whose memory cannot
+be reserved; on Linux, the OS can still kill the process later if it overcommits memory.
+`CArrowStreamConfigurationOptions.max_inflight_batches` above 2,305,843,009,213,693,951 on
+64-bit targets (536,870,911 on 32-bit targets) fails the same way.
+
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 `zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
 same size and `bool` rules; its minimum `struct_size` is the end of
@@ -199,16 +206,16 @@ Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
 `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
 `zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
-callback once. An invalid result size or stream, or a scheduling panic, returns false
-without a callback; an invalid result size is not written. The IPC ingest also returns
-false for null, empty or malformed IPC, a schema mismatch, or an empty batch. The C Data
-ingest returns false for invalid C Data; its schema mismatch and empty batch arrive in the
-callback, like later errors. IPC is decoded, and C Data is imported, before return, so the
-caller can then release the IPC bytes. Calls run concurrently, so offsets can follow a
-different order than the calls. A callback offset means the batch is queued, not durable.
-Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush, close or
-wait, to another thread. Arrow free is permitted from a completion callback under its
-documented restrictions.
+callback once. An invalid result size or stream, a NULL callback, or a scheduling panic
+returns false without a callback; an invalid result size is not written. The IPC ingest
+also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
+The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
+arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
+return, so the caller can then release the IPC bytes. Calls run concurrently, so offsets
+can follow a different order than the calls. A callback offset means the batch is queued,
+not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush,
+close or wait, to another thread. Arrow free is permitted from a completion callback under
+its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
@@ -223,15 +230,17 @@ Flush and close cover only ingests that have an offset when they start. Call clo
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
 
-For an IPC-only stream, pending operations still run after free, and the stream
-runs with them, headers-provider and token callbacks included, until the last one
-completes. Without a `free_user_data` hook, nothing tells the caller when
-`user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
-after the last headers-provider or token callback has returned. For a C Data stream,
-free aborts them: pending operations fail, except an ingest that already queued its
-batch, which still reports its offset. Do not call any function on a handle
-concurrently with free. Already-scheduled work and its completion callbacks may
-continue. The header describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the
+stream runs with them, headers-provider and token callbacks included, until the
+last one completes. Without a `free_user_data` hook, nothing tells the caller
+when `user_data` is safe to free. To free it, pass a `free_user_data` hook: it
+runs only after the last headers-provider or token callback has returned. For a
+C Data stream, free aborts them: pending operations fail, except an ingest that
+already queued its batch, which still reports its offset. A headers-provider or
+token callback can still be running when free returns; `free_user_data` runs
+after it returns. Do not call any function on a handle concurrently with free.
+Already-scheduled work and its completion callbacks may continue. The header
+describes the C Data shutdown requirements.
 
 ## Cross-compilation
 
@@ -395,13 +404,16 @@ federation, streams on the same SDK that write the same table with the same id
 share one exchanged token, and two ids never share one. Workload identity
 federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
-`user_data` and `free_user_data`. If `free_user_data` is set and its
-struct size is at least the minimum and at most 4096, the FFI calls it exactly
-once, even when a tail or field check rejects the struct. A null struct, or one
-with a size below the minimum or above 4096, leaves `user_data` with the caller.
-Without a free hook, the caller keeps `user_data`
-valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
-callback lifetime, and threading rules.
+`user_data` and `free_user_data`. If `free_user_data` is set and its struct
+size is at least the minimum and at most 4096, the FFI calls it exactly once,
+even when a tail or field check rejects the struct. It runs at once if no
+callback owns `user_data`, and otherwise after the last callback returns, which
+can be after a failed create returns. A null struct, or one with a size below
+the minimum or above 4096, leaves `user_data` with the caller. A null
+`free_user_data` gives no signal that the last callback has returned:
+`user_data` and the callback must then stay valid for the life of the process.
+See `CStreamAuth` in the header for sizes, callback lifetime, and threading
+rules.
 The existing per-auth create functions remain available.
 
 ### Authentication
@@ -455,6 +467,13 @@ message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`
 First-open retries use `create_retries` (or `recovery_retries` when unset and
 recovery is enabled); reconnect retries follow recovery and `recovery_retries`.
 A message from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+The SDK runs a headers provider callback on a blocking thread, so a slow
+callback does not block a runtime worker. It holds one blocking-pool thread
+until it returns. A stream runs one callback at a time: a call that starts
+while an earlier one still runs waits for it. The SDK cannot interrupt a
+callback, so one that does not return blocks later header fetches for that
+stream and delays `free_user_data`; put a timeout inside the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
@@ -575,6 +594,8 @@ connection overhead.
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.
+A headers-provider callback can still be running when free returns;
+`free_user_data` runs after it returns.
 Call close only after every other call on this handle has returned (an async
 call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
 background task after it returns, and nothing signals when that task ends: do
@@ -619,6 +640,8 @@ unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
 blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
 available. Free `error_message` with `zerobus_free_error_message` in a result
 you pass in. In a callback's `CResult`, copy it instead; don't free it.
+An async call with a NULL callback returns false at once with a non-retryable
+`ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 
 ### Async stream creation callback
 
@@ -642,8 +665,9 @@ create call; do not free it while a call is starting. Free does not cancel
 pending creates, which may still return a stream. Keep `callback_user_data` valid
 until the completion callback. `CStreamAuth.user_data` follows the ownership
 rule above: the FFI calls `free_user_data` after the last auth callback, or at
-once when no callback owns the data. Without a free hook, keep it valid until
-the last auth callback returns.
+once when no callback owns the data. A null `free_user_data` gives no signal
+that the last callback has returned, so `user_data` and the callback must stay
+valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

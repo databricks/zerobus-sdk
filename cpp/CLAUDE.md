@@ -118,7 +118,8 @@ When using a custom `HeadersProvider`:
   provider `free_user_data` destroy callback.
 - The FFI invokes `zerobus_cpp_headers_free` exactly once, on every path (on
   success after the core's last reference drops — i.e. after any in-flight
-  `get_headers()` has returned; on a failed create before returning). This is
+  `get_headers()` has returned; on a failed create after the last callback
+  returns, which can be after the create returns). This is
   what closes the recovery-vs-teardown use-after-free: a slow `get_headers()`
   racing stream teardown can no longer run on a freed provider. Because the FFI
   owns the provider, the `Stream` / `ArrowStream` no longer keeps a
@@ -200,8 +201,9 @@ callback](#ack-callback)).
 - A `Stream` / `ArrowStream` is **not** safe for concurrent use — serialize
   access externally (same contract as the Rust core).
 - A `HeadersProvider::get_headers()` may be invoked from an internal worker
-  thread; the core guards against overlapping calls but implementations should
-  be thread-safe with respect to their own state.
+  thread; the core runs one call at a time per stream but implementations should
+  be thread-safe with respect to their own state. The SDK cannot interrupt a
+  call, so the provider needs its own timeout.
 - A single `ProtoSchema` may be used by concurrent readers
   (`descriptor_bytes`, `encode_json`); destruction must not race those calls.
   `tests/concurrency_test.cpp` exercises this under ThreadSanitizer (which

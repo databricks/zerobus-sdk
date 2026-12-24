@@ -594,6 +594,13 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+`GetHeaders()` may be called from an internal SDK thread. One call runs at a
+time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
+can still be running after a failed create returns; state it uses must stay
+valid until it returns. A call from a failed create can still be running when a
+later create calls the same provider, so calls can overlap; make the provider
+safe for concurrent calls.
+
 An exception from `GetHeaders()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with
 `isRetryable: true`. First-open retries use `CreateRetries` (or `RecoveryRetries`
@@ -603,15 +610,14 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
-instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK runtime thread.
-It currently passes `CancellationToken.None`, so bound your own wait, for example with
-a timeout on the `HttpClient`.
-A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
+instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK
+blocking-pool thread. It currently passes `CancellationToken.None`, so bound your
+own wait, for example with a timeout on the `HttpClient`. A timeout is a permanent
+failure unless you rethrow it as a retryable `ZerobusException`.
 A provider that implements only `GetHeaders()` needs no change.
-While either method runs, it holds one of the SDK's native worker threads (one per
-CPU core), so a slow fetch can delay other streams. Do not wait on SDK calls, such as
-`ZerobusSdk.GetToken` or a stream method, inside the provider: they need a free worker
-and can deadlock or fail.
+While either method runs, it holds one of the SDK's blocking-pool threads, not a
+native runtime worker, so a slow fetch does not delay other streams. It still delays
+later header fetches for the same stream.
 See [`examples/JsonHeadersProvider`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonHeadersProvider) for a runnable version.
 
 ```csharp
@@ -703,7 +709,7 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; at most 4,294,967,295 on a 32-bit process |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |

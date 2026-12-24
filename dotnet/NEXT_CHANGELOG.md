@@ -179,7 +179,7 @@
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
-  synchronous, so an SDK runtime thread waits for the returned value either way. The
+  synchronous, so an SDK blocking-pool thread waits for the returned value either way. The
   SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
@@ -254,6 +254,14 @@
 
 ### Bug Fixes
 
+- A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
+  it on a blocking thread, not on a shared runtime worker. A stream still runs one
+  provider call at a time; a call that starts while an earlier one still runs waits for
+  it. A `GetHeaders` call can still be running after a failed create returns; state it
+  uses must stay valid until it returns. A call from a failed create can still be
+  running when a later create calls the same provider, so calls can overlap.
+  Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - A `null` record in an async batch no longer leaks a native callback handle.
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
@@ -263,6 +271,17 @@
   unacknowledged records, so sending them again can duplicate them.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
+- `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
+  throw a retryable timeout `ZerobusException` for an offset that the server
+  acknowledged just before the timeout, so a retry does not write the record twice.
+- Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
+  above 576,460,752,303,423,487 on a 64-bit process (268,435,455 on a 32-bit process)
+  now makes stream creation throw a non-retryable `ZerobusException`. Before, on a 64-bit
+  process a value up to 1,152,921,504,606,846,975 crashed the process, and a larger one made
+  the async creates never complete and the sync creates throw a generic panic
+  `ZerobusException`. A value below the maximum whose memory cannot be
+  reserved also makes stream creation throw a non-retryable `ZerobusException`; on
+  Linux, the OS can still kill the process later if it overcommits memory.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
@@ -348,8 +367,9 @@
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
 - Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
-  of the SDK's native worker threads while they run, so a provider must not wait on
-  SDK calls such as `ZerobusSdk.GetToken`: they can deadlock or fail.
+  of the SDK's blocking-pool threads while they run, and that a provider must not
+  call the stream it authenticates: a recreate or close of that stream can wait for
+  the call to return (deadlock).
 
 ### Internal Changes
 

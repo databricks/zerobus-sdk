@@ -14,7 +14,14 @@ namespace Databricks.Zerobus;
 /// call (including one during connection recovery) has returned, so you do not need
 /// to keep your own reference alive past stream creation. The SDK may invoke these
 /// methods from an internal native thread, not the thread that created the stream,
-/// so implementations must be safe to call from any thread.
+/// so implementations must be safe to call from any thread. Calls for one stream never
+/// overlap, but a provider shared by several streams can get concurrent calls. A call
+/// from a failed create can still be running when a later create calls the same
+/// provider, so calls can overlap; make the provider safe for concurrent calls. The
+/// SDK cannot interrupt a call, so one that does not return blocks later header
+/// fetches for that stream and delays the provider's release; put a timeout inside
+/// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>. A call can still be running
+/// after a failed create returns; state it uses must stay valid until it returns.
 /// <para>
 /// Do not call the stream that this provider authenticates from <see cref="GetHeaders"/>
 /// or <see cref="GetHeadersAsync"/>. A recreate or close of that stream can wait for
@@ -22,10 +29,9 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// Blocking: while <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/> runs, it
-/// holds one of the SDK's native worker threads (one per CPU core), so a slow fetch can
-/// delay other streams. Do not wait on SDK calls, such as <see cref="ZerobusSdk.GetToken"/>
-/// or a stream method, inside the provider: they need a free worker and can deadlock
-/// or fail.
+/// holds one of the SDK's blocking-pool threads, not a native runtime worker, so a slow
+/// fetch does not delay other streams. It still delays later header fetches for the
+/// same stream.
 /// </para>
 /// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>
@@ -68,7 +74,7 @@ public interface IHeadersProvider
 
     /// <summary>
     /// Asynchronous form of <see cref="GetHeaders"/>. The SDK calls this method, not
-    /// <see cref="GetHeaders"/>, when authentication is needed, and the SDK runtime
+    /// <see cref="GetHeaders"/>, when authentication is needed, and an SDK blocking-pool
     /// thread waits for the returned value either way: the native callback is synchronous
     /// and blocks until the headers are ready. Implement this method to await I/O.
     /// The SDK currently passes <see cref="CancellationToken.None"/>, so bound your own

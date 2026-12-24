@@ -24,6 +24,8 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
 
+use futures::FutureExt;
+
 // Builder option application helpers
 
 fn apply_c_stream_options<'a>(
@@ -293,6 +295,14 @@ async fn build_stream_from_parts(
     auth: StreamCreateAuth,
     options: Option<CStreamConfigurationOptions>,
 ) -> Result<*mut CZerobusStream, ZerobusError> {
+    // Test-only hook: a create for this table name panics inside the guarded
+    // future, so a test can prove the completion callback still runs. Keyed to
+    // the table name so concurrent tests' creates cannot trigger it.
+    #[cfg(test)]
+    if table_name == "panic.test.create" {
+        panic!("test-injected async create panic");
+    }
+
     let record_type = match options.as_ref() {
         Some(c) => c_record_type(c.record_type)?,
         None => CRecordType::Proto,
@@ -320,6 +330,40 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
+/// Runs an async task to completion, catching a panic inside it.
+///
+/// A panicked task would otherwise die silently and never invoke the caller's
+/// completion callback. A caught panic surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
+/// the completion callback exactly once in the task's failure shape.
+///
+/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
+/// and only the error result is used.
+async fn catch_task_panic<R>(
+    task: impl std::future::Future<Output = R>,
+    on_panic: impl FnOnce(CResult) -> R,
+) -> R {
+    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = crate::common::panic_message(payload.as_ref());
+            tracing::error!(
+                panic = %message,
+                "async task panicked; contained at FFI boundary"
+            );
+            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
+        }
+    }
+}
+
+/// Runs an async create to completion, catching a panic inside it. See
+/// [`catch_task_panic`].
+async fn catch_create_panic<T>(
+    create: impl std::future::Future<Output = ZerobusResult<T>>,
+) -> Result<T, CResult> {
+    catch_task_panic(async move { create.await.map_err(CResult::error) }, Err).await
+}
+
 fn invoke_create_stream_async_callback<T>(
     callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
     stream: *mut T,
@@ -345,7 +389,7 @@ fn invoke_create_stream_async_callback<T>(
 }
 
 pub(crate) fn invoke_offset_async_callback(
-    callback: OffsetAsyncCallback,
+    callback: extern "C" fn(i64, *const CResult, *mut std::ffi::c_void),
     offset: i64,
     result: CResult,
     user_data: *mut std::ffi::c_void,
@@ -372,7 +416,7 @@ pub(crate) fn invoke_offset_async_callback(
 }
 
 pub(crate) fn invoke_bool_async_callback(
-    callback: BoolAsyncCallback,
+    callback: extern "C" fn(bool, *const CResult, *mut std::ffi::c_void),
     value: bool,
     result: CResult,
     user_data: *mut std::ffi::c_void,
@@ -399,7 +443,7 @@ pub(crate) fn invoke_bool_async_callback(
 }
 
 fn invoke_record_array_async_callback(
-    callback: RecordArrayAsyncCallback,
+    callback: extern "C" fn(CRecordArray, *const CResult, *mut std::ffi::c_void),
     records: CRecordArray,
     result: CResult,
     user_data: *mut std::ffi::c_void,
@@ -540,10 +584,15 @@ pub extern "C" fn zerobus_sdk_create_stream(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep callback `user_data` valid until the callback runs.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_async(
     sdk: *mut CZerobusSdk,
@@ -558,6 +607,11 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -615,7 +669,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
         // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
@@ -624,7 +678,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                     client_secret: client_secret_str,
                 },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -636,7 +690,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -714,11 +768,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
 
 /// Schedules stream creation using `auth`. Returns `true` once the request has
 /// been validated and scheduled; then calls `callback` exactly once on an
-/// internal thread. The SDK handle must be valid during this call; free must
-/// not race its start. Free does not cancel pending creates, which may still
-/// return a stream. Non-null input pointers must be valid until this call
-/// returns. The callback and its user data must remain valid until invoked.
-/// See `CStreamAuth` for ownership.
+/// internal thread, including when the create task panics, which surfaces as a
+/// non-retryable `ZEROBUS_ERROR_PANIC` failure. The SDK handle must be valid
+/// during this call; free must not race its start. Free does not cancel
+/// pending creates, which may still return a stream. Non-null input pointers
+/// must be valid until this call returns. The callback and its user data must
+/// remain valid until invoked. See `CStreamAuth` for ownership.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     sdk: *mut CZerobusSdk,
@@ -734,6 +792,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         let (auth_owner, auth) =
             match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
                 Some(auth) => auth,
@@ -779,21 +842,26 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
         // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result =
-                match build_stream_from_parts(&sdk_ref, table_name_str, descriptor, auth, options)
-                    .await
-                {
-                    Ok(stream) => {
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                };
+            let callback_result = match catch_create_panic(build_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                descriptor,
+                auth,
+                options,
+            ))
+            .await
+            {
+                Ok(stream) => {
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(callback_result) => callback_result,
+            };
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
@@ -903,7 +971,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep callback `user_data` valid until the callback runs.
@@ -938,6 +1008,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// `error_message` is NULL (for example
 /// `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
 /// `callback` unchanged; keeping it valid is the caller's responsibility.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
@@ -952,6 +1025,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1001,13 +1079,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::PersonalAccessToken { token: token_str },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -1019,7 +1097,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -1037,16 +1115,16 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 /// This allows you to provide custom authentication headers via a Go/C callback function.
 ///
 /// Ownership: once this function is called, the FFI owns `user_data`. When
-/// `free_user_data` is set it is invoked exactly once, on every path:
-/// - on success, when the last internal reference to the provider drops — after
-///   any in-flight `get_headers` callback has returned (this is what closes the
-///   recovery-vs-teardown use-after-free);
-/// - on failure (this call returns null), before returning.
+/// `free_user_data` is set it is invoked exactly once, on every path, when the
+/// last internal reference to the provider drops: after any running callback
+/// has returned. The callback runs on a blocking thread that the SDK cannot
+/// interrupt, so the free can run after this call returns null or after the
+/// stream is freed, possibly on that thread.
 ///
 /// The caller must therefore hand ownership across and never free `user_data`
-/// itself, not even when create fails. Pass a null `free_user_data` to opt out
-/// (the caller then owns `user_data` and must keep it alive for the stream's
-/// whole lifetime, including in-flight recovery callbacks).
+/// itself, not even when create fails. A null `free_user_data` gives no signal
+/// that the last callback has returned: `user_data` and the callback must then
+/// stay valid for the life of the process. Prefer setting `free_user_data`.
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
@@ -1142,28 +1220,32 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep `callback_user_data` valid until the callback runs.
 ///
 /// Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
-/// is set it is invoked exactly once, on every path:
-/// - on a synchronous scheduling failure (this call returns false), before returning;
-/// - on an asynchronous creation failure, when the provider drops in the spawned
-///   task before the completion callback fires with the error;
-/// - on success, when the last internal reference to the provider drops — after
-///   any in-flight `get_headers` callback has returned (closing the
-///   recovery-vs-teardown use-after-free).
+/// is set it is invoked exactly once, on every path, when the last internal
+/// reference to the provider drops: after any running callback has returned.
+/// On a synchronous scheduling failure (this call returns false) it runs before
+/// returning. Otherwise it can run after the completion callback reports a
+/// failure, or after the stream is freed, possibly on the blocking thread that
+/// ran the last callback.
 ///
 /// The caller must therefore hand ownership across and never free `user_data`
-/// itself, not even when creation fails. Pass a null `free_user_data` to opt out
-/// (the caller then owns `user_data` and must keep it alive for the stream's
-/// whole lifetime, including in-flight recovery callbacks).
+/// itself, not even when creation fails. A null `free_user_data` gives no signal
+/// that the last callback has returned: `user_data` and the callback must then
+/// stay valid for the life of the process. Prefer setting `free_user_data`.
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
     sdk: *mut CZerobusSdk,
@@ -1198,6 +1280,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
             user_data,
             free_user_data,
         ));
+
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
@@ -1241,13 +1328,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::HeadersProvider { headers_provider },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -1259,7 +1346,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -1438,9 +1525,14 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 }
 
 /// Recreate a stream from an existing stream on a background task.
+/// The callback is invoked exactly once — including when the recreate task
+/// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
 /// The SDK handle must be valid during this call; free must not race its start.
 /// Free does not cancel pending creates, which may still return a stream. The
 /// caller must keep callback `user_data` valid until the callback runs.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream_async(
     sdk: *mut CZerobusSdk,
@@ -1450,6 +1542,11 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1475,20 +1572,21 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
-                Ok(new_stream) => {
-                    gate_handle.keep();
-                    let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
-                    invoke_create_stream_async_callback(
-                        callback,
-                        stream_ptr,
-                        CResult::success(),
-                        callback_user_data.get(),
-                    );
-                    return;
-                }
-                Err(err) => CResult::error(err),
-            };
+            let callback_result =
+                match catch_create_panic(sdk_ref.recreate_stream(stream_arc.as_ref())).await {
+                    Ok(new_stream) => {
+                        gate_handle.keep();
+                        let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
+                        invoke_create_stream_async_callback(
+                            callback,
+                            stream_ptr,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        );
+                        return;
+                    }
+                    Err(callback_result) => callback_result,
+                };
 
             // The recreate failed, so give back the handle taken for the new
             // stream before the completion callback. If the old stream was
@@ -1513,6 +1611,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
 /// after the last of the streams that share the callback is freed, and every
 /// recreate has completed). A free called from inside the ack callback does
 /// not wait for that callback.
+///
+/// Free does not wait for a headers-provider callback: one can still be running
+/// when free returns, and `free_user_data` runs after it returns.
 ///
 /// Do not free the handle while `zerobus_stream_close` or
 /// `zerobus_stream_close_async` is running. Do not race free with the start of
@@ -1591,6 +1692,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
 }
 
 /// Ingest a protobuf record on a background task and report the assigned offset via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_record_async(
     stream: *mut CZerobusStream,
@@ -1601,6 +1705,11 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if data.is_null() {
             write_error_code(
                 result,
@@ -1618,24 +1727,33 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
         let data_vec = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            match stream_arc
-                .ingest_record_offset(EncodedRecord::Proto(data_vec))
-                .await
-            {
-                Ok(offset) => invoke_offset_async_callback(
-                    callback,
-                    offset,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_offset_async_callback(
-                    callback,
-                    -1,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    match stream_arc
+                        .ingest_record_offset(EncodedRecord::Proto(data_vec))
+                        .await
+                    {
+                        Ok(offset) => invoke_offset_async_callback(
+                            callback,
+                            offset,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_offset_async_callback(
+                            callback,
+                            -1,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_offset_async_callback(callback, -1, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -1691,6 +1809,9 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
 }
 
 /// Ingest a JSON record on a background task and report the assigned offset via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_record_async(
     stream: *mut CZerobusStream,
@@ -1700,6 +1821,11 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(msg) = validate_stream_ptr(stream) {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -1715,24 +1841,33 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            match stream_arc
-                .ingest_record_offset(EncodedRecord::Json(json_str))
-                .await
-            {
-                Ok(offset) => invoke_offset_async_callback(
-                    callback,
-                    offset,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_offset_async_callback(
-                    callback,
-                    -1,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    match stream_arc
+                        .ingest_record_offset(EncodedRecord::Json(json_str))
+                        .await
+                    {
+                        Ok(offset) => invoke_offset_async_callback(
+                            callback,
+                            offset,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_offset_async_callback(
+                            callback,
+                            -1,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_offset_async_callback(callback, -1, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -1816,6 +1951,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 
 /// Ingest a batch of protobuf records on a background task and report the batch
 /// submission offset via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_records_async(
     stream: *mut CZerobusStream,
@@ -1827,6 +1965,11 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if records.is_null() || record_lens.is_null() {
             write_error_code(
                 result,
@@ -1867,29 +2010,38 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
-            match stream_arc.ingest_records_offset(payloads).await {
-                Ok(Some(offset)) => invoke_offset_async_callback(
-                    callback,
-                    offset,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Ok(None) => invoke_offset_async_callback(
-                    callback,
-                    -2,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_offset_async_callback(
-                    callback,
-                    -1,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    let payloads: Vec<EncodedRecord> =
+                        records_vec.into_iter().map(EncodedRecord::Proto).collect();
+                    match stream_arc.ingest_records_offset(payloads).await {
+                        Ok(Some(offset)) => invoke_offset_async_callback(
+                            callback,
+                            offset,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Ok(None) => invoke_offset_async_callback(
+                            callback,
+                            -2,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_offset_async_callback(
+                            callback,
+                            -1,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_offset_async_callback(callback, -1, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -1977,6 +2129,9 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
 
 /// Ingest a batch of JSON records on a background task and report the batch
 /// submission offset via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_records_async(
     stream: *mut CZerobusStream,
@@ -1987,6 +2142,11 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if json_records.is_null() {
             write_error_code(
                 result,
@@ -2032,29 +2192,38 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                json_vec.into_iter().map(EncodedRecord::Json).collect();
-            match stream_arc.ingest_records_offset(payloads).await {
-                Ok(Some(offset)) => invoke_offset_async_callback(
-                    callback,
-                    offset,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Ok(None) => invoke_offset_async_callback(
-                    callback,
-                    -2,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_offset_async_callback(
-                    callback,
-                    -1,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    let payloads: Vec<EncodedRecord> =
+                        json_vec.into_iter().map(EncodedRecord::Json).collect();
+                    match stream_arc.ingest_records_offset(payloads).await {
+                        Ok(Some(offset)) => invoke_offset_async_callback(
+                            callback,
+                            offset,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Ok(None) => invoke_offset_async_callback(
+                            callback,
+                            -2,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_offset_async_callback(
+                            callback,
+                            -1,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_offset_async_callback(callback, -1, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -2319,6 +2488,9 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
 }
 
 /// Wait for an offset on a background task and report completion via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_wait_for_offset_async(
     stream: *mut CZerobusStream,
@@ -2328,6 +2500,11 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(msg) = validate_stream_ptr(stream) {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -2335,21 +2512,30 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            match stream_arc.wait_for_offset(offset).await {
-                Ok(()) => invoke_bool_async_callback(
-                    callback,
-                    true,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_bool_async_callback(
-                    callback,
-                    false,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    match stream_arc.wait_for_offset(offset).await {
+                        Ok(()) => invoke_bool_async_callback(
+                            callback,
+                            true,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_bool_async_callback(
+                            callback,
+                            false,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_bool_async_callback(callback, false, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -2387,6 +2573,9 @@ pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut
 }
 
 /// Flush all pending records on a background task and report completion via callback.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_flush_async(
     stream: *mut CZerobusStream,
@@ -2395,6 +2584,11 @@ pub extern "C" fn zerobus_stream_flush_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(msg) = validate_stream_ptr(stream) {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -2402,21 +2596,30 @@ pub extern "C" fn zerobus_stream_flush_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            match stream_arc.flush().await {
-                Ok(_) => invoke_bool_async_callback(
-                    callback,
-                    true,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_bool_async_callback(
-                    callback,
-                    false,
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    match stream_arc.flush().await {
+                        Ok(_) => invoke_bool_async_callback(
+                            callback,
+                            true,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_bool_async_callback(
+                            callback,
+                            false,
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_bool_async_callback(callback, false, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -2470,6 +2673,9 @@ pub extern "C" fn zerobus_stream_get_unacked_records(
 }
 
 /// Get unacknowledged records from a closed stream on a background task.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_get_unacked_records_async(
     stream: *mut CZerobusStream,
@@ -2478,6 +2684,11 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(msg) = validate_stream_ptr(stream) {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -2485,28 +2696,45 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            match stream_arc
-                .get_unacked_records()
-                .await
-                .and_then(|records_iter| encoded_records_to_c_array(records_iter.collect()))
-            {
-                Ok(records) => invoke_record_array_async_callback(
-                    callback,
-                    records,
-                    CResult::success(),
-                    callback_user_data.get(),
-                ),
-                Err(err) => invoke_record_array_async_callback(
-                    callback,
-                    CRecordArray {
-                        records: ptr::null_mut(),
-                        len: 0,
-                    },
-                    CResult::error(err),
-                    callback_user_data.get(),
-                ),
-            }
+            catch_task_panic(
+                async {
+                    match stream_arc
+                        .get_unacked_records()
+                        .await
+                        .and_then(|records_iter| encoded_records_to_c_array(records_iter.collect()))
+                    {
+                        Ok(records) => invoke_record_array_async_callback(
+                            callback,
+                            records,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        ),
+                        Err(err) => invoke_record_array_async_callback(
+                            callback,
+                            CRecordArray {
+                                records: ptr::null_mut(),
+                                len: 0,
+                            },
+                            CResult::error(err),
+                            callback_user_data.get(),
+                        ),
+                    }
+                },
+                |panic_result| {
+                    invoke_record_array_async_callback(
+                        callback,
+                        CRecordArray {
+                            records: ptr::null_mut(),
+                            len: 0,
+                        },
+                        panic_result,
+                        panic_user_data.get(),
+                    )
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -2577,6 +2805,9 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 /// should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
 /// Do not call `zerobus_stream_free`, or any other function on this handle,
 /// while close is running. The close is running until its callback fires.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close_async(
     stream: *mut CZerobusStream,
@@ -2585,6 +2816,11 @@ pub extern "C" fn zerobus_stream_close_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         if let Err(msg) = validate_stream_ptr_mut(stream) {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -2592,33 +2828,49 @@ pub extern "C" fn zerobus_stream_close_async(
 
         let stream_ptr = SendPtr::new(stream);
         let callback_user_data = SendPtr::new(user_data);
+        let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_stream_ptr_mut(stream_ptr.get()) {
-                Ok(stream_ref) => match stream_ref.close().await {
-                    Ok(_) => {
-                        invoke_bool_async_callback(
-                            callback,
-                            true,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                },
-                Err(msg) => CResult {
-                    error_code: ZEROBUS_ERROR_INVALID_POINTER,
-                    grpc_code: -1,
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("Stream pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                    ..CResult::zeroed()
-                },
-            };
+            catch_task_panic(
+                async {
+                    let callback_result = match validate_stream_ptr_mut(stream_ptr.get()) {
+                        Ok(stream_ref) => match stream_ref.close().await {
+                            Ok(_) => {
+                                invoke_bool_async_callback(
+                                    callback,
+                                    true,
+                                    CResult::success(),
+                                    callback_user_data.get(),
+                                );
+                                return;
+                            }
+                            Err(err) => CResult::error(err),
+                        },
+                        Err(msg) => CResult {
+                            error_code: ZEROBUS_ERROR_INVALID_POINTER,
+                            grpc_code: -1,
+                            success: false,
+                            error_message: CString::new(msg)
+                                .unwrap_or_else(|_| {
+                                    CString::new("Stream pointer is invalid").unwrap()
+                                })
+                                .into_raw(),
+                            is_retryable: false,
+                            ..CResult::zeroed()
+                        },
+                    };
 
-            invoke_bool_async_callback(callback, false, callback_result, callback_user_data.get());
+                    invoke_bool_async_callback(
+                        callback,
+                        false,
+                        callback_result,
+                        callback_user_data.get(),
+                    );
+                },
+                |panic_result| {
+                    invoke_bool_async_callback(callback, false, panic_result, panic_user_data.get())
+                },
+            )
+            .await
         });
 
         write_success_result(result);
@@ -2769,18 +3021,23 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
 /// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
 /// recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
 /// another thread.
-pub type CreateArrowStreamAsyncCallback =
-    extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
+pub type CreateArrowStreamAsyncCallback = Option<
+    extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void),
+>;
 
 // spawn_arrow drops the completed future before invoking the callback, so the
 // callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
     future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
-    callback: CreateArrowStreamAsyncCallback,
+    callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     fn invoke(
-        callback: CreateArrowStreamAsyncCallback,
+        callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
         stream: Option<Arc<ZerobusArrowStream>>,
         result: CResult,
         user_data: *mut c_void,
@@ -2888,6 +3145,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// valid during this call; free must not race its start. Free does not cancel a
 /// pending recreate. The callback and its user data must remain valid until the
 /// callback runs.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
     sdk: *mut CZerobusSdk,
@@ -2897,6 +3157,11 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
         let sdk = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {

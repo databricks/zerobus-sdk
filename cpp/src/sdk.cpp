@@ -222,8 +222,8 @@ Stream Sdk::create_stream(const TableProperties& table,
       table.descriptor_proto.size(), detail::zerobus_cpp_headers_trampoline,
       owned, detail::zerobus_cpp_headers_free, &copts, guard.ptr());
   if (stream == nullptr) {
-    // The FFI already freed `owned` via zerobus_cpp_headers_free on the failure
-    // path, so we must not delete it here.
+    // The FFI owns and frees `owned` via zerobus_cpp_headers_free, possibly
+    // after this call returns, so we must not delete it here.
     guard.throw_if_error();
     throw ZerobusException("failed to create stream", false);
   }
@@ -320,7 +320,8 @@ ArrowStream Sdk::create_arrow_stream(
       detail::zerobus_cpp_headers_trampoline, owned,
       detail::zerobus_cpp_headers_free, &copts, guard.ptr());
   if (stream == nullptr) {
-    // The FFI already freed `owned` on the failure path; do not delete it here.
+    // The FFI owns and frees `owned`, possibly after this call returns; do not
+    // delete it here.
     guard.throw_if_error();
     throw ZerobusException("failed to create Arrow stream", false);
   }

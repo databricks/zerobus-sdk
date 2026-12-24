@@ -27,12 +27,16 @@ pub(crate) fn test_sdk() -> ZerobusSdk {
 #[test]
 fn multiplexed_validates_lane_count_capacity_and_jitter() {
     let sdk = test_sdk();
+    let max_inflight = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
     for (lanes, capacity, valid) in [
         (0, 100, false),
         (65, 100, false),
         (2, 1, false),
         (1, 1, true),
         (64, 64, true),
+        (4, max_inflight, true),
+        (4, max_inflight + 1, false),
+        (4, max_inflight * 2, false),
     ] {
         let builder = sdk
             .stream_builder()
@@ -740,6 +744,39 @@ fn shared_setters_reach_arrow_options() {
     assert_eq!(options.stream_paused_max_wait_time_ms, Some(5_000));
 }
 
+#[test]
+fn validate_rejects_grpc_inflight_requests_above_maximum() {
+    let sdk = test_sdk();
+    let limit = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let builder = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .max_inflight_requests(limit + 1);
+    match builder.validate() {
+        Err(ZerobusError::InvalidArgument(msg)) => {
+            assert_eq!(
+                msg,
+                format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    limit + 1
+                )
+            );
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn validate_ignores_inflight_requests_for_arrow_stream() {
+    let sdk = test_sdk();
+    let limit = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let builder = arrow_test_builder(&sdk).max_inflight_requests(limit + 1);
+    assert!(builder.validate().is_ok());
+}
+
 #[cfg(feature = "arrow-flight")]
 fn arrow_test_builder(sdk: &ZerobusSdk) -> StreamBuilder<'_> {
     use arrow_schema::{DataType, Field, Schema as ArrowSchema};
@@ -814,6 +851,10 @@ async fn arrow_mux_validates_format_callbacks_and_mux_wide_capacity() {
         (1, 1, true),
         (2, 5, true),
         (64, 64, true),
+        // The mux-wide budget has no upper bound of its own; validate checks each
+        // lane's share. 8 lanes get exactly the maximum, 4 lanes get twice it.
+        (8, usize::MAX, true),
+        (4, usize::MAX, false),
     ] {
         // A gRPC-specific bound has no effect on an Arrow mux.
         let mux = builder()
@@ -833,6 +874,15 @@ async fn arrow_mux_validates_format_callbacks_and_mux_wide_capacity() {
             ));
         }
     }
+    let limit = tokio::sync::Semaphore::MAX_PERMITS;
+    assert!(matches!(
+        builder().max_inflight_batches(usize::MAX).multiplexed(4).validate(),
+        Err(ZerobusError::InvalidArgument(msg)) if msg == format!(
+            "max_inflight_batches ({}) over stream_count (4) gives each stream {}, above the maximum {limit}",
+            usize::MAX,
+            usize::MAX / 4
+        )
+    ));
     assert!(
         matches!(builder().multiplexed(2).build().await, Err(ZerobusError::InvalidArgument(msg)) if msg.contains("build_arrow"))
     );

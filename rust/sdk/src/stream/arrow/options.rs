@@ -61,6 +61,11 @@ pub struct ArrowStreamConfigurationOptions {
     /// `ingest_batch()` calls will block until acknowledgments free up space.
     ///
     /// Default: 1,000
+    ///
+    /// Maximum: 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit
+    /// targets. A larger value fails with a non-retryable
+    /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
+    /// when the stream is built. In-flight batches allocate nothing up front.
     pub max_inflight_batches: usize,
 
     /// Whether to enable automatic stream recovery on failure.

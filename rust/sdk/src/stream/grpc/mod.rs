@@ -46,10 +46,23 @@ mod receiver;
 mod sender;
 mod supervisor;
 mod transport;
-mod types;
+pub(crate) mod types;
 
 use transport::GrpcConnectionMode;
 use types::{IngestRequest, OneshotMap, RecordLandingZone};
+
+#[cfg(feature = "test-hooks")]
+#[derive(Clone)]
+struct TestBarrier {
+    reached: Arc<tokio::sync::Notify>,
+    proceed: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct TestHooks {
+    wait_timeout: tokio::sync::Mutex<Option<TestBarrier>>,
+}
 
 #[cfg(feature = "testing")]
 pub use callback_handler::CallbackHandlerHarness;
@@ -159,6 +172,8 @@ pub struct ZerobusStream {
     dynamic_message_descriptor: Option<MessageDescriptor>,
     #[cfg(feature = "test-hooks")]
     receiver_teardown: Arc<tokio::sync::Notify>,
+    #[cfg(feature = "test-hooks")]
+    test_hooks: Arc<TestHooks>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -273,14 +288,20 @@ impl ZerobusStream {
         stream_type: StreamType,
         kind: GrpcConnectionMode,
     ) -> ZerobusResult<Self> {
+        // The landing zone reserves this many slots (32 bytes each), and a huge
+        // value panics `Semaphore::new`. Reject before allocating, on every path
+        // that builds a landing zone (builder, multiplexed lanes, persistent
+        // streams, recreate).
+        crate::stream_options::check_max_inflight_requests(options.max_inflight_requests as u64)?;
+
         let (stream_init_result_tx, stream_init_result_rx) =
             tokio::sync::oneshot::channel::<ZerobusResult<supervisor::StreamInitInfo>>();
 
         let (logical_last_received_offset_id_tx, _logical_last_received_offset_id_rx) =
             tokio::sync::watch::channel(None);
-        let landing_zone = Arc::new(LandingZone::<Box<IngestRequest>>::new(
+        let landing_zone = Arc::new(LandingZone::<Box<IngestRequest>>::try_new(
             options.max_inflight_requests,
-        ));
+        )?);
 
         let oneshot_map = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         let is_closed = Arc::new(AtomicBool::new(false));
@@ -395,6 +416,8 @@ impl ZerobusStream {
             dynamic_message_descriptor,
             #[cfg(feature = "test-hooks")]
             receiver_teardown,
+            #[cfg(feature = "test-hooks")]
+            test_hooks: Arc::new(TestHooks::default()),
         };
 
         Ok(stream)
