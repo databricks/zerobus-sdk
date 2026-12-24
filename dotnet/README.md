@@ -853,7 +853,7 @@ await stream.FlushAsync(); // One flush for all queued batches.
 - A flush is sure to include only ingest calls that have returned, or whose `IngestIpcBatchAsync`
   task has completed; a pending task may not be included. Await the ingest tasks before you flush.
 - `MaxInflightBatches` bounds admitted batches, not pending `IngestIpcBatchAsync` calls. Each
-  pending call keeps its decoded batch in memory, so await the tasks, or flush, every N batches.
+  pending call keeps its decoded batch in memory, so await each group of N ingest tasks, then flush.
   Offsets can be assigned in a different order than the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
