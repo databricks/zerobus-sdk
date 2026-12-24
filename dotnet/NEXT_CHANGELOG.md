@@ -82,6 +82,11 @@
 - Windows source and package builds use the MSVC target. Unix native artifacts,
   Windows x64 and the symbols package are verified before publication.
 
+- Set `StreamConfigurationOptions.MaxIngestPayloadBytes` to limit the total
+  encoded record bytes per ingest call on JSON, protobuf and Avro streams,
+  including multiplexed JSON and protobuf streams. The native default is
+  10,420,224 bytes. Oversized calls fail before any records are queued.
+
 - Avro factories accept a table name and JSON writer schema at stream creation.
 
 - Added custom trust roots, mutual TLS, server name overrides and raw binary

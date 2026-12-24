@@ -1817,6 +1817,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         if (options is not null)
         {
+            options.ValidateMaxIngestPayloadBytes();
             ValidateMaxInflightRequests(options.MaxInflightRequests, IntPtr.Size);
             ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
             ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));

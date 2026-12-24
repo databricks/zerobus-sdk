@@ -1825,6 +1825,12 @@ internal static partial class NativeInterop
         var config = DefaultConfig();
 
         config.MaxInflightRequests = options.MaxInflightRequests ?? config.MaxInflightRequests;
+        if (options.MaxIngestPayloadBytes is { } limit)
+        {
+            options.ValidateMaxIngestPayloadBytes();
+            config.HasMaxIngestPayloadBytes = true;
+            config.MaxIngestPayloadBytes = limit;
+        }
         config.Recovery = options.Recovery;
         config.RecoveryTimeoutMs = ToMilliseconds(options.RecoveryTimeout) ?? config.RecoveryTimeoutMs;
         config.RecoveryBackoffMs = ToMilliseconds(options.RecoveryBackoff) ?? config.RecoveryBackoffMs;
