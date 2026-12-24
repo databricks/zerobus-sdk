@@ -401,18 +401,23 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     private Task RunAsync(Func<IntPtr, Task> call, CancellationToken token) =>
         RunAsync(async ptr => { await call(ptr).ConfigureAwait(false); return true; }, token);
 
-    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken token)
+    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken token) =>
+        token.CanBeCanceled ? WaitObservedAsync(task, token) : task;
+
+    private static Task WithCancellation(Task task, CancellationToken token) =>
+        token.CanBeCanceled ? WaitObservedAsync(task, token) : task;
+
+    private static async Task<T> WaitObservedAsync<T>(Task<T> task, CancellationToken token)
     {
-        if (!token.CanBeCanceled) return task;
-        ObserveFault(task);
-        return task.WaitAsync(token);
+        await WaitObservedAsync((Task)task, token).ConfigureAwait(false);
+        return await task.ConfigureAwait(false);
     }
 
-    private static Task WithCancellation(Task task, CancellationToken token)
+    // Observes the abandoned task only after a canceled wait, as ZerobusStream does.
+    private static async Task WaitObservedAsync(Task task, CancellationToken token)
     {
-        if (!token.CanBeCanceled) return task;
-        ObserveFault(task);
-        return task.WaitAsync(token);
+        try { await task.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { ObserveFault(task); throw; }
     }
 
     private static void ObserveFault(Task task)
