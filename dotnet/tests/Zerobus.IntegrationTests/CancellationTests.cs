@@ -494,8 +494,8 @@ public class CancellationTests : IntegrationTestBase
             stream.IngestRecordAsync("{}"),
             stream.IngestRecordsAsync(new byte[][] { [1] }),
             stream.IngestRecordsAsync(new[] { "{}" }),
-            stream.IngestAvroRecordAsync([1]),
-            stream.IngestAvroRecordsAsync([[1]]),
+            stream.IngestAvroRecordAsync([1], CancellationToken.None),
+            stream.IngestAvroRecordsAsync([[1]], CancellationToken.None),
         };
         foreach (var call in rejected)
         {

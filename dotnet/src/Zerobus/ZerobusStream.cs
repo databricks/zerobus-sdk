@@ -223,10 +223,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    internal Task<long> IngestAvroRecordAsync(byte[] payload)
+    internal Task<long> IngestAvroRecordAsync(byte[] payload, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithIngestLockAsync(ptr => NativeInterop.StreamIngestAvroRecordAsync(ptr, payload));
+        return RunCancelableIngestAsync(ptr => NativeInterop.StreamIngestAvroRecordAsync(ptr, payload), cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(ReadOnlySpan{byte})"/>
@@ -244,11 +244,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    internal Task<long?> IngestAvroRecordsAsync(byte[][] records)
+    internal Task<long?> IngestAvroRecordsAsync(byte[][] records, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(records);
         NativeInterop.ThrowIfNullRecord(records);
-        return WithIngestLockAsync(ptr => NativeInterop.StreamIngestAvroRecordsAsync(ptr, records));
+        return RunCancelableIngestAsync(ptr => NativeInterop.StreamIngestAvroRecordsAsync(ptr, records), cancellationToken);
     }
 
     // ── Acknowledgment / flush ───────────────────────────────────────────
@@ -857,9 +857,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         using var handle = WithIngestLock();
         return call(GetNativePointerForCall());
     }
-
-    private Task<T> WithIngestLockAsync<T>(Func<IntPtr, Task<T>> call) =>
-        RunCancelableIngestAsync(call, CancellationToken.None);
 
     private Task<T> RunCancelableIngestAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
     {

@@ -56,6 +56,8 @@
 
 ### New Features and Improvements
 
+- Avro operations accept the same optional cancellation token as JSON and protobuf operations.
+
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both

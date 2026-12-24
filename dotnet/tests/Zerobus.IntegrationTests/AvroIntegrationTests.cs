@@ -24,6 +24,27 @@ public class AvroIntegrationTests : IntegrationTestBase
     private static TableProperties CreateAvroTableProperties() =>
         new(TestTableName) { AvroSchema = TestAvroSchema };
 
+    [Test]
+    public async Task CancellationBeforeSubmissionLeavesAvroSourceUsable()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("avro")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        var table = CreateAvroTableProperties();
+        var canceled = new CancellationToken(canceled: true);
+        Assert.That(sdk.CreateAvroStreamAsync(table, auth, cancellationToken: canceled).IsCanceled, Is.True);
+        Assert.That(fixture.MockServer.GetStreamCreateCount(), Is.Zero);
+
+        await using var stream = await sdk.CreateAvroStreamAsync(table, auth);
+        Assert.That(stream.IngestRecordAsync([0], canceled).IsCanceled, Is.True);
+        Assert.That(stream.IngestRecordsAsync([[0]], canceled).IsCanceled, Is.True);
+        await stream.CloseAsync();
+        Assert.That(sdk.RecreateStreamAsync(stream, canceled).IsCanceled, Is.True);
+        Assert.That(await stream.GetUnackedRecordsAsync(), Is.Empty);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
     [TestCase(false, false)]
     [TestCase(false, true)]
     [TestCase(true, false)]

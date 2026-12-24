@@ -42,9 +42,9 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    public Task<long> IngestRecordAsync(byte[] payload)
+    public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestAvroRecordAsync(payload);
+        return InnerStream.IngestAvroRecordAsync(payload, cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
@@ -71,9 +71,9 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    public Task<long?> IngestRecordsAsync(byte[][] records)
+    public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestAvroRecordsAsync(records);
+        return InnerStream.IngestAvroRecordsAsync(records, cancellationToken);
     }
 
     /// <summary>
@@ -94,8 +94,8 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="GetUnackedRecords"/>
-    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return InnerStream.GetUnackedRecordsAsync();
+        return InnerStream.GetUnackedRecordsAsync(cancellationToken);
     }
 }
