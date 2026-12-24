@@ -7,6 +7,7 @@ real server are needed. The success path and the server round trip are covered b
 the Rust core tests.
 """
 
+import base64
 import gc
 import weakref
 
@@ -86,6 +87,20 @@ def test_create_rejects_negative_retry_settings(name):
         sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(**{name: -1}))
 
 
+@pytest.mark.parametrize("retries", [0, 2**32 - 1])
+def test_retry_bounds_are_accepted(retries):
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    assert isinstance(
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(recovery_retries=retries)), UnaryClient
+    )
+
+
+def test_retry_above_u32_is_rejected():
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError, match="recovery_retries"):
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(recovery_retries=2**32))
+
+
 @pytest.mark.parametrize("record_type", [RecordType.UNSPECIFIED, RecordType.JSON])
 def test_create_accepts_json_record_types(record_type):
     sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
@@ -112,6 +127,43 @@ def test_auth_pat_dispatch():
     sdk, fake = _sdk_with_fake()
     sdk.create_unary_client(TABLE, PersonalAccessToken("dapi-token"))
     assert fake.calls == [(TABLE, None, {"personal_access_token": "dapi-token"})]
+
+
+def test_native_oauth_uses_client_credentials():
+    token_endpoint = MockTokenEndpoint()
+    try:
+        with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+            sdk = ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", token_endpoint.url)
+            client = sdk.create_unary_client(
+                TABLE, OAuthCredentials("oauth-client", SECRET), UnaryClientOptions(recovery=False)
+            )
+            with pytest.raises(NonRetriableException):
+                client.ingest_records([{"id": 1}])
+            assert endpoint.attempts >= 1
+            assert len(token_endpoint.requests) == 1
+            request = token_endpoint.requests[0]
+            assert request["form"]["grant_type"] == "client_credentials"
+            scheme, encoded = request["headers"]["authorization"].split(" ", 1)
+            assert scheme.lower() == "basic"
+            assert base64.b64decode(encoded).decode().split(":", 1)[0] == "oauth-client"
+    finally:
+        token_endpoint.close()
+
+
+def test_native_pat_skips_token_endpoint():
+    token_endpoint = MockTokenEndpoint()
+    try:
+        with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+            sdk = ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", token_endpoint.url)
+            client = sdk.create_unary_client(
+                TABLE, PersonalAccessToken("dapi-token"), UnaryClientOptions(recovery=False)
+            )
+            with pytest.raises(NonRetriableException):
+                client.ingest_records([{"id": 1}])
+            assert endpoint.attempts >= 1
+            assert token_endpoint.requests == []
+    finally:
+        token_endpoint.close()
 
 
 def test_auth_federated_dispatch():
@@ -146,6 +198,20 @@ def test_native_federated_client_keeps_supplier_after_gc():
         token_endpoint.close()
 
 
+def test_federated_client_owner_cycle_is_collected():
+    class Owner:
+        def get_token(self):
+            return "jwt"
+
+    owner = Owner()
+    ref = weakref.ref(owner)
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    owner.client = sdk.create_unary_client(TABLE, FederatedToken(owner.get_token))
+    del owner
+    gc.collect()
+    assert ref() is None
+
+
 def test_auth_headers_provider_dispatch():
     sdk, fake = _sdk_with_fake()
     provider = Headers()
@@ -167,6 +233,27 @@ def test_native_create_needs_exactly_one_auth_mode():
         native.create_unary_client(TABLE)
     with pytest.raises(ValueError, match="exactly one"):
         native.create_unary_client(TABLE, personal_access_token="dapi-token", headers_provider=Headers())
+
+
+@pytest.mark.parametrize("name", ["client_id", "client_secret"])
+@pytest.mark.parametrize("bad", ["", " ", "\t\r\n", None, b"secret-bytes", 123])
+def test_oauth_credentials_reject_empty_or_non_string_values(name, bad):
+    values = {"client_id": "id", "client_secret": SECRET}
+    values[name] = bad
+    with pytest.raises(ValueError) as info:
+        OAuthCredentials(**values)
+    assert str(info.value) == f"{name} must be a non-empty string"
+
+
+def test_oauth_credentials_keep_surrounding_whitespace():
+    auth = OAuthCredentials(" id ", " secret\t")
+    assert auth.client_id == " id "
+    assert auth.client_secret == " secret\t"
+
+
+def test_unary_options_repr_shows_record_type_name():
+    assert "record_type=RecordType.UNSPECIFIED" in repr(UnaryClientOptions())
+    assert "record_type=RecordType.JSON" in repr(UnaryClientOptions(record_type=RecordType.JSON))
 
 
 def test_oauth_credentials_repr_hides_secret():

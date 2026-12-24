@@ -102,6 +102,7 @@ impl UnaryClientOptions {
 impl UnaryClientOptions {
     #[new]
     #[pyo3(signature = (
+        *,
         recovery = defaults::RECOVERY,
         recovery_retries = i64::from(defaults::RECOVERY_RETRIES),
         recovery_backoff_ms = defaults::RECOVERY_BACKOFF_MS as i64,
@@ -136,7 +137,7 @@ impl UnaryClientOptions {
             self.recovery_backoff_ms,
             self.server_lack_of_ack_timeout_ms,
             self.max_ingest_payload_bytes,
-            self.record_type.value,
+            self.record_type.__repr__(),
         )
     }
 }
@@ -250,6 +251,9 @@ pub(crate) fn build_unary_client(
 ///
 /// Each call sends its batch in one request and returns once the server confirms
 /// the records are durable. There are no offsets, `flush()` or `close()`.
+/// One unary client can be shared across threads. Calls release the GIL while
+/// sending and can run in parallel; record conversion happens under the GIL.
+/// This thread-safety guarantee does not apply to synchronous streams.
 #[pyclass]
 pub struct UnaryClient {
     inner: Arc<RustUnaryClient>,
