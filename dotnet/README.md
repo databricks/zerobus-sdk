@@ -603,12 +603,12 @@ public class CustomHeadersProvider : IHeadersProvider
 `GetBinaryHeaders()` is optional. Return null or an empty map for no binary
 headers. Use valid gRPC metadata keys ending in lowercase `-bin`. Prefer lowercase
 keys. Empty byte values are allowed. Do not return the same key twice, in one map
-or in both; key comparisons ignore case. The SDK encodes binary values for transport. A text
-header with a `-bin` key must contain standard base64, with or without padding.
-Invalid headers fail with a non-retryable error. To await binary header I/O,
-override `GetBinaryHeadersAsync`. Its default calls `GetBinaryHeaders()`. The SDK
-fetches text and binary headers in order and passes `CancellationToken.None` to
-both async methods.
+or in both; key comparisons ignore case. The SDK encodes binary values for
+transport. A text header with a `-bin` key must contain standard base64, with or
+without padding. Invalid headers fail with a non-retryable error. To await
+binary header I/O, override `GetBinaryHeadersAsync`. Its default calls
+`GetBinaryHeaders()`. The SDK fetches text and binary headers in order and
+passes `CancellationToken.None` to both async methods.
 
 `GetHeaders()` may be called from an internal SDK thread. One call runs at a
 time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
