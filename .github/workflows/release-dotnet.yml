@@ -6,12 +6,62 @@ run-name: "Build .NET SDK ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      macos-binaries-release:
+        description: >-
+          GitHub Release tag at this commit with both dylibs from
+          dotnet/scripts/prepare-macos.sh (see dotnet/CONTRIBUTING.md).
+        required: true
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  import-macos:
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download macOS dylibs from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.macos-binaries-release }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "macOS release $REF targets $sha, expected $GITHUB_SHA" >&2
+            exit 1
+          fi
+          for rid in x64 arm64; do
+            mkdir -p "ffi-osx-$rid/native"
+            gh release download "$REF" \
+              --repo "${{ github.repository }}" \
+              --pattern "libzerobus_ffi-osx-$rid.dylib" \
+              --dir "ffi-osx-$rid/native"
+            test -f "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib"
+            mv "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib" \
+               "ffi-osx-$rid/native/libzerobus_ffi.dylib"
+          done
+
+      - name: Upload osx-x64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-x64
+          path: ffi-osx-x64
+          if-no-files-found: error
+
+      - name: Upload osx-arm64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-arm64
+          path: ffi-osx-arm64
+          if-no-files-found: error
+
   build-ffi:
     strategy:
       fail-fast: false
@@ -19,19 +69,16 @@ jobs:
         include:
           - runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: x86_64-unknown-linux-gnu
-            static_lib: libzerobus_ffi.a
             dynamic_lib: libzerobus_ffi.so
             artifact_dir: linux-x64
             cross: false
           - runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: aarch64-unknown-linux-gnu
-            static_lib: libzerobus_ffi.a
             dynamic_lib: libzerobus_ffi.so
             artifact_dir: linux-arm64
             cross: true
           - runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: x86_64-unknown-linux-musl
-            static_lib: libzerobus_ffi.a
             dynamic_lib: libzerobus_ffi.so
             artifact_dir: linux-musl-x64
             cross: false
@@ -39,7 +86,6 @@ jobs:
             rustflags: "-C target-feature=-crt-static"
           - runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: aarch64-unknown-linux-musl
-            static_lib: libzerobus_ffi.a
             dynamic_lib: libzerobus_ffi.so
             artifact_dir: linux-musl-arm64
             cross: false
@@ -47,13 +93,13 @@ jobs:
             rustflags: "-C target-feature=-crt-static"
           - runner: { group: databricks-protected-runner-group, labels: windows-server-latest }
             target: x86_64-pc-windows-msvc
-            static_lib: zerobus_ffi.lib
             dynamic_lib: zerobus_ffi.dll
             artifact_dir: win-x64
             cross: false
-          # macOS is omitted: the runtime .dylib must be linked against Apple's
-          # Security/CoreFoundation frameworks, which are unavailable when
-          # cross-compiling from Linux. Add macOS once a Mac build host exists.
+          # macOS is not built here: the runtime .dylib must be linked against
+          # Apple's Security/CoreFoundation frameworks, which are unavailable when
+          # cross-compiling from Linux. The macOS libraries come from the
+          # macos-binaries-release input and the import-macos job instead.
 
     name: Build FFI - ${{ matrix.artifact_dir }}
     runs-on: ${{ matrix.runner }}
@@ -89,10 +135,8 @@ jobs:
         if: matrix.cross
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
-          mkdir -p .cargo
-          echo '[target.aarch64-unknown-linux-gnu]' > .cargo/config.toml
-          echo 'linker = "aarch64-linux-gnu-gcc"' >> .cargo/config.toml
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -124,7 +168,6 @@ jobs:
         shell: bash
         run: |
           mkdir -p artifacts/${{ matrix.artifact_dir }}/native
-          cp target/${{ matrix.target }}/release/${{ matrix.static_lib }} artifacts/${{ matrix.artifact_dir }}/native/
           cp target/${{ matrix.target }}/release/${{ matrix.dynamic_lib }} artifacts/${{ matrix.artifact_dir }}/native/
 
       - name: Upload artifact
@@ -136,7 +179,7 @@ jobs:
 
   package:
     name: Pack NuGet package
-    needs: build-ffi
+    needs: [build-ffi, import-macos]
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
@@ -152,7 +195,9 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: Download all native libraries
         # download-artifact paths are relative to the workspace root, not the
@@ -174,51 +219,8 @@ jobs:
           echo "Consolidated runtimes:"
           find src/Zerobus/runtimes -type f | sort
 
-      - name: Assert expected native RID payloads are present
-        run: |
-          expected=(
-            "src/Zerobus/runtimes/linux-x64/native/libzerobus_ffi.so"
-            "src/Zerobus/runtimes/linux-arm64/native/libzerobus_ffi.so"
-            "src/Zerobus/runtimes/linux-musl-x64/native/libzerobus_ffi.so"
-            "src/Zerobus/runtimes/linux-musl-arm64/native/libzerobus_ffi.so"
-            "src/Zerobus/runtimes/win-x64/native/zerobus_ffi.dll"
-          )
-          missing=0
-          for f in "${expected[@]}"; do
-            if [ ! -f "$f" ]; then
-              echo "Missing expected native artifact: $f"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "RID payload assertion failed; refusing to pack incomplete nupkg."
-            exit 1
-          fi
-
-      - name: Verify PAT exports in every native runtime
-        run: |
-          for lib in src/Zerobus/runtimes/*/native/*; do
-            case "$lib" in
-              *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
-              *.dll)
-                formats=$(objdump -i)
-                if ! grep -Fq 'pei-x86-64' <<< "$formats"; then
-                  echo "objdump cannot inspect Windows PE files; cannot verify $lib"
-                  exit 1
-                fi
-                exports=$(objdump -p "$lib")
-                ;;
-              *.a|*.lib) continue ;;
-              *) echo "Cannot verify native exports in $lib"; exit 1 ;;
-            esac
-            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async; do
-              if ! grep -Fwq "$symbol" <<< "$exports"; then
-                echo "Missing $symbol in $lib"
-                exit 1
-              fi
-            done
-            echo "Verified PAT exports in $lib"
-          done
+      - name: Validate release version
+        run: bash scripts/check-version.sh
 
       - name: Package NuGet
         env:
@@ -229,6 +231,17 @@ jobs:
             --output ./packages \
             -p:SkipNativeBuild=true \
             -p:CI=true
+
+      - name: Verify packaged runtimes and all managed entry points
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm qemu-user libstdc++6-arm64-cross
+          bash scripts/verify-package.sh
+
+      - name: Smoke-test NuGet on Linux x64 and arm64
+        run: |
+          bash scripts/test-package.sh
+          bash scripts/test-package.sh --linux-arm64
 
       - name: Upload NuGet package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

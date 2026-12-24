@@ -33,7 +33,7 @@ build-rust-force:
 
 build-dotnet: build-rust
 	@echo "Building .NET SDK..."
-	dotnet build
+	dotnet build -p:SkipNativeBuild=true
 	@echo "✓ .NET SDK built successfully"
 
 clean:
@@ -80,14 +80,14 @@ test-dotnet: build-rust
 
 examples: build
 	@echo "Building examples..."
-	dotnet build examples/ArrowBatch
-	dotnet build examples/JsonSingle
-	dotnet build examples/JsonBatch
-	dotnet build examples/JsonAckCallback
-	dotnet build examples/ProtoDynamic
-	dotnet build examples/ProtoSingle
-	dotnet build examples/JsonPat
-	dotnet build examples/JsonFederated
-	dotnet build examples/JsonHeadersProvider
-	dotnet build examples/AvroBatch
+	dotnet build examples/ArrowBatch -p:SkipNativeBuild=true
+	dotnet build examples/JsonSingle -p:SkipNativeBuild=true
+	dotnet build examples/JsonBatch -p:SkipNativeBuild=true
+	dotnet build examples/JsonAckCallback -p:SkipNativeBuild=true
+	dotnet build examples/ProtoDynamic -p:SkipNativeBuild=true
+	dotnet build examples/ProtoSingle -p:SkipNativeBuild=true
+	dotnet build examples/JsonPat -p:SkipNativeBuild=true
+	dotnet build examples/JsonFederated -p:SkipNativeBuild=true
+	dotnet build examples/JsonHeadersProvider -p:SkipNativeBuild=true
+	dotnet build examples/AvroBatch -p:SkipNativeBuild=true
 	@echo "✓ Examples built successfully"

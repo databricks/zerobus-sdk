@@ -4,7 +4,8 @@ High-performance .NET SDK for streaming data ingestion into Databricks Delta tab
 
 ## Requirements
 
-- Consumers: .NET 8 or .NET 10
+- Use .NET 10 for new applications. The package includes a `net8.0` assembly
+  for existing applications. Microsoft support for .NET 8 ended on November 10, 2026.
 - Building from source: .NET 10 SDK and a Rust toolchain (1.88 or newer; the bundled FFI build includes the `avro` feature)
 
 ## Quick Start
@@ -251,7 +252,7 @@ the streams in either order. `RecreateArrowStreamAsync` behaves the same way.
 
 ## Installation
 
-### NuGet (when published)
+### NuGet
 
 ```bash
 dotnet add package Databricks.Zerobus.Ingest.Sdk
@@ -335,6 +336,24 @@ take `clientId` and `clientSecret` directly, and their `Async` versions, are
 deprecated and will be removed in 2.0.0. Use `CreateJsonStream` or
 `CreateProtoStream` with `TableProperties` and
 `StreamAuth.OAuth(clientId, clientSecret)`, as shown below.
+
+#### HTTP proxies
+
+Set proxy variables before starting the application. For gRPC connections the
+native SDK uses the first nonempty value in the order `grpc_proxy`,
+`https_proxy`, `http_proxy`. For each name, it checks lowercase before
+uppercase (for example, `grpc_proxy` before `GRPC_PROXY`). A proxy can have
+an `http://` or `https://` URL. The SDK uses HTTP CONNECT and negotiates
+TLS with the Zerobus endpoint inside the tunnel.
+
+To bypass the proxy, set `no_grpc_proxy` or `no_proxy` in that order, with
+the same case rules. Use a comma-separated list of hostnames (including
+subdomains) or `*` for all hosts.
+
+```bash
+export grpc_proxy=http://proxy.example.com:8080
+export no_grpc_proxy=localhost,127.0.0.1,.internal.example.com
+```
 
 #### User agent
 
@@ -1350,25 +1369,24 @@ cd dotnet
 
 The native library is placed in the standard .NET runtime identifier layout:
 
-| Platform               | RID                 | Path                                                | NuGet package payload today |
+| Platform               | RID                 | Path                                                | NuGet 1.0.0 payload |
 | ---------------------- | ------------------- | --------------------------------------------------- | --------------------------- |
 | Linux x64 (glibc)      | `linux-x64`         | `runtimes/linux-x64/native/libzerobus_ffi.so`       | Included                    |
 | Linux arm64 (glibc)    | `linux-arm64`       | `runtimes/linux-arm64/native/libzerobus_ffi.so`     | Included                    |
 | Linux x64 (musl/Alpine) | `linux-musl-x64`    | `runtimes/linux-musl-x64/native/libzerobus_ffi.so`  | Included                    |
 | Linux arm64 (musl)      | `linux-musl-arm64`  | `runtimes/linux-musl-arm64/native/libzerobus_ffi.so` | Included                    |
 | Windows x64            | `win-x64`           | `runtimes/win-x64/native/zerobus_ffi.dll`           | Included                    |
-| macOS x64              | `osx-x64`           | `runtimes/osx-x64/native/libzerobus_ffi.dylib`      | Source build only           |
-| macOS arm64            | `osx-arm64`         | `runtimes/osx-arm64/native/libzerobus_ffi.dylib`    | Source build only           |
+| macOS x64              | `osx-x64`           | `runtimes/osx-x64/native/libzerobus_ffi.dylib`      | Included                    |
+| macOS arm64            | `osx-arm64`         | `runtimes/osx-arm64/native/libzerobus_ffi.dylib`    | Included                    |
 
-Published packages currently omit macOS native binaries. Source builds via
-`build_native.sh` still produce and place the macOS `.dylib` in the runtime
-layout above.
+Windows ARM64 (`win-arm64`) is unsupported. The Windows package targets
+x64 and uses the MSVC toolchain.
 
 ## Testing
 
 ### Unit Tests
 
-Unit tests are isolated and do not require the native library:
+Unit tests load the native library and run without a live service.
 
 ```bash
 dotnet test tests/Zerobus.Tests

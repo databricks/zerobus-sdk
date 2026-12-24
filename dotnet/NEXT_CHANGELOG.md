@@ -1,6 +1,6 @@
 # NEXT CHANGELOG
 
-## Release v0.2.0
+## Release v1.0.0
 
 ### Breaking Changes
 
@@ -73,6 +73,14 @@
   close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- The 1.0.0 NuGet package includes macOS x64 and arm64 native libraries.
+  Examples and package smoke tests use .NET 10 while the package supports both
+  .NET 8 and .NET 10. Single-target builds stage the native library on a clean checkout.
+- Windows source and package builds use the MSVC target. Unix native artifacts,
+  Windows x64 and the symbols package are verified before publication.
+
+- Avro factories accept a table name and JSON writer schema at stream creation.
+
 - Added custom trust roots, mutual TLS, server name overrides and raw binary
   metadata on synchronous and asynchronous headers providers.
 
