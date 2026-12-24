@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBool;
 use pyo3::{PyTraverseError, PyVisit};
@@ -25,8 +25,8 @@ const RECORD_TYPE_JSON: i32 = 2;
 ///
 /// `server_lack_of_ack_timeout_ms` and `max_ingest_payload_bytes` must be greater
 /// than 0 and `record_type` must be `UNSPECIFIED` or `JSON`; creating the client
-/// raises `ValueError` otherwise. An integer option given a `bool` raises
-/// `TypeError` at once.
+/// raises `ValueError` otherwise. An integer option outside the 64-bit range
+/// raises `ValueError` and one given a `bool` raises `TypeError`, both at once.
 #[pyclass(from_py_object)]
 #[derive(Clone, Debug)]
 pub struct UnaryClientOptions {
@@ -58,7 +58,8 @@ impl Default for UnaryClientOptions {
 }
 
 /// Extract an integer option. `bool` is an `int` subclass in Python, so reject it
-/// here: `True` would silently become 1. Range checks happen at create.
+/// here: `True` would silently become 1. A value that doesn't fit in an `i64`
+/// raises `ValueError` here; the other range checks happen at create.
 fn int_option(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
     let type_error = || {
         let type_name = value
@@ -72,7 +73,9 @@ fn int_option(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
         return Err(type_error());
     }
     value.extract().map_err(|err: PyErr| {
-        if err.is_instance_of::<PyTypeError>(value.py()) {
+        if err.is_instance_of::<PyOverflowError>(value.py()) {
+            PyValueError::new_err(format!("{name} is out of range"))
+        } else if err.is_instance_of::<PyTypeError>(value.py()) {
             type_error()
         } else {
             err

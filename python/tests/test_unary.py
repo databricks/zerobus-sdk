@@ -105,6 +105,19 @@ def test_int_options_reject_bool(name, value):
 
 
 @pytest.mark.parametrize("name", INT_OPTIONS)
+@pytest.mark.parametrize("value", [2**63, -(2**63) - 1, 2**64])
+def test_int_options_reject_values_outside_64_bits(name, value):
+    with pytest.raises(ValueError) as info:
+        UnaryClientOptions(**{name: value})
+    assert str(info.value) == f"{name} is out of range"
+    options = UnaryClientOptions()
+    with pytest.raises(ValueError) as info:
+        setattr(options, name, value)
+    assert str(info.value) == f"{name} is out of range"
+    assert getattr(options, name) == getattr(UnaryClientOptions(), name)
+
+
+@pytest.mark.parametrize("name", INT_OPTIONS)
 def test_int_option_setters_store_ints(name):
     options = UnaryClientOptions()
     setattr(options, name, 7)

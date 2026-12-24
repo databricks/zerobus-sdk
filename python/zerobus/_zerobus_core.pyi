@@ -208,7 +208,8 @@ class UnaryClientOptions:
     """Options for a unary client; the defaults are the Rust core's.
 
     Creating the client raises ``ValueError`` for an out-of-range value. An integer
-    option given a ``bool`` raises ``TypeError`` at once.
+    option outside the 64-bit range raises ``ValueError`` and one given a ``bool``
+    raises ``TypeError``, both at once.
     """
 
     recovery: bool
