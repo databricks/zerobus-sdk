@@ -11,7 +11,7 @@ use utils::{
     advance_tokio_time_near_instant_limit, create_test_descriptor_proto,
     run_with_paused_time_watchdog, run_with_paused_time_watchdog_timeout, setup_tracing,
     BinaryHeadersProvider, CountingHeadersProvider, HangingInvalidationHeadersProvider,
-    TableNameOnlyHeadersProvider, TestCallback, TestHeadersProvider,
+    StallingHeadersProvider, TableNameOnlyHeadersProvider, TestCallback, TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
 use zerobus_test_support::grpc::{self, start_mock_server, MockInsertResponse, MockResponse};
@@ -1809,6 +1809,167 @@ mod stream_initialization_and_basic_lifecycle_tests {
             result.err()
         );
 
+        Ok(())
+    }
+
+    // A stalled create request stands in for a connection that stopped answering
+    // without closing. Once a stream has opened on the shared connection, the retry
+    // after a timed-out attempt must not reuse it.
+    #[tokio::test(start_paused = true)]
+    async fn test_timed_out_stream_creation_retries_on_a_new_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const ATTEMPT_TIMEOUT_MS: u64 = 1_000;
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::StalledCreateStream,
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_1".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let stall_reached = mock_server.delayed_setup_armed();
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .connection_per_stream(false)
+            .build()?;
+        let open = |table: &'static str| {
+            sdk.stream_builder()
+                .table(table)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery_timeout_ms(ATTEMPT_TIMEOUT_MS)
+                .recovery_backoff_ms(0)
+                .build()
+        };
+
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let _first = open("test_catalog.test_schema.first_stream").await?;
+                let time_out_the_stall = async {
+                    stall_reached.notified().await;
+                    tokio::time::advance(std::time::Duration::from_millis(ATTEMPT_TIMEOUT_MS))
+                        .await;
+                };
+                let (second, ()) = tokio::join!(open(TABLE_NAME), time_out_the_stall);
+                second.map(drop)
+            },
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 3);
+        assert_eq!(
+            mock_server.get_connection_count().await,
+            2,
+            "the retry after a timed-out attempt must open a new connection"
+        );
+        Ok(())
+    }
+
+    // A server that answers with `DeadlineExceeded` is still answering, so the retry
+    // keeps using the shared connection.
+    #[tokio::test]
+    async fn test_server_deadline_exceeded_keeps_the_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::deadline_exceeded("server-side deadline"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_1".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .connection_per_stream(false)
+            .build()?;
+        let open = |table: &'static str| {
+            sdk.stream_builder()
+                .table(table)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery_backoff_ms(0)
+                .build()
+        };
+
+        let _first = open("test_catalog.test_schema.first_stream").await?;
+        let _second = open(TABLE_NAME).await?;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 3);
+        assert_eq!(
+            mock_server.get_connection_count().await,
+            1,
+            "an error the server sent must not replace the connection"
+        );
+        Ok(())
+    }
+
+    // A deadline that fires while the headers are still being fetched says nothing
+    // about the connection, so the retry keeps using the shared one.
+    #[tokio::test(start_paused = true)]
+    async fn test_timed_out_headers_fetch_keeps_the_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const ATTEMPT_TIMEOUT_MS: u64 = 1_000;
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        let provider = Arc::new(StallingHeadersProvider::default());
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .connection_per_stream(false)
+            .build()?;
+        let open = |table: &'static str| {
+            sdk.stream_builder()
+                .table(table)
+                .headers_provider(provider.clone())
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery_timeout_ms(ATTEMPT_TIMEOUT_MS)
+                .recovery_backoff_ms(0)
+                .build()
+        };
+
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let _first = open("test_catalog.test_schema.first_stream").await?;
+                provider.stall_next();
+                let time_out_the_fetch = async {
+                    provider.stalled.notified().await;
+                    tokio::time::advance(std::time::Duration::from_millis(ATTEMPT_TIMEOUT_MS))
+                        .await;
+                };
+                let (second, ()) = tokio::join!(open(TABLE_NAME), time_out_the_fetch);
+                second.map(drop)
+            },
+            std::time::Duration::from_secs(30),
+        )
+        .await?;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        assert_eq!(
+            mock_server.get_connection_count().await,
+            1,
+            "a timeout before the RPC started must not replace the connection"
+        );
         Ok(())
     }
 
@@ -5975,6 +6136,84 @@ mod failure_scenarios_tests {
                 max_offset
             );
 
+            Ok(())
+        }
+
+        // Recovery's first attempt stalls on the stream's connection; the next attempt must
+        // run on a new connection instead of timing out on the same one again.
+        #[tokio::test(start_paused = true)]
+        async fn test_timed_out_recovery_attempt_retries_on_a_new_connection(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            const ATTEMPT_TIMEOUT_MS: u64 = 1_000;
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_recovery".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::Error {
+                            status: tonic::Status::unavailable("Temporary network issue"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::StalledCreateStream,
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_recovered".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let stall_reached = mock_server.delayed_setup_armed();
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let stream = sdk
+                        .stream_builder()
+                        .table(TABLE_NAME)
+                        .headers_provider(Arc::new(TestHeadersProvider::default()))
+                        .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                        .recovery(true)
+                        .recovery_timeout_ms(ATTEMPT_TIMEOUT_MS)
+                        .recovery_backoff_ms(0)
+                        .build()
+                        .await?;
+                    let ingest = async {
+                        let offset = stream
+                            .ingest_record_offset(b"test-record-0".to_vec())
+                            .await?;
+                        stream.wait_for_offset(offset).await
+                    };
+                    let time_out_the_stall = async {
+                        stall_reached.notified().await;
+                        tokio::time::advance(std::time::Duration::from_millis(ATTEMPT_TIMEOUT_MS))
+                            .await;
+                    };
+                    let (acked, ()) = tokio::join!(ingest, time_out_the_stall);
+                    acked
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .await?;
+
+            assert_eq!(mock_server.get_create_requests().await.len(), 3);
+            assert_eq!(
+                mock_server.get_connection_count().await,
+                2,
+                "the retry after a timed-out recovery attempt must open a new connection"
+            );
             Ok(())
         }
 
