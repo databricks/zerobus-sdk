@@ -851,9 +851,27 @@ await stream.FlushAsync(); // One flush for all queued batches.
   Use OAuth, a headers provider or federated auth.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
-- `ArrowStreamConfigurationOptions` holds the options. A `null` field keeps the core default.
-  `MaxInflightBatches` must be at least 1.
-- See `examples/ArrowIpc` for a complete program.
+- See `examples/ArrowIpc` for a complete program. Use pyarrow's `pa.ipc.new_stream` to
+  write two IPC files: schema only for the schema file, and schema + one batch for the batch file.
+
+#### `ArrowStreamConfigurationOptions`
+
+A `null` field keeps the native default. Durations must be non-negative and use whole milliseconds.
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `MaxInflightBatches` | 1,000 | Batches sent but not acknowledged; range 1–2,305,843,009,213,693,951 on 64-bit and 1–536,870,911 on 32-bit. Out-of-range values fail creation with a non-retryable `ZerobusException` (`InvalidArgument`) |
+| `Recovery` | `true` | Enable reconnects; also enables first-open retries when `CreateRetries` is null |
+| `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
+| `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount |
+| `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
+| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. Zero fails fast |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `FlushTimeout` | 5 minutes | Flush timeout |
+| `ConnectionTimeout` | 30 seconds | Connection timeout |
+| `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |
+| `IpcCompression` | `Zstd` | Compression for each IPC batch |
+| `DictionaryHandling` | `Hydrate` | Expand dictionary columns; `Resend` or `Delta` with dictionary columns fail creation with `InvalidSchema` |
 
 ## Logging
 

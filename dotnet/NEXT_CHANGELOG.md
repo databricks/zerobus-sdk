@@ -400,6 +400,15 @@
 
 ### API Changes
 
+- Added `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` (Beta),
+  `ArrowTableProperties`, `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`,
+  `ArrowDictionaryHandling` and `ZerobusArrowStream`. Its methods are
+  `IngestIpcBatch`, `WaitForOffset`, `Flush`, `Close`, `GetUnackedIpcBatches`
+  (each with an `Async` form), `IsClosed`, `Dispose` and `DisposeAsync`.
+  The native exports `zerobus_sdk_create_arrow_stream_with_auth_async` and
+  `zerobus_arrow_stream_get_unacked_batches_async` need zerobus-ffi 2.0.0 or
+  later. A missing export gives a non-retryable `ZerobusException`
+  (`InvalidArgument`) naming the export and required FFI version.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on

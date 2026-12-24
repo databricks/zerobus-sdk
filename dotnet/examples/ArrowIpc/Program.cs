@@ -15,6 +15,7 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
 // The example reads Arrow IPC bytes from files, so it needs no Arrow library.
 // The schema file holds an IPC stream with the schema only. The batch file holds
 // an IPC stream with one record batch that matches that schema.
+// Use pyarrow's pa.ipc.new_stream: schema only for the schema file, schema + one batch for the batch file.
 var schemaPath = Environment.GetEnvironmentVariable("ZEROBUS_ARROW_SCHEMA_IPC_FILE")
     ?? throw new InvalidOperationException("ZEROBUS_ARROW_SCHEMA_IPC_FILE not set");
 var batchPath = Environment.GetEnvironmentVariable("ZEROBUS_ARROW_BATCH_IPC_FILE")
