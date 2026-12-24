@@ -1361,8 +1361,9 @@ pub(crate) fn spawn_arrow_bool(
 /// by waiting for callbacks and flushing every N batches.
 /// Sequential async calls on this stream are admitted in submission order: a call is
 /// ordered after every async call on the same stream that returned before it started,
-/// on any thread. Callbacks may run in a different order. The callback offset means the batch is queued, not durable;
-/// see `zerobus_arrow_stream_free` for how to keep the data.
+/// on any thread. Callbacks may run in a different order. The callback offset means
+/// the batch is queued, not durable; see `zerobus_arrow_stream_free` for how to keep
+/// the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1441,8 +1442,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// by waiting for callbacks and flushing every N batches.
 /// Sequential async calls on this stream are admitted in submission order: a call is
 /// ordered after every async call on the same stream that returned before it started,
-/// on any thread. Callbacks may run in a different order. The callback offset means the batch is queued, not durable;
-/// see `zerobus_arrow_stream_free` for how to keep the data.
+/// on any thread. Callbacks may run in a different order. The callback offset means
+/// the batch is queued, not durable; see `zerobus_arrow_stream_free` for how to keep
+/// the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     stream: *mut CArrowStream,
@@ -1520,7 +1522,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Sequential async calls on this stream are admitted in submission order: a call is
 /// ordered after every async call on the same stream that returned before it started,
-/// on any thread. The acknowledgment wait does not block later admissions. Callbacks may run out of order.
+/// on any thread. The acknowledgment wait does not block later admissions. Callbacks
+/// may run out of order.
 /// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
 /// counted from this call. If the budget runs out before the offset is acknowledged, the
 /// callback reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).

@@ -214,10 +214,10 @@ arrive in the callback, like later errors. IPC is decoded, and C Data is importe
 return, so the caller can then release the IPC bytes. Sequential async calls on one
 stream are admitted in submission order: a call is ordered after every async call on the
 same stream that returned before it started, on any thread. Concurrent calls from
-different threads have no defined relative order. Their callbacks can run in a different order. A callback
-offset means the batch is queued, not durable. Callbacks run on SDK runtime threads;
-hand blocking FFI work, such as flush, close or wait, to another thread. Arrow free is
-permitted from a completion callback under its documented restrictions.
+different threads have no defined relative order. Their callbacks can run in a different
+order. A callback offset means the batch is queued, not durable. Callbacks run on SDK
+runtime threads; hand blocking FFI work, such as flush, close or wait, to another thread.
+Arrow free is permitted from a completion callback under its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
