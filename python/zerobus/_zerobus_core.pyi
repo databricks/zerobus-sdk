@@ -398,7 +398,8 @@ class sync:
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
-            be written more than once (at-least-once). An empty list sends nothing.
+            be written more than once (at-least-once); see UnaryClientOptions.recovery.
+            An empty list sends nothing.
 
             Args:
                 records: A list of records
