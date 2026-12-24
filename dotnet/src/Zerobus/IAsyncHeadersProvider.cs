@@ -2,6 +2,7 @@ namespace Databricks.Zerobus;
 
 /// <summary>Supplies request headers during creation and recovery.</summary>
 /// <remarks>
+/// Header names and text values cannot contain NUL characters. Binary values may contain zero bytes.
 /// A provider may be used concurrently for different streams. Bound the duration of
 /// each call and avoid calling stream methods from this callback. Temporary failures
 /// should throw a retryable <see cref="ZerobusException"/>. Never put secrets in errors.

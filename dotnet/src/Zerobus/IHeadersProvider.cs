@@ -9,6 +9,8 @@ namespace Databricks.Zerobus;
 /// If it holds a <c>producer/</c> token, the server uses that token, not the one set with <see cref="ZerobusSdkBuilder.ProducerId(string)"/>.
 /// </summary>
 /// <remarks>
+/// Header names and text values cannot contain NUL characters. Binary values may contain zero bytes.
+/// <para>
 /// Lifetime: the SDK owns the provider for the stream's lifetime and releases it
 /// only after any in-flight <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>
 /// call (including one during connection recovery) has returned, so you do not need
@@ -22,6 +24,7 @@ namespace Databricks.Zerobus;
 /// fetches for that stream and delays the provider's release; put a timeout inside
 /// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>. A call can still be running
 /// after a failed create returns; state it uses must stay valid until it returns.
+/// </para>
 /// <para>
 /// Do not call the stream that this provider authenticates from <see cref="GetHeaders"/>
 /// or <see cref="GetHeadersAsync"/>. A recreate or close of that stream can wait for

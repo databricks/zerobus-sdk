@@ -697,29 +697,16 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
 
-        IntPtr streamPtr;
-        try
-        {
-            streamPtr = NativeInterop.SdkCreateStreamWithHeadersProvider(
-                lease.Pointer,
-                tableName,
-                descriptorProto,
-                bridge.Callback,
-                handlePtr,
-                bridge.FreeCallback,
-                ref nativeOpts);
-            GC.KeepAlive(this);
-            GC.KeepAlive(tableProperties);
-        }
-        catch
-        {
-            // On a thrown failure the FFI owns and frees the handle (the provider
-            // is built before any fallible work), possibly after this call
-            // returns — do NOT free it here (double-free).
-            throw;
-        }
-
-        // The FFI owns the provider handle now; the stream keeps no reference.
+        // Native entry takes ownership of the provider handle on failure as well as success.
+        var streamPtr = NativeInterop.SdkCreateStreamWithHeadersProvider(
+            lease.Pointer,
+            tableName,
+            descriptorProto,
+            bridge.Callback,
+            handlePtr,
+            bridge.FreeCallback,
+            ref nativeOpts);
+        GC.KeepAlive(tableProperties);
         return callbacks.Attach(streamPtr);
     }
 
