@@ -280,8 +280,9 @@ resolves a relative path when it opens the channel.
 The last call between `DisableTls()` and a `Tls*` method wins. A `Tls*` method
 after `DisableTls()` turns TLS on again with the settings of all earlier `Tls*`
 methods. `DisableTls()` after a `Tls*` method selects a plaintext channel.
-TLS settings apply to an `https://` endpoint or one with no scheme; an
-`http://` endpoint is always plaintext and ignores them.
+TLS settings apply to an `https://` endpoint or one with no scheme. An
+`http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
+settings the SDK cannot read or use still fail stream creation.
 
 #### `CreateJsonStream`
 
