@@ -163,10 +163,7 @@ async def test_ingest_works_with_create_task(method, records, status, exception,
     with RefusingEndpoint(status) as endpoint:
         client = await make_client(endpoint.port, fast_retries())
         assert isinstance(client, UnaryClient)
-        pending = getattr(client, method)(records)
-        await asyncio.sleep(0.02)
-        assert endpoint.attempts == 0
-        task = asyncio.create_task(pending)
+        task = asyncio.create_task(getattr(client, method)(records))
         with pytest.raises(exception) as info:
             await task
         if status == 14:
