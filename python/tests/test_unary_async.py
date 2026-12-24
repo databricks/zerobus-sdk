@@ -86,37 +86,17 @@ async def test_wrong_auth_type(auth):
     assert sdk._inner.calls == []
 
 
-@pytest.mark.parametrize(
-    "name, value",
-    [
-        ("server_lack_of_ack_timeout_ms", 0),
-        ("server_lack_of_ack_timeout_ms", -1),
-        ("max_ingest_payload_bytes", 0),
-        ("max_ingest_payload_bytes", -1),
-        ("recovery_retries", -1),
-        ("recovery_retries", 2**32),
-        ("recovery_backoff_ms", -1),
-    ],
-)
-async def test_invalid_options(name, value):
-    with pytest.raises(ValueError, match=name):
-        await make_client(1, UnaryClientOptions(**{name: value}))
+# Option values, retry bounds and record_type rules are covered by the sync tests in
+# test_unary.py; both creates share one native build path (prepare_unary_client in
+# python/rust/src/unary.rs). These cases check only that the error reaches the await.
+async def test_invalid_option_raises_at_await():
+    with pytest.raises(ValueError, match="server_lack_of_ack_timeout_ms"):
+        await make_client(1, UnaryClientOptions(server_lack_of_ack_timeout_ms=0))
 
 
-@pytest.mark.parametrize("retries", [0, 2**32 - 1])
-async def test_retry_bounds_are_accepted(retries):
-    assert isinstance(await make_client(1, UnaryClientOptions(recovery_retries=retries)), UnaryClient)
-
-
-@pytest.mark.parametrize("record_type", [RecordType.UNSPECIFIED, RecordType.JSON])
-async def test_json_record_types(record_type):
-    assert isinstance(await make_client(1, UnaryClientOptions(record_type=record_type)), UnaryClient)
-
-
-@pytest.mark.parametrize("record_type", [RecordType.PROTO, RecordType.AVRO])
-async def test_non_json_record_types(record_type):
+async def test_non_json_record_type_raises_at_await():
     with pytest.raises(ValueError, match="record_type"):
-        await make_client(1, UnaryClientOptions(record_type=record_type))
+        await make_client(1, UnaryClientOptions(record_type=RecordType.PROTO))
 
 
 async def test_native_create_maps_invalid_table_error():
@@ -126,9 +106,8 @@ async def test_native_create_maps_invalid_table_error():
 
 
 async def test_native_auth_modes():
+    # The sync test_native_create_needs_exactly_one_auth_mode covers the other cases.
     native = core.aio.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
-    with pytest.raises(ValueError):
-        await native.create_unary_client(TABLE)
     with pytest.raises(ValueError):
         await native.create_unary_client(TABLE, personal_access_token="token", headers_provider=Headers())
 
@@ -157,18 +136,16 @@ async def test_empty_batch():
         assert endpoint.attempts == 0
 
 
+# The attempt counts per status are covered by test_terminal_retryable_and_recovery_off.
 @pytest.mark.parametrize("method, records", [("ingest_records", [{"id": 1}]), ("ingest_record", {"id": 1})])
-@pytest.mark.parametrize("status, exception, attempts", [(3, NonRetriableException, 1), (14, ZerobusException, 3)])
-async def test_ingest_works_with_create_task(method, records, status, exception, attempts):
-    with RefusingEndpoint(status) as endpoint:
+async def test_ingest_works_with_create_task(method, records):
+    with RefusingEndpoint(3) as endpoint:
         client = await make_client(endpoint.port, fast_retries())
         assert isinstance(client, UnaryClient)
         task = asyncio.create_task(getattr(client, method)(records))
-        with pytest.raises(exception) as info:
+        with pytest.raises(NonRetriableException):
             await task
-        if status == 14:
-            assert not isinstance(info.value, NonRetriableException)
-        assert endpoint.attempts == attempts
+        assert endpoint.attempts == 1
 
 
 @pytest.mark.parametrize("method, records", [("ingest_records", {"id": 1}), ("ingest_record", object())])
