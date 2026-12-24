@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -107,6 +109,47 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task TlsCaCertificatePem_ValidPem_CreateSucceeds()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("tls_ca_pem_valid"),
+        ]);
+        var (caPem, _) = CreateSelfSignedPem();
+        using var sdk = ZerobusSdk.CreateBuilder()
+            .Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl("https://mock-uc.com")
+            .TlsWithoutNativeRoots()
+            .TlsCaCertificatePem(caPem)
+            .Build();
+
+        await using var stream = sdk.CreateProtoStream(CreateTableProperties(), Auth(), CreateDefaultOptions());
+
+        Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task TlsClientIdentityPem_ValidPem_CreateSucceeds()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("tls_identity_pem_valid"),
+        ]);
+        var (certPem, keyPem) = CreateSelfSignedPem();
+        using var sdk = ZerobusSdk.CreateBuilder()
+            .Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl("https://mock-uc.com")
+            .TlsClientIdentityPem(certPem, keyPem)
+            .Build();
+
+        await using var stream = sdk.CreateProtoStream(CreateTableProperties(), Auth(), CreateDefaultOptions());
+
+        Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task DisableTlsAfterTlsSetters_ConnectsWithoutTls()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -130,6 +173,16 @@ public class TlsIntegrationTests : IntegrationTestBase
 
     private const string InvalidCertificatePem =
         "-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n";
+
+    // A fresh self-signed EC certificate and its PKCS#8 key, as PEM text.
+    private static (string CertificatePem, string PrivateKeyPem) CreateSelfSignedPem()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
+        using var cert = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        return (cert.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
+    }
 
     private static void AssertCreateFailsWithInvalidArgument(ZerobusSdk sdk)
     {

@@ -446,7 +446,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private static void RequireText(string value, string parameter)
     {
         ArgumentException.ThrowIfNullOrEmpty(value, parameter);
-        // The native string marshaler would cut the value at a NUL.
+        // A file path crosses as a C string, which the native side would cut at a NUL.
+        // PEM data crosses as bytes with a length, so the NUL check is fail-closed there:
+        // it rejects the input before the native side sees it.
         if (value.Contains('\0'))
             throw new ArgumentException("Value must not contain a NUL character.", parameter);
     }
