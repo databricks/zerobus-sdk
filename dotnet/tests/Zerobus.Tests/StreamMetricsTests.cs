@@ -27,6 +27,25 @@ public class StreamMetricsTests
 
     private static StreamStats Stats(IntPtr _) => new(7, null, 3, null);
 
+    [TestCase(RecordType.Json, "json")]
+    [TestCase(RecordType.Proto, "proto")]
+    [TestCase(RecordType.Avro, "avro")]
+    public async Task GrpcStream_RegistersKindTag(RecordType recordType, string kind)
+    {
+        var table = $"metrics.unit.kind_{kind}";
+        using var listener = new MetricListener(table, Errors);
+#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
+        var stream = new ZerobusStream(IntPtr.Zero, null);
+        var lifetime = (StreamLifetime)typeof(ZerobusStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+#pragma warning restore ZEROBUS0001
+        stream.RegisterMetrics(table, recordType);
+        lifetime.RecordError(Error());
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Tags["zerobus.stream.kind"], Is.EqualTo(kind));
+        await stream.DisposeAsync();
+    }
+
     [Test]
     public void Registry_AddRemoveAndPruneDeadLifetime()
     {

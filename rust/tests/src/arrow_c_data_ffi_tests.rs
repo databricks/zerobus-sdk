@@ -1128,7 +1128,7 @@ mod ffi_c_data_lifetime_tests {
         let schema = create_test_arrow_schema();
         let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
         let frees = Arc::new(AtomicUsize::new(0));
-        let user_data = Arc::into_raw(Arc::clone(&frees)) as *const AtomicUsize as usize;
+        let user_data = Arc::into_raw(Arc::clone(&frees)) as usize;
         let mut options = default_arrow_options();
         options.recovery = false;
 

@@ -12,8 +12,9 @@ namespace Databricks.Zerobus;
 /// <para>
 /// <see cref="Close()"/> performs a graceful close (flush + close) but keeps the
 /// native stream alive. You can inspect unacknowledged records or recover with
-/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> or
-/// <see cref="ZerobusSdk.RecreateStream(ProtoZerobusStream)"/>.
+/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/>,
+/// <see cref="ZerobusSdk.RecreateStream(ProtoZerobusStream)"/> or
+/// <see cref="ZerobusSdk.RecreateStream(AvroZerobusStream)"/>.
 /// Call <see cref="Dispose()"/> when finished to free native resources.
 /// </para>
 /// <para>
