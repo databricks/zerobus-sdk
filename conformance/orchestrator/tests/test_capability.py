@@ -39,11 +39,11 @@ def test_capability_table_matches_shipped_sdks():
     assert not is_supported("go", "grpc", "avro")
     assert not is_supported("purego", "grpc", "avro")
     assert is_supported("dotnet", "grpc", "avro")
-    # Arrow Flight ships on go/cpp too (not purego/dotnet).
+    # Arrow Flight also ships on go and cpp.
     assert is_supported("go", "arrow_flight", "arrow")
     assert is_supported("cpp", "arrow_flight", "arrow")
     assert not is_supported("purego", "arrow_flight", "arrow")
-    assert not is_supported("dotnet", "arrow_flight", "arrow")
+    assert is_supported("dotnet", "arrow_flight", "arrow")
 
 
 def test_supported_but_unwired_reports_not_wired_not_unsupported():
@@ -51,7 +51,6 @@ def test_supported_but_unwired_reports_not_wired_not_unsupported():
     # UNSUPPORTED ("does not support").
     c = classify("typescript", "grpc", "avro", None, frozenset({"avro"}))
     assert c.state is State.NOT_WIRED and "no conformance harness" in c.reason
-    assert classify("dotnet", "grpc", "avro", None, frozenset({"avro"})).state is State.NOT_WIRED
     # go ships Arrow Flight but has no harness yet.
     c2 = classify("go", "arrow_flight", "arrow", None, frozenset({"arrow"}))
     assert c2.state is State.NOT_WIRED and "no conformance harness" in c2.reason
@@ -65,5 +64,8 @@ def test_dotnet_proto_is_wired_and_preencoded():
     assert not needs_preencoded("rust", "grpc", "proto")
     # .NET JSON is a plain pass-through, not pre-encoded.
     assert not needs_preencoded("dotnet", "grpc", "json")
-    # Contrast: a genuinely unsupported tuple stays UNSUPPORTED.
-    assert classify("dotnet", "arrow_flight", "arrow", None, frozenset({"arrow"})).state is State.UNSUPPORTED
+
+
+def test_dotnet_avro_and_arrow_await_harness_support():
+    assert classify("dotnet", "grpc", "avro", None, SIMPLE).state is State.NOT_WIRED
+    assert classify("dotnet", "arrow_flight", "arrow", None, frozenset({"arrow"})).state is State.NOT_WIRED
