@@ -346,6 +346,26 @@ public class HeadersProviderBridgeTests
         }
     }
 
+    private sealed class UnreadableException : Exception
+    {
+        public override string Message => throw new InvalidOperationException();
+    }
+
+    [Test]
+    public void NativeCallback_ExceptionMessageThrows_ReturnsFailure()
+    {
+        var result = InvokeCallback(new UnreadableException());
+        try
+        {
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.Empty);
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
     [Test]
     public void NativeCallback_InteriorNulInPlainMessage_ReturnsEmptyFallback()
     {

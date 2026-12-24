@@ -74,7 +74,7 @@ public class AvroIntegrationTests : IntegrationTestBase
             : sdk.CreateAvroStream(table, auth, CreateDefaultOptions());
         var request = fixture.MockServer.GetLastCreateRequest();
         Assert.That(request, Is.Not.Null);
-        Assert.That(request!.RecordType, Is.EqualTo(Protos.RecordType.Avro));
+        Assert.That(request!.RecordType, Is.EqualTo(Protocol.RecordType.Avro));
         Assert.That(request.AvroSchemaJson, Is.EqualTo(schema));
         for (int i = 0; i < 2; i++) stream.IngestRecord(AvroTestDatum.Encode(i, "test"));
         await stream.FlushAsync();

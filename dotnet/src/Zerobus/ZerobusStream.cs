@@ -84,9 +84,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// protoStream.Flush();
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">The JSON payload contains an embedded NUL character.</exception>
     public long IngestRecord(string payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
+        NativeString.Validate(payload);
         return WithIngestLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
@@ -96,13 +97,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The JSON payload contains a NUL character.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops
     /// the wait only; the record may still become durable, so a retry can write it twice.
     /// </exception>
     public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(payload);
+        NativeString.Validate(payload);
         return RunCancelableIngestAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken);
     }
 
@@ -161,6 +163,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// stream.Flush();
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">A JSON payload contains an embedded NUL character.</exception>
     public long? IngestRecords(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
@@ -173,6 +176,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">A JSON payload contains a NUL character.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops
     /// the wait only; the records may still become durable, so a retry can write them twice.
@@ -180,7 +184,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(records);
-        NativeInterop.ThrowIfNullRecord(records);
+        NativeInterop.ValidateJsonRecords(records);
         return RunCancelableIngestAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken);
     }
 

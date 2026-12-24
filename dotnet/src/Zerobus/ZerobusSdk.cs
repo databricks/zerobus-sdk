@@ -117,11 +117,11 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         string clientSecret,
         string workspaceId)
     {
-        ArgumentNullException.ThrowIfNull(workspaceUrl);
-        ArgumentNullException.ThrowIfNull(tableName);
-        ArgumentNullException.ThrowIfNull(clientId);
-        ArgumentNullException.ThrowIfNull(clientSecret);
-        ArgumentNullException.ThrowIfNull(workspaceId);
+        NativeString.Validate(workspaceUrl);
+        NativeString.Validate(tableName);
+        NativeString.Validate(clientId);
+        NativeString.Validate(clientSecret);
+        NativeString.Validate(workspaceId);
 
         return NativeInterop.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
     }
@@ -1771,6 +1771,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
+        NativeString.Validate(tableProperties.TableName);
 
         var descriptor = tableProperties.DescriptorProto;
         var effectiveRecordType = options?.RecordType switch

@@ -1175,6 +1175,7 @@ internal static partial class NativeInterop
             {
                 // Encode with null terminator
                 var record = records[i] ?? throw NullBatchRecord(i);
+                NativeString.Validate(record, nameof(records));
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
                 Encoding.UTF8.GetBytes(record, utf8);
@@ -1292,6 +1293,12 @@ internal static partial class NativeInterop
 
     private static ArgumentNullException NullBatchRecord(int index) =>
         new ArgumentNullException("records", $"Batch record at index {index} is null.");
+
+    internal static void ValidateJsonRecords(string[] records)
+    {
+        for (var i = 0; i < records.Length; i++)
+            NativeString.Validate(records[i] ?? throw NullBatchRecord(i), nameof(records));
+    }
 
     /// <summary>Throws for the first null record; the async batch marshals rely on it.</summary>
     internal static void ThrowIfNullRecord<T>(T[] records) where T : class

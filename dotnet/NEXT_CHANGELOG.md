@@ -346,6 +346,14 @@
   `ObjectDisposedException`. Empty batches return `null`.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Reject embedded NUL characters in JSON records, table names, Avro schemas
+  and `GetToken` inputs before passing them to the native library. A headers
+  provider whose exception cannot be formatted now reports a callback failure.
+
+- Starting close makes `IsClosed()` true, stops ingestion and drains admitted operations.
+  Reads, waits, flushes and recreation fail while close is pending. Recovery and diagnostic
+  reads resume when close completes. Async disposal drains pending work without blocking.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
