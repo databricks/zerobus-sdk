@@ -221,7 +221,7 @@ its documented restrictions.
 `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth, or a bad table name, schema, or
 options struct, returns false without a callback. Option values that the stream builder
 checks, such as `max_inflight_batches` above its maximum, fail in the
-`CreateArrowStreamAsyncCallback`, which owns the new stream on success.
+`CreateArrowStreamAsyncCallback`. On success the caller owns the new stream.
 `zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
 closed or failed stream without blocking, so it may be called from a callback. Its
 `ArrowBatchArrayAsyncCallback` owns the array and frees it with

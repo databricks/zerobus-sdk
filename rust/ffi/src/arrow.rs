@@ -283,7 +283,8 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
     Ok(Some(read))
 }
 
-/// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
+/// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`
+/// or passed to an `ArrowBatchArrayAsyncCallback`.
 /// Must be freed with `zerobus_arrow_free_batch_array`.
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
@@ -1125,7 +1126,7 @@ pub extern "C" fn zerobus_arrow_stream_flush(
 /// that have an offset when the call starts are covered. Call close only after
 /// every other call on this handle has returned, and every async call after its
 /// callback has run. On failure, unacknowledged batches stay readable with
-/// `zerobus_arrow_stream_get_unacked_batches` until free.
+/// `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close(
     stream: *mut CArrowStream,
@@ -1587,7 +1588,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// Call close only after every other call on this handle has returned or called
 /// back: a wait or flush still running when close starts fails, so use the close
 /// result instead. On failure, unacknowledged batches stay readable with
-/// `zerobus_arrow_stream_get_unacked_batches` until free.
+/// `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
