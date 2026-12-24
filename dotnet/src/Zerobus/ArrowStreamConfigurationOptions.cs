@@ -44,8 +44,8 @@ public sealed record ArrowStreamConfigurationOptions
 
     /// <summary>
     /// Timeout for each stream creation or recovery attempt. <c>null</c> uses the native default
-    /// of 15 seconds. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected at the create call.
+    /// of 15 seconds. Values are truncated to whole milliseconds; a positive value below 1 ms
+    /// becomes zero. Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? RecoveryTimeout { get; init; }
 
@@ -55,8 +55,9 @@ public sealed record ArrowStreamConfigurationOptions
     /// longer server RetryInfo delay, or a token endpoint's <c>Retry-After</c> after a 408 or 429
     /// (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to
     /// 120 s. <see cref="TimeSpan.Zero"/> retries immediately unless the server sends such a delay.
-    /// <c>null</c> uses the native default of 2 seconds. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected at the create call.
+    /// <c>null</c> uses the native default of 2 seconds. Values are truncated to whole
+    /// milliseconds; a positive value below 1 ms becomes zero. Negative values are rejected at the
+    /// create call.
     /// </summary>
     public TimeSpan? RecoveryBackoff { get; init; }
 
@@ -98,8 +99,8 @@ public sealed record ArrowStreamConfigurationOptions
     /// <summary>
     /// Maximum time to wait for acknowledgments during a server-initiated rotation.
     /// <c>null</c> uses the server's grace period. <see cref="TimeSpan.Zero"/> skips the
-    /// acknowledgment wait. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected at the create call.
+    /// acknowledgment wait. Values are truncated to whole milliseconds; a positive value below
+    /// 1 ms becomes zero. Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? StreamPausedMaxWaitTime { get; init; }
 

@@ -127,9 +127,11 @@ public class ArrowStreamConfigurationOptionsTests
     [Test]
     public void EnumMapping_MatchesNativeValues()
     {
-        Assert.That(Enum.GetValues<ArrowIpcCompression>().Select(NativeArrowInterop.ToNativeCompression),
+        Assert.That(new[] { ArrowIpcCompression.None, ArrowIpcCompression.Lz4Frame, ArrowIpcCompression.Zstd }
+                .Select(NativeArrowInterop.ToNativeCompression),
             Is.EqualTo(new[] { -1, 0, 1 }));
-        Assert.That(Enum.GetValues<ArrowDictionaryHandling>().Select(NativeArrowInterop.ToNativeDictionaryHandling),
+        Assert.That(new[] { ArrowDictionaryHandling.Hydrate, ArrowDictionaryHandling.Resend, ArrowDictionaryHandling.Delta }
+                .Select(NativeArrowInterop.ToNativeDictionaryHandling),
             Is.EqualTo(new[] { 0, 1, 2 }));
     }
 

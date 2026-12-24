@@ -1396,27 +1396,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
         var streamPtr = NativeArrowInterop.CreateStreamWithAuth(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.SchemaIpc.Span,
-            auth,
-            ref nativeOpts);
+            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
         return new ZerobusArrowStream(streamPtr);
     }
 
-    /// <summary>
-    /// Asynchronously creates an Arrow Flight stream that ingests Arrow IPC record batches.
-    /// </summary>
-    /// <remarks>
-    /// <para>Beta: this API may change in a minor release.</para>
-    /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
-    /// </remarks>
-    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
-    /// <param name="auth">How the stream authenticates.</param>
-    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
+    /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns)]"/>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
     /// <exception cref="ZerobusException">The returned task reports a create failure, including an option the native library rejects, such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
@@ -1446,11 +1433,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
 
         var createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.SchemaIpc.Span,
-            auth,
-            ref nativeOpts);
+            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(

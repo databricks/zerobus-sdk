@@ -54,10 +54,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <param name="ipc">An Arrow IPC stream that holds the schema and one record batch.</param>
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
-    /// <exception cref="ZerobusException">
-    /// The batch is invalid, or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/>
-    /// error describes the stream, not the batch; keep the batch.
-    /// </exception>
+    /// <exception cref="ZerobusException">The batch is invalid, or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/> error describes the stream, not the batch; keep the batch.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
@@ -73,14 +70,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/> bounds admitted batches, not
     /// pending calls, and each pending call keeps its decoded batch in memory. Bound your own window:
-    /// await the tasks, or flush, every N batches. Offsets follow task completion, not call order.
-    /// A flush covers only ingest tasks that have completed, so await them before you flush.
+    /// await the tasks, or flush, every N batches. Offsets can be assigned in a different order
+    /// than the calls. A flush may not include a pending task, so await the tasks before you flush.
     /// </remarks>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
-    /// <exception cref="ZerobusException">
-    /// The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/>
-    /// error describes the stream, not the batch; keep the batch.
-    /// </exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/> error describes the stream, not the batch; keep the batch.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
@@ -110,8 +104,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Waits until the server acknowledges every batch that has an offset when the flush starts.
     /// </summary>
     /// <remarks>
-    /// A flush covers only ingest calls that have returned, or whose task has completed. Await the
-    /// ingest tasks before you flush. Batches queued while the flush runs are not included.
+    /// A flush is sure to include only ingest calls that have returned, or whose task has completed;
+    /// a pending task may not be included. Await the ingest tasks before you flush.
     /// </remarks>
     /// <exception cref="ZerobusException">The flush timed out or a batch failed.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
@@ -291,18 +285,16 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
     /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
-    /// canceled, disposal reports a close failure after freeing the stream.</remarks>
+    /// canceled, or the stream failed in the background and was not closed, disposal reports
+    /// that failure after freeing the stream.</remarks>
     public void Dispose()
     {
         Dispose(true);
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
-    /// <remarks>Waits asynchronously for canceled async native operations. After a canceled
-    /// flush, disposal can wait about twice FlushTimeout (about ten minutes with the default),
-    /// because close flushes again. If every close wait was canceled, disposal reports a close
-    /// failure after freeing the stream.</remarks>
+    /// <inheritdoc cref="Dispose()" path="/summary"/>
+    /// <remarks>Waits asynchronously for canceled async native operations. Otherwise as <see cref="Dispose()"/>.</remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()
     {
