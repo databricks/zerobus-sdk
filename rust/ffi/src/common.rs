@@ -1,6 +1,7 @@
 //! Shared FFI types and helpers used across the FFI surface modules.
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use databricks_zerobus_ingest_sdk::{
     AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
 };
@@ -712,9 +713,10 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
 /// A single header key-value pair for C FFI.
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
-/// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
-/// Values for keys ending in `-bin` must be standard base64 text, padded or
-/// unpadded. The SDK decodes them; raw binary values are not supported.
+/// Allocate `key` and text `value` with `zerobus_alloc_cstring`. The SDK frees
+/// them. Values for keys ending in `-bin` must be standard base64 text, padded
+/// or unpadded. Use `zerobus_alloc_binary_header_value` to encode raw bytes for
+/// these values. The SDK decodes them; raw binary in `value` is not supported.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
@@ -1190,6 +1192,52 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
         Ok(s) => s.into_raw(),
         Err(_) => ptr::null_mut(),
     }
+}
+
+/// Encode `len` bytes from `data` as standard, padded base64 in a NUL-terminated
+/// C string for a headers callback to store in `CHeader.value` for a `-bin` key.
+/// Input bytes can contain NUL and non-UTF-8 values.
+///
+/// `data` must point to `len` readable bytes. A null `data` with `len` greater
+/// than 0 returns null. A `len` of 0 yields an empty string, even for null `data`.
+/// Returns null on allocation failure or if the encoded length overflows.
+///
+/// Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. The SDK owns and
+/// frees it with `zerobus_free_headers` after the callback. The caller must not
+/// free it or use it after ownership transfers to the SDK.
+/// Thread-safe: can be called from any thread.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_binary_header_value(data: *const u8, len: usize) -> *mut c_char {
+    ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
+        if len > 0 && data.is_null() {
+            return ptr::null_mut();
+        }
+        let Some(encoded_len) = base64::encoded_len(len, true) else {
+            return ptr::null_mut();
+        };
+        let Some(capacity) = encoded_len.checked_add(1) else {
+            return ptr::null_mut();
+        };
+        // Reserve the terminator too, so CString::new needs no further growth.
+        let mut encoded = Vec::new();
+        if encoded.try_reserve_exact(capacity).is_err() {
+            return ptr::null_mut();
+        }
+        encoded.resize(encoded_len, 0);
+        let bytes = if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        if STANDARD.encode_slice(bytes, &mut encoded).is_err() {
+            return ptr::null_mut();
+        }
+        match CString::new(encoded) {
+            Ok(value) => value.into_raw(),
+            // Base64 has no NUL, but keep this path non-panicking.
+            Err(_) => ptr::null_mut(),
+        }
+    })
 }
 
 /// Prefix marking a headers-callback error message as retryable. Written by

@@ -440,7 +440,13 @@ discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
 `struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
 layout: a new field requires a new struct and new functions. Values of keys
 ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
-decodes it. Raw binary is not supported.
+decodes it. Use `zerobus_alloc_binary_header_value(data, len)` to encode raw
+bytes for `CHeader.value`. The helper returns padded base64, including for bytes
+with NUL or non-UTF-8 values. A zero length returns an empty string, even for
+NULL data. NULL data with a nonzero length, allocation failure, or length
+overflow returns NULL. The SDK frees the result with `zerobus_free_headers`,
+like a value from `zerobus_alloc_cstring`. Raw binary in `CHeader.value` is not
+supported.
 
 This callback returns an empty header set. A real provider can allocate an array
 and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.

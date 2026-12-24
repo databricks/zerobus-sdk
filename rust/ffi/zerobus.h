@@ -259,9 +259,10 @@ namespace zerobus {
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
- * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
- * Values for keys ending in `-bin` must be standard base64 text, padded or
- * unpadded. The SDK decodes them; raw binary values are not supported.
+ * Allocate `key` and text `value` with `zerobus_alloc_cstring`. The SDK frees
+ * them. Values for keys ending in `-bin` must be standard base64 text, padded
+ * or unpadded. Use `zerobus_alloc_binary_header_value` to encode raw bytes for
+ * these values. The SDK decodes them; raw binary in `value` is not supported.
  */
 typedef struct CHeader {
   char *key;
@@ -943,6 +944,22 @@ struct CHeader *zerobus_alloc_header_array(uintptr_t count);
  * on alloc failure or if the input has an interior NUL byte.
  */
 char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
+
+/**
+ * Encode `len` bytes from `data` as standard, padded base64 in a NUL-terminated
+ * C string for a headers callback to store in `CHeader.value` for a `-bin` key.
+ * Input bytes can contain NUL and non-UTF-8 values.
+ *
+ * `data` must point to `len` readable bytes. A null `data` with `len` greater
+ * than 0 returns null. A `len` of 0 yields an empty string, even for null `data`.
+ * Returns null on allocation failure or if the encoded length overflows.
+ *
+ * Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. The SDK owns and
+ * frees it with `zerobus_free_headers` after the callback. The caller must not
+ * free it or use it after ownership transfers to the SDK.
+ * Thread-safe: can be called from any thread.
+ */
+char *zerobus_alloc_binary_header_value(const uint8_t *data, uintptr_t len);
 
 /**
  * Build a retryable error message for a headers callback to store in
