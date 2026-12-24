@@ -2739,6 +2739,7 @@ mod ffi_async_tests {
     }
 
     /// The SDK drains for 500 ms after the close deadline before it finishes close.
+    /// Copies the private `ROTATION_DRAIN_TIMEOUT_MS` in rust/sdk/src/stream/arrow/acks.rs.
     const CLOSE_DRAIN_MS: u64 = 500;
 
     #[tokio::test]
