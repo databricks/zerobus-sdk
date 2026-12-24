@@ -92,6 +92,8 @@
 
 ### Internal Changes
 
+- Added opt-in, process-wide stream counters for native bindings.
+
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
 
 - Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal

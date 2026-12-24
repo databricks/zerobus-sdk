@@ -104,7 +104,7 @@ pub struct CArrowStreamConfigurationOptions {
     /// `ZEROBUS_ERROR_INVALID_SCHEMA`.
     pub dictionary_handling: i32,
     /// Must be 0; another value fails stream creation with a non-retryable
-    /// error. Ends the struct at its last field, with no tail padding.
+    /// error. Reserved for ABI compatibility.
     pub reserved0: u32,
     /// Whether create_retries is set. False (default) uses recovery_retries
     /// for first open when recovery is enabled, otherwise no retries.
@@ -117,6 +117,8 @@ pub struct CArrowStreamConfigurationOptions {
     /// running, and the next attempt waits for it. Each retry waits as
     /// recovery_backoff_ms sets; both apply even with recovery disabled.
     pub create_retries: u32,
+    /// Optional ID from zerobus_arrow_stats_register. Zero disables telemetry.
+    pub stats_exporter_id: u64,
 }
 
 pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
@@ -171,8 +173,8 @@ const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
 /// end in tail padding (add an explicit reserved field instead), so
 /// `struct_size` tells the layouts apart.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
-        + std::mem::size_of::<u32>();
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_exporter_id)
+        + std::mem::size_of::<u64>();
 
 // Appended fields begin at the previous size, not in its tail padding, and the
 // struct ends at its last field.
@@ -190,7 +192,7 @@ const _: () = assert!(
         == ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END
 );
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<CArrowStreamConfigurationOptions>() == 104);
+const _: () = assert!(std::mem::size_of::<CArrowStreamConfigurationOptions>() == 112);
 
 /// Returns the default Arrow stream options written by the default-config function.
 pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
@@ -212,6 +214,7 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
         reserved0: 0,
         has_create_retries: false,
         create_retries: 0,
+        stats_exporter_id: 0,
     }
 }
 
@@ -228,13 +231,26 @@ impl CArrowStreamConfigurationOptions {
     }
 }
 
+pub(crate) struct ArrowOptions {
+    config: CArrowStreamConfigurationOptions,
+    exporter: Option<Arc<crate::telemetry::ArrowExporter>>,
+}
+
+impl std::ops::Deref for ArrowOptions {
+    type Target = CArrowStreamConfigurationOptions;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
 /// Reads caller Arrow options. NULL means core defaults and gives `None`.
 ///
 /// # Safety
 /// A non-null pointer must point to at least `struct_size` readable bytes.
 pub(crate) unsafe fn read_arrow_stream_configuration_options(
     options: *const CArrowStreamConfigurationOptions,
-) -> ZerobusResult<Option<CArrowStreamConfigurationOptions>> {
+) -> ZerobusResult<Option<ArrowOptions>> {
     if options.is_null() {
         return Ok(None);
     }
@@ -274,7 +290,16 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
         read.has_create_retries = false;
         read.create_retries = 0;
     }
-    Ok(Some(read))
+    let start = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_exporter_id);
+    if read.struct_size > start && read.struct_size < start + std::mem::size_of::<u64>() {
+        return Err(ZerobusError::InvalidArgument(
+            "Arrow struct_size ends inside stats_exporter_id".into(),
+        ));
+    }
+    Ok(Some(ArrowOptions {
+        exporter: crate::telemetry::exporter(read.stats_exporter_id)?,
+        config: read,
+    }))
 }
 
 /// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
@@ -485,8 +510,12 @@ pub(crate) fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Ve
 
 pub(crate) fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
-    c: &CArrowStreamConfigurationOptions,
+    c: &ArrowOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {
+    let builder = match &c.exporter {
+        Some(exporter) => builder.stats_exporter(Arc::clone(exporter)),
+        None => builder,
+    };
     let builder = builder
         .max_inflight_batches(c.max_inflight_batches_usize()?)
         .recovery(c.recovery)
@@ -511,7 +540,7 @@ pub(crate) async fn build_arrow_stream_from_parts(
     table_name: String,
     schema: Arc<ArrowSchema>,
     auth: StreamCreateAuth,
-    options: Option<&CArrowStreamConfigurationOptions>,
+    options: Option<&ArrowOptions>,
 ) -> ZerobusResult<ZerobusArrowStream> {
     let mut builder = auth
         .apply_to_builder(sdk_ref.stream_builder().table(table_name))

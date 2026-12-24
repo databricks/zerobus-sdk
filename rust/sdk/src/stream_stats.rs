@@ -94,6 +94,8 @@ impl StreamStatsReader {
 /// acknowledgment; offsets start at 0.
 #[derive(Debug)]
 pub(crate) struct StreamStatsState {
+    #[cfg(feature = "internal-stream-metrics")]
+    pub(crate) metrics: Option<&'static crate::stream_metrics::Counters>,
     records_in_flight: AtomicU64,
     last_acked_offset: AtomicI64,
     reconnects: AtomicU64,
@@ -103,10 +105,24 @@ pub(crate) struct StreamStatsState {
 impl Default for StreamStatsState {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "internal-stream-metrics")]
+            metrics: crate::stream_metrics::Counters::for_stream(),
             records_in_flight: AtomicU64::new(0),
             last_acked_offset: AtomicI64::new(-1),
             reconnects: AtomicU64::new(0),
             last_error: RwLock::new(None),
+        }
+    }
+}
+
+#[cfg(feature = "internal-stream-metrics")]
+impl Drop for StreamStatsState {
+    fn drop(&mut self) {
+        // Abandoned records are no longer in flight, but were never acknowledged.
+        if let Some(metrics) = self.metrics {
+            metrics
+                .in_flight
+                .fetch_sub(*self.records_in_flight.get_mut(), Ordering::Relaxed);
         }
     }
 }
@@ -119,6 +135,10 @@ impl StreamStatsState {
     }
 
     pub(crate) fn record_admitted(&self, records: u64) {
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.metrics {
+            metrics.in_flight.fetch_add(records, Ordering::Relaxed);
+        }
         self.records_in_flight.fetch_add(records, Ordering::Relaxed);
     }
 
@@ -131,6 +151,10 @@ impl StreamStatsState {
     /// Records newly made durable on the server. Callers pass the delta since their
     /// previous acknowledgment, so partially acknowledged batches are counted exactly.
     pub(crate) fn record_acked_records(&self, records: u64) {
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.metrics {
+            metrics.acked_records.fetch_add(records, Ordering::Relaxed);
+        }
         self.subtract_in_flight(records);
     }
 
@@ -139,10 +163,18 @@ impl StreamStatsState {
     }
 
     pub(crate) fn record_reconnect(&self) {
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.metrics {
+            metrics.reconnects.fetch_add(1, Ordering::Relaxed);
+        }
         self.reconnects.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn record_error(&self, error: &ZerobusError) {
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.metrics {
+            metrics.errors.fetch_add(1, Ordering::Relaxed);
+        }
         let entry = LastStreamError {
             message: error.to_string(),
             is_retryable: error.is_retryable(),
@@ -179,6 +211,12 @@ impl StreamStatsState {
             Ordering::Relaxed,
         ) {
             previous = actual;
+        }
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.metrics {
+            metrics
+                .in_flight
+                .fetch_sub(previous.min(records), Ordering::Relaxed);
         }
         debug_assert!(
             previous >= records,

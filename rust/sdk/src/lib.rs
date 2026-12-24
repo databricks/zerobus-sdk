@@ -76,6 +76,8 @@ mod sdk;
 mod stats;
 mod stream;
 mod stream_configuration;
+#[cfg(feature = "internal-stream-metrics")]
+mod stream_metrics;
 pub mod stream_options;
 mod stream_stats;
 mod tls_config;
@@ -142,7 +144,7 @@ pub use unary_client::{UnaryClient, UnaryIngestResult};
 #[cfg(feature = "zeroparser")]
 pub mod zeroparser;
 
-#[cfg(feature = "internal-arrow-c-data")]
+#[cfg(any(feature = "internal-arrow-c-data", feature = "internal-stream-metrics"))]
 #[doc(hidden)]
 pub mod internal;
 

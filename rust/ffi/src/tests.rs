@@ -1678,12 +1678,17 @@ fn test_arrow_create_retries_fields_append_without_tail_padding() {
         previous_size + 4
     );
     assert_eq!(
-        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_exporter_id),
         std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
             + std::mem::size_of::<u32>()
     );
+    assert_eq!(
+        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_exporter_id)
+            + std::mem::size_of::<u64>()
+    );
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(std::mem::size_of::<CArrowStreamConfigurationOptions>(), 104);
+    assert_eq!(std::mem::size_of::<CArrowStreamConfigurationOptions>(), 112);
 }
 
 #[test]

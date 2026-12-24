@@ -381,6 +381,8 @@ extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
 #define ZEROBUS_STRUCT_STREAM_AUTH 11
 #define ZEROBUS_STRUCT_LOG_RECORD 12
+#define ZEROBUS_STRUCT_STREAM_STATS 13
+#define ZEROBUS_STRUCT_ARROW_STREAM_STAT 14
 
 */
 import "C"

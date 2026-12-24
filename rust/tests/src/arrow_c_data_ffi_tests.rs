@@ -1169,6 +1169,45 @@ mod ffi_c_data_lifetime_tests {
     }
 
     #[tokio::test]
+    async fn ffi_arrow_stats_respects_output_size_before_and_after_flush(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::mem::{offset_of, size_of};
+        use zerobus_ffi::{zerobus_arrow_stream_stats, CStreamStats};
+
+        // Test a C caller that omits trailing padding as well as a full-size caller.
+        const PREFIX: usize = offset_of!(CStreamStats, last_error_is_retryable) + size_of::<bool>();
+        #[repr(C, align(16))]
+        struct Buffer([u8; size_of::<CStreamStats>() + 1]);
+        let (_server, url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("IPC")]);
+        let (sdk, stream) = create_ffi_stream(url, schema).await?;
+        for (size, expected_offset) in [(PREFIX, -1), (size_of::<CStreamStats>(), 0)] {
+            if expected_offset == 0 {
+                assert_eq!(
+                    ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?,
+                    0
+                );
+                flush_ffi_stream(stream).await?;
+            }
+            let mut buffer = Buffer([0xa5; size_of::<CStreamStats>() + 1]);
+            let out = buffer.0.as_mut_ptr().cast::<CStreamStats>();
+            // SAFETY: Buffer has room and alignment for the entire struct.
+            unsafe { out.cast::<usize>().write(size) };
+            assert!(zerobus_arrow_stream_stats(stream as *mut _, out));
+            // SAFETY: a successful write initializes every field through the final bool.
+            let stats = unsafe { &*out };
+            assert_eq!(stats.struct_size, size);
+            assert_eq!(stats.records_in_flight, 0);
+            assert_eq!(stats.last_acked_offset, expected_offset);
+            assert!(stats.last_error_message.is_null());
+            assert_eq!(buffer.0[size], 0xa5);
+        }
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn ffi_ipc_only_free_does_not_wait_for_complete_shutdown(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_mock_server, server_url) = start_mock_flight_server().await?;

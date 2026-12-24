@@ -4,6 +4,7 @@
 //! contract and may change without deprecation.
 
 /// Arrow C Data conversion used by Zerobus native bindings.
+#[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 pub mod arrow_c_data {
     pub use crate::stream::arrow_c_data::{
@@ -118,3 +119,7 @@ pub fn close_stream(
 ) -> impl std::future::Future<Output = crate::ZerobusResult<()>> {
     crate::ZerobusStream::close_shared(stream)
 }
+
+#[cfg(feature = "internal-stream-metrics")]
+#[doc(hidden)]
+pub use crate::stream_metrics::{enable_stream_metrics, stream_metric};

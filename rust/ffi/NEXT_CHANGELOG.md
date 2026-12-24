@@ -25,6 +25,15 @@
   stream type exposes them, the unacknowledged records are available through
   the retrieval calls, so nothing is silently re-sent.
 
+- Added `zerobus_enable_stream_metrics` and `zerobus_stream_metric` for polling
+  aggregate record, byte, reconnect and error counters.
+- Added `CStreamStats` snapshots through `zerobus_stream_stats`,
+  `zerobus_arrow_stream_stats` and, with `ZEROBUS_EOS`, `zerobus_persistent_stream_stats`.
+- Added optional Arrow statistics callbacks (Beta) with `CArrowStreamStat`,
+  `zerobus_arrow_stats_register` and `zerobus_arrow_stats_unregister`. The new
+  struct kinds are `ZEROBUS_STRUCT_STREAM_STATS` (13) and
+  `ZEROBUS_STRUCT_ARROW_STREAM_STAT` (14).
+
 - Added `CStreamAuth` to select stream authentication in one struct. PAT
   authentication requires the `pat-auth` feature.
 - Added `zerobus_sdk_create_stream_with_auth` and
@@ -456,8 +465,11 @@
   support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
   columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. The
   `uint32_t reserved0` field after it must be 0; another value fails stream
-  creation with a non-retryable error. The struct ends at `reserved0`, with no
-  tail padding.
+  creation with a non-retryable error.
+- Appended `uint64_t stats_exporter_id` after `reserved0` in
+  `CArrowStreamConfigurationOptions` (104 bytes on 64-bit targets). Zero
+  disables callbacks. Older layouts that omit this field default to zero.
+  Stream creation fails if `struct_size` ends inside the field.
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
 - Added `zerobus_sdk_create_avro_stream_with_auth` and
   `zerobus_sdk_create_avro_stream_with_auth_async`, plus

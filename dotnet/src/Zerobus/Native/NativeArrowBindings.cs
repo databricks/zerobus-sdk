@@ -21,6 +21,7 @@ internal struct CArrowStreamConfigurationOptions
     public uint Reserved0;
     [MarshalAs(UnmanagedType.U1)] public bool HasCreateRetries;
     public uint CreateRetries;
+    public ulong StatsExporterId;
 }
 
 [StructLayout(LayoutKind.Sequential)]

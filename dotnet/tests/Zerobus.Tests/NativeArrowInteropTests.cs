@@ -34,6 +34,7 @@ public class NativeArrowInteropTests
             (nameof(CArrowStreamConfigurationOptions.DictionaryHandling), 88),
             (nameof(CArrowStreamConfigurationOptions.HasCreateRetries), 96),
             (nameof(CArrowStreamConfigurationOptions.CreateRetries), 100),
+            (nameof(CArrowStreamConfigurationOptions.StatsExporterId), 104),
         ];
         foreach (var (field, offset) in options)
             Assert.That(Marshal.OffsetOf<CArrowStreamConfigurationOptions>(field).ToInt32(), Is.EqualTo(offset), field);
@@ -69,6 +70,7 @@ public class NativeArrowInteropTests
         Assert.That(options.StreamPausedMaxWaitTimeMs, Is.Zero);
         Assert.That(options.HasStreamPausedMaxWaitTimeMs, Is.False);
         Assert.That(options.DictionaryHandling, Is.Zero, "Hydrate");
+        Assert.That(options.StatsExporterId, Is.Zero);
     }
 
     [Test]

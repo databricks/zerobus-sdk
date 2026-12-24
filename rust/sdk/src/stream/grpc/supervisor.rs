@@ -512,6 +512,14 @@ impl ZerobusStream {
             committed.iter().map(|r| r.payload.get_record_count()).sum();
         // Count before waiters and callbacks see the acks, as `apply_ack` does.
         if let Some(last) = committed.last() {
+            #[cfg(feature = "internal-stream-metrics")]
+            if let Some(metrics) = stream_stats.metrics {
+                let bytes = committed
+                    .iter()
+                    .map(|r| r.payload.total_byte_size() as u64)
+                    .sum();
+                metrics.acked_bytes.fetch_add(bytes, Ordering::Relaxed);
+            }
             stream_stats.record_acked_records(reconciled_records as u64);
             stream_stats.record_acked_offset(last.offset_id);
         }

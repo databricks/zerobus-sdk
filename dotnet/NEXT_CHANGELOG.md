@@ -415,6 +415,8 @@
 
 ### Internal Changes
 
+- Updated the native Arrow options mirror for the optional stats exporter ID
+  and registered the two statistics struct kinds for ABI size checks.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or
