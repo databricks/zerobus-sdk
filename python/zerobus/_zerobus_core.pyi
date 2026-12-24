@@ -391,6 +391,8 @@ class sync:
         One unary client can be shared across threads. Calls release the GIL while
         sending and can run in parallel; record conversion happens under the GIL.
         This thread-safety guarantee does not apply to synchronous streams.
+        An exception raised by HeadersProvider.get_headers() is not retried; the
+        call raises NonRetriableException.
         """
 
         def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:

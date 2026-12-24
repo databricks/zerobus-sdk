@@ -60,7 +60,7 @@ python examples/async_example_persistent.py # Persistent stream (set ZEROBUS_PER
 
 ## Examples Overview
 
-All examples demonstrate the recommended offset APIs:
+All stream examples demonstrate the recommended offset APIs:
 
 1. `ingest_record_offset()` - Single record with offset tracking
 2. `ingest_records_offset()` - Batch ingestion with offset tracking (preferred bulk path)
@@ -68,6 +68,9 @@ All examples demonstrate the recommended offset APIs:
 Queue records or batches, then call `flush()` once to confirm durability. The nowait APIs
 are not shown because they spawn detached tasks and are not safely synchronized with
 `flush()`.
+
+The unary examples send one batch per call and return once it is durable. They use no
+offsets and no `flush()`.
 
 ### Serialization Formats
 

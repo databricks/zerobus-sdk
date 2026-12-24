@@ -495,6 +495,8 @@ class ZerobusSdk:
                 :class:`OAuthCredentials`, :class:`PersonalAccessToken` (Private
                 Preview), :class:`FederatedToken`, or a :class:`HeadersProvider`
                 instance, whose ``get_headers()`` is called before every call attempt.
+                An exception raised by ``get_headers()`` is not retried; the call
+                raises ``NonRetriableException``.
             options: Optional :class:`UnaryClientOptions`.
 
         Returns:
