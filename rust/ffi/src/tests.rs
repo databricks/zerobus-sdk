@@ -8858,6 +8858,7 @@ mod stream_auth {
 
         let fixture = Fixture::new();
         let schema_bytes = one_field_schema_ipc_bytes();
+        let empty_table = CString::new("").unwrap();
 
         // A rejected auth is checked first: even with a null SDK, a null table,
         // a zero-size options struct and an empty schema, its error wins.
@@ -8935,6 +8936,7 @@ mod stream_auth {
         enum ArrowBad {
             NullSdk,
             NullTable,
+            EmptyTable,
             NullSchema,
             EmptySchema,
             BadIpcBytes,
@@ -8944,6 +8946,7 @@ mod stream_auth {
         let rows = [
             (ArrowBad::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER),
             (ArrowBad::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::EmptyTable, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
             (ArrowBad::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER),
             (ArrowBad::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
             (ArrowBad::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
@@ -8977,13 +8980,14 @@ mod stream_auth {
                 ArrowBad::NullSchema => (ptr::null(), ptr::null(), schema_bytes.len()),
                 ArrowBad::EmptySchema => (ptr::null(), schema_bytes.as_ptr(), 0),
                 ArrowBad::BadIpcBytes => (ptr::null(), BAD_DESCRIPTOR.as_ptr(), 3),
-                ArrowBad::NullSdk | ArrowBad::NullTable => {
+                ArrowBad::NullSdk | ArrowBad::NullTable | ArrowBad::EmptyTable => {
                     (ptr::null(), schema_bytes.as_ptr(), schema_bytes.len())
                 }
             };
             let (sdk, table) = match bad {
                 ArrowBad::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
                 ArrowBad::NullTable => (fixture.sdk, ptr::null()),
+                ArrowBad::EmptyTable => (fixture.sdk, empty_table.as_ptr()),
                 _ => (fixture.sdk, fixture.table.as_ptr()),
             };
             let mut result = presumed_success_result();
@@ -8998,8 +9002,14 @@ mod stream_auth {
             );
             assert!(stream.is_null(), "{what}");
             assert_eq!(result.error_code, code, "{what}");
-            let (success, retryable, _) = drain_result(&mut result);
+            let (success, retryable, message) = drain_result(&mut result);
             assert_eq!((success, retryable), (false, false), "{what}");
+            if matches!(bad, ArrowBad::EmptyTable) {
+                assert_eq!(
+                    message, "Invalid argument: table name is required: call .table().",
+                    "{what}"
+                );
+            }
             assert_eq!(
                 counts.callbacks.load(Ordering::SeqCst),
                 0,
@@ -9021,6 +9031,7 @@ mod stream_auth {
             Pat,
             NullSdk,
             NullTable,
+            EmptyTable,
             NullSchema,
             EmptySchema,
             BadIpcBytes,
@@ -9029,6 +9040,7 @@ mod stream_auth {
 
         let fixture = Fixture::new();
         let schema_bytes = one_field_schema_ipc_bytes();
+        let empty_table = CString::new("").unwrap();
         let mut zero_options = default_arrow_stream_configuration_options();
         zero_options.struct_size = 0;
         let rows = [
@@ -9037,6 +9049,7 @@ mod stream_auth {
             (Case::Pat, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
             (Case::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
             (Case::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::EmptyTable, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
             (Case::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
             (Case::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
             (Case::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
@@ -9062,6 +9075,7 @@ mod stream_auth {
             let (sdk, table) = match bad {
                 Case::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
                 Case::NullTable => (fixture.sdk, ptr::null()),
+                Case::EmptyTable => (fixture.sdk, empty_table.as_ptr()),
                 _ => (fixture.sdk, fixture.table.as_ptr()),
             };
             let (schema_ptr, schema_len) = match bad {
@@ -9096,6 +9110,12 @@ mod stream_auth {
             if matches!(bad, Case::Pat) {
                 assert_eq!(
                     message, "CStreamAuthKind_PAT is not supported for Arrow streams",
+                    "{what}"
+                );
+            }
+            if matches!(bad, Case::EmptyTable) {
+                assert_eq!(
+                    message, "Invalid argument: table name is required: call .table().",
                     "{what}"
                 );
             }

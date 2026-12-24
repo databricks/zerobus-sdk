@@ -3281,24 +3281,7 @@ mod ffi_async_tests {
                 create_ffi_stream_with(url, Arc::clone(&schema), empty_headers, options)
                     .await
                     .map_err(|e| e.0)?;
-            let batch = create_test_record_batch(schema, vec![7], vec![Some("seven")]);
-            let mut counted = c_data.then(|| {
-                CountedBatch::new(
-                    batch.clone(),
-                    Arc::new(AtomicUsize::new(0)),
-                    Arc::new(AtomicUsize::new(0)),
-                )
-            });
-            if let Some(counted) = counted.as_mut() {
-                let mut ingest = schedule_ingest_c_data_recorded(stream, counted);
-                expect_offset_ok(&mut ingest.receiver, 0).await;
-            } else {
-                assert_eq!(
-                    ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?,
-                    0
-                );
-            }
-            // A read of an open stream fails in the callback with an empty array.
+            // Read while the stream is still open, before any ingest can fail it.
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
             let user_data = Box::into_raw(Box::new(UnackedReadState {
                 free_stream: None,
@@ -3326,6 +3309,29 @@ mod ffi_async_tests {
                 "c_data={c_data}"
             );
 
+            let first_batch =
+                create_test_record_batch(Arc::clone(&schema), vec![7], vec![Some("seven")]);
+            let second_batch =
+                create_test_record_batch(schema, vec![8, 9], vec![Some("eight"), Some("nine")]);
+            let mut second_counted = c_data.then(|| {
+                CountedBatch::new(
+                    second_batch.clone(),
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                )
+            });
+            let gate = ingest_and_hold(stream, batch_ipc_bytes(&first_batch)).await?;
+            if let Some(second_counted) = second_counted.as_mut() {
+                let mut second_ingest = schedule_ingest_c_data_recorded(stream, second_counted);
+                expect_offset_ok(&mut second_ingest.receiver, 1).await;
+            } else {
+                assert_eq!(
+                    ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&second_batch)).await?,
+                    1
+                );
+            }
+            drop(gate);
+
             assert!(close_ffi_stream(stream).await.is_err(), "c_data={c_data}");
 
             let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -3347,9 +3353,18 @@ mod ffi_async_tests {
                 .expect("callback signal");
             assert!(read.success, "c_data={c_data}");
             assert_eq!(read.error_code, ZEROBUS_ERROR_NONE);
-            assert_eq!(read.copies.len(), 1, "c_data={c_data}");
-            assert_eq!(decode_ipc_batch(&read.copies[0]), batch, "c_data={c_data}");
-            if let Some(counted) = counted {
+            assert_eq!(read.copies.len(), 2, "c_data={c_data}");
+            assert_eq!(
+                decode_ipc_batch(&read.copies[0]),
+                first_batch,
+                "first batch, c_data={c_data}"
+            );
+            assert_eq!(
+                decode_ipc_batch(&read.copies[1]),
+                second_batch,
+                "second batch, c_data={c_data}"
+            );
+            if let Some(counted) = second_counted {
                 // Freeing a C Data stream releases the imported buffers.
                 counted.wait_for_array_release(1).await;
             }
