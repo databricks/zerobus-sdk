@@ -9,11 +9,9 @@ Use a unary client for sparse traffic, such as a few batches per minute. For
 continuous or high-volume ingestion, use a stream: it keeps many records in
 flight, while each unary call waits for the server.
 
-Delivery is at-least-once: with recovery on (the default), a retried batch can
-be written more than once. Set recovery=False in UnaryClientOptions to disable
-automatic retries. After an error that follows the send, it is unknown whether
-the batch was written, and sending it again can write it twice. A cancelled call
-leaves the same doubt.
+Delivery is at-least-once: a retried batch can be written more than once. See
+UnaryClientOptions.recovery. A cancelled call leaves the same doubt as an error
+after the send: the batch may or may not be written.
 
 Record format: JSON. Each record is JSON text or a JSON-serializable value, and
 must be one JSON object.

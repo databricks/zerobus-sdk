@@ -794,7 +794,8 @@ class aio:
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
-            be written more than once (at-least-once). An empty list sends nothing.
+            be written more than once (at-least-once); see UnaryClientOptions.recovery.
+            An empty list sends nothing.
             This native method converts records when called. The public async wrapper
             converts records when its coroutine runs.
 
