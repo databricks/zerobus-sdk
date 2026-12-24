@@ -130,6 +130,10 @@ stream.Close();
 - `MultiplexedStreamOptions.Options` applies to every sub-stream. `MaxInflightRequests` is a
   budget for the whole stream: each sub-stream gets `MaxInflightRequests / streamCount`, so it
   must be at least the stream count.
+- Each `Flush()` or `FlushAsync()` uses one `FlushTimeout` to queue earlier async ingests and
+  wait for acknowledgments on all sub-streams. If a sub-stream fails during that wait, the
+  flush reports its error. A later flush or close gets a fresh timeout and can report a failure
+  that arrived afterward.
 - The ack callback is an `IMultiplexedAckCallback`, set on `MultiplexedStreamOptions.AckCallback`:
   it receives message IDs, and sub-streams call it concurrently on the SDK's shared runtime
   threads. An ordinary `StreamConfigurationOptions.AckCallback` is rejected with an

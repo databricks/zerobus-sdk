@@ -232,7 +232,7 @@ fn check_empty_batch(
     let (tx, rx) = mpsc::channel::<(i64, bool)>();
     result.success = false;
     let sender = Box::into_raw(Box::new(tx)).cast();
-    assert!(schedule(completed, sender, &mut result));
+    assert!(schedule(Some(completed), sender, &mut result));
     assert!(result.success);
     assert_eq!(rx.recv_timeout(RECV_TIMEOUT).unwrap(), (-2, true));
     assert!(zerobus_stream_close(stream, &mut result));

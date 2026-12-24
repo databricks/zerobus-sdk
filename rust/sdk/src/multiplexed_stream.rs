@@ -153,6 +153,32 @@ pub struct MultiplexedStream {
     core: MuxCore<ZerobusStream>,
 }
 
+/// Flush a binding's accepted async ingests and all gRPC lanes under one timeout.
+/// All lanes built by the binding share the same configured timeout.
+#[cfg(feature = "internal-multiplexed-flush")]
+#[doc(hidden)]
+pub async fn flush_multiplexed_stream_after(
+    mux: &MultiplexedStream,
+    drained: impl std::future::Future<Output = ()>,
+) -> ZerobusResult<()> {
+    let timeout = std::time::Duration::from_millis(mux.core.first().options.flush_timeout_ms);
+    let started = tokio::time::Instant::now();
+    let drained = tokio::time::timeout(timeout, drained).await.is_ok();
+
+    // Always poll every lane, even with zero time left. Cancelling the aggregate
+    // flush would skip the terminal cause check and leave a failed mux open.
+    mux.core
+        .flush_with(|lane| lane.flush_with_timeout(timeout.saturating_sub(started.elapsed())))
+        .await?;
+    if drained {
+        Ok(())
+    } else {
+        Err(crate::ZerobusError::StreamClosedError(
+            crate::GrpcStatus::deadline_exceeded("Flush timed out"),
+        ))
+    }
+}
+
 impl MultiplexedStream {
     /// Creates a multiplexed stream over the given sub-streams.
     ///

@@ -144,7 +144,11 @@ pub use unary_client::{UnaryClient, UnaryIngestResult};
 #[cfg(feature = "zeroparser")]
 pub mod zeroparser;
 
-#[cfg(any(feature = "internal-arrow-c-data", feature = "internal-stream-metrics"))]
+#[cfg(any(
+    feature = "internal-arrow-c-data",
+    feature = "internal-stream-metrics",
+    feature = "internal-multiplexed-flush"
+))]
 #[doc(hidden)]
 pub mod internal;
 

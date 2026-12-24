@@ -1063,28 +1063,35 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         var mux = CreateJson(sdk, 1);
 
         var id = mux.IngestRecord("{}");
-        var wait = mux.WaitForMessageIdAsync(id);
-        var flush = mux.FlushAsync();
-        // Preconditions, with the ack 2 s away: both calls are still pending.
-        Assert.That(wait.IsCompleted, Is.False, "the wait completed before its ack");
-        Assert.That(flush.IsCompleted, Is.False, "the flush completed before the ack");
+        using var cts = new CancellationTokenSource();
+        // Cover native tasks and cancelable waits (which may have separate tasks).
+        Task[] calls =
+        [
+            mux.WaitForMessageIdAsync(id),
+            mux.FlushAsync(),
+            mux.WaitForMessageIdAsync(id, cts.Token),
+            mux.FlushAsync(cts.Token),
+        ];
+        Assert.That(calls.All(call => !call.IsCompleted), Is.True, "precondition: the ack is still pending");
 
-        var dispose = Task.Run(mux.Dispose);
-        Assert.That(await Task.WhenAny(dispose, Task.Delay(ackDelayMs + 3_000)), Is.SameAs(dispose),
-            "Dispose did not return");
-        await dispose;
-        Assert.That(wait.IsCompletedSuccessfully, Is.True, "the wait completes once the record is acked");
-        Assert.That(flush.IsCompletedSuccessfully, Is.True, "Dispose returned before the pending flush completed");
+        // Capture the public tasks' states on the disposing thread. An await
+        // between Dispose and the check would let a late continuation catch up.
+        var dispose = Task.Run(() =>
+        {
+            mux.Dispose();
+            return calls.Select(call => call.Status).ToArray();
+        });
+        Assert.That(await dispose.WaitAsync(Bound), Is.All.EqualTo(TaskStatus.RanToCompletion));
     }
 
     // Dispose waits for a pending GetUnackedRecordsAsync to complete: its
     // completion copies the records after the native call let go of the
     // stream, so only the .NET drain makes Dispose wait for that copy (the
-    // native close doesn't). A proto mux returns the tracked task itself; the
-    // JSON wrapper adds a managed string conversion after it.
-    [Test]
+    // native close doesn't). Test a cancelable wait and a direct wait.
+    [TestCase(false)]
+    [TestCase(true)]
     [NonParallelizable]
-    public async Task Dispose_WaitsForPendingUnackedCopy()
+    public async Task Dispose_WaitsForPendingUnackedCopy(bool cancelable)
     {
         const int records = 2_000;
         await using var fixture = await MockServerFixture.StartAsync();
@@ -1101,7 +1108,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         for (var i = 0; i < records; i++)
             mux.IngestRecord(payload);
 
-        var unacked = mux.GetUnackedRecordsAsync();
+        using var cts = new CancellationTokenSource();
+        var unacked = mux.GetUnackedRecordsAsync(cancelable ? cts.Token : default);
         Assert.That(unacked.IsCompleted, Is.False, "precondition: the recovery is pending");
         // Its state at the moment Dispose returns, before any await.
         var dispose = Task.Run(() =>
@@ -1111,6 +1119,28 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         });
         Assert.That(await dispose.WaitAsync(Bound), Is.True, "Dispose returned before the pending recovery completed");
         Assert.That((await unacked).Length, Is.EqualTo(records));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task DisposeInsideRecoveryContinuation_DoesNotWaitForItself()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var mux = sdk.CreateJsonMultiplexedStream(TestTableName, Auth, 1, new MultiplexedStreamOptions
+        {
+            Options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) },
+        });
+        mux.IngestRecord("{}");
+        using var cts = new CancellationTokenSource();
+        var recovery = mux.GetUnackedRecordsAsync(cts.Token);
+        Assert.That(recovery.IsCompleted, Is.False, "precondition: recovery is pending");
+        // JSON decoding completes synchronously on the native task's continuation.
+        // A caller can dispose as soon as the cancelable wait completes.
+        var dispose = recovery.ContinueWith(_ => mux.Dispose(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        await dispose.WaitAsync(Bound);
+        Assert.That(await recovery, Is.EqualTo(new[] { "{}" }));
     }
 
     // Concurrent sync and async ingests share one mux; then async ingests

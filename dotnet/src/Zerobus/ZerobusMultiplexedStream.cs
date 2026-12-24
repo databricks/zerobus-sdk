@@ -125,20 +125,21 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
     public Task<long?> IngestJsonRecordsAsync(string[] records) =>
         WithAsyncOperation(ptr => NativeInterop.MultiplexedIngestJsonRecordsAsync(ptr, records));
 
-    public Task WaitForMessageIdAsync(long messageId) =>
-        WithAsyncOperation(ptr => NativeInterop.MultiplexedWaitForMessageIdAsync(ptr, messageId));
+    public Task WaitForMessageIdAsync(long messageId, CancellationToken cancellationToken) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedWaitForMessageIdAsync(ptr, messageId), cancellationToken);
 
-    public Task FlushAsync() => WithAsyncOperation(NativeInterop.MultiplexedFlushAsync);
+    public Task FlushAsync(CancellationToken cancellationToken) =>
+        WithAsyncOperation(NativeInterop.MultiplexedFlushAsync, cancellationToken);
 
     public Task CloseAsync() => WithAsyncOperation(NativeInterop.MultiplexedCloseAsync);
 
-    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync() =>
-        WithAsyncOperation(NativeInterop.MultiplexedGetUnackedRecordsAsync);
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken) =>
+        WithAsyncOperation(NativeInterop.MultiplexedGetUnackedRecordsAsync, cancellationToken);
 
     // Decodes inside the tracked call, so Dispose also waits for the decoding.
-    public Task<string[]> GetUnackedJsonRecordsAsync() =>
+    public Task<string[]> GetUnackedJsonRecordsAsync(CancellationToken cancellationToken) =>
         WithAsyncOperation(async ptr => DecodeJson(
-            await NativeInterop.MultiplexedGetUnackedRecordsAsync(ptr).ConfigureAwait(false)));
+            await NativeInterop.MultiplexedGetUnackedRecordsAsync(ptr).ConfigureAwait(false)), cancellationToken);
 
     internal static string[] DecodeJson(ReadOnlyMemory<byte>[] records) =>
         Array.ConvertAll(records, memory => System.Text.Encoding.UTF8.GetString(memory.Span));
@@ -346,39 +347,61 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
         }
     }
 
-    private Task<T> WithAsyncOperation<T>(Func<IntPtr, Task<T>> call) =>
-        (Task<T>)TrackAsyncOperation(call);
-
-    private Task WithAsyncOperation(Func<IntPtr, Task> call) => TrackAsyncOperation(call);
-
-    // Starts an async call, and ends it in a continuation of the task it
-    // returns, so Dispose cannot return before the native operation has completed.
-    private Task TrackAsyncOperation(Func<IntPtr, Task> call)
+    // Return the tracked task directly. An async wrapper would complete in a
+    // separate continuation that could run after Dispose returned.
+    private Task<T> WithAsyncOperation<T>(Func<IntPtr, Task<T>> call, CancellationToken waitCancellation = default)
     {
         var ptr = BeginAsyncOperation();
-        Task task;
+        Task<T> operation;
         try
         {
-            task = call(ptr);
+            operation = call(ptr);
         }
-        catch
+        catch (Exception ex)
         {
             EndAsyncOperation();
-            throw;
+            if (ex is ArgumentException or ObjectDisposedException)
+                throw;
+            return Task.FromException<T>(ex);
         }
-        task.ContinueWith(
-            static (finished, state) =>
-            {
-                // After a canceled WaitAsync nobody awaits this task, so read the
-                // fault here; else a later native failure is an unobserved exception.
-                _ = finished.Exception;
-                ((ZerobusMultiplexedStream)state!).EndAsyncOperation();
-            },
+
+        if (waitCancellation.CanBeCanceled && !operation.IsCompleted)
+        {
+            // A user's continuation may call Dispose. Never run it inline
+            // while the operation is still counted.
+            var wait = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _ = CompleteWaitAsync(operation, wait, waitCancellation);
+            return wait.Task;
+        }
+
+        _ = operation.ContinueWith(
+            static (_, state) => ((ZerobusMultiplexedStream)state!).EndAsyncOperation(),
             this,
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
-        return task;
+        return operation;
+    }
+
+    private async Task CompleteWaitAsync<T>(
+        Task<T> operation, TaskCompletionSource<T> wait, CancellationToken cancellationToken)
+    {
+        // Cancellation ends only the caller's wait. Keep the handle alive and
+        // observe any late native failure until the operation itself finishes.
+        using var registration = cancellationToken.UnsafeRegister(
+            static (state, token) => ((TaskCompletionSource<T>)state!).TrySetCanceled(token), wait);
+        try
+        {
+            wait.TrySetResult(await operation.ConfigureAwait(false));
+        }
+        catch (Exception ex)
+        {
+            wait.TrySetException(ex);
+        }
+        finally
+        {
+            EndAsyncOperation();
+        }
     }
 
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

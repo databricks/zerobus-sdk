@@ -160,6 +160,28 @@ public class MultiplexedStreamCreateTests
             Throws.InstanceOf<ObjectDisposedException>());
     }
 
+    [Test]
+    public void AsyncCallsAfterDispose_ThrowBeforeCancellation()
+    {
+        var mux = new JsonZerobusMultiplexedStream(ZerobusMultiplexedStream.Wrap(IntPtr.Zero));
+        mux.Dispose();
+        var canceled = new CancellationToken(canceled: true);
+        Func<CancellationToken, Task>[] calls =
+        [
+            token => mux.IngestRecordAsync("{}", token),
+            token => mux.IngestRecordsAsync(["{}"], token),
+            token => mux.WaitForMessageIdAsync(0, token),
+            mux.FlushAsync,
+            mux.CloseAsync,
+            mux.GetUnackedRecordsAsync,
+        ];
+        foreach (var call in calls)
+        {
+            Assert.Throws<ObjectDisposedException>(() => _ = call(default));
+            Assert.Throws<ObjectDisposedException>(() => _ = call(canceled));
+        }
+    }
+
     private sealed class NoopAckCallback : IAckCallback
     {
         public void OnAck(long offset)

@@ -15,21 +15,19 @@ use crate::stream::{
     invoke_bool_async_callback, invoke_offset_async_callback, invoke_record_array_async_callback,
     SendPtr, StreamAuthOwner, StreamCreateAuth,
 };
-use databricks_zerobus_ingest_sdk::stream_options::defaults;
+use databricks_zerobus_ingest_sdk::internal::flush_multiplexed_stream_after;
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, EncodedRecord, GrpcCode, GrpcStatus, MessageId, MultiplexedStream, ZerobusError,
-    ZerobusResult, ZerobusSdk,
+    AckCallback, EncodedRecord, MessageId, MultiplexedStream, ZerobusError, ZerobusResult,
+    ZerobusSdk,
 };
 use futures::FutureExt;
 use prost::Message;
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::future::Future;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::sync::{Notify, OwnedRwLockReadGuard, RwLock};
 
 /// Returned by ingest calls on failure; `result` carries the error.
@@ -80,9 +78,6 @@ struct MuxHandle {
     /// `_async` ingests not yet queued into the core, so flush can wait for
     /// them.
     pending: Arc<PendingIngests>,
-    /// `flush_timeout_ms`, which bounds a flush's wait for `pending`; the core
-    /// flush then has its own `flush_timeout_ms`.
-    flush_timeout: Duration,
 }
 
 /// Counts `_async` ingests per flush epoch.
@@ -404,11 +399,6 @@ impl MuxInputs {
             }
             auth => auth,
         };
-        let flush_timeout = Duration::from_millis(
-            options
-                .as_ref()
-                .map_or(defaults::FLUSH_TIMEOUT_MS, |c| c.flush_timeout_ms),
-        );
         let mut builder =
             configure_stream_builder(&sdk, table_name, descriptor_proto, auth, options.as_ref())?;
         if ack_callback.has_callback {
@@ -421,7 +411,6 @@ impl MuxInputs {
         let handle = MuxHandle {
             stream: Arc::new(RwLock::new(mux)),
             pending: Arc::default(),
-            flush_timeout,
         };
         Ok(Box::into_raw(Box::new(handle)) as *mut CZerobusMultiplexedStream)
     }
@@ -867,42 +856,17 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     })
 }
 
-/// Waits up to `timeout` for `drained` (the `_async` ingests a flush covers
-/// to be queued), then runs the core flush with its own `flush_timeout_ms`.
-/// The core flush is never cancelled, so a sub-stream failure keeps its
-/// typed cause and closes the mux. If the drain timed out but the core flush
-/// succeeded, some covered ingests were not flushed: reports the core's
-/// flush-timeout error.
-async fn drain_then_flush(
-    timeout: Duration,
-    drained: impl Future<Output = ()>,
-    mux: &MultiplexedStream,
-) -> ZerobusResult<()> {
-    let drained = tokio::time::timeout(timeout, drained).await.is_ok();
-    mux.flush().await?;
-    if drained {
-        Ok(())
-    } else {
-        Err(ZerobusError::StreamClosedError(GrpcStatus::new(
-            GrpcCode::DeadlineExceeded,
-            "Flush timed out",
-        )))
-    }
-}
-
 /// Wait until every record queued on every sub-stream is acknowledged (Beta).
 ///
 /// Covers blocking ingests that have returned and every `_async` ingest
-/// accepted before this call: it first waits, up to `flush_timeout_ms`, for
-/// their background tasks to queue them, then waits up to `flush_timeout_ms`
-/// again for the acknowledgments, so a flush can take up to twice
-/// `flush_timeout_ms`. If the first wait times out, the flush still flushes
-/// what is queued, then reports a timeout. A timeout does not mean the
-/// records are lost: some may be acknowledged already, so recover with
-/// `zerobus_multiplexed_stream_get_unacked_records`, which returns only the
-/// ones that are not, instead of re-sending everything. `_async` ingests
-/// submitted during the flush may not be covered; the next flush or close
-/// covers them.
+/// accepted before this call. One `flush_timeout_ms` covers both queueing the
+/// accepted calls and waiting for all sub-stream acknowledgments. A terminal
+/// failure observed by the deadline takes precedence over a timeout. A later
+/// flush or close gets its own timeout and can report a failure that arrived
+/// after this flush returned. Some records may already be acknowledged.
+/// Use `zerobus_multiplexed_stream_get_unacked_records` to recover only
+/// unacknowledged records. The next flush or close covers any `_async`
+/// ingests submitted during the flush that this call missed.
 ///
 /// Returns false with `result` set on a timeout, on a closed mux, or once any
 /// sub-stream has failed, even if the other sub-streams flushed. Check
@@ -934,7 +898,7 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
             // Queues behind a close in progress; the timeout starts after it.
             let mux = handle.stream.read().await;
             let drained = handle.pending.wait_drained(target);
-            drain_then_flush(handle.flush_timeout, drained, &mux).await
+            flush_multiplexed_stream_after(&mux, drained).await
         });
         complete(result, res.map(|()| true), false)
     })
@@ -955,9 +919,7 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
 /// `has_callback_max_wait_time_ms` false there is no limit. After it, queued
 /// callbacks are dropped and a running one can outlive close. `_async`
 /// completion callbacks can still run after close returns. Close runs its own
-/// flush, also after a flush that timed out, and a flush can itself take twice
-/// `flush_timeout_ms`, so a flush followed by a close can wait up to three
-/// times `flush_timeout_ms`.
+/// flush with a fresh `flush_timeout_ms`, even after a previous flush timed out.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_close(
     mux: *mut CZerobusMultiplexedStream,
@@ -1547,14 +1509,13 @@ pub extern "C" fn zerobus_multiplexed_stream_flush_async(
         let target = handle.pending.start_flush();
         let pending = Arc::clone(&handle.pending);
         let stream = Arc::clone(&handle.stream);
-        let flush_timeout = handle.flush_timeout;
         let user_data = SendPtr::new(user_data);
         write_success_result(result);
         spawn_with_panic_report(
             async move {
                 // Queues behind a close in progress, as the blocking flush does.
                 let mux = stream.read_owned().await;
-                let res = drain_then_flush(flush_timeout, pending.wait_drained(target), &mux).await;
+                let res = flush_multiplexed_stream_after(&mux, pending.wait_drained(target)).await;
                 drop(mux);
                 yield_before_callback().await;
                 let (value, result) = match res {
