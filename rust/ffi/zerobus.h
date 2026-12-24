@@ -1314,11 +1314,13 @@ bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
  * The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
  * and owns it. Unlike that call, this one does not block, so it may be called
  * from an SDK callback. Returns false without a callback on validation failure.
- * Otherwise the callback runs once on an SDK runtime thread, possibly before
- * return, including when the task panics, which surfaces as a non-retryable
- * `ZEROBUS_ERROR_PANIC` failure. `user_data` must remain valid until the
- * callback returns. Do not free the stream before the callback runs: free drops
- * the unacknowledged batches. The callback may free the stream.
+ * An open stream fails in the callback with non-retryable
+ * `ZEROBUS_ERROR_INVALID_STATE` and an empty array. Otherwise the callback runs
+ * once on an SDK runtime thread, possibly before return, including when the task
+ * panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+ * `user_data` must remain valid until the callback returns. Do not free the stream
+ * before the callback runs: free drops the unacknowledged batches. The callback
+ * may free the stream.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2158,9 +2160,10 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
 
 /**
  * Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
- * `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth, or a bad table name,
- * schema, or options struct, returns false without a callback. Option values
- * that the stream builder checks, such as `max_inflight_batches` above its
+ * `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
+ * returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A bad table
+ * name, schema, or options struct also returns false without a callback. Option
+ * values that the stream builder checks, such as `max_inflight_batches` above its
  * maximum, fail in the callback with the same error as the synchronous create.
  * Returns true once the create is scheduled; then calls `callback`
  * exactly once on an SDK runtime thread, possibly before return, including when

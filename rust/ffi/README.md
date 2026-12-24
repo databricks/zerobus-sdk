@@ -204,10 +204,11 @@ that work to another thread.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
-`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
-`zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
-callback once. An invalid result size or stream, a NULL callback, or a scheduling panic
-returns false without a callback; an invalid result size is not written. The IPC ingest
+`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
+`zerobus_arrow_stream_close_async`, and `zerobus_arrow_stream_get_unacked_batches_async`.
+A successfully scheduled operation invokes its callback once. An invalid result size or
+stream, a NULL callback, or a scheduling panic returns false without a callback; an
+invalid result size is not written. The IPC ingest
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
@@ -218,13 +219,15 @@ close or wait, to another thread. Arrow free is permitted from a completion call
 its documented restrictions.
 
 `zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
-`zerobus_sdk_create_arrow_stream_with_auth`. PAT auth, or a bad table name, schema, or
-options struct, returns false without a callback. Option values that the stream builder
-checks, such as `max_inflight_batches` above its maximum, fail in the
+`zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
+and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A bad table name,
+schema, or options struct also returns false without a callback. Option values that the
+stream builder checks, such as `max_inflight_batches` above its maximum, fail in the
 `CreateArrowStreamAsyncCallback`. On success the caller owns the new stream.
 `zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
-closed or failed stream without blocking, so it may be called from a callback. Its
-`ArrowBatchArrayAsyncCallback` owns the array and frees it with
+closed or failed stream without blocking, so it may be called from a callback. An open
+stream fails in the callback with non-retryable `ZEROBUS_ERROR_INVALID_STATE` and an empty
+array. Its `ArrowBatchArrayAsyncCallback` owns the array and frees it with
 `zerobus_arrow_free_batch_array`. Do not free the stream before that callback runs.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
@@ -489,10 +492,10 @@ stream and delays `free_user_data`; put a timeout inside the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
-`zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
-`zerobus_sdk_create_arrow_stream_with_auth`. Its token callback fills a zeroed
-`CIdpToken` output
-buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+`zerobus_sdk_create_stream_with_auth`, its `_async` variant,
+`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. Its token
+callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
+buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
 end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero

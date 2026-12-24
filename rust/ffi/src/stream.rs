@@ -2936,6 +2936,46 @@ fn reject_arrow_auth(auth: &CStreamAuth) -> Option<&'static str> {
     None
 }
 
+/// Reads and checks the inputs both Arrow creates share, before any task is scheduled.
+///
+/// # Safety
+/// Non-null pointers must be valid for the documented create inputs during this call.
+unsafe fn read_arrow_create_inputs(
+    options: *const CArrowStreamConfigurationOptions,
+    table_name: *const c_char,
+    schema_ipc_bytes: *const u8,
+    schema_ipc_len: usize,
+) -> Result<
+    (
+        Option<CArrowStreamConfigurationOptions>,
+        String,
+        Arc<databricks_zerobus_ingest_sdk::ArrowSchema>,
+    ),
+    CResult,
+> {
+    let arrow_options =
+        unsafe { read_arrow_stream_configuration_options(options) }.map_err(CResult::error)?;
+    let table_name = unsafe {
+        c_str_to_string(table_name)
+            .map_err(|e| CResult::message(e, false, input_error_code(table_name.is_null())))?
+    };
+    if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+        return Err(CResult::message(
+            "Schema IPC bytes are required for Arrow stream",
+            false,
+            input_error_code(schema_ipc_bytes.is_null()),
+        ));
+    }
+    let schema_bytes = unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+    let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
+    if table_name.is_empty() {
+        return Err(CResult::error(ZerobusError::InvalidArgument(
+            "table name is required: call .table()".to_string(),
+        )));
+    }
+    Ok((arrow_options, table_name, schema))
+}
+
 // Keep this after the gRPC creates to preserve cbindgen type declaration order.
 /// Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
 /// an IPC stream with only a schema. PAT is not supported for Arrow streams.
@@ -2972,23 +3012,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
             }
         };
         let res = RUNTIME.block_on(async {
-            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
-                .map_err(CResult::error)?;
-            let table_name = unsafe {
-                c_str_to_string(table_name).map_err(|e| {
-                    CResult::message(e, false, input_error_code(table_name.is_null()))
-                })?
-            };
-            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(CResult::message(
-                    "Schema IPC bytes are required for Arrow stream",
-                    false,
-                    input_error_code(schema_ipc_bytes.is_null()),
-                ));
-            }
-            let schema_bytes =
-                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
+            let (arrow_options, table_name, schema) = unsafe {
+                read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
+            }?;
             drop(auth_owner);
             let stream = build_arrow_stream_from_parts(
                 &sdk_ref,
@@ -3199,9 +3225,10 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 }
 
 /// Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
-/// `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth, or a bad table name,
-/// schema, or options struct, returns false without a callback. Option values
-/// that the stream builder checks, such as `max_inflight_batches` above its
+/// `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
+/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A bad table
+/// name, schema, or options struct also returns false without a callback. Option
+/// values that the stream builder checks, such as `max_inflight_batches` above its
 /// maximum, fail in the callback with the same error as the synchronous create.
 /// Returns true once the create is scheduled; then calls `callback`
 /// exactly once on an SDK runtime thread, possibly before return, including when
@@ -3250,34 +3277,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth_async(
                 return false;
             }
         };
-        let arrow_options = match unsafe { read_arrow_stream_configuration_options(options) } {
-            Ok(options) => options,
+        let (arrow_options, table_name, schema) = match unsafe {
+            read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
+        } {
+            Ok(inputs) => inputs,
             Err(err) => {
-                write_result(result, CResult::error(err));
-                return false;
-            }
-        };
-        let table_name = match unsafe { c_str_to_string(table_name) } {
-            Ok(table_name) => table_name,
-            Err(e) => {
-                write_error_code(result, e, false, input_error_code(table_name.is_null()));
-                return false;
-            }
-        };
-        if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-            write_error_code(
-                result,
-                "Schema IPC bytes are required for Arrow stream",
-                false,
-                input_error_code(schema_ipc_bytes.is_null()),
-            );
-            return false;
-        }
-        let schema_bytes = unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-        let schema = match ipc_bytes_to_schema(schema_bytes) {
-            Ok(schema) => schema,
-            Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 return false;
             }
         };
