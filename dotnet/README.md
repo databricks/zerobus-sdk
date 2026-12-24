@@ -831,21 +831,35 @@ extra cancellation task or registration.
 ### Arrow Flight streams (Beta)
 
 `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` open an Arrow Flight stream.
-The SDK takes Arrow IPC bytes. It does not build Arrow arrays. Create the schema bytes
-with an Arrow library, then pass them in `ArrowTableProperties`.
+The SDK takes Apache.Arrow `Schema` and `RecordBatch` objects. The main package depends on
+[Apache.Arrow](https://www.nuget.org/packages/Apache.Arrow) with a minimum version of 18.0.0.
+Your application can use a newer version.
 
 ```csharp
+using Apache.Arrow;
+using Apache.Arrow.Types;
+
+var schema = new Schema.Builder()
+    .Field(new Field("id", Int64Type.Default, nullable: false))
+    .Field(new Field("name", StringType.Default, nullable: true))
+    .Build();
+
 using var stream = await sdk.CreateArrowStreamAsync(
-    new ArrowTableProperties("catalog.schema.table", schemaIpc),
+    new ArrowTableProperties("catalog.schema.table", schema),
     StreamAuth.OAuth(clientId, clientSecret));
 
-for (var i = 0; i < batchCount; i++)
+foreach (var batch in batches) // RecordBatch objects that match the schema
 {
-    stream.IngestIpcBatch(batchIpc); // Queues the batch. Do not wait per batch.
+    stream.IngestBatch(batch); // Queues the batch. Do not wait per batch.
 }
 
 await stream.FlushAsync(); // One flush for all queued batches.
 ```
+
+The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a reference to it.
+`GetUnackedBatches` returns `RecordBatch` objects. Dispose them when you are done.
+If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
+`GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
 
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
@@ -859,20 +873,7 @@ await stream.FlushAsync(); // One flush for all queued batches.
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
 
 See [`examples/ArrowIpc`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowIpc)
-for a runnable version. Besides the usual connection variables, it reads two IPC files:
-`ZEROBUS_ARROW_SCHEMA_IPC_FILE` (schema only) and `ZEROBUS_ARROW_BATCH_IPC_FILE` (schema and one
-batch). This pyarrow script writes both; change the schema to match your table:
-
-```python
-import pyarrow as pa
-
-schema = pa.schema([("id", pa.int64()), ("name", pa.string())])
-with pa.ipc.new_stream("schema.arrows", schema):
-    pass
-batch = pa.record_batch([pa.array([1, 2]), pa.array(["a", "b"])], schema=schema)
-with pa.ipc.new_stream("batch.arrows", schema) as writer:
-    writer.write_batch(batch)
-```
+for a runnable version.
 
 #### `ArrowStreamConfigurationOptions`
 
@@ -1177,7 +1178,7 @@ dotnet/
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
-    ├── ArrowIpc/                              # Arrow IPC batch ingestion (Beta)
+    ├── ArrowIpc/                              # Arrow RecordBatch ingestion (Beta)
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

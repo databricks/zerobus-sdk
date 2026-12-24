@@ -189,6 +189,10 @@
   bytes), a `StreamAuth` and optional `ArrowStreamConfigurationOptions`. The returned
   `ZerobusArrowStream` ingests Arrow IPC batch bytes and has the same lifecycle methods as
   the other streams. Personal access token auth is not supported for Arrow streams.
+- Added Apache.Arrow support for Arrow streams (Beta). `ZerobusArrowStream.IngestBatch` and
+  `IngestBatchAsync` take a `RecordBatch`, `GetUnackedBatches` and `GetUnackedBatchesAsync`
+  return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
+  Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
 
 ### Deprecations
 
@@ -379,6 +383,7 @@
 
 ### Internal Changes
 
+- The main package now depends on Apache.Arrow, with a minimum version of 18.0.0.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or
@@ -397,11 +402,13 @@
 
 - Added `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` (Beta), `ArrowTableProperties`,
   `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and
-  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `WaitForOffset`, `Flush`, `Close`,
-  `GetUnackedIpcBatches` (each with an `Async` form), `IsClosed`, `Dispose` and `DisposeAsync`.
-  Arrow streams need zerobus-ffi 2.0.0 or later: the Arrow create and async exports they call
-  are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`)
-  naming the export and required FFI version.
+  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `IngestBatch`, `WaitForOffset`, `Flush`,
+  `Close`, `GetUnackedIpcBatches`, `GetUnackedBatches` (each with an `Async` form), `IsClosed`,
+  `Dispose` and `DisposeAsync`. `IngestBatch` and `GetUnackedBatches` use the Apache.Arrow
+  `RecordBatch` type, and `ArrowTableProperties` has a constructor that takes a `Schema`. Arrow
+  streams need zerobus-ffi 2.0.0 or later: the Arrow create and async exports they call are new in
+  it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
+  export and required FFI version.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
