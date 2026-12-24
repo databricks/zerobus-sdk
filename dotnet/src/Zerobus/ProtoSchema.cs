@@ -17,6 +17,13 @@ public sealed class ProtoSchema : IDisposable
 
     private ProtoSchema() { }
 
+#if DEBUG
+    // Test hooks: a call inside the EncodeJson read lock, and the number of
+    // Dispose calls that wait for the write lock.
+    internal static Action? InsideEncodeJsonForTest;
+    internal int WaitingDisposeCountForTest => _lifetimeLock.WaitingWriteCount;
+#endif
+
     /// <summary>
     /// Builds a schema from the JSON response for a Unity Catalog table.
     /// </summary>
@@ -56,6 +63,7 @@ public sealed class ProtoSchema : IDisposable
 
     /// <summary>
     /// Gets the serialized descriptor. It remains valid after disposal.
+    /// Every read returns the same memory. Do not change it.
     /// Pass it to <c>new TableProperties(table, schema.DescriptorProto)</c> for
     /// <see cref="ZerobusSdk.CreateProtoStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/>.
     /// </summary>
@@ -63,9 +71,13 @@ public sealed class ProtoSchema : IDisposable
 
     /// <summary>Encodes a JSON record to protobuf bytes.</summary>
     /// <remarks>
-    /// Unknown keys are ignored. Date and timestamp values use integer days and microseconds.
-    /// Decimal and variant values use strings. Binary values use base64 strings.
+    /// Unknown keys are ignored, so a misspelled or extra key is dropped without an error.
+    /// Date and timestamp values use integer days and microseconds. Decimal values use strings.
+    /// A variant value is a string that holds the variant's JSON. Binary values use base64
+    /// strings. Arrays are JSON arrays; maps and structs are JSON objects.
     /// Large integers above 2^53 must use strings to keep their precision.
+    /// A missing non-nullable scalar or struct column fails locally, at any depth.
+    /// An omitted non-nullable array or map encodes as empty.
     /// </remarks>
     /// <param name="recordJson">The JSON record.</param>
     /// <returns>The encoded record.</returns>
@@ -81,6 +93,9 @@ public sealed class ProtoSchema : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(_ptr == IntPtr.Zero, this);
+#if DEBUG
+            InsideEncodeJsonForTest?.Invoke();
+#endif
             var result = CResult.Create();
             var success = NativeMethods.ProtoSchemaEncodeJson(_ptr, recordJson, out var data, out var length, ref result);
             try

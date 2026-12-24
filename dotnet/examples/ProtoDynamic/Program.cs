@@ -23,7 +23,8 @@ await using var stream = sdk.CreateProtoStream(new TableProperties(tableName, sc
 
 for (var i = 0; i < 5; i++)
 {
-    // Change this JSON to match the schema of your table.
+    // Change this JSON to match the schema of your table. EncodeJson drops a
+    // misspelled or extra key without an error.
     var record = """{"device_name":"sensor-001","temp":20,"humidity":60}""";
     stream.IngestRecord(schema.EncodeJson(record));
 }

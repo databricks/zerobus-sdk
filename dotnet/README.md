@@ -45,13 +45,15 @@ stream.Flush();
 ### Protobuf from a Unity Catalog table
 
 Get the table metadata JSON with
-`GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL. See the
+`GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL, where `{table}` is
+the full `catalog.schema.table` name. See the
 [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
-The token for this request needs `USE CATALOG` and `USE SCHEMA` on the parents and
-`SELECT` on the table. The stream token and the token from `GetToken` do not work:
-they allow only Zerobus writes, and Unity Catalog rejects them.
+Use a workspace OAuth token or a personal access token for a principal with
+`USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. The token
+the SDK uses for streams and the token from `GetToken` do not work: they allow only
+Zerobus writes, and Unity Catalog rejects them.
 The SDK does not fetch this JSON. Pass the response body to `ProtoSchema`.
-Use a table name in the form `catalog.schema.table`.
+Use the same table in `TableProperties` and in the JSON request.
 
 ```csharp
 using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
@@ -65,12 +67,14 @@ foreach (var json in records)
 await stream.FlushAsync();
 ```
 
-`EncodeJson` ignores unknown keys. Dates and timestamps use integer days and
-microseconds. Decimal and variant values use strings; binary uses base64.
-Use strings for integers above 2^53. Missing required scalar or struct fields
-fail locally. An omitted required array or map encodes as empty. Encode calls
-can run concurrently; disposal waits for active calls. In
-[`examples/ProtoDynamic`](examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
+`EncodeJson` ignores unknown keys, so a misspelled or extra key is dropped without
+an error. Dates and timestamps use integer days and microseconds. Decimal values
+use strings. A variant value is a string that holds the variant's JSON. Binary
+uses base64. Arrays are JSON arrays; maps and structs are JSON objects. Use
+strings for integers above 2^53. A missing non-nullable scalar or struct column
+fails locally, at any depth. An omitted non-nullable array or map encodes as
+empty. Encode calls can run concurrently; disposal waits for active calls. In
+[`examples/ProtoDynamic`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
 to the path of a file with the table JSON. Change the record to match your table.
 
 ### Acknowledgments and throughput
@@ -738,7 +742,8 @@ public sealed class ProtoSchema : IDisposable
   `GET /api/2.1/unity-catalog/tables/{table}`. It throws `ArgumentNullException` for
   null, `ArgumentException` for a NUL character, and a non-retryable `ZerobusException`
   (`InvalidArgument`) for JSON it cannot convert.
-- `DescriptorProto` is a copy of the descriptor. It stays valid after `Dispose`. Pass it
+- `DescriptorProto` is a copy of the descriptor. It stays valid after `Dispose`. Every
+  read returns the same memory. Do not change it. Pass it
   as `new TableProperties(tableName, schema.DescriptorProto)` to `CreateProtoStream`.
 - `EncodeJson` returns the protobuf bytes for one record. It throws the same argument
   exceptions, a non-retryable `ZerobusException` (`InvalidArgument`) for a record it

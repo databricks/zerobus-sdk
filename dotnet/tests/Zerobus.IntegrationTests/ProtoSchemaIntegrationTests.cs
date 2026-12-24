@@ -1,3 +1,4 @@
+using Google.Protobuf.Reflection;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -5,6 +6,32 @@ namespace Databricks.Zerobus.IntegrationTests;
 [TestFixture]
 public class ProtoSchemaIntegrationTests : IntegrationTestBase
 {
+    [Test]
+    public void DescriptorProtoMatchesTableColumns()
+    {
+        const string tableJson = """
+            {"name":"events", "catalog_name":"main", "schema_name":"analytics",
+             "columns":[
+               {"name":"id", "type_name":"BIGINT", "nullable":false, "position":0},
+               {"name":"payload", "type_name":"STRING", "nullable":true, "position":1}]}
+            """;
+        using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
+
+        var descriptor = DescriptorProto.Parser.ParseFrom(schema.DescriptorProto.Span);
+
+        Assert.That(descriptor.Field, Has.Count.EqualTo(2));
+        var id = descriptor.Field[0];
+        Assert.That(id.Name, Is.EqualTo("id"));
+        Assert.That(id.Number, Is.EqualTo(1));
+        Assert.That(id.Label, Is.EqualTo(FieldDescriptorProto.Types.Label.Required));
+        Assert.That(id.Type, Is.EqualTo(FieldDescriptorProto.Types.Type.Int64));
+        var payload = descriptor.Field[1];
+        Assert.That(payload.Name, Is.EqualTo("payload"));
+        Assert.That(payload.Number, Is.EqualTo(2));
+        Assert.That(payload.Label, Is.EqualTo(FieldDescriptorProto.Types.Label.Optional));
+        Assert.That(payload.Type, Is.EqualTo(FieldDescriptorProto.Types.Type.String));
+    }
+
     [Test]
     public async Task EncodedRecordsAreAcknowledged()
     {

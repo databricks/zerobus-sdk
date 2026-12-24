@@ -77,7 +77,42 @@ public class ProtoSchemaTests
     }
 
     [Test]
-    public async Task ConcurrentEncodesAndDisposeAreSafe()
+    public async Task DisposeWaitsForActiveEncode()
+    {
+        var schema = ProtoSchema.FromUnityCatalogJson(TableJson);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            ProtoSchema.InsideEncodeJsonForTest = () =>
+            {
+                entered.Set();
+                release.Wait();
+            };
+            var encode = Task.Run(() => schema.EncodeJson("""{"id":7}"""));
+            Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            ProtoSchema.InsideEncodeJsonForTest = null;
+
+            var dispose = Task.Run(schema.Dispose);
+            SpinWait.SpinUntil(() => schema.WaitingDisposeCountForTest == 1, TimeSpan.FromSeconds(10));
+            Assert.That(schema.WaitingDisposeCountForTest, Is.EqualTo(1));
+            Assert.That(dispose.IsCompleted, Is.False);
+
+            release.Set();
+            Assert.That(await encode, Is.EqualTo(new byte[] { 8, 7 }));
+            await dispose;
+            Assert.Throws<ObjectDisposedException>(() => schema.EncodeJson("{}"));
+        }
+        finally
+        {
+            ProtoSchema.InsideEncodeJsonForTest = null;
+            release.Set();
+            schema.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task ConcurrentEncodesAndDisposeDoNotFail()
     {
         using var schema = ProtoSchema.FromUnityCatalogJson(TableJson);
         using var ready = new CountdownEvent(8);
