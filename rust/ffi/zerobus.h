@@ -1049,9 +1049,10 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
  * and all retained foreign owners are released. Unacknowledged batches are dropped, after
- * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` has copied them. Pending
- * async operations fail, except an ingest that already queued its batch: it still reports its
- * offset. Each callback runs once and can run after free returns.
+ * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them.
+ * Free does not wait for that recreate's connection, authentication, or replay. Other
+ * pending async operations fail, except an ingest that already queued its batch: it still
+ * reports its offset. Each callback runs once and can run after free returns.
  * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
  * continuing to wait; it does not return on a timeout.
  * When the calling restrictions below are respected, no C Data release callback for that
@@ -2123,11 +2124,15 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
 /**
  * Recreates an Arrow stream and re-sends its unacknowledged batches.
  *
+ * Beta: the name and shape of this function may change.
+ *
  * The source must be closed. An open source fails with non-retryable
  * `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data, this function
  * copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
  * before it sends the batches. IPC-only sources are replayed without an extra
- * copy. Do not race this call with source ingestion or free. The source stays
+ * copy. The copy needs extra memory equal to the unacknowledged data, plus
+ * temporary IPC buffers. A copy failure returns `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * Do not race this call with source ingestion or free. The source stays
  * valid and the caller must free it. On success, the re-sent batches are
  * queued, not necessarily durable. The caller owns the new stream and frees it
  * with `zerobus_arrow_stream_free`.
@@ -2144,23 +2149,31 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
 /**
  * Schedules Arrow stream recreation and re-sends unacknowledged batches.
  *
+ * Beta: the name and shape of this function may change.
+ *
  * The source must be closed. An open source fails in the callback with
  * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data,
  * the task copies each unacknowledged batch through Arrow IPC into SDK-owned
  * buffers before it sends the batches. IPC-only sources are replayed without
- * an extra copy. Do not ingest into the source until the callback runs. Do not
+ * an extra copy. The copy needs extra memory equal to the unacknowledged data,
+ * plus temporary IPC buffers. A copy failure reports `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * Do not ingest into the source until the callback runs. Do not
  * race scheduling with source free. After this call returns, the caller may
  * free the source at any time, including in the callback; the pending recreate
- * keeps its own reference, and free waits until the batches are copied. On
- * success, the caller owns the new stream and frees it with
+ * keeps its own reference until the copy finishes, and free waits for that copy.
+ * Free does not wait for the recreate's connection, authentication, or replay.
+ * On success, the caller owns the new stream and frees it with
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
- * retrying can send them twice. The callback runs once on an SDK runtime thread,
- * possibly before this function returns. Keep the callback and its user data
- * valid until it runs.
+ * retrying can send them twice.
+ * Returns false without a callback on validation failure, including an invalid
+ * SDK or stream pointer. Otherwise the callback runs once on an SDK runtime
+ * thread, possibly before return. The SDK handle must be valid during this call;
+ * free must not race its start. Free does not cancel a pending recreate. The
+ * callback and its user data must remain valid until the callback runs.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

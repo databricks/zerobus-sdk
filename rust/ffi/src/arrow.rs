@@ -327,6 +327,7 @@ fn pending_c_data_copies() -> std::sync::MutexGuard<'static, Vec<usize>> {
 }
 
 /// Stops free from dropping a source's unacknowledged batches until the copy ends.
+/// The holder must retain an Arc to the source until this guard is dropped.
 pub(crate) struct CDataCopyGuard(usize);
 
 impl CDataCopyGuard {
@@ -812,9 +813,10 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
 /// until background shutdown completes, every Flight request body reaches EOF or is dropped,
 /// and all retained foreign owners are released. Unacknowledged batches are dropped, after
-/// a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` has copied them. Pending
-/// async operations fail, except an ingest that already queued its batch: it still reports its
-/// offset. Each callback runs once and can run after free returns.
+/// a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them.
+/// Free does not wait for that recreate's connection, authentication, or replay. Other
+/// pending async operations fail, except an ingest that already queued its batch: it still
+/// reports its offset. Each callback runs once and can run after free returns.
 /// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
 /// continuing to wait; it does not return on a timeout.
 /// When the calling restrictions below are respected, no C Data release callback for that

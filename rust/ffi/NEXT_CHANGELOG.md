@@ -391,7 +391,8 @@
 
 - Added `zerobus_sdk_recreate_arrow_stream_with_copy` and
   `zerobus_sdk_recreate_arrow_stream_with_copy_async` to replay C Data batches
-  through Arrow IPC into SDK-owned buffers. The `zerobus.h` change is additive.
+  through Arrow IPC into SDK-owned buffers. These functions are Beta; their names and
+  shapes may change. The `zerobus.h` change is additive.
 
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and

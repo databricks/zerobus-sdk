@@ -188,7 +188,8 @@ re-send the unacknowledged batches of a closed Arrow stream. The synchronous cal
 rejects an open source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects
 a source that imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 The async call rejects C Data already imported at scheduling first, without a callback;
-otherwise an open source fails in the callback. Do not race a synchronous call with
+otherwise an open source fails in the callback. To recreate a C Data source, use the `_with_copy` forms
+below. Do not race a synchronous call with
 source ingestion or free. For an async call, do not ingest into the source until the
 callback runs, and do not race scheduling with free. After the async call returns, the
 caller may free the source at any time, including in the callback; the pending recreate
@@ -202,11 +203,15 @@ twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such as f
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
 
-Use `zerobus_sdk_recreate_arrow_stream_with_copy` and
-`zerobus_sdk_recreate_arrow_stream_with_copy_async` to recreate a closed source that
-imported C Data. These functions copy unacknowledged batches through Arrow IPC into
-SDK-owned buffers before replay. IPC-only sources are replayed without an extra copy.
-The async form reports an open source in its callback, like the existing async recreate.
+`zerobus_sdk_recreate_arrow_stream_with_copy` and
+`zerobus_sdk_recreate_arrow_stream_with_copy_async` are Beta: their names and shapes may
+change. They recreate a closed source that imported C Data by copying unacknowledged batches
+through Arrow IPC into SDK-owned buffers before replay. The copy needs extra memory equal to
+the unacknowledged data, plus temporary IPC buffers. A copy failure returns
+`ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing. IPC-only sources are replayed without an
+extra copy. The async form reports an open source, C Data included, in its callback with
+`ZEROBUS_ERROR_INVALID_STATE`. Free of a C Data source waits until a pending async copy
+finishes.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
