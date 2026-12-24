@@ -26,6 +26,14 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
     }
 }
 
+// Under `run_with_paused_time_watchdog_timeout` timers never fire on their own, so this polls by
+// yielding instead of sleeping.
+async fn yield_until(mut condition: impl FnMut() -> bool) {
+    while !condition() {
+        tokio::task::yield_now().await;
+    }
+}
+
 fn ids_ten() -> Vec<i64> {
     (0..10).collect()
 }
@@ -378,10 +386,16 @@ mod grpc_stream_stats {
         Ok(())
     }
 
+    // The supervisor gives a parked sender this long after the receiver ends, well under the
+    // close's one-second shutdown budget.
+    const SENDER_TEARDOWN_WAIT: Duration = Duration::from_millis(600);
+
     // The caller's flush times out with a record unacknowledged. The server's end of stream during
-    // the close is not the answer to a clean close, so it is recorded.
-    #[tokio::test]
+    // the close is not the answer to a clean close, so it is recorded. Virtual time moves only when
+    // the test advances it, so the close's shutdown budget can't run out before the end is read.
+    #[tokio::test(start_paused = true)]
     async fn flush_timeout_then_server_eof_is_recorded() -> Result<(), Box<dyn std::error::Error>> {
+        const FLUSH_TIMEOUT_MS: u64 = 200;
         setup_tracing();
         let (mock_server, server_url) = start_mock_server().await?;
         mock_server
@@ -394,31 +408,45 @@ mod grpc_stream_stats {
             )
             .await;
 
-        let mut stream = sdk_for(&server_url)?
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(false)
-            .flush_timeout_ms(200)
-            .build()
-            .await?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .max_inflight_requests(100)
+                    .recovery(false)
+                    .flush_timeout_ms(FLUSH_TIMEOUT_MS)
+                    .build()
+                    .await?;
 
-        stream.ingest_record_offset(b"unacked".to_vec()).await?;
-        let (reached, _proceed) = stream.arm_after_half_close_barrier().await;
-        assert!(stream.close().await.is_err(), "flush must time out");
-        tokio::time::timeout(Duration::from_secs(10), reached.notified())
-            .await
-            .expect("sender must reach its exit point");
+                stream.ingest_record_offset(b"unacked".to_vec()).await?;
+                let reader = stream.stats_reader();
+                let (reached, _proceed) = stream.arm_after_half_close_barrier().await;
+                let release = async {
+                    // `join!` polls `close()` first, which registers its flush deadline.
+                    tokio::time::advance(Duration::from_millis(FLUSH_TIMEOUT_MS)).await;
+                    reached.notified().await;
+                    // The sender stays parked, so the supervisor waits it out once the receiver
+                    // has recorded the end of stream.
+                    yield_until(|| reader.stats().last_error.is_some()).await;
+                    tokio::time::advance(SENDER_TEARDOWN_WAIT).await;
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), release);
+                assert!(close_result.is_err(), "flush must time out");
 
-        let stats = stream.stats();
-        assert_eq!(stats.records_in_flight, 1);
-        let error = stats
-            .last_error
-            .expect("end of stream with records outstanding must be recorded");
-        assert!(error.message.contains("closed by server without errors"));
-        Ok(())
+                let stats = stream.stats();
+                assert_eq!(stats.records_in_flight, 1);
+                let error = stats
+                    .last_error
+                    .expect("end of stream with records outstanding must be recorded");
+                assert!(error.message.contains("closed by server without errors"));
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     // How the server ends the response stream once the drain has started.
@@ -557,7 +585,8 @@ mod grpc_stream_stats {
 
     // The server ends the stream on its own after acknowledging everything, before the caller's
     // request is half-closed. The end is not the answer to the caller's close, so it is recorded.
-    #[tokio::test]
+    // Runs on paused time, like the test above.
+    #[tokio::test(start_paused = true)]
     async fn caller_close_with_independent_server_eof_is_recorded(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
@@ -579,35 +608,116 @@ mod grpc_stream_stats {
             )
             .await;
 
-        let mut stream = sdk_for(&server_url)?
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(false)
-            .build()
-            .await?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .max_inflight_requests(100)
+                    .recovery(false)
+                    .build()
+                    .await?;
 
-        let offset = stream.ingest_record_offset(b"only".to_vec()).await?;
-        stream.wait_for_offset(offset).await?;
+                let offset = stream.ingest_record_offset(b"only".to_vec()).await?;
+                stream.wait_for_offset(offset).await?;
 
-        let (reached, _proceed) = stream.arm_before_half_close_barrier().await;
-        let release = async {
-            tokio::time::timeout(Duration::from_secs(10), reached.notified())
-                .await
-                .expect("sender must reach its exit point");
-            gate.release();
-        };
-        let (close_result, ()) = tokio::join!(stream.close(), release);
-        close_result?;
+                let reader = stream.stats_reader();
+                let (reached, _proceed) = stream.arm_before_half_close_barrier().await;
+                let release = async {
+                    reached.notified().await;
+                    gate.release();
+                    // The sender stays parked, so the supervisor waits it out once the receiver
+                    // has recorded the end of stream.
+                    yield_until(|| reader.stats().last_error.is_some()).await;
+                    tokio::time::advance(SENDER_TEARDOWN_WAIT).await;
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), release);
+                close_result?;
 
-        let stats = stream.stats();
-        assert!(
-            stats.last_error.is_some(),
-            "independent server end of stream must be recorded"
-        );
-        Ok(())
+                let stats = stream.stats();
+                assert!(
+                    stats.last_error.is_some(),
+                    "independent server end of stream must be recorded"
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    // Every record was acknowledged, and the server answers the caller's half-close with an error
+    // status once the receiver has started its teardown drain. That status is recorded.
+    #[tokio::test(start_paused = true)]
+    async fn server_status_answering_a_clean_close_is_recorded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        let end_gate = Arc::new(MockResponseGate::new());
+        mock_server
+            .script_half_close(
+                Some(Arc::clone(&end_gate)),
+                None,
+                Some(tonic::Status::unavailable("server going away")),
+            )
+            .await;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "stats_clean_close_status".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .max_inflight_requests(100)
+                    .recovery(false)
+                    .build()
+                    .await?;
+
+                let offset = stream.ingest_record_offset(b"only".to_vec()).await?;
+                stream.wait_for_offset(offset).await?;
+
+                let teardown = stream.receiver_teardown_notify();
+                let release = async {
+                    teardown.notified().await;
+                    end_gate.release();
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), release);
+                close_result?;
+
+                let stats = stream.stats();
+                assert_eq!(stats.records_in_flight, 0);
+                let error = stats
+                    .last_error
+                    .expect("a status answering the close must be recorded");
+                assert_eq!(error.grpc_code(), Some(GrpcCode::Unavailable));
+                assert!(
+                    error.message.contains("server going away"),
+                    "{}",
+                    error.message
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     // The caller closes while the sender is parked after its half-close, so the server's
@@ -1209,6 +1319,72 @@ mod arrow_stream_stats {
             stats.last_error
         );
         Ok(())
+    }
+
+    // The close's own flush timeout isn't recorded, but a status the server ends the stream with
+    // after the half-close still is.
+    #[tokio::test(start_paused = true)]
+    async fn close_flush_timeout_then_server_status_is_recorded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const FLUSH_TIMEOUT_MS: u64 = 200;
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::ErrorAfterRequestEof {
+                    status: tonic::Status::unavailable("server going away"),
+                }],
+            )
+            .await;
+
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .recovery(false)
+                    .flush_timeout_ms(FLUSH_TIMEOUT_MS)
+                    .build_arrow()
+                    .await?;
+
+                stream
+                    .ingest_batch(create_test_record_batch(
+                        schema.clone(),
+                        ids_ten(),
+                        names_ten(),
+                    ))
+                    .await?;
+                let advance = async {
+                    // `join!` polls `close()` first, which registers its flush deadline.
+                    tokio::time::advance(Duration::from_millis(FLUSH_TIMEOUT_MS)).await;
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), advance);
+                let error = close_result.expect_err("close must run out of its flush deadline");
+                assert!(
+                    matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::DeadlineExceeded),
+                    "close returned {error}"
+                );
+
+                let stats = stream.stats();
+                assert_eq!(stats.records_in_flight, 10);
+                let last = stats
+                    .last_error
+                    .expect("the server's status after the half-close must be recorded");
+                assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+                assert!(
+                    last.message.contains("server going away"),
+                    "{}",
+                    last.message
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test]

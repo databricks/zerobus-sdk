@@ -284,7 +284,14 @@ impl ZerobusStream {
             } else if close_initiated {
                 // Drain remaining server messages so the server sees END_STREAM instead of
                 // the client RST_STREAM-ing the response.
-                let _ = tokio::time::timeout(drain_window, inbound.drain()).await;
+                if let Ok(Some(status)) = tokio::time::timeout(drain_window, inbound.drain()).await
+                {
+                    if !inbound_ended {
+                        server_error_tx.record(&ZerobusError::StreamClosedError(
+                            GrpcStatus::from_tonic(&status),
+                        ));
+                    }
+                }
             } else {
                 tokio::spawn(async move {
                     let _ = tokio::time::timeout(drain_window, inbound.drain()).await;

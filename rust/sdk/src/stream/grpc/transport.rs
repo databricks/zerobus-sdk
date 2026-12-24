@@ -316,11 +316,19 @@ impl InboundStream {
     }
 
     /// Drains and discards remaining server messages during teardown so the
-    /// server observes END_STREAM instead of a client RST_STREAM.
-    pub(super) async fn drain(&mut self) {
-        match self {
-            InboundStream::Ephemeral(s) => while matches!(s.message().await, Ok(Some(_))) {},
-            InboundStream::Persistent(s) => while matches!(s.message().await, Ok(Some(_))) {},
+    /// server observes END_STREAM instead of a client RST_STREAM. Returns the
+    /// error status that ended the response stream, if any.
+    pub(super) async fn drain(&mut self) -> Option<tonic::Status> {
+        loop {
+            let message = match self {
+                InboundStream::Ephemeral(s) => s.message().await.map(|m| m.is_some()),
+                InboundStream::Persistent(s) => s.message().await.map(|m| m.is_some()),
+            };
+            match message {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(status) => return Some(status),
+            }
         }
     }
 }
