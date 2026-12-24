@@ -25,6 +25,30 @@ public class IdpTokenBridgeTests
         }
     }
 
+    [Test]
+    public void NativeCallback_FlowsSupplierContextAcrossAwaitAndClearsItOnFailure()
+    {
+        var inCallback = false;
+        var result = InvokeCallback(() =>
+        {
+            inCallback = Task.Run(async () =>
+            {
+                await Task.Yield();
+                return NativeCallbackScope.IsActive;
+            }).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Test supplier failure");
+        });
+        try
+        {
+            Assert.That(inCallback, Is.True);
+            Assert.That(NativeCallbackScope.IsActive, Is.False);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
     private static IEnumerable<TestCaseData> InvalidTokens()
     {
         // Names avoid embedding a raw NUL byte in the discovered test name.

@@ -27,6 +27,8 @@ public sealed class MockResponse
     public long DurationSeconds { get; init; }
     public StatusCode? GrpcStatusCode { get; init; }
     public string? GrpcMessage { get; init; }
+    /// <summary>Holds a CreateStream response until the task completes.</summary>
+    public Task? WaitForSignal { get; init; }
 }
 
 /// <summary>
@@ -71,6 +73,14 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         {
             _responseIndices[tableName] = 0;
         }
+    }
+
+    /// <summary>
+    /// Returns the number of CreateStream calls received so far.
+    /// </summary>
+    public int GetStreamCreateCount()
+    {
+        lock (_counterLock) { return _streamCounter; }
     }
 
     /// <summary>
@@ -216,6 +226,9 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
                 }
+
+                if (mockResp.WaitForSignal is not null)
+                    await mockResp.WaitForSignal.WaitAsync(context.CancellationToken);
 
                 var customId = mockResp.StreamId ?? streamId;
 

@@ -702,12 +702,6 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
-    public static extern IntPtr SdkRecreateStream(
-        IntPtr sdk,
-        IntPtr stream,
-        ref CResult result);
-
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream_async")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool SdkRecreateStreamAsync(

@@ -314,25 +314,24 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Recreate_SourceDisposedBeforeHandoff_DisposesReplacement([Values] bool useAsync)
+    public async Task Recreate_SourceDisposedAfterScheduling_ReturnsReplacement([Values] bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
             [MockResponses.CreateStreamResponse("handoff_source"),
-             MockResponses.CreateStreamResponse("handoff_replacement", delayMs: 1500)]);
+             MockResponses.CreateStreamResponse("handoff_replacement", delayMs: 1500),
+             MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
         var source = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await source.CloseAsync();
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "source must close first");
         var recreate = useAsync ? sdk.RecreateStreamAsync(source) : Task.Run(() => sdk.RecreateStream(source));
         await WaitForActiveStreamsAsync(fixture.MockServer, 1, "replacement must reach the server");
-        // A sync Dispose waits for the native call and then races the handoff, so mark the source disposed.
-        var disposed = typeof(StreamLifetime).GetField("_disposed", Private)!;
-        if (useAsync) await source.DisposeAsync(); else disposed.SetValue(Lifetime(source), 1);
-        Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
-        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "replacement must be disposed after failed handoff");
-        disposed.SetValue(Lifetime(source), 0);
-        await source.DisposeAsync();
+        await Task.Run(source.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
+        await using var replacement = await recreate.WaitAsync(TimeSpan.FromSeconds(10));
+        await replacement.IngestRecordAsync("record"u8.ToArray());
+        await replacement.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
     }
 
     [Test]

@@ -109,6 +109,7 @@ internal sealed class IdpTokenBridge
             try
             {
                 var bridge = (IdpTokenBridge)GCHandle.FromIntPtr(userData).Target!;
+                using var scope = new NativeCallbackScope();
                 result = bridge.GetToken();
             }
             catch

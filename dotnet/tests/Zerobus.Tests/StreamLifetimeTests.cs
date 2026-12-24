@@ -186,13 +186,12 @@ public class StreamLifetimeTests
             Assert.That(factories, Is.EqualTo(1));
             Assert.That(frees, Is.EqualTo(1));
             Assert.That(closes, Is.Zero);
-            var error = Assert.Throws<ObjectDisposedException>(() => lifetime.DetachForRecreate(() => { factories++; return replacement; }));
-            Assert.That(error!.ObjectName, Is.EqualTo(typeof(ZerobusStream).FullName));
+            Assert.That(lifetime.DetachForRecreate(() => { factories++; return replacement; }), Is.SameAs(replacement));
 
             disposedStream.Dispose();
-            Assert.Throws<ObjectDisposedException>(() => LifetimeOf(disposedStream).DetachForRecreate(() => { factories++; return replacement; }));
+            Assert.That(LifetimeOf(disposedStream).DetachForRecreate(() => { factories++; return replacement; }), Is.SameAs(replacement));
             Assert.That(LifetimeOf(emptyStream).DetachForRecreate(() => replacement), Is.SameAs(replacement));
-            Assert.That(factories, Is.EqualTo(1));
+            Assert.That(factories, Is.EqualTo(3));
             Assert.That(frees, Is.EqualTo(2));
             Assert.That(closes, Is.Zero);
         }

@@ -211,11 +211,11 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
-  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods wait synchronously for a `RecreateStream` that has started its native
-  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
-  native work. They are safe to call more than once. After disposal, SDK calls
-  throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. Neither
+  method waits: an admitted create or recreate keeps the native SDK alive, and the
+  handle is released when the last one is done with it. They are safe to call more
+  than once. After disposal, SDK calls throw `ObjectDisposedException`. Use
+  `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
@@ -319,6 +319,13 @@
   ingest that succeeded, even if its task has not completed. Tasks can complete in
   a different order. Calls that overlap have no defined order. Synchronous calls
   are unchanged and are not ordered with async calls.
+
+- Allow a headers provider to close or dispose the source while synchronous or
+  asynchronous recreation opens a replacement (not for Arrow streams, whose recreate
+  holds the source). Keep the source until the recreate returns if you may need to retry;
+  a retry can write some records twice. Synchronous recreation from a headers provider,
+  token supplier or ack callback reports `BlockingInAckCallback` instead of waiting.
+
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -331,9 +338,10 @@
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
   source's unacknowledged records twice.
-- When the source is disposed during a recreate, the recreate now closes and frees the
-  replacement stream instead of leaking it. This close can write the source's
-  unacknowledged records, so sending them again can duplicate them.
+- After native recreation is scheduled, the caller receives the replacement even
+  if the source is disposed. Use that replacement to avoid replaying records twice.
+  Keep the source until the recreate returns if you may need to retry; a retry can write
+  some records twice.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
@@ -375,9 +383,8 @@
   code that treated a token 408 or 429 as non-retryable.
 - The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
   running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Dispose()` while a task from an async create or recreate is still pending
-  no longer frees memory the create uses.
-  `Dispose()` must still not run concurrently with other `ZerobusSdk` methods.
+  `Dispose()` while an admitted create or recreate is running no longer frees
+  memory the operation uses.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
@@ -421,6 +428,10 @@
   valid. Migration: code
   that relied on the single-record ingest rejecting an empty payload must
   validate it itself.
+- A recreate of a stream that is still open now fails before native recreation
+  starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
+  "The stream must be closed before it can be recreated." A concurrent close can no
+  longer race the replacement's snapshot of unacknowledged records.
 
 ### Documentation
 
@@ -439,9 +450,12 @@
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
 - Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
-  of the SDK's blocking-pool threads while they run, and that a provider must not
-  call the stream it authenticates: a recreate or close of that stream can wait for
-  the call to return (deadlock).
+  of the SDK's blocking-pool threads while they run. A provider may close or dispose
+  the stream it authenticates while a recreate opens its replacement (not for Arrow
+  streams, whose recreate holds the source), but keep it until the recreate returns if
+  you may need to retry; a retry can write some records twice. At other times, do not
+  call that stream: a close can wait for a running `Flush()` that
+  waits for the call to return.
 
 ### Internal Changes
 

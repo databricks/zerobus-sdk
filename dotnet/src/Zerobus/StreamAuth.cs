@@ -88,8 +88,13 @@ public abstract class StreamAuth
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
     /// it on native threads and cannot interrupt it. Set an IdP request timeout;
-    /// do not wait on SDK calls that need the token being supplied. Do not call the stream it authenticates:
-    /// a recreate or close of that stream can wait for this call to return (deadlock). On refresh
+    /// do not wait on SDK calls that need the token being supplied. While a recreate opens a replacement
+    /// for the stream it authenticates, the supplier may close or dispose that source stream,
+    /// but keep it until the recreate returns if you may need to retry; a retry can write some
+    /// records twice. Arrow streams are an exception: an Arrow recreate holds the source until
+    /// the replacement opens, and the open waits for this call, so do not call an Arrow source
+    /// stream from here. At other times, do not
+    /// call that stream: a close can wait for a running Flush that is waiting for this call. On refresh
     /// failure, the SDK uses a still-valid cached token when available. Otherwise
     /// the error reaches create or recovery, which may retry it. An exception is
     /// retryable unless it is a <see cref="ZerobusException"/> with
@@ -116,8 +121,13 @@ public abstract class StreamAuth
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
     /// it on native threads and cannot interrupt it. Set an IdP request timeout;
-    /// do not wait on SDK calls that need the token being supplied. Do not call the stream it authenticates:
-    /// a recreate or close of that stream can wait for this call to return (deadlock). On refresh
+    /// do not wait on SDK calls that need the token being supplied. While a recreate opens a replacement
+    /// for the stream it authenticates, the supplier may close or dispose that source stream,
+    /// but keep it until the recreate returns if you may need to retry; a retry can write some
+    /// records twice. Arrow streams are an exception: an Arrow recreate holds the source until
+    /// the replacement opens, and the open waits for this call, so do not call an Arrow source
+    /// stream from here. At other times, do not
+    /// call that stream: a close can wait for a running Flush that is waiting for this call. On refresh
     /// failure, the SDK uses a still-valid cached token when available. Otherwise
     /// the error reaches create or recovery, which may retry it. An exception is
     /// retryable unless it is a <see cref="ZerobusException"/> with

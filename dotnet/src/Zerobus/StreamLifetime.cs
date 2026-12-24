@@ -270,7 +270,9 @@ internal sealed class StreamLifetime
 
     internal T DetachForRecreate<T>(Func<T> createReplacement)
     {
-        ObjectDisposedException.ThrowIf(!BeginDispose(), _owner);
+        // Native recreation retained the source and returned the replacement before this handoff.
+        // If disposal already owns the source handle, the replacement still belongs to the caller.
+        if (!BeginDispose()) return createReplacement();
         var pending = Volatile.Read(ref _pendingClose);
         if (pending is not null)
         {
@@ -378,7 +380,7 @@ internal sealed class StreamLifetime
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
-        bool cancelResultWait = false)
+        bool cancelResultWait = false, bool trackOperation = true)
     {
         _lifetimeLock.EnterReadLock();
         try
@@ -386,10 +388,11 @@ internal sealed class StreamLifetime
             var ptr = GetNativePointerForCall();
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait, trackOperation);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled<T>(cancellationToken);
+            if (!trackOperation) return call(ptr);
             BeginAsyncOperation();
             Task<T> task;
             try { task = CompleteAsyncOperation(call(ptr)); }
@@ -424,12 +427,12 @@ internal sealed class StreamLifetime
     }
 
     private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
-        bool cancelResultWait)
+        bool cancelResultWait, bool trackOperation)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call, cancellationToken, cancelResultWait).ConfigureAwait(false);
+        return await WithReadLockAsync(call, cancellationToken, cancelResultWait, trackOperation).ConfigureAwait(false);
     }
 
     private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken,
