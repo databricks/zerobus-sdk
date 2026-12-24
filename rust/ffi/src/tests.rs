@@ -9849,11 +9849,16 @@ fn test_proto_schema_fetch_rejects_inputs() {
     for (options, expected) in [
         (
             &too_small as *const crate::CSchemaFetchOptions,
-            "CSchemaFetchOptions.struct_size is 8; the minimum is 12",
+            format!(
+                "CSchemaFetchOptions.struct_size is {}; the minimum is {}",
+                std::mem::size_of::<usize>(),
+                std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms)
+                    + std::mem::size_of::<u32>()
+            ),
         ),
         (
             &larger.options as *const crate::CSchemaFetchOptions,
-            "extra bytes are not zero",
+            "extra bytes are not zero".to_string(),
         ),
     ] {
         let mut result = unwritten_result();
@@ -9873,7 +9878,7 @@ fn test_proto_schema_fetch_rejects_inputs() {
             .to_str()
             .unwrap()
             .to_owned();
-        assert!(message.contains(expected), "{message}");
+        assert!(message.contains(&expected), "{message}");
         zerobus_free_error_message(result.error_message);
     }
     assert!(!SCHEMA_FETCH_REJECTED_CALLED.load(std::sync::atomic::Ordering::SeqCst));
@@ -9949,7 +9954,9 @@ fn test_proto_schema_fetch_applies_timeout() {
     // The listener accepts the token request and never answers it.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || listener.accept().unwrap());
+    // The deadline can fire before the client connects, so the test never
+    // joins this thread; dropping its handle detaches it.
+    let server = std::thread::spawn(move || listener.accept());
     let started = std::time::Instant::now();
     let outcome = run_schema_fetch(
         &url,
@@ -9962,7 +9969,7 @@ fn test_proto_schema_fetch_applies_timeout() {
     assert!(!outcome.success);
     assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
     assert!(outcome.retryable);
-    drop(server.join().unwrap());
+    drop(server);
 }
 
 // The core schema fetch tests use a loopback TCP listener for HTTP responses.
