@@ -2630,6 +2630,7 @@ mod ffi_async_tests {
         expect_offset_ok(&mut ingest.receiver, 0).await;
         // The FFI runtime keeps real time, so a loaded runner can run out of the short
         // flush budget before the ack arrives. A timed-out flush is retryable: flush again.
+        let mut attempts = 0;
         loop {
             let mut acked = schedule_flush_recorded(stream);
             let outcome = next_outcome(&mut acked.receiver).await;
@@ -2637,11 +2638,11 @@ mod ffi_async_tests {
                 assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
                 break;
             }
-            assert!(
-                outcome.is_retryable,
-                "setup flush failed: {:?}",
-                outcome.error_code
-            );
+            // A flush timeout is a retryable STREAM_CLOSED (DEADLINE_EXCEEDED).
+            assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+            assert!(outcome.is_retryable);
+            attempts += 1;
+            assert!(attempts < 50, "setup flush never acked");
         }
 
         let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
