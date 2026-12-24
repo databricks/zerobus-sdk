@@ -193,6 +193,23 @@ async def test_headers_called_each_attempt():
         assert endpoint.attempts == provider.calls == 3
 
 
+async def test_headers_error_is_not_retried():
+    class FailingHeaders(Headers):
+        calls = 0
+
+        def get_headers(self):
+            self.calls += 1
+            raise RuntimeError("token refresh failed")
+
+    provider = FailingHeaders()
+    with RefusingEndpoint(14) as endpoint:
+        client = await make_client(endpoint.port, fast_retries(), provider)
+        with pytest.raises(NonRetriableException, match="HeadersProvider"):
+            await client.ingest_record({"id": 1})
+        assert endpoint.attempts == 0
+    assert provider.calls == 1
+
+
 @pytest.mark.parametrize("async_supplier", [False, True])
 @pytest.mark.parametrize("client_lifetime", ["retained", "wrapper_pending", "native_pending"])
 @pytest.mark.parametrize("method, records", [("ingest_records", [{"id": 1}]), ("ingest_record", {"id": 1})])
