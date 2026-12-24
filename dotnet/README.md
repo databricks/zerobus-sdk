@@ -44,9 +44,12 @@ stream.Flush();
 
 ### Protobuf from a Unity Catalog table
 
-Get the table metadata JSON with an access token using
+Get the table metadata JSON with
 `GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL. See the
 [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+The token for this request needs `USE CATALOG` and `USE SCHEMA` on the parents and
+`SELECT` on the table. The stream token and the token from `GetToken` do not work:
+they allow only Zerobus writes, and Unity Catalog rejects them.
 The SDK does not fetch this JSON. Pass the response body to `ProtoSchema`.
 Use a table name in the form `catalog.schema.table`.
 
@@ -715,6 +718,34 @@ values with the same client ID share tokens, so a supplier might not be called.
 A value is immutable and can be used for several streams. Then the SDK can call one headers
 provider or token supplier from several threads at the same time. `ToString()` never shows
 the client secret or the token. The set of variants is fixed: code outside the SDK cannot add new ones.
+
+### `ProtoSchema`
+
+Builds a protobuf descriptor from a Unity Catalog table and encodes JSON records
+for that table. See [Protobuf from a Unity Catalog table](#protobuf-from-a-unity-catalog-table).
+
+```csharp
+public sealed class ProtoSchema : IDisposable
+{
+    public static ProtoSchema FromUnityCatalogJson(string tableJson);
+    public ReadOnlyMemory<byte> DescriptorProto { get; }
+    public byte[] EncodeJson(string recordJson);
+    public void Dispose();
+}
+```
+
+- `FromUnityCatalogJson` takes the response body of
+  `GET /api/2.1/unity-catalog/tables/{table}`. It throws `ArgumentNullException` for
+  null, `ArgumentException` for a NUL character, and a non-retryable `ZerobusException`
+  (`InvalidArgument`) for JSON it cannot convert.
+- `DescriptorProto` is a copy of the descriptor. It stays valid after `Dispose`. Pass it
+  as `new TableProperties(tableName, schema.DescriptorProto)` to `CreateProtoStream`.
+- `EncodeJson` returns the protobuf bytes for one record. It throws the same argument
+  exceptions, a non-retryable `ZerobusException` (`InvalidArgument`) for a record it
+  cannot encode, and `ObjectDisposedException` after `Dispose`. Calls can run on several
+  threads at the same time.
+- `Dispose` waits for active `EncodeJson` calls, then frees the native schema. A second
+  call does nothing.
 
 ### `StreamConfigurationOptions`
 
