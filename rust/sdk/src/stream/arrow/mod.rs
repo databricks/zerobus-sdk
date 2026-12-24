@@ -55,6 +55,22 @@ mod supervisor;
 
 const LOG_TARGET: &str = module_path!();
 
+#[allow(clippy::result_large_err)]
+fn validate_inflight_capacity(capacity: usize) -> ZerobusResult<()> {
+    if capacity == 0 {
+        return Err(ZerobusError::InvalidArgument(
+            "max_inflight_batches must be greater than 0".into(),
+        ));
+    }
+    if capacity > Semaphore::MAX_PERMITS {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "max_inflight_batches exceeds the maximum {}",
+            Semaphore::MAX_PERMITS
+        )));
+    }
+    Ok(())
+}
+
 /// One item on the encoder channel: a batch paired with its SDK offset and optional
 /// transmission counter, shared with the pending batch across reconnects.
 pub(super) struct OutboundBatch {
@@ -117,7 +133,9 @@ struct TestHooks {
     ack_idle: TestNotifyGate,
     failed_enqueue: TestBarrierGate,
     ingest_admission: TestBarrierGate,
+    unacked_snapshot: TestBarrierGate,
     close_validation: TestBarrierGate,
+    fail_replay_after_first: AtomicBool,
     close_finalize: TestBarrierGate,
     wait_timeout: TestBarrierGate,
     request_body_before_batch_poll: TestBarrierGate,
@@ -292,12 +310,7 @@ impl ZerobusArrowStream {
         sdk_identifier: Arc<str>,
         stats_exporter: Option<Arc<dyn StatsExporter>>,
     ) -> ZerobusResult<Self> {
-        // A zero bound would deadlock every ingest and panic the zero-capacity channel.
-        if options.max_inflight_batches == 0 {
-            return Err(ZerobusError::InvalidArgument(
-                "max_inflight_batches must be greater than 0".to_string(),
-            ));
-        }
+        validate_inflight_capacity(options.max_inflight_batches)?;
 
         let validation_started_at = Instant::now();
         configured_deadline(
@@ -929,36 +942,40 @@ impl ZerobusArrowStream {
     /// ```
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
+        self.flush_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn flush_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
-        let target_offset = {
-            let _guard = self.ingest_mutex.lock().await;
-            self.offset_generator.last()
-        };
-        let target_offset = match target_offset {
-            Some(offset) => offset,
-            None => {
-                if self.admission_closed.load(Ordering::Acquire)
-                    && matches!(self.close.state(), CloseState::Open)
-                {
-                    return self.wait_for_terminal_outcome().await;
-                }
-                // Nothing was ingested: report closure if closed, otherwise nothing to do.
-                // Prefer the real terminal error over a generic closed message.
-                if self.is_closed.load(Ordering::Relaxed) || self.close.has_started() {
-                    return Err(Self::terminal_error_or(&self.server_error_rx, || {
-                        "Cannot flush: stream is closing or closed".to_string()
-                    }));
-                }
-                debug!("No batches to flush");
-                return Ok(());
-            }
-        };
+        let guard = self.ingest_mutex.lock().await;
+        if let Some(offset) = self.offset_generator.last() {
+            drop(guard);
+            admitted();
+            // An acknowledgement already received takes precedence over closure.
+            return self.wait_for_offset_internal(offset, "Flush").await;
+        }
 
-        // Defer to the waiter (no early is_closed check): it applies ack-vs-closure
-        // precedence, so a target acknowledged just before closure resolves as Ok(())
-        // instead of a generic "stream is closed" error.
-        self.wait_for_offset_internal(target_offset, "Flush").await
+        // Decide the empty flush while it still owns admission. Releasing it can let
+        // a later close finish before this task runs again.
+        let outcome = if self.admission_closed.load(Ordering::Acquire)
+            && matches!(self.close.state(), CloseState::Open)
+        {
+            None
+        } else if self.is_closed.load(Ordering::Relaxed) || self.close.has_started() {
+            Some(Err(Self::terminal_error_or(&self.server_error_rx, || {
+                "Cannot flush: stream is closing or closed".to_string()
+            })))
+        } else {
+            debug!("No batches to flush");
+            Some(Ok(()))
+        };
+        drop(guard);
+        admitted();
+        match outcome {
+            Some(result) => result,
+            None => self.wait_for_terminal_outcome().await,
+        }
     }
 
     /// Waits asynchronously for the cumulative acknowledgment watermark to reach an offset.
@@ -1054,6 +1071,11 @@ impl ZerobusArrowStream {
     }
 
     async fn close_internal(&self) -> ZerobusResult<()> {
+        self.close_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn close_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
+        let mut admitted = Some(admitted);
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
@@ -1102,20 +1124,33 @@ impl ZerobusArrowStream {
                                 deadline,
                             };
                             self.close.publish(request);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                         }
                         CloseState::Open => {
                             // A failed enqueue or terminal finalization owns admission; both
                             // complete by publishing one shared terminal result.
                             drop(guard);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                             if close_rx.changed().await.is_err() {
                                 return Err(Self::close_coordinator_stopped_error());
                             }
                         }
-                        CloseState::Requested(_) => {}
+                        CloseState::Requested(_) => {
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
+                        }
                         CloseState::Finalized(result) => return result,
                     }
                 }
                 CloseState::Requested(_) => {
+                    if let Some(admitted) = admitted.take() {
+                        admitted();
+                    }
                     if close_rx.changed().await.is_err() {
                         return Err(Self::close_coordinator_stopped_error());
                     }
@@ -1167,6 +1202,15 @@ impl ZerobusArrowStream {
                 "Cannot get unacked batches from an active stream. Stream must be closed first."
                     .to_string(),
             ));
+        }
+
+        #[cfg(feature = "test-hooks")]
+        {
+            let barrier = self.test_hooks.unacked_snapshot.lock().await.take();
+            if let Some(barrier) = barrier {
+                barrier.reached.notify_one();
+                barrier.proceed.notified().await;
+            }
         }
 
         // Drain any still-pending batches (sliced to their un-acked suffix) into the
@@ -1312,6 +1356,29 @@ impl ZerobusArrowStream {
     #[doc(hidden)]
     pub async fn arm_ingest_admission_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
         Self::arm_test_barrier(&self.test_hooks.ingest_admission).await
+    }
+
+    /// Test-only: pause a snapshot before it reads the retained batches.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_unacked_snapshot_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        Self::arm_test_barrier(&self.test_hooks.unacked_snapshot).await
+    }
+
+    /// Test-only: fails the next recreation after replaying its first batch.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_replay_after_first_for_test(&self) {
+        self.test_hooks
+            .fail_replay_after_first
+            .store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn take_replay_failure_for_test(&self) -> bool {
+        self.test_hooks
+            .fail_replay_after_first
+            .swap(false, Ordering::SeqCst)
     }
 
     /// Test-only: parks a recovery-disabled failed enqueue after it claims terminal
@@ -1506,6 +1573,19 @@ mod tests {
     use std::sync::Arc;
 
     use super::{ArrowSchema, ArrowTableProperties, DataType, Field};
+
+    #[test]
+    fn validates_per_stream_inflight_capacity() {
+        let maximum = tokio::sync::Semaphore::MAX_PERMITS;
+        assert!(super::validate_inflight_capacity(1).is_ok());
+        assert!(super::validate_inflight_capacity(maximum).is_ok());
+        for invalid in [0, maximum + 1] {
+            assert!(matches!(
+                super::validate_inflight_capacity(invalid),
+                Err(crate::ZerobusError::InvalidArgument(_))
+            ));
+        }
+    }
 
     #[test]
     fn test_arrow_table_properties() {

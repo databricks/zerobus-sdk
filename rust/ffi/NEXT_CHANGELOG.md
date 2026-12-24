@@ -54,7 +54,14 @@
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
-  rejects sources that imported C Data.
+  with these functions rejects sources that imported C Data.
+- Added `zerobus_sdk_create_arrow_stream_with_auth_async` and
+  `zerobus_arrow_stream_get_unacked_batches_async`. Flush and close now include
+  earlier asynchronous Arrow ingests in submission order.
+- Added `zerobus_sdk_recreate_arrow_stream_with_copy` and
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async` to recover C Data streams
+  without retaining foreign buffers in the replacement. These functions allow
+  one successful replacement per source.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
 

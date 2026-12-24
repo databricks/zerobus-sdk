@@ -3799,6 +3799,40 @@ fn test_async_functions_reject_null_callbacks() {
     rejects_null_callback!(zerobus_arrow_stream_flush_async(arrow_stream));
     rejects_null_callback!(zerobus_arrow_stream_close_async(arrow_stream));
 
+    {
+        use crate::{
+            zerobus_sdk_create_arrow_stream_with_auth_async,
+            zerobus_sdk_recreate_arrow_stream_with_copy_async,
+        };
+        rejects_null_callback!(zerobus_sdk_create_arrow_stream_with_auth_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null()
+        ));
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = crate::CStreamAuthKind::HEADERS_PROVIDER;
+        auth.headers_callback = Some(headers);
+        auth.user_data = provider_data;
+        auth.free_user_data = Some(free_user_data);
+        rejects_null_callback!(zerobus_sdk_create_arrow_stream_with_auth_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            ptr::null()
+        ));
+        assert_eq!(free_count.load(Ordering::SeqCst), 3);
+        rejects_null_callback!(zerobus_sdk_recreate_arrow_stream_with_copy_async(
+            sdk,
+            arrow_stream
+        ));
+    }
+
     #[cfg(feature = "avro")]
     {
         use crate::{
@@ -3827,7 +3861,7 @@ fn test_async_functions_reject_null_callbacks() {
             &auth,
             ptr::null()
         ));
-        assert_eq!(free_count.load(Ordering::SeqCst), 3);
+        assert_eq!(free_count.load(Ordering::SeqCst), 4);
         rejects_null_callback!(zerobus_stream_ingest_avro_record_async(
             stream,
             bytes.as_ptr(),
@@ -4219,7 +4253,7 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
-async fn panicking_create_future() -> ZerobusResult<Arc<ZerobusArrowStream>> {
+async fn panicking_create_future() -> ZerobusResult<ZerobusArrowStream> {
     panic!("arrow async create task boom");
 }
 
