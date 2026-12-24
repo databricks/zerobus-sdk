@@ -1,5 +1,6 @@
 import asyncio
 
+import grpc
 import pytest
 
 from tests.fakes import FakeHarness, FakeMock
@@ -220,7 +221,8 @@ def test_guard_rail_silent_on_error_matrix():
 
 
 def test_guard_rail_silent_for_sdk_with_no_wired_tuples():
-    # go has no wired tuples, so an all-NOT_WIRED matrix is not a dead gate (Teodor's false positive).
+    # An SDK with no wired tuples (go is not in the capability table) gives an all-NOT_WIRED/absent
+    # matrix, which is not a dead gate (Teodor's false positive).
     sc = Scenario("t", _happy, None)
     unwired = [RunResult(Plan("go", "grpc", "proto", Classification(State.NOT_WIRED, "x")), State.NOT_WIRED, "x")]
     assert guard_rail_error(sc, "go", unwired, unrestricted=True) is None
@@ -269,6 +271,51 @@ def test_error_keeps_partial_checks():
     res = asyncio.run(_run_one(Scenario("t", body, None), PLAN, FakeHarness(), m, "127.0.0.1:1"))
     assert res.state is State.ERROR
     assert any(not c.passed and "captured_record_count" in c.description for c in res.checks)
+
+
+def _rejected_body(s):
+    st = s.sdk.create_stream(schema="simple_record")
+    s.sdk.ingest(st, {"id": 1, "message": "\ud800"})
+    s.sdk.flush(st)
+    s.sdk.close(st)
+    s.expect_ingest_rejected(st)
+    s.expect(s.mock.captured_record_count(st), equals=0)
+
+
+def test_ingest_rejected_via_harness_invalid_argument_passes_and_keeps_stream_alive():
+    # The harness refuses to convert the value (INVALID_ARGUMENT). With expect_ingest_rejected
+    # that is the asserted outcome, not ERROR: the record never queues, the stream stays usable,
+    # so flush and close still run.
+    h = FakeHarness(fail_on="ingest_record", fail_code=grpc.StatusCode.INVALID_ARGUMENT)
+    checks = _run(_rejected_body, h, FakeMock(captured_record_count=0))
+    names = [c[0] for c in h.calls]
+    assert "flush" in names and names.count("close_stream") == 1  # stream alive: flush/close ran
+    assert all(c.passed for c in checks)
+    assert any("ingest rejected" in c.description and c.passed for c in checks)
+
+
+def test_ingest_rejected_via_inband_nonretryable_fault_passes():
+    # Some SDKs reject the record in-band (a non-retryable SdkError) rather than at conversion.
+    h = FakeHarness(sdk_fault_on="ingest_record", retryable=False, message="unpaired surrogate")
+    checks = _run(_rejected_body, h, FakeMock(captured_record_count=0))
+    assert all(c.passed for c in checks)
+    rej = [c for c in checks if "ingest rejected" in c.description]
+    assert rej and rej[0].passed and rej[0].actual == "unpaired surrogate"
+    # The record is refused but the stream stays usable, so flush and close still run.
+    assert "flush" in [c[0] for c in h.calls]
+
+
+def test_ingest_accepted_fails_expect_ingest_rejected():
+    # If the record is accepted (no rejection), the assertion fails, and the mock also captured it.
+    checks = _run(_rejected_body, FakeHarness(), FakeMock(captured_record_count=1))
+    assert any("ingest rejected" in c.description and not c.passed for c in checks)
+
+
+def test_other_harness_status_still_errors_even_when_rejection_expected():
+    # Only INVALID_ARGUMENT is a conversion rejection; any other status is a genuine infra ERROR.
+    h = FakeHarness(fail_on="ingest_record", fail_code=grpc.StatusCode.UNAVAILABLE)
+    res = asyncio.run(_run_one(Scenario("t", _rejected_body, None), PLAN, h, FakeMock(), "127.0.0.1:1"))
+    assert res.state is State.ERROR and "UNAVAILABLE" in res.detail
 
 
 def test_captured_record_bytes_missing_is_fail():

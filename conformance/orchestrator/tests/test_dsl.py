@@ -177,6 +177,26 @@ def test_double_close_and_flush_after_close_flagged():
     assert any("flush after close" in p for p in probs), probs
 
 
+def test_expect_ingest_rejected_valid_after_an_ingest():
+    def ok(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+        s.sdk.close(st)
+        s.expect_ingest_rejected(st)
+        s.expect(s.mock.captured_record_count(st), equals=0)
+
+    assert validate(_make(ok, applies=gate(transports=["grpc"]))) == []
+
+
+def test_expect_ingest_rejected_without_an_ingest_flagged():
+    def bad(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.expect_ingest_rejected(st)
+
+    assert any("needs an ingest" in p for p in validate(_make(bad)))
+
+
 def test_create_stream_rejects_empty_schema():
     with pytest.raises(ScenarioError):
         _make(lambda s: s.sdk.create_stream(schema="")).steps
@@ -333,3 +353,38 @@ def test_load_scenarios_handles_dataclass_future_annotations(tmp_path):
         assert "dc_scenario_xyz" in result
     finally:
         REGISTRY.pop("dc_scenario_xyz", None)
+
+
+def test_load_scenarios_walks_subfolders(tmp_path):
+    from zerobus_test_runner.scenario import load_scenarios
+
+    body = (
+        "from zerobus_test_runner import scenario\n"
+        "@scenario()\n"
+        "def {name}(s):\n"
+        "    s.sdk.create_stream(schema='simple_record')\n"
+        "    s.expect(s.mock.call_count(), equals=1)\n"
+    )
+    (tmp_path / "encoding").mkdir()
+    (tmp_path / "encoding" / "field_value_edges.py").write_text(body.format(name="nested_scenario_xyz"))
+    (tmp_path / "_helpers").mkdir()  # a private dir must be skipped
+    (tmp_path / "_helpers" / "util.py").write_text(body.format(name="private_scenario_should_be_skipped"))
+    try:
+        result = load_scenarios(tmp_path)
+        assert "nested_scenario_xyz" in result  # found under a subfolder
+        assert "private_scenario_should_be_skipped" not in result  # under a _-prefixed dir
+    finally:
+        REGISTRY.pop("nested_scenario_xyz", None)
+        REGISTRY.pop("private_scenario_should_be_skipped", None)
+
+
+def test_committed_scenarios_load_and_validate():
+    # Guard the real scenarios/: a bad committed scenario makes load_scenarios raise and every
+    # `conformance/test run` exit 2. push.yml's orchestrator filter includes conformance/scenarios/**.
+    from zerobus_test_runner.paths import SCENARIOS_DIR
+    from zerobus_test_runner.scenario import load_scenarios
+
+    scenarios = load_scenarios(SCENARIOS_DIR)
+    assert scenarios
+    for name, sc in scenarios.items():
+        assert validate(sc) == [], name
