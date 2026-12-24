@@ -602,8 +602,8 @@ catch (ZerobusException)
 readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
 return without error once a caller has received the close result. If that close failed
 before the native close ran and the stream is still open, a later close tries again.
-Callers already waiting for that close still receive its failure. Other stream calls
-wait for a pending close. On successful recreation with `RecreateStream(stream)`, the
+Callers already waiting for that close still receive its failure. During close, new ingests fail immediately with a non-retryable
+`InvalidState` error. Other operations wait for close to finish. On successful recreation with `RecreateStream(stream)`, the
 original stream object is disposed and no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
@@ -837,7 +837,7 @@ continues. A canceled ingest may still become durable. Do not retry it, or you m
 write the record twice. An ingest blocked by the inflight limit may not yet be
 queued, so a concurrent flush may not include it. A later wait or flush can confirm
 a canceled wait or flush.
-After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
+After a canceled close, use another `CloseAsync` to join it and observe any failure.
 If close fails, a later close reports the failure only if no caller has received it,
 and tries again if that close failed before the native close ran and the stream is
 still open. Callers already waiting for the same close still receive its failure.
@@ -854,8 +854,9 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
 (about ten minutes with the default timeout), plus close overhead. `DisposeAsync` waits
-for async operations and the close without blocking. If every wait for a close was
-canceled and that close fails, disposal frees the stream and then reports the failure.
+for async operations and the close without blocking. Disposal logs unobserved close
+failures after freeing the stream. Call `Close()` or `CloseAsync()` before disposal
+to handle delivery errors explicitly.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits

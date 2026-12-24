@@ -44,10 +44,11 @@
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
-- While `CloseAsync` runs, other calls on the stream wait until the close ends:
-  sync calls (`IsClosed()` included) block and async calls complete after it.
-  Before, they reached the closing stream at once. Migration: stop calling the
-  stream once a close starts, or pass a `CancellationToken` to async calls.
+- New ingests fail immediately with a non-retryable `InvalidState` error while
+  close is in progress. Other operations wait for close to finish. Stop writers
+  before closing. Call `Close()` or `CloseAsync()` to observe delivery errors.
+  `Dispose()` and `DisposeAsync()` log unobserved close failures and release the
+  stream without throwing those errors.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
@@ -66,8 +67,8 @@
   twice. A create canceled after scheduling disposes any stream delivered later.
   Recreate honors cancellation only before native scheduling, including while it
   waits for the source to close; after that it returns a stream or an exception.
-  Disposal waits for canceled native operations and reports a close failure if
-  all close waits were canceled. Except for `CloseAsync`, passing no token adds
+  Disposal waits for canceled native operations and logs any unobserved
+  close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
@@ -260,6 +261,8 @@
   `ZerobusException`.
 
 ### Bug Fixes
+
+- Closing a failed stream now reports a flush failure when it still has unacknowledged records.
 
 - Allow a headers provider to close or dispose the source while synchronous or
   asynchronous recreation opens a replacement. Synchronous recreation from a
