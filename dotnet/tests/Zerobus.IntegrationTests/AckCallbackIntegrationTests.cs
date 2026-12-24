@@ -170,7 +170,8 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         source.Close();
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(source));
-        Assert.That(ex!.IsRetryable, Is.True);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        Assert.That(ex.IsRetryable, Is.True);
         using (var retried = sdk.RecreateStream(source))
         {
             _ = retried.IngestRecord("{\"id\":0}");
