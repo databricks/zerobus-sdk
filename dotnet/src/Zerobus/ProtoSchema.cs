@@ -72,7 +72,11 @@ public sealed class ProtoSchema : IDisposable
     /// <summary>Encodes a JSON record to protobuf bytes.</summary>
     /// <remarks>
     /// Unknown keys are ignored, so a misspelled or extra key is dropped without an error.
-    /// Date and timestamp values use integer days and microseconds. Decimal values use strings.
+    /// A <c>DATE</c> value is an integer count of days since 1970-01-01. A <c>TIMESTAMP</c>
+    /// value is an integer count of microseconds since 1970-01-01 00:00:00 UTC. A
+    /// <c>TIMESTAMP_NTZ</c> value is wall-clock time in microseconds since 1970-01-01 00:00:00,
+    /// with no timezone offset applied. <see cref="DateOnly.DayNumber"/> counts from 0001-01-01,
+    /// so subtract <c>new DateOnly(1970, 1, 1).DayNumber</c>. Decimal values use strings.
     /// A variant value is a string that holds the variant's JSON. Binary values use base64
     /// strings. Arrays are JSON arrays; maps and structs are JSON objects.
     /// Large integers above 2^53 must use strings to keep their precision.

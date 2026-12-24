@@ -68,10 +68,18 @@ await stream.FlushAsync();
 ```
 
 `EncodeJson` ignores unknown keys, so a misspelled or extra key is dropped without
-an error. Dates and timestamps use integer days and microseconds. Decimal values
-use strings. A variant value is a string that holds the variant's JSON. Binary
-uses base64. Arrays are JSON arrays; maps and structs are JSON objects. Use
-strings for integers above 2^53. A missing non-nullable scalar or struct column
+an error. Dates and timestamps are integers counted from 1970-01-01:
+
+- `DATE`: days since 1970-01-01.
+- `TIMESTAMP`: microseconds since 1970-01-01 00:00:00 UTC.
+- `TIMESTAMP_NTZ`: wall-clock time in microseconds since 1970-01-01 00:00:00,
+  with no timezone offset applied.
+
+`DateOnly.DayNumber` counts from 0001-01-01, so subtract
+`new DateOnly(1970, 1, 1).DayNumber`. Decimal values use strings. A variant
+value is a string that holds the variant's JSON. Binary uses base64. Arrays are
+JSON arrays; maps and structs are JSON objects. Use strings for integers above
+2^53. A missing non-nullable scalar or struct column
 fails locally, at any depth. An omitted non-nullable array or map encodes as
 empty. Encode calls can run concurrently; disposal waits for active calls. In
 [`examples/ProtoDynamic`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
