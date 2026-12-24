@@ -58,18 +58,11 @@ where
                     return Err(error);
                 }
                 let delay = retry_delay(base_ms, error.server_retry_delay());
-                if let Some(table_name) = table_name {
-                    tracing::debug!(
-                        table_name = %table_name,
-                        backoff_ms = delay.as_millis() as u64,
-                        "Retrying after a failed attempt"
-                    );
-                } else {
-                    tracing::debug!(
-                        backoff_ms = delay.as_millis() as u64,
-                        "Retrying after a failed attempt"
-                    );
-                }
+                tracing::debug!(
+                    table_name = table_name.map(tracing::field::display),
+                    backoff_ms = delay.as_millis() as u64,
+                    "Retrying after a failed attempt"
+                );
                 tokio::time::sleep(delay).await;
                 retries_used += 1;
             }

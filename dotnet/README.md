@@ -876,8 +876,9 @@ paths and can change in any release, so set filters on the root categories.
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
 
-Debug or Trace on the Zerobus root categories emits a native event per ingest
-call and reduces throughput. Use Information or higher in production.
+Trace on the Zerobus root categories emits a native event per ingest call,
+batch and acknowledgment, and reduces throughput. Debug adds connection,
+lifecycle and recovery diagnostics. Use Information or higher in production.
 
 The native minimum level is probed once, at set time, on the two root
 categories; the most verbose enabled level wins. If no level is enabled, the
