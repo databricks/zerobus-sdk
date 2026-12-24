@@ -6,16 +6,14 @@
     Standalone project (NOT part of dotnet/Zerobus.slnx). It links the real SDK by
     project reference, so dotnet build also runs dotnet/build_native.sh, which builds
     the Rust FFI (rust/ffi) from this checkout and places libzerobus_ffi.so under
-    dotnet/src/Zerobus/runtimes/<RID>/native/. The SDK's BuildNativeLibrary target only
-    runs for the net8.0 TFM, so this harness targets net8.0 (same as dotnet/examples).
+    dotnet/src/Zerobus/runtimes/<RID>/native/.
 
     Package versions mirror dotnet/Directory.Packages.props (central package management
     does not apply outside dotnet/, so the versions are pinned here explicitly).
   -->
 
   <PropertyGroup>
-    <!-- net8.0 is required by the SDK's BuildNativeLibrary target. Allow roll-forward so the
-         harness still runs on a host that has only a newer shared runtime (e.g. .NET 10). -->
+    <!-- Allow the harness to run on hosts that only have the .NET 10 runtime. -->
     <TargetFramework>net8.0</TargetFramework>
     <RollForward>Major</RollForward>
     <AssemblyName>zerobus-testing-harness-dotnet</AssemblyName>
