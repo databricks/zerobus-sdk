@@ -9912,6 +9912,7 @@ mod ffi_submission_order_tests {
         flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
     };
     use databricks_zerobus_ingest_sdk::ZerobusStream;
+    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     use zerobus_ffi::{
         zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
@@ -10127,8 +10128,11 @@ mod ffi_submission_order_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;
         // The first ack is held, and the stream has one slot. Every later call must wait
-        // for capacity, so the order of the waits is what decides the offsets.
+        // for capacity, so the order of the waits is what decides the offsets. The last
+        // ack is held too, so the flush can be checked while the last record is unacked.
         let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        let last_ack_gate = Arc::new(grpc::MockResponseGate::new());
+        let last_offset = ORDER_CALLS as i64 - 1;
         let mut responses = vec![
             MockResponse::CreateStream {
                 stream_id: "test_stream_ffi_async_order".to_string(),
@@ -10139,12 +10143,14 @@ mod ffi_submission_order_tests {
                 gate: Arc::clone(&ack_gate),
             },
         ];
-        responses.extend(
-            (1..ORDER_CALLS as i64).map(|offset| MockResponse::RecordAck {
-                ack_up_to_offset: offset,
-                delay_ms: 0,
-            }),
-        );
+        responses.extend((1..last_offset).map(|offset| MockResponse::RecordAck {
+            ack_up_to_offset: offset,
+            delay_ms: 0,
+        }));
+        responses.push(MockResponse::GatedRecordAck {
+            ack_up_to_offset: last_offset,
+            gate: Arc::clone(&last_ack_gate),
+        });
         mock_server.inject_responses(TABLE_NAME, responses).await;
 
         let (sdk, stream) = create_json_stream(server_url, 1, 30_000).await;
@@ -10178,16 +10184,19 @@ mod ffi_submission_order_tests {
                 outcome.value
             );
         }
+        // Every ingest has its offset, but the last one is not acked: a flush that
+        // covers every earlier call cannot have finished.
+        assert!(
+            matches!(flush.try_recv(), Err(TryRecvError::Empty)),
+            "flush finished before the last earlier ingest was acked"
+        );
+        last_ack_gate.release();
         let flushed = next_outcome(&mut flush).await;
         assert!(
             flushed.success,
             "flush after the ingests failed: {flushed:?}"
         );
-        assert_eq!(
-            mock_server.get_write_count().await,
-            expected_records,
-            "flush returned before every earlier record was sent"
-        );
+        assert_eq!(mock_server.get_write_count().await, expected_records);
 
         let mut close = schedule_close(stream);
         assert!(next_outcome(&mut close).await.success);

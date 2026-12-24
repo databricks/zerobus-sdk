@@ -283,7 +283,8 @@
   that succeeded. Callbacks can run in a different order. The flush's `flush_timeout_ms`
   budget now also covers its wait for that turn, so a flush queued behind a slow earlier
   call can time out sooner. `zerobus_stream_wait_for_offset_async` and
-  `zerobus_stream_close_async` take no turn. Synchronous calls are unchanged.
+  `zerobus_stream_close_async` take no turn. Synchronous calls and the `*_nowait`
+  ingests are unchanged and take no turn.
   Migration: none, unless your code assumed concurrent async calls get offsets in any
   order. Wait for the callback of each async call before a call that must come after it.
 

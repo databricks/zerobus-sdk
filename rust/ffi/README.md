@@ -772,7 +772,8 @@ order, and callbacks can run in a different order. An async flush covers earlier
 async ingests that succeeded, even if their callbacks have not run. Its `flush_timeout_ms`
 budget also covers its wait for that turn. `zerobus_stream_wait_for_offset_async` takes no
 turn. Close takes no turn either, so wait for the callbacks of earlier async calls before
-close. Synchronous calls are not ordered with async calls.
+close. Synchronous calls, including the `*_nowait` ingests, are not ordered with async
+calls, and an async flush does not cover a `*_nowait` ingest that started after it.
 
 ### Producer id
 

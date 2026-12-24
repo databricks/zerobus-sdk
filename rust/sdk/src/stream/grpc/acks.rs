@@ -256,7 +256,11 @@ impl ZerobusStream {
             Some(deadline) => match ticket.wait_until(deadline).await {
                 Ok(admission) => admission,
                 Err(_expired) => {
-                    error!(table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
+                    if let Some(stream_id) = self.stream_id.as_deref() {
+                        error!(stream_id = %stream_id, table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
+                    } else {
+                        error!(table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
+                    }
                     return Err(ZerobusError::StreamClosedError(
                         GrpcStatus::deadline_exceeded("Flush timed out"),
                     ));
