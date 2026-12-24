@@ -1,0 +1,450 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+
+namespace Databricks.Zerobus;
+
+// Owns the native handle and serializes close, dispose, and native operations.
+internal sealed class StreamLifetime
+{
+    private IntPtr _ptr;
+    private int _disposed;
+    private readonly ReaderWriterLockSlim _lifetimeLock = new();
+    private int _inflightAsyncOperations;
+    private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
+    private readonly object _drainLock = new();
+    private Task? _pendingClose;
+    private List<Task>? _closeWaits;
+    private readonly object _owner;
+    private readonly Func<IntPtr, bool> _isClosed;
+    private readonly Action<IntPtr> _close;
+    private readonly Func<IntPtr, Task> _closeAsync;
+    private readonly Action<IntPtr> _free;
+    private readonly bool _closeAlreadyClosed;
+
+    internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
+        Action<IntPtr> close, Func<IntPtr, Task> closeAsync, Action<IntPtr> free, bool closeAlreadyClosed)
+    {
+        _owner = owner;
+        _ptr = ptr;
+        _isClosed = isClosed;
+        _close = close;
+        _closeAsync = closeAsync;
+        _free = free;
+        _closeAlreadyClosed = closeAlreadyClosed;
+    }
+
+    internal Task? PendingClose => Volatile.Read(ref _pendingClose);
+    internal IntPtr TakePointer() => Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+
+    internal IntPtr GetNativePointerForCall()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
+        var ptr = _ptr;
+        ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, _owner);
+        return ptr;
+    }
+
+    internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
+
+    internal Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
+    {
+        TaskCompletionSource? completion = null;
+        IntPtr ptr = IntPtr.Zero;
+        Task pending;
+        Task wait;
+        _lifetimeLock.EnterWriteLock();
+        try
+        {
+            if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            ptr = GetNativePointerForCall();
+            pending = _pendingClose!;
+            if (pending is { IsCompleted: true } && IsCloseObserved(pending))
+            {
+                // A close that failed before the native close ran left the stream open: try again.
+                if (!pending.IsFaulted || _isClosed(ptr))
+                    return Task.CompletedTask;
+                pending = null!;
+            }
+            if (pending is null)
+            {
+                // Each attempt carries its own observed flag, so a late waiter marks only the attempt it joined.
+                completion = new(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = completion.Task;
+                Volatile.Write(ref _pendingClose, pending);
+            }
+            if (synchronous && completion is not null)
+            {
+                wait = pending;
+            }
+            else
+            {
+                wait = ObserveCloseAsync(pending, cancellationToken);
+                _closeWaits ??= [];
+                _closeWaits.RemoveAll(static task => task.IsCompleted);
+                _closeWaits.Add(wait);
+            }
+        }
+        finally { _lifetimeLock.ExitWriteLock(); }
+
+        if (completion is not null)
+        {
+            if (synchronous) RunClose(ptr, completion);
+            else _ = RunCloseAsync(ptr, completion);
+        }
+        return wait;
+    }
+
+    private void RunClose(IntPtr ptr, TaskCompletionSource completion)
+    {
+        try
+        {
+            _asyncOperationsDrained.Wait();
+            BeginAsyncOperation();
+            try
+            {
+                if (_closeAlreadyClosed || !_isClosed(ptr))
+                    _close(ptr);
+            }
+            finally { EndAsyncOperation(); }
+            MarkCloseObserved(completion.Task);
+            completion.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            MarkCloseObserved(completion.Task);
+            completion.TrySetException(ex);
+        }
+    }
+
+    private async Task RunCloseAsync(IntPtr ptr, TaskCompletionSource completion)
+    {
+        try
+        {
+            await WaitForDrainAsync().ConfigureAwait(false);
+            BeginAsyncOperation();
+            try
+            {
+                if (_closeAlreadyClosed || !_isClosed(ptr))
+                    await _closeAsync(ptr).ConfigureAwait(false);
+            }
+            finally { EndAsyncOperation(); }
+            completion.TrySetResult();
+        }
+        catch (Exception ex) { completion.TrySetException(ex); }
+    }
+
+    private async Task ObserveCloseAsync(Task pending, CancellationToken token)
+    {
+        var wait = WithCancellation(pending, token);
+        try { await wait.ConfigureAwait(false); }
+        finally
+        {
+            if (!wait.IsCanceled)
+                MarkCloseObserved(pending);
+        }
+    }
+
+    private static void MarkCloseObserved(Task attempt) => Volatile.Write(ref ((StrongBox<int>)attempt.AsyncState!).Value, 1);
+
+    private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
+
+    internal async ValueTask DisposeAsync()
+    {
+        if (!BeginDispose()) return;
+
+        IntPtr ptr = IntPtr.Zero;
+        var shouldClose = false;
+        Exception? closeError = await UnobservedCloseErrorAsync().ConfigureAwait(false);
+        await WaitForDrainAsync().ConfigureAwait(false);
+
+        using (WithWriteLock())
+        {
+            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            shouldClose = NeedsClose(ptr);
+        }
+
+        if (shouldClose)
+        {
+            try
+            {
+                await _closeAsync(ptr).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                closeError ??= ex;
+            }
+        }
+
+        _free(ptr);
+        GC.SuppressFinalize(_owner);
+
+        if (closeError is not null)
+            ExceptionDispatchInfo.Capture(closeError).Throw();
+    }
+
+    internal void Dispose(bool disposing)
+    {
+        if (!BeginDispose()) return;
+
+        Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
+        using var handle = WithWriteLock();
+        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        if (ptr == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (disposing && NeedsClose(ptr))
+        {
+            try
+            {
+                _close(ptr);
+            }
+            catch (Exception ex)
+            {
+                closeError ??= ex;
+            }
+        }
+
+        _free(ptr);
+
+        if (disposing && closeError is not null)
+            ExceptionDispatchInfo.Capture(closeError).Throw();
+    }
+
+    private bool NeedsClose(IntPtr ptr) =>
+        (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
+
+    internal bool BeginDispose()
+    {
+        _lifetimeLock.EnterWriteLock();
+        try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
+        finally { _lifetimeLock.ExitWriteLock(); }
+    }
+
+    private async Task<Exception?> UnobservedCloseErrorAsync()
+    {
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is null) return null;
+        Exception? error = null;
+        try { await pending.ConfigureAwait(false); }
+        catch (Exception ex) { error = ex; }
+        // Let the close waits registered before dispose update the observed flag first.
+        if (_closeWaits is not null)
+        {
+            try { await Task.WhenAll(_closeWaits).ConfigureAwait(false); } catch { }
+        }
+        return IsCloseObserved(pending) ? null : error;
+    }
+
+    private Task WaitForDrainAsync()
+    {
+        if (_asyncOperationsDrained.IsSet) return Task.CompletedTask;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
+            static (state, _) => ((TaskCompletionSource)state!).TrySetResult(),
+            completion, Timeout.Infinite, executeOnlyOnce: true);
+        return completion.Task;
+    }
+
+    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken) : task;
+    }
+
+    private static Task WithCancellation(Task task, CancellationToken cancellationToken)
+    {
+        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken) : task;
+    }
+
+    private static async Task<T> WaitWithCancellationAsync<T>(Task<T> task, CancellationToken token)
+    {
+        try { return await task.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            ObserveFault(task);
+            throw;
+        }
+    }
+
+    private static async Task WaitWithCancellationAsync(Task task, CancellationToken token)
+    {
+        try { await task.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            ObserveFault(task);
+            throw;
+        }
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T WithReadLock<T>(Func<IntPtr, T> call)
+    {
+        using var handle = WithReadLock();
+        return call(GetNativePointerForCall());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void WithReadLock(Action<IntPtr> call)
+    {
+        using var handle = WithReadLock();
+        call(GetNativePointerForCall());
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
+        bool cancelResultWait = false)
+    {
+        _lifetimeLock.EnterReadLock();
+        try
+        {
+            var ptr = GetNativePointerForCall();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is not null && !pending.IsCompleted)
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait);
+            // Checked under the lock, so a cancel during a close wait starts no native call.
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<T>(cancellationToken);
+            BeginAsyncOperation();
+            Task<T> task;
+            try { task = CompleteAsyncOperation(call(ptr)); }
+            catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
+            catch { EndAsyncOperation(); throw; }
+            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Task WithReadLockAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken = default,
+        bool cancelResultWait = false)
+    {
+        _lifetimeLock.EnterReadLock();
+        try
+        {
+            var ptr = GetNativePointerForCall();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is not null && !pending.IsCompleted)
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait);
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
+            BeginAsyncOperation();
+            Task task;
+            try { task = CompleteAsyncOperation(call(ptr)); }
+            catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException(ex); }
+            catch { EndAsyncOperation(); throw; }
+            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
+    }
+
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
+        bool cancelResultWait)
+    {
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        return await WithReadLockAsync(call, cancellationToken, cancelResultWait).ConfigureAwait(false);
+    }
+
+    private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken,
+        bool cancelResultWait)
+    {
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        await WithReadLockAsync(call, cancellationToken, cancelResultWait).ConfigureAwait(false);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal LockHandle WithReadLock()
+    {
+        while (true)
+        {
+            _lifetimeLock.EnterReadLock();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is null || pending.IsCompleted)
+                return new LockHandle(this, write: false);
+            _lifetimeLock.ExitReadLock();
+            try { pending.GetAwaiter().GetResult(); } catch { /* run against the closed stream */ }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal LockHandle WithWriteLock()
+    {
+        _lifetimeLock.EnterWriteLock();
+        _asyncOperationsDrained.Wait();
+        return new LockHandle(this, write: true);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void BeginAsyncOperation()
+    {
+        if (Interlocked.Increment(ref _inflightAsyncOperations) == 1)
+        {
+            lock (_drainLock)
+            {
+                if (Volatile.Read(ref _inflightAsyncOperations) > 0)
+                    _asyncOperationsDrained.Reset();
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EndAsyncOperation()
+    {
+        if (Interlocked.Decrement(ref _inflightAsyncOperations) == 0)
+        {
+            lock (_drainLock)
+            {
+                if (Volatile.Read(ref _inflightAsyncOperations) == 0)
+                    _asyncOperationsDrained.Set();
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private async Task<T> CompleteAsyncOperation<T>(Task<T> task)
+    {
+        try
+        {
+            return await task.ConfigureAwait(false);
+        }
+        finally
+        {
+            EndAsyncOperation();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private async Task CompleteAsyncOperation(Task task)
+    {
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        finally
+        {
+            EndAsyncOperation();
+        }
+    }
+
+    internal readonly struct LockHandle(StreamLifetime owner, bool write) : IDisposable
+    {
+        public void Dispose() { if (write) owner._lifetimeLock.ExitWriteLock(); else owner._lifetimeLock.ExitReadLock(); }
+    }
+
+}
