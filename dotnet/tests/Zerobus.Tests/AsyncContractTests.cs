@@ -193,19 +193,11 @@ public class AsyncContractTests
         var disposed = new ZerobusArrowStream(IntPtr.Zero);
         disposed.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(disposed, cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(disposed));
         using var stream = new ZerobusArrowStream(IntPtr.Zero);
         Assert.That(sdk.RecreateStreamAsync(stream, cts.Token).IsCanceled, Is.True);
         sdk.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(stream, cts.Token));
-    }
-
-    [Test]
-    public void RecreateArrowAsync_DisposedStream_ThrowsAtCall()
-    {
-        using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var stream = new ZerobusArrowStream(IntPtr.Zero);
-        stream.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(stream));
     }
 
     [Test]

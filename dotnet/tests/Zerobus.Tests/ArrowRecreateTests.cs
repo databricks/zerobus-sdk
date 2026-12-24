@@ -45,6 +45,30 @@ public class ArrowRecreateTests
     }
 
     [Test]
+    public void Recreate_SecondClaimFailsWithoutWaitingForTheLock()
+    {
+        // A running recreate holds the read lock. A second claim must fail with InvalidState
+        // before it asks for the write lock; on this thread a lock wait would throw
+        // LockRecursionException instead.
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusArrowStream)
+            .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(stream)!;
+        stream.ClaimRecreate();
+        lifetimeLock.EnterReadLock();
+        try
+        {
+            var ex = Assert.Throws<ZerobusException>(stream.ClaimRecreate);
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        }
+        finally
+        {
+            lifetimeLock.ExitReadLock();
+            stream.ReleaseRecreate();
+        }
+    }
+
+    [Test]
     public async Task RecreateOperation_IgnoresCancellationAfterScheduling_AndBlocksOtherCalls()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

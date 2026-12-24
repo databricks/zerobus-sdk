@@ -386,14 +386,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     // Block new operations while recreation snapshots and replays the closed source.
     internal void ClaimRecreate()
     {
+        ThrowIfDisposed();
+        // Claim first, so a second recreate fails at once instead of waiting for the lock.
+        if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
+            throw new ZerobusException("The source stream is already claimed for recreation.",
+                isRetryable: false, ZerobusErrorCode.InvalidState, null);
+        // The write lock is only a barrier: calls that started before the claim finish first.
         _lifetimeLock.EnterWriteLock();
-        try
-        {
-            ThrowIfDisposed();
-            if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
-                throw new ZerobusException("The source stream is already claimed for recreation.",
-                    isRetryable: false, ZerobusErrorCode.InvalidState, null);
-        }
+        try { ThrowIfDisposed(); }
+        catch { ReleaseRecreate(); throw; }
         finally { _lifetimeLock.ExitWriteLock(); }
     }
 
