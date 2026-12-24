@@ -657,8 +657,9 @@ The last call between `zerobus_sdk_builder_disable_tls` and any TLS setter wins.
 A TLS setter after `disable_tls` turns TLS on again and uses the settings of
 all earlier TLS setters. `disable_tls` after a TLS setter selects a plaintext
 channel.
-TLS settings apply to an `https://` endpoint or one with no scheme; an
-`http://` endpoint is always plaintext and ignores them.
+TLS settings apply to an `https://` endpoint or one with no scheme. An
+`http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
+settings the SDK cannot read or use still fail stream creation.
 
 ### JSON/protobuf stream handle lifetime
 

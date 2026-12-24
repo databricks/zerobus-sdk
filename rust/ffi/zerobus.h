@@ -1369,8 +1369,9 @@ void zerobus_sdk_builder_token_refresh_buffer_ms(struct CZerobusSdkBuilder *buil
  * Disables TLS. TLS is on by default. The last call between this function
  * and any TLS setter wins: a later TLS setter turns TLS on again with the
  * settings of all earlier TLS setters. TLS settings apply to an `https://`
- * endpoint or one with no scheme; an `http://` endpoint is always plaintext
- * and ignores them. No-op on null.
+ * endpoint or one with no scheme. An `http://` endpoint is always plaintext:
+ * TLS settings do not protect it, but TLS settings the SDK cannot read or use
+ * still fail stream creation. No-op on null.
  */
 void zerobus_sdk_builder_disable_tls(struct CZerobusSdkBuilder *builder);
 
