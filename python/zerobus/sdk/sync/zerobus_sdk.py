@@ -37,7 +37,7 @@ Example:
     >>> stream.close()
 """
 
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
@@ -475,7 +475,12 @@ class ZerobusSdk:
             rust_stream = self._inner.create_stream(client_id, client_secret, table_properties, options)
         return ZerobusStream(rust_stream, avro_encoder=avro_encoder)
 
-    def create_unary_client(self, table_name: str, auth, options: Optional[UnaryClientOptions] = None):
+    def create_unary_client(
+        self,
+        table_name: str,
+        auth: Union[OAuthCredentials, PersonalAccessToken, FederatedToken, _core.HeadersProvider],
+        options: Optional[UnaryClientOptions] = None,
+    ) -> "UnaryClient":
         """
         Create a unary client that ingests JSON records into one table without
         opening a stream.
@@ -498,7 +503,8 @@ class ZerobusSdk:
         Raises:
             ValueError: ``auth`` is not one of the types above, or an option is out
                 of range (see :class:`UnaryClientOptions`).
-            NonRetriableException: The endpoint or the credentials are invalid.
+            NonRetriableException: The table name is empty or the endpoint cannot
+                be parsed. Credentials are first used on the first call.
         """
         if isinstance(auth, OAuthCredentials):
             return self._inner.create_unary_client(

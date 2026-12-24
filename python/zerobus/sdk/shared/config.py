@@ -144,6 +144,8 @@ Args:
         Default: 2000
     server_lack_of_ack_timeout_ms: Timeout in milliseconds for each call attempt,
         from getting the headers until the server confirms the batch is durable.
+        This bound assumes HeadersProvider.get_headers() and the IdP supplier
+        return promptly. The timeout cannot interrupt a blocking callback.
         Must be greater than 0. Default: 60000
     max_ingest_payload_bytes: Maximum request body size in bytes per call, counting
         the brackets and commas of the JSON array of records. A larger batch raises

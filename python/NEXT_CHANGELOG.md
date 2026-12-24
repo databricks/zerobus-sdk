@@ -175,6 +175,10 @@
 
 ### API Changes
 
+- Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` and `UnaryClient`
+  to `zerobus` and `zerobus.sdk.sync`, `UnaryClientOptions` and `UnaryIngestResult` to
+  `zerobus`, `zerobus.sdk.sync` and `zerobus.sdk.shared`, and `OAuthCredentials` to
+  `zerobus` and `zerobus.sdk.shared`.
 - Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
   `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
   The options accept `None` (unset); the builder method takes an integer only. A

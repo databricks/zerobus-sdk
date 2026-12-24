@@ -21,8 +21,9 @@ IdpTokenSupplier = Callable[[], Union[str, Awaitable[str]]]
 
 @dataclass(frozen=True)
 class FederatedToken:
-    """Authenticate a Zerobus stream by federating an external IdP token, passed as
-    the ``auth`` argument to ``create_stream``.
+    """Authenticate a Zerobus stream or unary client by federating an external IdP
+    token, passed as the ``auth`` argument to ``create_stream`` or
+    ``create_unary_client``.
 
     Immutable: a distinct callback is a distinct ``FederatedToken``. Because
     ``_cache_identity`` is fixed at construction and partitions the account-level
@@ -74,21 +75,22 @@ def _require_non_empty_token(token: str) -> str:
 
 @dataclass(frozen=True)
 class PersonalAccessToken:
-    """Authenticate a Zerobus stream with a Databricks personal access token (PAT),
-    passed as the ``auth`` argument to ``create_stream``.
+    """Authenticate a Zerobus stream or unary client with a Databricks personal
+    access token (PAT), passed as the ``auth`` argument to ``create_stream`` or
+    ``create_unary_client``.
 
     Private Preview: PAT authentication for Zerobus requires server-side
     enablement.
 
     The PAT must be created with the ``zerobus`` API scope in the workspace that the
     Zerobus endpoint belongs to. The SDK sends it as a bearer token and cannot refresh
-    it: once it expires or is revoked, creating or recovering a stream fails with an
-    authentication error.
+    it: once it expires or is revoked, creating or recovering a stream, or making a
+    unary call, fails with an authentication error.
 
-    Works with ``create_stream`` only; persistent streams take the token through
-    ``PersistentStreamBuilder.personal_access_token`` instead, and Arrow Flight streams
-    do not support PAT authentication yet. ``ZerobusSdk`` still needs the workspace URL,
-    but PAT authentication does not use it.
+    Works with ``create_stream`` and ``create_unary_client``. Persistent streams take
+    the token through ``PersistentStreamBuilder.personal_access_token`` instead.
+    Arrow Flight streams do not support PAT authentication yet. ``ZerobusSdk`` still
+    needs the workspace URL, but PAT authentication does not use it.
 
     The token is left out of ``repr()``, so printing or logging the object does not
     reveal it.

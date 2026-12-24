@@ -7,15 +7,20 @@ real server are needed. The success path and the server round trip are covered b
 the Rust core tests.
 """
 
+import gc
+import weakref
+
 import pytest
 
 from tests.retry_helpers import Headers, RefusingEndpoint
+from tests.test_federated_exchange import CountingSupplier, MockTokenEndpoint
 from zerobus import (
     FederatedToken,
     NonRetriableException,
     OAuthCredentials,
     PersonalAccessToken,
     RecordType,
+    UnaryClient,
     UnaryClientOptions,
     UnaryIngestResult,
     ZerobusException,
@@ -84,7 +89,9 @@ def test_create_rejects_negative_retry_settings(name):
 @pytest.mark.parametrize("record_type", [RecordType.UNSPECIFIED, RecordType.JSON])
 def test_create_accepts_json_record_types(record_type):
     sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
-    assert sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(record_type=record_type)) is not None
+    assert isinstance(
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(record_type=record_type)), UnaryClient
+    )
 
 
 @pytest.mark.parametrize("record_type", [RecordType.PROTO, RecordType.AVRO])
@@ -113,6 +120,30 @@ def test_auth_federated_dispatch():
     ((_, _, kwargs),) = fake.calls
     assert kwargs["databricks_client_id"] == "sp-1"
     assert isinstance(kwargs["idp_supplier"], core.IdpSupplier)
+
+
+def test_native_federated_client_keeps_supplier_after_gc():
+    token_endpoint = MockTokenEndpoint()
+    try:
+        with RefusingEndpoint(GRPC_UNAVAILABLE) as endpoint:
+            sdk = ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", token_endpoint.url)
+            supplier = CountingSupplier("unary-gc")
+            supplier_ref = weakref.ref(supplier)
+            auth = FederatedToken(supplier)
+            client = sdk.create_unary_client(TABLE, auth, _fast_retries())
+            del auth, supplier
+            gc.collect()
+
+            with pytest.raises(ZerobusException) as info:
+                client.ingest_records([{"id": 1}])
+            assert not isinstance(info.value, NonRetriableException)
+            assert endpoint.attempts == 3
+            retained_supplier = supplier_ref()
+            assert retained_supplier is not None
+            assert retained_supplier.calls == 1
+            assert len(token_endpoint.requests) == 1
+    finally:
+        token_endpoint.close()
 
 
 def test_auth_headers_provider_dispatch():

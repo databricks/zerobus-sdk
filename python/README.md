@@ -348,7 +348,7 @@ client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name
 
 `UnaryClientOptions` takes `recovery` (default `True`), `recovery_retries` (4), `recovery_backoff_ms` (2000), `server_lack_of_ack_timeout_ms` (60000, per attempt), `max_ingest_payload_bytes` (10 MiB minus 64 KiB, counting the JSON array brackets and commas) and `record_type`. The timeout and the payload limit must be greater than 0, or creating the client raises `ValueError`. `record_type` is `RecordType.UNSPECIFIED` (the default) or `RecordType.JSON`, which both mean JSON; `PROTO` and `AVRO` raise `ValueError`.
 
-With the default options, one call can take up to about 316 s before it fails: 5 attempts of up to 60 s each, plus 4 waits of up to 4 s each. A server retry hint makes the waits longer.
+With the default options, one call can take up to about 316 s before it fails: 5 attempts of up to 60 s each, plus 4 waits of up to 4 s each. This bound assumes `HeadersProvider.get_headers()` and the IdP supplier return promptly. The attempt timeout cannot interrupt a blocking callback. A server retry hint makes the waits longer.
 
 See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) for a complete example.
 
@@ -373,10 +373,10 @@ stream = sdk.create_stream(
 
 ### External-IdP federation (e.g. Entra ID)
 
-Use `auth=FederatedToken(...)` to authenticate with an external identity
-provider instead of a Databricks OAuth secret. You provide a callback that
-returns the current external IdP token; the SDK exchanges it for a
-Zerobus-scoped Databricks token (RFC 8693 token exchange) and caches and
+Use `auth=FederatedToken(...)` with `create_stream()` or `create_unary_client()` to
+authenticate with an external identity provider instead of a Databricks OAuth secret.
+You provide a callback that returns the current external IdP token. The SDK exchanges
+it for a Zerobus-scoped Databricks token (RFC 8693 token exchange) and caches and
 refreshes that token for you. The callback may be synchronous (sync SDK) or
 asynchronous (async SDK).
 
@@ -427,14 +427,14 @@ See [`examples/sync_example_federated.py`](examples/sync_example_federated.py) f
 Use `auth=PersonalAccessToken(...)` to authenticate with a Databricks personal access
 token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
 Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or
-recovers a stream. It does not exchange, cache, or refresh the token. Once the token
-expires or is revoked, creating or recovering a stream fails with
-`NonRetriableException`.
+recovers a stream, or ingests a unary batch. It does not exchange, cache, or refresh the
+token. Once the token expires or is revoked, creating or recovering a stream, or making
+a unary call, fails with `NonRetriableException`.
 
-PAT authentication works with `create_stream()` and, through `personal_access_token()`,
-with the persistent stream builder. Arrow Flight streams (`create_arrow_stream()`) do not
-support it yet. `ZerobusSdk` still needs the workspace URL, but PAT authentication does
-not use it.
+PAT authentication works with `create_stream()`, `create_unary_client()` and, through
+`personal_access_token()`, the persistent stream builder. Arrow Flight streams
+(`create_arrow_stream()`) do not support it yet. `ZerobusSdk` still needs the workspace
+URL, but PAT authentication does not use it.
 
 ```python
 import os
