@@ -112,4 +112,47 @@ public class NativeTestHelper {
 
   /** Returns the native methods this library instance successfully registered. */
   public static native String[] nativeTestRegisteredMethods();
+
+  /**
+   * Starts an in-process mock Zerobus server, once per JVM, and returns its endpoint.
+   *
+   * @return the mock server's {@code http://} endpoint
+   */
+  static native String nativeTestStartStatsMockServer();
+
+  /**
+   * Scripts the mock server for one stream on the given table: it opens, holds the acknowledgment
+   * up to {@code firstAckOffset} until {@link #nativeTestReleaseStatsGate()}, then acknowledges up
+   * to {@code secondAckOffset} immediately when it is not negative.
+   *
+   * @param table the table name the stream will be created for
+   * @param firstAckOffset the offset acknowledged once the gate is released
+   * @param secondAckOffset the offset acknowledged next, or a negative value for none
+   */
+  static native void nativeTestInjectStatsGatedScript(
+      String table, long firstAckOffset, long secondAckOffset);
+
+  /** Releases the acknowledgment held by {@link #nativeTestInjectStatsGatedScript}. */
+  static native void nativeTestReleaseStatsGate();
+
+  /**
+   * Scripts the mock server for one stream on the given table: it opens, then fails with a gRPC
+   * status.
+   *
+   * @param table the table name the stream will be created for
+   * @param code the numeric gRPC status code of the failure
+   * @param retryDelayMillis the {@code RetryInfo} delay to attach, or a negative value for none
+   */
+  static native void nativeTestInjectStatsErrorScript(
+      String table, int code, long retryDelayMillis);
+
+  static native void nativeTestArmStatsRead();
+
+  static native boolean nativeTestAwaitStatsRead(long timeoutMs);
+
+  static native void nativeTestArmIngestPending();
+
+  static native boolean nativeTestAwaitIngestPending(long timeoutMs);
+
+  static native void nativeTestReleaseStatsHooks();
 }

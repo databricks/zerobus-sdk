@@ -85,6 +85,16 @@ public class BatchIngestionExample {
             });
             System.out.println("  10 batches (" + (10 * BATCH_SIZE) + " records) ingested, last acknowledged");
 
+            StreamStats stats = stream.getStats();
+            System.out.println("  Stats: in flight=" + stats.getRecordsInFlight()
+                + ", reconnects=" + stats.getReconnects());
+            stats.getLastAckedOffset().ifPresent(o -> System.out.println("  Last acked offset: " + o));
+            stats.getLastError().ifPresent(e -> {
+                System.out.println("  Last error: " + e.getMessage());
+                e.getGrpcStatusCode().ifPresent(code -> System.out.println("  gRPC status code: " + code));
+                e.getRetryDelay().ifPresent(delay -> System.out.println("  Server retry delay: " + delay));
+            });
+
             // === Pre-encoded: List of byte arrays ===
             System.out.println("\nPre-encoded (List<byte[]>):");
 
@@ -144,6 +154,7 @@ public class BatchIngestionExample {
         System.out.println("  Unacked batches: " + unackedBatches.size());
 
         System.out.println("\nNote: After successful flush/close, unacked counts should be 0.");
+        System.out.println("Stats after close: " + stream.getStats());
 
         // === Demonstrate recreateStream ===
         System.out.println("\n--- Demonstrating recreateStream ---");

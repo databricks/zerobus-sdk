@@ -25,6 +25,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
   - [Offset-Based API (Recommended)](#offset-based-api-recommended)
   - [Future-Based API (Deprecated)](#future-based-api-deprecated)
 - [Configuration](#configuration)
+- [Stream Statistics](#stream-statistics)
 - [Logging](#logging)
 - [Error Handling](#error-handling)
 - [API Reference](#api-reference)
@@ -172,8 +173,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 9 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 9 build before upgrading, or remove it from the
+Java SDK 1.12.0 requires JNI ABI 11 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 11 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -1349,6 +1350,33 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 
 `ackCallback` is not supported for Arrow Flight streams. Configuring it on `StreamBuilder` before calling `ArrowStreamBuilder.build()` throws `IllegalStateException`.
 
+## Stream Statistics
+
+Every ephemeral stream class (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`) has `getStats()`, which returns an immutable `StreamStats` snapshot of the stream's counters:
+
+```java
+StreamStats stats = stream.getStats();
+System.out.println("in flight: " + stats.getRecordsInFlight());
+stats.getLastAckedOffset().ifPresent(o -> System.out.println("last acked offset: " + o));
+System.out.println("reconnects: " + stats.getReconnects());
+stats.getLastError().ifPresent(e -> {
+    System.out.println("last error (retryable=" + e.isRetryable() + "): " + e.getMessage());
+    e.getGrpcStatusCode().ifPresent(code -> System.out.println("gRPC status code: " + code));
+    e.getRetryDelay().ifPresent(delay -> System.out.println("server retry delay: " + delay));
+});
+```
+
+- `getRecordsInFlight()` counts records accepted by ingest that the server has not yet acknowledged. It counts records, not batches. A batch of N records adds N.
+- `getLastAckedOffset()` is empty until the first acknowledgment. It is the offset of the most recent batch the server fully acknowledged, and it never decreases.
+- `getReconnects()` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
+- `getLastError()` is the most recent error the stream recorded, including errors it recovered from. It is kept after a successful recovery. A server close that ends the stream is recorded, including one with recovery turned off.
+- `getLastError().getGrpcStatusCode()` is the numeric gRPC status code of the last error, such as 8 for `RESOURCE_EXHAUSTED` or 14 for `UNAVAILABLE`. Branch on it instead of parsing the message. It is empty when the recorded error keeps no gRPC status, such as a local validation error; an empty value does not prove the error was local, since some errors built from a server status keep no code, for example when the server rejects an Arrow Flight reconnect because of its schema. The code is the one on the error the SDK recorded, so the SDK can set it without a server status: when the server stops acknowledging, the code is 4 (`DEADLINE_EXCEEDED`). On gRPC streams, a server `INVALID_ARGUMENT` that ends a stream keeps its code in the stats, although `flush()` and `waitForOffset()` throw it as a `NonRetriableException` with the invalid-argument message.
+- `getLastError().getRetryDelay()` is the delay the server sent in the `RetryInfo` detail of the status. It is empty when the error has no gRPC status or the server sent none. It is the server's hint: it does not authorize a retry and does not report how long the SDK waited, since the SDK honors it only for `RESOURCE_EXHAUSTED`.
+
+`getStats()` reads in-memory counters. It never waits for the stream's ingest or acknowledgment work, so it can be called from another thread while the ingest thread is blocked, for example waiting for capacity. It can also overlap a `close()` made by the owning thread; closing from several threads at once is not supported. `isClosed()`, unlike `getStats()`, waits for a call in progress on the owning thread, such as a `flush()` for up to `flushTimeoutMs`. Persistent streams do not have `getStats()`. After `close()`, it returns the snapshot taken when the stream closed.
+
+The fields are read one at a time, so a snapshot taken during concurrent ingest can mix values from slightly different moments. Multiplexed streams do not expose these counters.
+
 ## Logging
 
 The Databricks Zerobus Ingest SDK for Java uses the standard [SLF4J logging framework](https://www.slf4j.org/). The SDK uses `slf4j-api`, which must be on your classpath. An SLF4J implementation brings it in. **You need to add an SLF4J implementation** to your classpath to see log output.
@@ -1739,7 +1767,7 @@ List<EncodedBatch> getUnackedBatches() throws ZerobusException
 ```
 Returns unacknowledged records grouped by batch.
 
-**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getStats()`, `getTableName()`, `getOptions()`
 
 ---
 
@@ -1788,7 +1816,7 @@ List<EncodedBatch> getUnackedBatches() throws ZerobusException
 ```
 Returns unacknowledged records grouped by batch.
 
-**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getStats()`, `getTableName()`, `getOptions()`
 
 ---
 
@@ -1824,7 +1852,7 @@ List<EncodedBatch> getUnackedBatches() throws ZerobusException
 ```
 Returns unacknowledged records as raw Avro datums, or grouped by batch.
 
-**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getStats()`, `getTableName()`, `getOptions()`
 
 ---
 
@@ -1846,7 +1874,7 @@ List<byte[]> getUnackedBatches() throws ZerobusException
 ```
 Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the stream is closed, returns cached data captured at close time. Each element can be re-ingested into a recreated stream, or deserialized with `ArrowStreamReader`.
 
-**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getStats()`, `getTableName()`, `getOptions()`
 
 ---
 
@@ -1971,7 +1999,7 @@ CompletableFuture<Void> ingestRecord(RecordType record) throws ZerobusException
 ```
 Ingests a record and returns a Future that completes on acknowledgment.
 
-**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getStats()`
 
 **Accessors:**
 
@@ -2242,9 +2270,10 @@ callbacks; remaining callbacks may still be pending when it returns.
 
 **What a callback may do.** Keep callbacks to quick, non-blocking work such as logging,
 updating metrics, or incrementing counters, and hand anything else (I/O, retries,
-re-ingesting records) to another thread or executor. Streams are not thread-safe, so that
+re-ingesting records) to another thread or executor. Streams are not generally thread-safe, so that
 thread must not call the stream concurrently with others: queue the work for the thread
-that owns the stream, or guard every call with your own lock. A callback must not call
+that owns the stream, or guard those calls with your own lock. `getStats()` on ephemeral streams
+is safe from any thread, including callbacks. A callback must not call
 stream or SDK methods that block on native work: `ingestRecordOffset`,
 `ingestRecordsOffset`, the deprecated `ZerobusStream.ingestRecord`, `ingestBatch` (Arrow),
 `waitForOffset`, `flush`, `close`, `isClosed`, `getUnackedRecords`, `getUnackedBatches`,
@@ -2268,7 +2297,7 @@ later callbacks are still delivered.
     - `ingestRecordOffset()` + final `flush()` / `waitForOffset(lastOffset)` → High throughput (recommended)
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
-11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance.
+11. Thread safety: `ZerobusSdk` and streams are not generally thread-safe. On ephemeral streams, `getStats()` is safe from any thread, including SDK callbacks; `isClosed()` is safe from a separate monitoring thread, but not from callbacks such as `onAck`, where it can throw `IllegalStateException`. `isClosed()` waits for any ingest, `flush()`, `waitForOffset()`, `getUnacked*()` or `close()` call in progress on the owning thread, up to `flushTimeoutMs` for a flush, so monitor with `getStats()`, which never waits. Synchronize other shared use externally.
 12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing
