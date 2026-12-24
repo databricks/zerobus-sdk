@@ -3,6 +3,7 @@ using NUnit.Framework;
 namespace Databricks.Zerobus.Tests;
 
 [TestFixture]
+[NonParallelizable]
 public class ProtoSchemaTests
 {
     private const string TableJson = """
