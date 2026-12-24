@@ -66,6 +66,8 @@ struct DrainState {
     terminal_error: Option<ZerobusError>,
     /// Explicit close being finalized by this drain, if any.
     close: Option<CloseDrain>,
+    /// Whether the server announced its end of stream with a close signal.
+    close_announced: bool,
 }
 
 struct CloseDrain {
@@ -104,6 +106,7 @@ impl DrainState {
             response_finished,
             terminal_error: None,
             close: Some(close),
+            close_announced: false,
         }
     }
 
@@ -117,6 +120,7 @@ impl DrainState {
             response_finished,
             terminal_error,
             close: None,
+            close_announced: false,
         }
     }
 
@@ -126,6 +130,7 @@ impl DrainState {
             response_finished: false,
             terminal_error: None,
             close: Some(close),
+            close_announced: false,
         }
     }
 }
@@ -448,6 +453,10 @@ impl AckProcessor {
         ZerobusError::StreamClosedError(GrpcStatus::unavailable(ROTATION_MESSAGE))
     }
 
+    fn server_closed_error() -> ZerobusError {
+        ZerobusError::StreamClosedError(GrpcStatus::unknown("Server closed the stream"))
+    }
+
     /// Whether `error` is the rotation sentinel. It is routine, and unrecorded, when the caller closed
     /// during the rotation; a rotation that ends the stream without a caller close is recorded.
     pub(super) fn is_rotation_error(error: &ZerobusError) -> bool {
@@ -674,6 +683,28 @@ impl AckProcessor {
         }
     }
 
+    /// An interrupted rotation ends the close with the unrecorded rotation sentinel, so a
+    /// failure the drain already read is recorded here, as recovery would record it.
+    fn record_before_interrupting_rotation(&self, terminal_error: &Option<ZerobusError>) {
+        if let Some(error) = terminal_error {
+            self.server_error_tx.record(error);
+        }
+    }
+
+    /// Records an end of stream that leaves a close's records unacknowledged, as gRPC does. The
+    /// close may end on its own flush timeout, which isn't recorded.
+    fn record_unacknowledged_close_end(&self, close: Option<&CloseDrain>) {
+        let Some(close) = close else { return };
+        let interrupted_rotation =
+            matches!(&close.selected, Some(Err(error)) if Self::is_rotation_error(error));
+        if !interrupted_rotation
+            && close.request.target_offset.is_some()
+            && !self.close_target_is_acknowledged(close.request)
+        {
+            self.server_error_tx.record(&Self::server_closed_error());
+        }
+    }
+
     /// Half-closes the active request and drains the response under a shared deadline.
     /// Late acknowledgments update retained suffixes but cannot replace a selected result.
     async fn half_close_and_drain_response(
@@ -690,6 +721,7 @@ impl AckProcessor {
             mut response_finished,
             mut terminal_error,
             mut close,
+            mut close_announced,
         } = state;
         request.half_close().await;
         let mut request_eof = Box::pin(request.request_body.wait_for_eof());
@@ -699,6 +731,7 @@ impl AckProcessor {
             // A continuously ready response must not starve close publication.
             if observe_close {
                 if let Some(close_request) = self.close.request() {
+                    self.record_before_interrupting_rotation(&terminal_error);
                     close = Some(CloseDrain::rotation_interrupted(close_request));
                     observe_close = false;
                 }
@@ -722,12 +755,14 @@ impl AckProcessor {
                     match response {
                         Some(Ok(put_result)) => {
                             match FlightAckMetadata::from_bytes(&put_result.app_metadata) {
-                                Ok(ack) if ack.ack_up_to_records > 0 => {
-                                    if let Err(error) = acknowledgments.apply(&ack).await {
-                                        Self::update_rotation_error(&mut terminal_error, error);
+                                Ok(ack) => {
+                                    close_announced |= ack.is_close_signal();
+                                    if ack.ack_up_to_records > 0 {
+                                        if let Err(error) = acknowledgments.apply(&ack).await {
+                                            Self::update_rotation_error(&mut terminal_error, error);
+                                        }
                                     }
                                 }
-                                Ok(_) => {}
                                 Err(error) => {
                                     warn!(target: super::LOG_TARGET, "Failed to parse ack metadata while draining: {error}");
                                 }
@@ -744,12 +779,18 @@ impl AckProcessor {
                             Self::update_rotation_error(&mut terminal_error, error);
                             response_finished = true;
                         }
-                        None => response_finished = true,
+                        None => {
+                            response_finished = true;
+                            if !close_announced {
+                                self.record_unacknowledged_close_end(close.as_ref());
+                            }
+                        }
                     }
                 }
                 published = self.close.wait_for_request(close_rx), if observe_close => {
                     match published {
                         Some(request) => {
+                            self.record_before_interrupting_rotation(&terminal_error);
                             close = Some(CloseDrain::rotation_interrupted(request));
                             observe_close = false;
                         }
@@ -967,6 +1008,8 @@ impl AckProcessor {
     ) -> ZerobusResult<AckProcessOutcome> {
         let ack_timeout = Duration::from_millis(self.options.server_lack_of_ack_timeout_ms);
         let mut connection = ConnectionState::Active;
+        // A close signal announces the server's end of stream, so that end isn't a failure.
+        let mut close_announced = false;
         let mut expiry_tie_winner: Option<PendingBatchIdentity> = None;
         let mut close_after_priority_response = None;
         let mut response_deferred_send_failure = false;
@@ -1039,11 +1082,12 @@ impl AckProcessor {
             }
 
             if matches!(connection, ConnectionState::Draining(_)) {
-                let ConnectionState::Draining(state) =
+                let ConnectionState::Draining(mut state) =
                     replace(&mut connection, ConnectionState::Active)
                 else {
                     unreachable!()
                 };
+                state.close_announced = close_announced;
                 return self
                     .half_close_and_drain_response(
                         response_stream,
@@ -1177,6 +1221,7 @@ impl AckProcessor {
                         }
                     };
 
+                    close_announced |= ack.is_close_signal();
                     if ack.is_close_signal() && matches!(&connection, ConnectionState::Active) {
                         let server_duration_ms = ack.close_stream_duration_ms.unwrap_or(0);
                         let deadlines = Self::rotation_deadlines(
@@ -1264,9 +1309,7 @@ impl AckProcessor {
                         Self::drain_from_waiting(target, TerminalEvent::ResponseError, error)?;
                 }
                 AckEvent::Response(None) => {
-                    let error = ZerobusError::StreamClosedError(GrpcStatus::unknown(
-                        "Server closed the stream",
-                    ));
+                    let error = Self::server_closed_error();
                     let target = match &connection {
                         ConnectionState::Waiting(WaitState::Rotation { deadlines, .. }) => {
                             TerminalDrainTarget::Rotation {
@@ -1313,6 +1356,7 @@ mod tests {
     };
     use crate::grpc_status::GrpcCode;
     use crate::stats::{channel_exporter, StreamStat};
+    use crate::ZerobusResult;
 
     fn one_col_schema() -> Arc<ArrowSchema> {
         Arc::new(ArrowSchema::new(vec![Field::new(
@@ -2192,6 +2236,135 @@ mod tests {
         ] {
             run(case.0, case.1, case.2).await;
         }
+    }
+
+    fn ack_response(
+        offset: OffsetId,
+        records: u64,
+        close_stream_duration_ms: Option<u64>,
+    ) -> Result<PutResult, FlightError> {
+        Ok(PutResult {
+            app_metadata: serde_json::to_vec(&FlightAckMetadata {
+                ack_up_to_offset: offset,
+                ack_up_to_records: records,
+                close_stream_duration_ms,
+            })
+            .unwrap()
+            .into(),
+        })
+    }
+
+    fn one_pending_row() -> (AckProcessor, RequestBodyControl) {
+        let schema = one_col_schema();
+        let semaphore = Arc::new(Semaphore::new(1));
+        let (processor, request_body, _last_ack_rx) = ack_processor(
+            Arc::new(Mutex::new(vec![pending_batch(
+                &semaphore,
+                batch_with_rows(&schema, 1),
+                0,
+                0,
+                1,
+            )])),
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(AtomicU64::new(0)),
+            false,
+        );
+        (processor, request_body)
+    }
+
+    fn assert_interrupted_rotation(outcome: ZerobusResult<AckProcessOutcome>) {
+        let AckProcessOutcome::Close { outcome, .. } = outcome.expect("drain outcome") else {
+            panic!("the close must take over the rotation drain")
+        };
+        let error = outcome.expect_err("the close ends on the rotation sentinel");
+        assert!(AckProcessor::is_rotation_error(&error), "{error:?}");
+    }
+
+    // The rotation reads a server status, and the caller's close lands while the drain is still
+    // half-closing. The close ends on the unrecorded rotation sentinel, so the status is recorded
+    // when the drain takes up the close.
+    #[tokio::test(start_paused = true)]
+    async fn status_read_before_a_close_interrupts_the_rotation_is_recorded() {
+        let (processor, request_body) = one_pending_row();
+        let (response_tx, response_rx) = futures::channel::mpsc::unbounded();
+        response_tx
+            .unbounded_send(ack_response(-1, 0, Some(1_000)))
+            .unwrap();
+        let mut response_stream: FlightResponseStream = Box::pin(response_rx);
+        let mut close_rx = processor.close.subscribe();
+        let process =
+            processor.process_active(&mut response_stream, &request_body, &mut close_rx, true);
+        tokio::pin!(process);
+        assert!(futures::poll!(process.as_mut()).is_pending());
+
+        // Holding the ingest lock parks the drain in its half-close, before it looks for a close.
+        let ingest_guard = processor.ingest_mutex.lock().await;
+        response_tx
+            .unbounded_send(Err(FlightError::Tonic(Box::new(
+                tonic::Status::unavailable("server going away"),
+            ))))
+            .unwrap();
+        assert!(futures::poll!(process.as_mut()).is_pending());
+        processor.close.publish(CloseRequest {
+            target_offset: Some(0),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        drop(ingest_guard);
+
+        assert_interrupted_rotation(process.await);
+        let last = processor
+            .stream_stats
+            .snapshot()
+            .last_error
+            .expect("the status the rotation read must be recorded");
+        assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+        assert!(
+            last.message.contains("server going away"),
+            "{}",
+            last.message
+        );
+    }
+
+    // The rotation drain rejects an acknowledgment for rows that were never sent, then the
+    // caller's close lands while the drain still waits for the response. That failure is
+    // recorded, as recovery would record it without the close.
+    #[tokio::test(start_paused = true)]
+    async fn failure_read_before_a_close_lands_in_the_drain_is_recorded() {
+        let (processor, request_body) = one_pending_row();
+        let (response_tx, response_rx) = futures::channel::mpsc::unbounded();
+        response_tx
+            .unbounded_send(ack_response(-1, 0, Some(0)))
+            .unwrap();
+        let mut response_stream: FlightResponseStream = Box::pin(response_rx);
+        let mut close_rx = processor.close.subscribe();
+        let process =
+            processor.process_active(&mut response_stream, &request_body, &mut close_rx, true);
+        tokio::pin!(process);
+        assert!(futures::poll!(process.as_mut()).is_pending());
+
+        response_tx
+            .unbounded_send(ack_response(0, 2, None))
+            .unwrap();
+        assert!(futures::poll!(process.as_mut()).is_pending());
+        assert!(processor.stream_stats.snapshot().last_error.is_none());
+        processor.close.publish(CloseRequest {
+            target_offset: Some(0),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        assert!(futures::poll!(process.as_mut()).is_pending());
+        drop(response_tx);
+
+        assert_interrupted_rotation(process.await);
+        let last = processor
+            .stream_stats
+            .snapshot()
+            .last_error
+            .expect("the rejected acknowledgment must be recorded");
+        assert!(
+            matches!(last.error, ZerobusError::InvalidStateError(_)),
+            "{:?}",
+            last.error
+        );
     }
 
     #[test]

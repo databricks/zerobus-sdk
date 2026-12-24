@@ -386,10 +386,6 @@ mod grpc_stream_stats {
         Ok(())
     }
 
-    // The supervisor gives a parked sender this long after the receiver ends, well under the
-    // close's one-second shutdown budget.
-    const SENDER_TEARDOWN_WAIT: Duration = Duration::from_millis(600);
-
     // The caller's flush times out with a record unacknowledged. The server's end of stream during
     // the close is not the answer to a clean close, so it is recorded. Virtual time moves only when
     // the test advances it, so the close's shutdown budget can't run out before the end is read.
@@ -423,15 +419,15 @@ mod grpc_stream_stats {
 
                 stream.ingest_record_offset(b"unacked".to_vec()).await?;
                 let reader = stream.stats_reader();
-                let (reached, _proceed) = stream.arm_after_half_close_barrier().await;
+                let (reached, proceed) = stream.arm_after_half_close_barrier().await;
                 let release = async {
                     // `join!` polls `close()` first, which registers its flush deadline.
                     tokio::time::advance(Duration::from_millis(FLUSH_TIMEOUT_MS)).await;
                     reached.notified().await;
-                    // The sender stays parked, so the supervisor waits it out once the receiver
-                    // has recorded the end of stream.
+                    // Releasing the parked sender only once the end of stream is recorded lets
+                    // the close finish without running out either teardown timer.
                     yield_until(|| reader.stats().last_error.is_some()).await;
-                    tokio::time::advance(SENDER_TEARDOWN_WAIT).await;
+                    proceed.notify_one();
                 };
                 let (close_result, ()) = tokio::join!(stream.close(), release);
                 assert!(close_result.is_err(), "flush must time out");
@@ -624,14 +620,14 @@ mod grpc_stream_stats {
                 stream.wait_for_offset(offset).await?;
 
                 let reader = stream.stats_reader();
-                let (reached, _proceed) = stream.arm_before_half_close_barrier().await;
+                let (reached, proceed) = stream.arm_before_half_close_barrier().await;
                 let release = async {
                     reached.notified().await;
                     gate.release();
-                    // The sender stays parked, so the supervisor waits it out once the receiver
-                    // has recorded the end of stream.
+                    // Releasing the parked sender only once the end of stream is recorded lets
+                    // the close finish without running out either teardown timer.
                     yield_until(|| reader.stats().last_error.is_some()).await;
-                    tokio::time::advance(SENDER_TEARDOWN_WAIT).await;
+                    proceed.notify_one();
                 };
                 let (close_result, ()) = tokio::join!(stream.close(), release);
                 close_result?;
@@ -1377,6 +1373,73 @@ mod arrow_stream_stats {
                 assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
                 assert!(
                     last.message.contains("server going away"),
+                    "{}",
+                    last.message
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    // The close's flush runs out of time with a ten-row batch unacknowledged. After the
+    // half-close the server acknowledges four rows and ends the stream without a close signal,
+    // which leaves six rows unacknowledged, so that end is recorded, as on gRPC.
+    #[tokio::test(start_paused = true)]
+    async fn close_flush_timeout_then_unannounced_server_eof_is_recorded(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const FLUSH_TIMEOUT_MS: u64 = 200;
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::BatchAckAfterRequestEof {
+                    ack_up_to_offset: 0,
+                    ack_up_to_records: 4,
+                }],
+            )
+            .await;
+
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let mut stream = sdk_for(&server_url)?
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .recovery(false)
+                    .flush_timeout_ms(FLUSH_TIMEOUT_MS)
+                    .build_arrow()
+                    .await?;
+
+                stream
+                    .ingest_batch(create_test_record_batch(
+                        schema.clone(),
+                        ids_ten(),
+                        names_ten(),
+                    ))
+                    .await?;
+                let advance = async {
+                    // `join!` polls `close()` first, which registers its flush deadline.
+                    tokio::time::advance(Duration::from_millis(FLUSH_TIMEOUT_MS)).await;
+                };
+                let (close_result, ()) = tokio::join!(stream.close(), advance);
+                let error = close_result.expect_err("close must run out of its flush deadline");
+                assert!(
+                    matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::DeadlineExceeded),
+                    "close returned {error}"
+                );
+
+                let stats = stream.stats();
+                assert_eq!(stats.records_in_flight, 6);
+                let last = stats
+                    .last_error
+                    .expect("an end of stream that leaves rows unacknowledged must be recorded");
+                assert!(
+                    last.message.contains("Server closed the stream"),
                     "{}",
                     last.message
                 );
