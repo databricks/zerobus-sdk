@@ -445,7 +445,11 @@
 - Added `ZerobusSdkBuilder.TlsCaCertificatePem(string)`,
   `TlsCaCertificateFile(string)`, `TlsClientIdentityPem(string, string)`,
   `TlsClientIdentityFiles(string, string)`, `TlsDomainName(string)`, and
-  `TlsWithoutNativeRoots()`.
+  `TlsWithoutNativeRoots()`. They need zerobus-ffi 2.0.0 or later. An older
+  native library with a missing or different ABI version fails the ABI check
+  first with a non-retryable `ZerobusException`. If the library passes the
+  check but lacks a TLS export, the SDK reports the required FFI version from
+  `Build()` or, for `TlsDomainName`, from the call.
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
