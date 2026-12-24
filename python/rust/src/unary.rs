@@ -1,10 +1,12 @@
-//! Unary `InsertRecords` client: options, result and the synchronous client.
+//! Unary `InsertRecords` clients, options and result.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::{PyTraverseError, PyVisit};
+use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::runtime::Runtime;
 
 use databricks_zerobus_ingest_sdk::stream_options::defaults;
@@ -156,15 +158,17 @@ pub(crate) struct UnaryAuthArgs {
     pub databricks_client_id: Option<String>,
 }
 
-/// Build the native client; the Python layer passes one auth mode.
-pub(crate) fn build_unary_client(
+/// Prepare one shared build future after validating arguments under the GIL.
+fn prepare_unary_client(
     py: Python<'_>,
     sdk: Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusSdk>>,
-    runtime: Arc<Runtime>,
     table_name: String,
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
-) -> PyResult<UnaryClient> {
+) -> PyResult<(
+    impl Future<Output = PyResult<RustUnaryClient>> + Send + 'static,
+    Option<Py<IdpCallbackHolder>>,
+)> {
     let options = options.unwrap_or_default();
     let (retries, backoff_ms, timeout_ms, max_bytes) = options.validated()?;
 
@@ -206,43 +210,72 @@ pub(crate) fn build_unary_client(
     let pat = auth.personal_access_token;
     let databricks_client_id = auth.databricks_client_id;
 
-    let client = py.detach(|| {
-        runtime.block_on(async move {
-            let sdk_guard = sdk.read().await;
-            let builder: UnaryClientBuilder = sdk_guard.unary_client_builder().table(table_name);
-            let builder = if let Some(provider) = provider {
-                builder.headers_provider(provider)
-            } else if let Some(token) = pat {
-                builder.personal_access_token(token)
-            } else if let Some(supplier) = supplier {
-                builder.federated_auth(supplier, databricks_client_id)
-            } else {
-                builder.oauth(
-                    client_id.ok_or_else(|| {
-                        PyValueError::new_err("client_id and client_secret are required")
-                    })?,
-                    client_secret.ok_or_else(|| {
-                        PyValueError::new_err("client_id and client_secret are required")
-                    })?,
-                )
-            };
-            builder
-                .json()
-                .recovery(options.recovery)
-                .recovery_retries(retries)
-                .recovery_backoff_ms(backoff_ms)
-                .server_lack_of_ack_timeout_ms(timeout_ms)
-                .max_ingest_payload_bytes(max_bytes)
-                .build()
-                .await
-                .map_err(map_error)
-        })
-    })?;
+    let future = async move {
+        let sdk_guard = sdk.read().await;
+        let builder: UnaryClientBuilder = sdk_guard.unary_client_builder().table(table_name);
+        let builder = if let Some(provider) = provider {
+            builder.headers_provider(provider)
+        } else if let Some(token) = pat {
+            builder.personal_access_token(token)
+        } else if let Some(supplier) = supplier {
+            builder.federated_auth(supplier, databricks_client_id)
+        } else {
+            builder.oauth(
+                client_id.ok_or_else(|| {
+                    PyValueError::new_err("client_id and client_secret are required")
+                })?,
+                client_secret.ok_or_else(|| {
+                    PyValueError::new_err("client_id and client_secret are required")
+                })?,
+            )
+        };
+        builder
+            .json()
+            .recovery(options.recovery)
+            .recovery_retries(retries)
+            .recovery_backoff_ms(backoff_ms)
+            .server_lack_of_ack_timeout_ms(timeout_ms)
+            .max_ingest_payload_bytes(max_bytes)
+            .build()
+            .await
+            .map_err(map_error)
+    };
+    Ok((future, idp_holder))
+}
 
+/// Build the synchronous client without holding the GIL.
+pub(crate) fn build_unary_client(
+    py: Python<'_>,
+    sdk: Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusSdk>>,
+    runtime: Arc<Runtime>,
+    table_name: String,
+    options: Option<UnaryClientOptions>,
+    auth: UnaryAuthArgs,
+) -> PyResult<UnaryClient> {
+    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    let client = py.detach(|| runtime.block_on(future))?;
     Ok(UnaryClient {
         inner: Arc::new(client),
         runtime,
         idp_holder,
+    })
+}
+
+/// Build the async client and keep the callback alive throughout creation.
+pub(crate) fn build_unary_client_async<'py>(
+    py: Python<'py>,
+    sdk: Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusSdk>>,
+    table_name: String,
+    options: Option<UnaryClientOptions>,
+    auth: UnaryAuthArgs,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    future_into_py(py, async move {
+        let client = future.await?;
+        Ok(AsyncUnaryClient {
+            inner: Arc::new(client),
+            idp_holder,
+        })
     })
 }
 
@@ -303,5 +336,61 @@ impl UnaryClient {
             runtime.block_on(async move { client.ingest_record(record).await.map_err(map_error) })
         })?;
         Ok(UnaryIngestResult {})
+    }
+}
+
+/// An async client that ingests JSON records into one table without opening a
+/// stream. Each call sends its batch in one request and resolves once the server
+/// confirms the records are durable. There are no offsets, `flush()` or `close()`.
+#[pyclass(name = "UnaryClient")]
+pub struct AsyncUnaryClient {
+    inner: Arc<RustUnaryClient>,
+    idp_holder: Option<Py<IdpCallbackHolder>>,
+}
+
+#[pymethods]
+impl AsyncUnaryClient {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.idp_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.idp_holder = None;
+    }
+
+    /// Send the records in one call and resolve once they are durable. A retried
+    /// batch can be written more than once (at-least-once).
+    fn ingest_records<'py>(
+        &self,
+        py: Python<'py>,
+        records: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let records = extract_record_payloads(records, RecordFormat::Json)?;
+        let client = self.inner.clone();
+        let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        future_into_py(py, async move {
+            let _holder = holder;
+            client.ingest_records(records).await.map_err(map_error)?;
+            Ok(UnaryIngestResult {})
+        })
+    }
+
+    /// Send one record and return once it is durable. Use for sparse traffic.
+    fn ingest_record<'py>(
+        &self,
+        py: Python<'py>,
+        record: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let record = extract_record_payload(record, RecordFormat::Json)?;
+        let client = self.inner.clone();
+        let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        future_into_py(py, async move {
+            let _holder = holder;
+            client.ingest_record(record).await.map_err(map_error)?;
+            Ok(UnaryIngestResult {})
+        })
     }
 }

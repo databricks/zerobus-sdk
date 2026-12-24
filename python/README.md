@@ -62,7 +62,7 @@ The Zerobus Python SDK is a thin wrapper around the [Zerobus Rust SDK](../rust/)
 
 - **Rust-backed performance** - Native Rust implementation via PyO3 bindings for maximum throughput
 - **Sync and Async support** - Both synchronous and asynchronous Python APIs
-- **Unary ingestion** - For sparse traffic, send a JSON batch in one request with `create_unary_client()`, without opening a stream (sync SDK). See [Unary Client](#unary-client)
+- **Unary ingestion** - For sparse traffic, send a JSON batch in one request with `create_unary_client()`, without opening a stream. See [Unary Client](#unary-client)
 - **Automatic recovery** - Built-in retry and reconnection for transient failures
 - **Multiple serialization formats** - JSON, Protocol Buffers, Avro, and Arrow Flight ingestion
 - **OAuth 2.0 authentication** - Secure authentication with client credentials, automatically refreshed
@@ -315,7 +315,7 @@ See the [`examples/`](examples/) directory for complete runnable examples.
 
 ## Unary Client
 
-For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous SDK has it; the async SDK does not yet.
+For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous and async SDKs both have it.
 
 ```python
 from zerobus.sdk.shared import OAuthCredentials, UnaryClientOptions
@@ -335,6 +335,19 @@ client = sdk.create_unary_client(
 client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name": "sensor-002", "temp": 23}'])
 ```
 
+The async SDK uses the same options and authentication. Await each batch call.
+
+```python
+from zerobus.sdk.aio import ZerobusSdk
+from zerobus.sdk.shared import OAuthCredentials
+
+async def main(server_endpoint, workspace_url, client_id, client_secret):
+    sdk = ZerobusSdk(server_endpoint, workspace_url)
+    # Create the client once per table and reuse it.
+    client = await sdk.create_unary_client("catalog.schema.table", OAuthCredentials(client_id, client_secret))
+    await client.ingest_records([{"device_name": "sensor-001", "temp": 22}])
+```
+
 **Semantics:**
 - A successful call means the records are durable.
 - With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to never write a batch twice. After an error that follows the send, it is unknown whether the batch was written.
@@ -350,7 +363,7 @@ client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name
 
 With the default options, one call can take up to about 316 s before it fails: 5 attempts of up to 60 s each, plus 4 waits of up to 4 s each. This bound assumes `HeadersProvider.get_headers()` and the IdP supplier return promptly. The attempt timeout cannot interrupt a blocking callback. A server retry hint makes the waits longer.
 
-See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) for a complete example.
+See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) and [`examples/async_example_unary.py`](examples/async_example_unary.py) for complete examples.
 
 ## Authentication
 
@@ -829,10 +842,15 @@ async def create_async_stream(sdk):
 ```
 
 ```python
-# Unary client (sync only)
+# Unary client (sync)
 client = sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClient
 client.ingest_records(records)  # -> UnaryIngestResult
 client.ingest_record(record)  # -> UnaryIngestResult
+
+# Async
+async def send_batch(sdk, table_name, auth, records):
+    client = await sdk.create_unary_client(table_name, auth, options=None)
+    await client.ingest_records(records)  # -> UnaryIngestResult
 ```
 
 ### `ZerobusStream`

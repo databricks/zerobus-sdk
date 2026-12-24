@@ -1,0 +1,241 @@
+"""Async unary tests using the existing local gRPC and token endpoints."""
+
+import asyncio
+import gc
+import weakref
+
+import pytest
+
+from tests.retry_helpers import Headers, RefusingEndpoint
+from tests.test_federated_exchange import CountingSupplier, MockTokenEndpoint
+from zerobus import FederatedToken, OAuthCredentials, PersonalAccessToken, RecordType
+from zerobus import _zerobus_core as core
+from zerobus.sdk.aio import (
+    NonRetriableException,
+    UnaryClient,
+    UnaryClientOptions,
+    UnaryIngestResult,
+    ZerobusException,
+    ZerobusSdk,
+)
+
+pytestmark = pytest.mark.asyncio
+TABLE = "cat.sch.tbl"
+
+
+class FakeInner:
+    def __init__(self):
+        self.calls = []
+
+    async def create_unary_client(self, table_name, options, **kwargs):
+        self.calls.append((table_name, options, kwargs))
+        return object()
+
+
+def sdk_with_fake():
+    sdk = ZerobusSdk("https://example", "https://example")
+    sdk._inner = FakeInner()
+    return sdk
+
+
+async def make_client(port, options=None, auth=None):
+    sdk = ZerobusSdk(f"http://127.0.0.1:{port}", "http://127.0.0.1:1")
+    return await sdk.create_unary_client(TABLE, auth or Headers(), options)
+
+
+def fast_retries(**overrides):
+    return UnaryClientOptions(recovery_retries=2, recovery_backoff_ms=1, **overrides)
+
+
+@pytest.mark.parametrize(
+    "auth, expected",
+    [
+        (OAuthCredentials("id", "secret"), {"client_id": "id", "client_secret": "secret"}),
+        (PersonalAccessToken("token"), {"personal_access_token": "token"}),
+    ],
+)
+async def test_auth_dispatch(auth, expected):
+    sdk = sdk_with_fake()
+    options = UnaryClientOptions(recovery_retries=7)
+    await sdk.create_unary_client(TABLE, auth, options)
+    assert sdk._inner.calls == [(TABLE, options, expected)]
+
+
+async def test_headers_and_federated_dispatch():
+    sdk = sdk_with_fake()
+    provider = Headers()
+    await sdk.create_unary_client(TABLE, provider)
+    assert sdk._inner.calls[-1] == (TABLE, None, {"headers_provider": provider})
+    auth = FederatedToken(lambda: "jwt", databricks_client_id="sp-1")
+    await sdk.create_unary_client(TABLE, auth)
+    first = sdk._inner.calls[-1][2]
+    await sdk.create_unary_client(TABLE, auth)
+    second = sdk._inner.calls[-1][2]
+    assert first["databricks_client_id"] == "sp-1"
+    assert isinstance(first["idp_supplier"], core.IdpSupplier)
+    assert first["idp_supplier"] is not second["idp_supplier"]
+
+
+@pytest.mark.parametrize("auth", [None, "token", ("id", "secret"), {}, object()])
+async def test_wrong_auth_type(auth):
+    sdk = sdk_with_fake()
+    with pytest.raises(ValueError):
+        await sdk.create_unary_client(TABLE, auth)
+    assert sdk._inner.calls == []
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("server_lack_of_ack_timeout_ms", 0),
+        ("server_lack_of_ack_timeout_ms", -1),
+        ("max_ingest_payload_bytes", 0),
+        ("max_ingest_payload_bytes", -1),
+        ("recovery_retries", -1),
+        ("recovery_retries", 2**32),
+        ("recovery_backoff_ms", -1),
+    ],
+)
+async def test_invalid_options(name, value):
+    with pytest.raises(ValueError, match=name):
+        await make_client(1, UnaryClientOptions(**{name: value}))
+
+
+@pytest.mark.parametrize("retries", [0, 2**32 - 1])
+async def test_retry_bounds_are_accepted(retries):
+    assert isinstance(await make_client(1, UnaryClientOptions(recovery_retries=retries)), UnaryClient)
+
+
+@pytest.mark.parametrize("record_type", [RecordType.UNSPECIFIED, RecordType.JSON])
+async def test_json_record_types(record_type):
+    assert isinstance(await make_client(1, UnaryClientOptions(record_type=record_type)), UnaryClient)
+
+
+@pytest.mark.parametrize("record_type", [RecordType.PROTO, RecordType.AVRO])
+async def test_non_json_record_types(record_type):
+    with pytest.raises(ValueError, match="record_type"):
+        await make_client(1, UnaryClientOptions(record_type=record_type))
+
+
+async def test_native_create_maps_invalid_table_error():
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(NonRetriableException):
+        await sdk.create_unary_client("", Headers())
+
+
+async def test_native_auth_modes():
+    native = core.aio.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError):
+        await native.create_unary_client(TABLE)
+    with pytest.raises(ValueError):
+        await native.create_unary_client(TABLE, personal_access_token="token", headers_provider=Headers())
+
+
+async def test_record_validation_and_payload_limit_before_send():
+    with RefusingEndpoint() as endpoint:
+        client = await make_client(endpoint.port)
+        with pytest.raises(NonRetriableException, match="record 1"):
+            await client.ingest_records(['{"id": 1}', "{not json"])
+        with pytest.raises(NonRetriableException, match="record 0"):
+            await client.ingest_record("[1, 2]")
+        client = await make_client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException, match="record 0"):
+            await client.ingest_records([{"name": "longer than ten bytes"}])
+        with pytest.raises(TypeError):
+            await client.ingest_records({"id": 1})
+        with pytest.raises(TypeError):
+            await client.ingest_record(object())
+        assert endpoint.attempts == 0
+
+
+async def test_empty_batch():
+    with RefusingEndpoint() as endpoint:
+        client = await make_client(endpoint.port)
+        assert isinstance(await client.ingest_records([]), UnaryIngestResult)
+        assert endpoint.attempts == 0
+
+
+@pytest.mark.parametrize(
+    "status, options, exception, attempts",
+    [
+        (3, fast_retries(), NonRetriableException, 1),
+        (14, fast_retries(), ZerobusException, 3),
+        (14, fast_retries(recovery=False), ZerobusException, 1),
+    ],
+)
+async def test_terminal_retryable_and_recovery_off(status, options, exception, attempts):
+    with RefusingEndpoint(status) as endpoint:
+        client = await make_client(endpoint.port, options)
+        with pytest.raises(exception) as info:
+            await client.ingest_records([{"id": 1}])
+        if status == 14:
+            assert not isinstance(info.value, NonRetriableException)
+        assert endpoint.attempts == attempts
+
+
+async def test_headers_called_each_attempt():
+    class CountingHeaders(Headers):
+        calls = 0
+
+        def get_headers(self):
+            self.calls += 1
+            return super().get_headers()
+
+    provider = CountingHeaders()
+    with RefusingEndpoint(14) as endpoint:
+        client = await make_client(endpoint.port, fast_retries(), provider)
+        with pytest.raises(ZerobusException):
+            await client.ingest_record({"id": 1})
+        assert endpoint.attempts == provider.calls == 3
+
+
+@pytest.mark.parametrize("async_supplier", [False, True])
+@pytest.mark.parametrize("drop_client_before_await", [False, True])
+async def test_native_federated_supplier_survives_gc(async_supplier, drop_client_before_await):
+    class AsyncSupplier(CountingSupplier):
+        async def __call__(self):
+            return super().__call__()
+
+    token_endpoint = MockTokenEndpoint()
+    try:
+        with RefusingEndpoint(14) as endpoint:
+            sdk = ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", token_endpoint.url)
+            supplier = (AsyncSupplier if async_supplier else CountingSupplier)("unary-gc")
+            supplier_ref = weakref.ref(supplier)
+            auth = FederatedToken(supplier)
+            client = await sdk.create_unary_client(TABLE, auth, fast_retries())
+            del auth, supplier
+            if drop_client_before_await:
+                pending = client.ingest_records([{"id": 1}])
+                del client
+            gc.collect()
+            with pytest.raises(ZerobusException) as info:
+                if drop_client_before_await:
+                    await pending
+                else:
+                    await client.ingest_records([{"id": 1}])
+            assert not isinstance(info.value, NonRetriableException)
+            assert endpoint.attempts == 3
+            if not drop_client_before_await:
+                assert supplier_ref().calls == 1
+            assert len(token_endpoint.requests) == 1
+    finally:
+        token_endpoint.close()
+
+
+async def test_federated_client_owner_cycle_is_collected():
+    class Owner:
+        def get_token(self):
+            return "jwt"
+
+    owner = Owner()
+    ref = weakref.ref(owner)
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    owner.client = await sdk.create_unary_client(TABLE, FederatedToken(owner.get_token))
+    del owner
+    # Let the event loop release the completed create future and its result.
+    resumed = asyncio.get_running_loop().create_future()
+    asyncio.get_running_loop().call_soon(resumed.set_result, None)
+    await resumed
+    gc.collect()
+    assert ref() is None

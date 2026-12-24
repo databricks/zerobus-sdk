@@ -76,8 +76,8 @@
   ASCII: the SDK does not check it, and the server drops a non-ASCII
   `user-agent`. The default `user-agent` is unchanged.
 
-- Added a unary client to the synchronous SDK: `ZerobusSdk.create_unary_client(table_name,
-  auth, options=None)` returns a `UnaryClient` whose `ingest_records(records)` and
+- Added a unary client to the synchronous and async SDKs:
+  `ZerobusSdk.create_unary_client(table_name, auth, options=None)` returns a `UnaryClient` whose `ingest_records(records)` and
   `ingest_record(record)` send JSON records in one request, without opening a stream, and
   return an empty `UnaryIngestResult` once the records are durable. It suits sparse traffic;
   use a stream for continuous or high-volume ingestion. `auth` is required: an
@@ -88,7 +88,8 @@
   `max_ingest_payload_bytes` and `record_type`, with the Rust defaults. The timeout and the
   payload limit must be greater than 0 and `record_type` must be `UNSPECIFIED` or `JSON`,
   else creating the client raises `ValueError`. With recovery on, a retried batch can be
-  written more than once (at-least-once). The async SDK does not have it yet.
+  written more than once (at-least-once). In the async SDK, `create_unary_client`,
+  `ingest_records` and `ingest_record` are awaited.
 
 ### Bug Fixes
 
@@ -176,9 +177,9 @@
 ### API Changes
 
 - Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` and `UnaryClient`
-  to `zerobus` and `zerobus.sdk.sync`, `UnaryClientOptions` and `UnaryIngestResult` to
-  `zerobus`, `zerobus.sdk.sync` and `zerobus.sdk.shared`, and `OAuthCredentials` to
-  `zerobus` and `zerobus.sdk.shared`.
+  to `zerobus`, `zerobus.sdk.sync` and `zerobus.sdk.aio`, `UnaryClientOptions` and
+  `UnaryIngestResult` to `zerobus`, `zerobus.sdk.sync`, `zerobus.sdk.aio` and
+  `zerobus.sdk.shared`, and `OAuthCredentials` to `zerobus` and `zerobus.sdk.shared`.
 - Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
   `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
   The options accept `None` (unset); the builder method takes an integer only. A

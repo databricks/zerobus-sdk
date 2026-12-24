@@ -80,6 +80,7 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     aio_module.add_class::<async_wrapper::ZerobusStream>()?;
     aio_module.add_class::<async_wrapper::PersistentStream>()?;
     aio_module.add_class::<async_wrapper::PyAckFuture>()?;
+    aio_module.add_class::<unary::AsyncUnaryClient>()?;
     aio_module.add_function(wrap_pyfunction!(token::get_token_async, &aio_module)?)?;
     m.add_submodule(&aio_module)?;
     sys_modules.set_item("zerobus._zerobus_core.aio", &aio_module)?;

@@ -21,6 +21,7 @@ use crate::common::{
     map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
+use crate::unary::{build_unary_client_async, UnaryAuthArgs, UnaryClientOptions};
 
 // =============================================================================
 // STREAM-BUILDER HELPERS
@@ -613,6 +614,37 @@ impl ZerobusSdk {
                 idp_holder: Some(idp_holder),
             })
         })
+    }
+
+    /// Create a unary client without opening a stream.
+    #[pyo3(signature = (table_name, options = None, *, client_id = None, client_secret = None, headers_provider = None, personal_access_token = None, idp_supplier = None, databricks_client_id = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn create_unary_client<'py>(
+        &self,
+        py: Python<'py>,
+        table_name: String,
+        options: Option<UnaryClientOptions>,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        headers_provider: Option<Py<PyAny>>,
+        personal_access_token: Option<String>,
+        idp_supplier: Option<Py<IdpSupplier>>,
+        databricks_client_id: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        build_unary_client_async(
+            py,
+            self.inner.clone(),
+            table_name,
+            options,
+            UnaryAuthArgs {
+                client_id,
+                client_secret,
+                headers_provider,
+                personal_access_token,
+                idp_supplier,
+                databricks_client_id,
+            },
+        )
     }
 
     /// Open a new persistent (Eos) stream, or resume one when `resume_stream_id` is set (async)
