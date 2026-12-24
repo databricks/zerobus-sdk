@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/examples/">
     <Project Path="examples/JsonBatch/JsonBatch.csproj" />
+    <Project Path="examples/ArrowIpc/ArrowIpc.csproj" />
     <Project Path="examples/JsonFederated/JsonFederated.csproj" />
     <Project Path="examples/JsonHeadersProvider/JsonHeadersProvider.csproj" />
     <Project Path="examples/JsonPat/JsonPat.csproj" />

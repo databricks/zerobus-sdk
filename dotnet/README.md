@@ -858,6 +858,22 @@ await stream.FlushAsync(); // One flush for all queued batches.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
 
+See [`examples/ArrowIpc`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowIpc)
+for a runnable version. Besides the usual connection variables, it reads two IPC files:
+`ZEROBUS_ARROW_SCHEMA_IPC_FILE` (schema only) and `ZEROBUS_ARROW_BATCH_IPC_FILE` (schema and one
+batch). This pyarrow script writes both; change the schema to match your table:
+
+```python
+import pyarrow as pa
+
+schema = pa.schema([("id", pa.int64()), ("name", pa.string())])
+with pa.ipc.new_stream("schema.arrows", schema):
+    pass
+batch = pa.record_batch([pa.array([1, 2]), pa.array(["a", "b"])], schema=schema)
+with pa.ipc.new_stream("batch.arrows", schema) as writer:
+    writer.write_batch(batch)
+```
+
 #### `ArrowStreamConfigurationOptions`
 
 A `null` field keeps the native default. Durations must be non-negative. They are truncated to
@@ -1161,6 +1177,7 @@ dotnet/
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
+    ├── ArrowIpc/                              # Arrow IPC batch ingestion (Beta)
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 
