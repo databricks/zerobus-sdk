@@ -209,8 +209,10 @@ public class AckCallbackTests
         var weakCallback = new WeakReference(callback);
         var options = StreamConfigurationOptions.Default with { AckCallback = callback };
 
-        Assert.Throws<ZerobusException>(() => sdk.CreateJsonStream(
+        var ex = Assert.Throws<ZerobusException>(() => sdk.CreateJsonStream(
             new TableProperties("table"), StreamAuth.OAuth("id", "secret"), options));
+        // The native create rejects the null SDK handle, after the callback was attached.
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidPointer));
         return weakCallback;
     }
 

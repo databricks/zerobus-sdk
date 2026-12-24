@@ -55,8 +55,9 @@
 
 ### New Features and Improvements
 
-- Beta: `IAckCallback` receives acknowledgments and errors for gRPC streams without a wait
-  after each record; still call `Flush` once at the end.
+- Beta: set `StreamConfigurationOptions.AckCallback` (`IAckCallback`) to receive
+  acknowledgments and errors for gRPC streams without a wait after each record; still call
+  `Flush` once at the end.
   `CallbackMaxWaitTime` bounds close's wait for queued callbacks, except for a callback
   already running. The default is 5 seconds; `Timeout.InfiniteTimeSpan` removes the bound.
 
