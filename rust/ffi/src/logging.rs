@@ -129,36 +129,6 @@ use std::io::stderr as stderr_writer;
 #[cfg(test)]
 use test_stderr::writer as stderr_writer;
 
-/// Writes to stderr and keeps a copy that tests read.
-#[cfg(test)]
-pub(crate) mod test_stderr {
-    use std::io::{self, Write};
-    use std::sync::Mutex;
-
-    pub(crate) static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-    pub(crate) struct Writer;
-
-    pub(crate) fn writer() -> Writer {
-        Writer
-    }
-
-    impl Write for Writer {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            CAPTURED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .extend_from_slice(buf);
-            io::stderr().write_all(buf)?;
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            io::stderr().flush()
-        }
-    }
-}
-
 pub(crate) fn init_logging() -> Result<(), &'static str> {
     INSTALL
         .get_or_init(|| {
@@ -646,4 +616,34 @@ pub extern "C" fn zerobus_set_log_callback(
             Err(()) => false,
         }
     })
+}
+
+/// Writes to stderr and keeps a copy that tests read.
+#[cfg(test)]
+pub(crate) mod test_stderr {
+    use std::io::{self, Write};
+    use std::sync::Mutex;
+
+    pub(crate) static CAPTURED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+    pub(crate) struct Writer;
+
+    pub(crate) fn writer() -> Writer {
+        Writer
+    }
+
+    impl Write for Writer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            CAPTURED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(buf);
+            io::stderr().write_all(buf)?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            io::stderr().flush()
+        }
+    }
 }
