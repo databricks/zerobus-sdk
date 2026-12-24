@@ -81,6 +81,8 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// stderr output controlled by <c>RUST_LOG</c>.
     /// </summary>
     /// <remarks>
+    /// The <c>Databricks.Zerobus</c> category also receives errors from
+    /// acknowledgment callbacks and stream disposal.
     /// Do not set the factory per SDK instance or per stream. Native stderr output
     /// and <c>RUST_LOG</c> are off while a factory is set. Unset it before disposal.
     /// When this call returns, the old factory gets no more log calls.
@@ -1866,6 +1868,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     // admitted call no longer needs the handle.
     private IntPtr AcquireCreate()
     {
+        StreamMetrics.EnableIfListening();
         lock (_lifetimeLock)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);

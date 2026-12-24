@@ -40,6 +40,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(NativeMethods.StreamIsClosed);
     }
 
+    /// <summary>Reads local stream statistics without waiting for acknowledgments or clearing errors.</summary>
+    /// <remarks>After <see cref="Close()"/> or <see cref="CloseAsync(CancellationToken)"/> completes, the final snapshot remains available until disposal.</remarks>
+    /// <exception cref="ObjectDisposedException">The stream has been disposed.</exception>
+    public StreamStats GetStats()
+    {
+        return WithReadLock(ptr => StreamStats.Read(ptr, arrow: false));
+    }
+
     // ── Single-record ingestion ──────────────────────────────────────────
 
     /// <summary>

@@ -72,6 +72,70 @@ internal static unsafe class NativeLogBridge
         public ConcurrentDictionary<string, ILogger> Loggers { get; } = new();
     }
 
+    private const string ManagedCategory = "Databricks.Zerobus";
+    private const int MaxPendingErrors = 1024;
+
+    // Never call an application logger on an acknowledgment or disposal thread.
+    // Bound pending exceptions and schedule a single worker only while work exists.
+    private static readonly Queue<(Registration Owner, string Message, Exception Error)> s_errors = new();
+    private static bool s_drainingErrors;
+
+    internal static void LogError(string message, Exception error)
+    {
+        var owner = Volatile.Read(ref s_registration);
+        if (owner is null || s_inCallback || s_inProbe) return;
+        try
+        {
+            lock (s_errors)
+            {
+                if (s_errors.Count >= MaxPendingErrors) return;
+                s_errors.Enqueue((owner, message, error));
+                if (!s_drainingErrors)
+                    s_drainingErrors = ThreadPool.UnsafeQueueUserWorkItem(
+                        static _ => DrainErrors(), (object?)null, preferLocal: false);
+            }
+        }
+        catch
+        {
+            // Logging must not mask the original failure or unwind into native code.
+        }
+    }
+
+    private static void DrainErrors()
+    {
+        while (true)
+        {
+            (Registration Owner, string Message, Exception Error) item;
+            lock (s_errors)
+            {
+                if (!s_errors.TryDequeue(out item))
+                {
+                    s_drainingErrors = false;
+                    return;
+                }
+            }
+
+            // Serialize with replacement. Once SetLoggerFactory returns, it is
+            // safe for callers to dispose the old factory and its providers.
+            lock (s_lock)
+            {
+                if (!ReferenceEquals(item.Owner, s_registration)) continue;
+                s_inCallback = true;
+                try
+                {
+                    var logger = item.Owner.Loggers.GetOrAdd(ManagedCategory,
+                        static (category, factory) => factory.CreateLogger(category), item.Owner.Factory);
+                    logger.LogError(item.Error, "{Message}", item.Message);
+                }
+                catch
+                {
+                    // A throwing provider must not lose the next queued error.
+                }
+                finally { s_inCallback = false; }
+            }
+        }
+    }
+
     /// <summary>
     /// Routes native log events to <paramref name="loggerFactory"/>. Process-wide;
     /// the last call wins. <c>null</c> unregisters. See

@@ -33,6 +33,9 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
 
     internal ZerobusStream InnerStream => _innerStream;
 
+    /// <inheritdoc cref="ZerobusStream.GetStats"/>
+    public StreamStats GetStats() => _innerStream.GetStats();
+
     /// <inheritdoc cref="ZerobusStream.IsClosed"/>
     public bool IsClosed()
     {
