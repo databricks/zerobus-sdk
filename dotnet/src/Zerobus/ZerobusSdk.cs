@@ -1659,12 +1659,12 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// closed (Beta). The Avro writer schema is carried over from the original stream.
     /// </summary>
     /// <inheritdoc cref="RecreateStream(AvroZerobusStream)" path="/remarks"/>
-    public Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream)
+    public Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        return WrapAvroStreamAsync(RecreateStreamAsync(stream.InnerStream));
+        return WrapAvroStreamAsync(RecreateStreamAsync(stream.InnerStream, cancellationToken));
     }
 
     private static async Task<AvroZerobusStream> WrapAvroStreamAsync(Task<ZerobusStream> task)
@@ -1717,6 +1717,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <param name="tableProperties">The table and Avro writer schema; no protobuf descriptor.</param>
     /// <param name="auth">A reusable authentication value.</param>
     /// <param name="options">Optional stream configuration.</param>
+    /// <param name="cancellationToken">Cancels the wait for creation. A later successful create is closed.</param>
     /// <returns>A task yielding a stream ready for Avro ingestion.</returns>
     /// <exception cref="ArgumentNullException">The table, table name, or authentication is null.</exception>
     /// <exception cref="ArgumentException">
@@ -1725,7 +1726,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
     /// <exception cref="ZerobusException">The schema is malformed or stream creation fails.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
-    public Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    public Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
@@ -1733,18 +1734,20 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ValidateAvroStreamConfiguration(tableProperties);
         ValidateStreamOptions(options);
-        return CreateAvroStreamCoreAsync(tableProperties, auth, options);
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<AvroZerobusStream>(cancellationToken);
+        return CreateAvroStreamCoreAsync(tableProperties, auth, options, cancellationToken);
     }
 
-    private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
+    private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options, CancellationToken cancellationToken)
     {
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
         using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOptions);
         var sdkPtr = AcquireCreate();
         try
         {
-            var ptr = await NativeInterop.SdkCreateAvroStreamWithAuthAsync(
-                sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions).ConfigureAwait(false);
+            var create = NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
+            var ptr = await AwaitStreamCreationAsync(create, cancellationToken).ConfigureAwait(false);
             return new AvroZerobusStream(callbacks.Attach(ptr));
         }
         finally
