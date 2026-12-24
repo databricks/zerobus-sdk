@@ -828,6 +828,33 @@ replacement stream or an exception. Await the result to learn the outcome.
 Except for `CloseAsync`, passing no token (or `CancellationToken.None`) adds no
 extra cancellation task or registration.
 
+### Arrow Flight streams (Beta)
+
+`ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` open an Arrow Flight stream.
+The SDK takes Arrow IPC bytes. It does not build Arrow arrays. Create the schema bytes
+with an Arrow library, then pass them in `ArrowTableProperties`.
+
+```csharp
+using var stream = await sdk.CreateArrowStreamAsync(
+    new ArrowTableProperties("catalog.schema.table", schemaIpc),
+    StreamAuth.OAuth(clientId, clientSecret));
+
+for (var i = 0; i < batchCount; i++)
+{
+    stream.IngestIpcBatch(batchIpc); // Queues the batch. Do not wait per batch.
+}
+
+await stream.FlushAsync(); // One flush for all queued batches.
+```
+
+- Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
+  Use OAuth, a headers provider or federated auth.
+- `Dispose` waits for pending operations and closes the stream before freeing it. If close
+  fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
+- `ArrowStreamConfigurationOptions` holds the options. A `null` field keeps the core default.
+  `MaxInflightBatches` must be at least 1.
+- See `examples/ArrowIpc` for a complete program.
+
 ## Logging
 
 The Rust core logs through the native `log`/`tracing` stack. By default it writes
@@ -1111,6 +1138,7 @@ dotnet/
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
+    ├── ArrowIpc/                              # Arrow IPC batch ingestion (Beta)
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

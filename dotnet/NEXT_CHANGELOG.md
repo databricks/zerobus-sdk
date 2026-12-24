@@ -184,6 +184,17 @@
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
+- Added `ZerobusSdk.CreateArrowStream` and `ZerobusSdk.CreateArrowStreamAsync` for
+  Arrow Flight streams (Beta). They take an `ArrowTableProperties` (table name and
+  Arrow IPC schema bytes), a `StreamAuth` and an optional `ArrowStreamConfigurationOptions`.
+  Batches are Arrow IPC bytes, ingested with `ZerobusArrowStream.IngestIpcBatch` and
+  `IngestIpcBatchAsync`. Personal access token auth is not supported for Arrow streams.
+- Added `ZerobusArrowStream` (Beta). It has the same lifecycle methods as the other
+  streams: `WaitForOffset`, `Flush`, `Close` and `GetUnackedIpcBatches`, each with an
+  async form. Dispose waits for pending operations, closes, then frees the stream.
+- Added `ArrowTableProperties`, `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`
+  and `ArrowDictionaryHandling` (Beta) for the Arrow stream options.
+
 ### Deprecations
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
