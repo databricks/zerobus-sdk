@@ -34,7 +34,7 @@ use super::{
     ZerobusArrowStream,
 };
 use crate::errors::ZerobusError;
-use crate::grpc_channel;
+use crate::grpc_channel::{self, FileRead};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::{insert_header_metadata, HeadersProvider};
 use crate::offset_generator::OffsetId;
@@ -419,6 +419,7 @@ impl ZerobusArrowStream {
             let client = Self::create_flight_client(
                 parameters.endpoint,
                 parameters.tls_config,
+                parameters.tls_file_read,
                 parameters.connector_factory,
                 parameters.table_properties,
                 parameters.options,
@@ -473,6 +474,7 @@ impl ZerobusArrowStream {
     async fn create_flight_client(
         endpoint: &str,
         tls_config: &Arc<dyn TlsConfig>,
+        tls_file_read: &Arc<FileRead>,
         connector_factory: Option<&ConnectorFactory>,
         table_properties: &ArrowTableProperties,
         options: &ArrowStreamConfigurationOptions,
@@ -487,7 +489,10 @@ impl ZerobusArrowStream {
             .timeout(connection_timeout);
 
         let settings = tls_config.tls_settings()?;
-        let configured_endpoint = settings.resolve_off_runtime().await?.apply(base_endpoint)?;
+        let configured_endpoint = tls_file_read
+            .resolve(&settings)
+            .await?
+            .apply(base_endpoint)?;
         let host = configured_endpoint.uri().host().unwrap_or_default();
         let channel = match proxy::resolve_connector(host, connector_factory)? {
             Some(proxy_connector) => {
@@ -776,6 +781,7 @@ impl ZerobusArrowStream {
         let client = Self::create_flight_client(
             parameters.endpoint,
             parameters.tls_config,
+            parameters.tls_file_read,
             parameters.connector_factory,
             parameters.table_properties,
             parameters.options,
@@ -877,10 +883,11 @@ mod tests {
 
     use super::super::{ArrowSchema, OutboundBatch};
     use super::{
-        ArrowStreamConfigurationOptions, ArrowTableProperties, BatchItem, FlightClient,
+        ArrowStreamConfigurationOptions, ArrowTableProperties, BatchItem, FileRead, FlightClient,
         FlightConnection, FlightResponseStream, HeadersProvider, RequestBodyControl,
         RequestBodyRegistry, StatsExporter, TlsConfig, ZerobusArrowStream, ZerobusResult,
     };
+    use crate::grpc_channel::test_support::watchdog;
 
     struct PassthroughTlsConfig;
 
@@ -1730,6 +1737,75 @@ mod tests {
         assert_eq!(registry.registered_count().await, 0);
     }
 
+    /// Reads a CA file, which the system roots make optional, so any content applies.
+    struct CaFileTlsConfig(std::path::PathBuf);
+
+    impl TlsConfig for CaFileTlsConfig {
+        fn tls_settings(&self) -> ZerobusResult<crate::TlsSettings> {
+            Ok(crate::TlsSettings::new().with_ca_certificate_file(&self.0))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_tls_file_read_is_not_started_again_by_the_next_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, "not a certificate").unwrap();
+        let tls_config: Arc<dyn TlsConfig> = Arc::new(CaFileTlsConfig(ca));
+        let headers_provider: Arc<dyn HeadersProvider> = Arc::new(TestHeadersProvider);
+        let file_read = Arc::new(FileRead::default());
+        let attempt = || {
+            let (tls_config, headers_provider, file_read) = (
+                Arc::clone(&tls_config),
+                Arc::clone(&headers_provider),
+                Arc::clone(&file_read),
+            );
+            tokio::spawn(async move {
+                let table_properties = ArrowTableProperties {
+                    table_name: "catalog.schema.table".to_string(),
+                    schema: Arc::new(ArrowSchema::empty()),
+                };
+                ZerobusArrowStream::create_flight_client(
+                    "http://127.0.0.1:1",
+                    &tls_config,
+                    &file_read,
+                    None,
+                    &table_properties,
+                    &ArrowStreamConfigurationOptions::default(),
+                    &headers_provider,
+                    "test-sdk",
+                    None,
+                )
+                .await
+                .map(|_| ())
+            })
+        };
+
+        let (entered, release) = file_read.stall_next_for_test();
+        let first = attempt();
+        watchdog(entered).await.unwrap();
+        // The attempt times out while its read stalls.
+        first.abort();
+        let _ = first.await;
+
+        // A second read, if one started now, would stall here and say so.
+        let (second_read, release_second) = file_read.stall_next_for_test();
+        let second = attempt();
+        let waited = watchdog(async {
+            tokio::select! {
+                () = file_read.waiting_for_test() => true,
+                _ = second_read => false,
+            }
+        })
+        .await;
+        assert!(waited, "the next attempt started a second read");
+
+        release.send(()).unwrap();
+        drop(release_second);
+        watchdog(second).await.unwrap().unwrap();
+        assert_eq!(file_read.reads_for_test(), 2);
+    }
+
     #[tokio::test]
     async fn authorization_metadata_is_sensitive() {
         let table_properties = ArrowTableProperties {
@@ -1741,6 +1817,7 @@ mod tests {
         let client = ZerobusArrowStream::create_flight_client(
             "http://127.0.0.1:1",
             &tls_config,
+            &Arc::default(),
             None,
             &table_properties,
             &ArrowStreamConfigurationOptions::default(),

@@ -675,7 +675,7 @@ When only the client certificate and key change, the SDK keeps the gRPC channel 
 
 A change to which servers the channel trusts, that is, to the CA certificates, `without_native_roots()` or the domain name, keeps no fallback. Every attempt after it uses the new settings, so a CA you remove from the file is no longer trusted, even when the new channel fails.
 
-The SDK reads the files on a blocking thread, one read at a time for each channel. While a read is still running, for example on a slow volume, an attempt that has a channel uses it without reading the files again, and a stream's first open waits for that read, up to the attempt's timeout.
+The SDK reads the files on a blocking thread, one read at a time for each gRPC channel and each Arrow Flight stream. While a read is still running, for example on a slow volume, an attempt that has a channel opened with the same CA certificates, native roots and domain name settings uses it without reading the files again. A stream's first open, an attempt whose CA certificates, native roots or domain name settings changed, and an Arrow Flight attempt wait for that read, up to the attempt's timeout. A change inside a file takes effect once the SDK has read it.
 
 Replace the certificate and the key together: write both into a new directory, then switch a symbolic link to that directory, as Kubernetes secret volumes do. The SDK reads the certificate again after the key, and reads the pair again if the certificate changed in between. Use absolute paths, because the SDK resolves a relative path when it opens the channel.
 

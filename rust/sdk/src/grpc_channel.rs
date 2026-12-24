@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use crate::databricks::zerobus::zerobus_client::ZerobusClient;
 use crate::grpc_status::GrpcStatus;
 use crate::proxy::{self, ConnectorFactory};
-use crate::tls_config::{ResolvedTls, TlsFingerprint, TrustFingerprint};
+use crate::tls_config::{ResolvedTls, TlsFingerprint, TrustFingerprint, TrustInputs};
 use crate::{TlsConfig, TlsSettings, ZerobusError, ZerobusResult};
 
 /// The gRPC client that streams use.
@@ -38,12 +38,13 @@ pub(crate) struct GrpcChannelSource {
     file_read: Arc<FileRead>,
 }
 
-/// Whether a blocking read of the TLS files of a source is in flight.
+/// Whether a blocking read of TLS files is in flight.
 ///
-/// A source runs one read at a time, so calls that come in while a certificate
-/// volume stalls don't each hold a blocking thread.
+/// One read runs at a time, so calls that come in while a certificate volume
+/// stalls don't each hold a blocking thread. A gRPC channel source and an Arrow
+/// Flight stream each keep one.
 #[derive(Default)]
-struct FileRead {
+pub(crate) struct FileRead {
     in_flight: AtomicBool,
     done: Notify,
     #[cfg(test)]
@@ -65,7 +66,46 @@ impl FileRead {
         tokio::pin!(done);
         done.as_mut().enable();
         if self.in_flight.load(Ordering::Acquire) {
+            #[cfg(test)]
+            self.hooks.waiting.notify_one();
             done.await;
+        }
+    }
+
+    /// Reads the files of `settings` on a blocking thread, which holds its own
+    /// copy of `claim` until the read ends.
+    async fn read(
+        claim: &Arc<FileReadClaim>,
+        settings: &TlsSettings,
+    ) -> ZerobusResult<ResolvedTls> {
+        let read_claim = Arc::clone(claim);
+        settings
+            .resolve_on_blocking_thread(move |settings| {
+                #[cfg(test)]
+                read_claim.0.hooks.on_read();
+                let resolved = settings.resolve();
+                drop(read_claim);
+                resolved
+            })
+            .await
+    }
+
+    /// Resolves `settings`, reading their files on a blocking thread. A caller
+    /// that finds a read in flight waits for it to end, then reads the files
+    /// itself.
+    #[cfg(any(feature = "arrow-flight", test))]
+    pub(crate) async fn resolve(
+        self: &Arc<Self>,
+        settings: &TlsSettings,
+    ) -> ZerobusResult<ResolvedTls> {
+        if !settings.reads_files() {
+            return settings.resolve();
+        }
+        loop {
+            if let Some(claim) = self.start() {
+                return Self::read(&claim, settings).await;
+            }
+            self.wait().await;
         }
     }
 }
@@ -101,6 +141,9 @@ struct OpenChannel {
     client: GrpcClient,
     tls: TlsFingerprint,
     trust: TrustFingerprint,
+    /// The trust settings of the latest settings that resolved to this channel,
+    /// as given, before any file is read.
+    trust_inputs: TrustInputs,
     health: Arc<ChannelHealth>,
 }
 
@@ -282,8 +325,9 @@ impl Channels {
         self.current.clone()
     }
 
-    /// Returns a channel for the TLS material `tls`, if one is open.
-    fn reuse(&mut self, tls: TlsFingerprint) -> Option<OpenChannel> {
+    /// Returns a channel for the TLS material `tls`, if one is open, and records
+    /// that settings with `inputs` resolve to it.
+    fn reuse(&mut self, tls: TlsFingerprint, inputs: TrustInputs) -> Option<OpenChannel> {
         // Settings that go back to the older material after the current channel
         // reached the server get a new channel, and the working one stays as the
         // fallback.
@@ -296,6 +340,7 @@ impl Channels {
             self.current = self.previous.take()?;
             self.generation += 1;
         }
+        self.current.trust_inputs = inputs;
         Some(self.choose())
     }
 
@@ -359,8 +404,10 @@ impl GrpcChannelSource {
     /// the TLS settings again and open a new channel if they changed. If the
     /// settings can't be read or applied at that point, the current channel is
     /// kept, so a broken rotation doesn't take down a channel that still works.
-    /// While another call reads the certificate files, a call takes the channel
-    /// there is without reading them, and the first call waits for that read.
+    /// While another call reads the certificate files, a call whose settings
+    /// trust the same servers as the current channel takes the channel there is
+    /// without reading them. The first call, and a call whose CA certificates,
+    /// native roots or domain name changed, wait for that read.
     pub(crate) async fn client(&self) -> ZerobusResult<(GrpcClient, ChannelTimeout)> {
         self.acquire()
             .await
@@ -384,6 +431,15 @@ impl GrpcChannelSource {
         self.lock().as_mut().map(Channels::choose)
     }
 
+    /// Chooses a channel, if the current one was opened with trust settings
+    /// `inputs`.
+    fn choose_trusting(&self, inputs: TrustInputs) -> Option<OpenChannel> {
+        self.lock()
+            .as_mut()
+            .filter(|channels| channels.current.trust_inputs == inputs)
+            .map(Channels::choose)
+    }
+
     /// Resolves `settings`, reading their files on a blocking thread. Returns
     /// `None` without reading while another read of this source is in flight;
     /// otherwise the claim, if any, ends the read once the caller drops it.
@@ -397,16 +453,7 @@ impl GrpcChannelSource {
         let Some(claim) = self.file_read.start() else {
             return Ok(None);
         };
-        let read_claim = Arc::clone(&claim);
-        let resolved = settings
-            .resolve_on_blocking_thread(move |settings| {
-                #[cfg(test)]
-                read_claim.0.hooks.on_read();
-                let resolved = settings.resolve();
-                drop(read_claim);
-                resolved
-            })
-            .await?;
+        let resolved = FileRead::read(&claim, settings).await?;
         Ok(Some((resolved, Some(claim))))
     }
 
@@ -418,12 +465,16 @@ impl GrpcChannelSource {
         loop {
             let mut seen = self.lock().as_ref().map(|channels| channels.generation);
             let settings = self.tls_config.tls_settings()?;
+            let inputs = settings.trust_inputs();
+            // Another call is reading the files. Its channel stands in only for
+            // settings that trust the same servers, so a trust change the caller
+            // already has isn't skipped while the read stalls.
             let Some((resolved, _claim)) = self.resolve(&settings).await? else {
-                if let Some(open) = self.choose() {
+                if let Some(open) = self.choose_trusting(inputs) {
                     return Ok(open);
                 }
                 self.file_read.wait().await;
-                if let Some(open) = self.choose() {
+                if let Some(open) = self.choose_trusting(inputs) {
                     return Ok(open);
                 }
                 continue;
@@ -435,7 +486,7 @@ impl GrpcChannelSource {
                     if Some(channels.generation) != seen {
                         continue;
                     }
-                    if let Some(open) = channels.reuse(tls) {
+                    if let Some(open) = channels.reuse(tls, inputs) {
                         return Ok(open);
                     }
                     // A channel that `reuse` retired doesn't make this read stale.
@@ -443,7 +494,7 @@ impl GrpcChannelSource {
                 }
             }
 
-            let opened = self.open(&resolved, tls)?;
+            let opened = self.open(&resolved, tls, inputs)?;
             let mut channels = self.lock();
             if let Some(channels) = channels.as_mut() {
                 if Some(channels.generation) != seen {
@@ -465,7 +516,12 @@ impl GrpcChannelSource {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn open(&self, resolved: &ResolvedTls, tls: TlsFingerprint) -> ZerobusResult<OpenChannel> {
+    fn open(
+        &self,
+        resolved: &ResolvedTls,
+        tls: TlsFingerprint,
+        trust_inputs: TrustInputs,
+    ) -> ZerobusResult<OpenChannel> {
         let mut endpoint = base_endpoint(&self.endpoint, &self.sdk_identifier)?;
         if let Some((interval, timeout)) = self.keepalive {
             endpoint = endpoint
@@ -492,6 +548,7 @@ impl GrpcChannelSource {
                 .max_encoding_message_size(usize::MAX),
             tls,
             trust: resolved.trust_fingerprint(),
+            trust_inputs,
             health,
         })
     }
@@ -527,12 +584,36 @@ impl GrpcChannelSource {
         tokio::sync::oneshot::Receiver<()>,
         std::sync::mpsc::Sender<()>,
     ) {
-        self.file_read.hooks.stall_next()
+        self.file_read.stall_next_for_test()
     }
 
     /// How many file reads this source started.
     pub(crate) fn file_reads_for_test(&self) -> usize {
-        self.file_read.hooks.reads.load(Ordering::SeqCst)
+        self.file_read.reads_for_test()
+    }
+}
+
+#[cfg(test)]
+impl FileRead {
+    /// Makes the next read stall until the returned sender sends or is dropped.
+    /// The receiver resolves once the read has started.
+    pub(crate) fn stall_next_for_test(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.hooks.stall_next()
+    }
+
+    /// How many reads started.
+    pub(crate) fn reads_for_test(&self) -> usize {
+        self.hooks.reads.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once a caller has started waiting for a read in flight.
+    pub(crate) async fn waiting_for_test(&self) {
+        self.hooks.waiting.notified().await;
     }
 }
 
@@ -554,6 +635,8 @@ pub(crate) mod test_support {
     pub(crate) struct FileReadHooks {
         pub(crate) reads: AtomicUsize,
         stall: Mutex<Option<ReadStall>>,
+        /// Notified when a caller starts waiting for a read in flight.
+        pub(super) waiting: Notify,
     }
 
     type ReadStall = (
@@ -775,6 +858,75 @@ mod tests {
         channel
             .call(http::Request::post(uri).body(Body::empty()).unwrap())
             .await
+    }
+
+    #[tokio::test]
+    async fn a_trust_change_waits_for_the_read_in_flight_instead_of_taking_the_old_channel() {
+        let (_dir, settings) = file_settings();
+        let tls = SwitchableTlsConfig::new(settings.clone());
+        let source = Arc::new(source(Arc::clone(&tls)));
+        let open = source.acquire().await.unwrap();
+
+        let (entered, release) = source.stall_next_file_read_for_test();
+        let stalled = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.acquire().await.map(|open| open.tls) }
+        });
+        watchdog(entered).await.unwrap();
+
+        // The CA file stays the same; the domain name, known without a read, changes.
+        tls.set(Ok(settings.with_domain_name("other.example.com")));
+        let changed = tokio::spawn({
+            let source = Arc::clone(&source);
+            async move { source.acquire().await.map(|open| open.trust) }
+        });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !changed.is_finished(),
+            "a call with new trust settings must not take the channel opened with the old ones"
+        );
+
+        release.send(()).unwrap();
+        assert_eq!(watchdog(stalled).await.unwrap().unwrap(), open.tls);
+        assert_ne!(watchdog(changed).await.unwrap().unwrap(), open.trust);
+        assert_eq!(source.file_reads_for_test(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_resolve_that_finds_a_read_in_flight_waits_and_then_reads_itself() {
+        let (_dir, settings) = file_settings();
+        let file_read = Arc::new(FileRead::default());
+        let (entered, release) = file_read.stall_next_for_test();
+        let first = tokio::spawn({
+            let (file_read, settings) = (Arc::clone(&file_read), settings.clone());
+            async move { file_read.resolve(&settings).await.map(|_| ()) }
+        });
+        watchdog(entered).await.unwrap();
+        // The first caller gives up, as an attempt that times out does.
+        first.abort();
+        let _ = first.await;
+
+        // A second read, if one started now, would stall here and say so.
+        let (second_read, release_second) = file_read.stall_next_for_test();
+        let second = tokio::spawn({
+            let file_read = Arc::clone(&file_read);
+            async move { file_read.resolve(&settings).await.map(|_| ()) }
+        });
+        let waited = watchdog(async {
+            tokio::select! {
+                () = file_read.waiting_for_test() => true,
+                _ = second_read => false,
+            }
+        })
+        .await;
+        assert!(waited, "a second read started while one was in flight");
+
+        release.send(()).unwrap();
+        drop(release_second);
+        watchdog(second).await.unwrap().unwrap();
+        assert_eq!(file_read.reads_for_test(), 2);
     }
 
     /// Settings with client identity `id`, so changing it stands in for a
@@ -1141,7 +1293,9 @@ mod tests {
             hook_tls.set(Ok(settings_for(2)));
             let settings = settings_for(2);
             let resolved = settings.resolve().unwrap();
-            let opened = hook_source.open(&resolved, resolved.fingerprint()).unwrap();
+            let opened = hook_source
+                .open(&resolved, resolved.fingerprint(), settings.trust_inputs())
+                .unwrap();
             hook_source.lock().as_mut().unwrap().replace(opened);
         });
 

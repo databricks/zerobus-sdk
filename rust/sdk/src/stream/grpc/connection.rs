@@ -42,7 +42,7 @@ impl super::ZerobusStream {
             .await
             .map_err(|_| {
                 ZerobusError::CreateStreamError(GrpcStatus::deadline_exceeded(
-                    "Stream creation timed out",
+                    "Stream creation timed out getting a gRPC channel: reading the TLS files did not finish",
                 ))
             })?
     }
@@ -345,6 +345,7 @@ mod tests {
         };
 
         assert!(is_deadline(&err), "{err:?}");
+        assert!(err.to_string().contains("reading the TLS files"), "{err}");
         drop(release);
     }
 

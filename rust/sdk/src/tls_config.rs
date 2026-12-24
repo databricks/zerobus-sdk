@@ -106,8 +106,9 @@ pub trait TlsConfig: Send + Sync {
 /// CA certificates, the native roots or the domain name keeps no fallback. The
 /// TLS Configuration section of the Rust README gives the rule.
 ///
-/// The SDK reads the files on a blocking thread, one read at a time per channel
-/// source, so a slow volume doesn't stall the async runtime.
+/// The SDK reads the files on a blocking thread, one read at a time per gRPC
+/// channel and per Arrow Flight stream, so a slow volume doesn't stall the async
+/// runtime. A change inside a file takes effect once the SDK has read it.
 ///
 /// Replace the certificate and the key together: write both into a new
 /// directory, then switch a symbolic link to that directory, as Kubernetes
@@ -168,7 +169,7 @@ enum TlsMode {
 }
 
 /// PEM data, held in memory or read from a file when the settings are applied.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum PemSource {
     Bytes(Vec<u8>),
     File(PathBuf),
@@ -387,16 +388,6 @@ impl TlsSettings {
         self.resolve()?.apply(endpoint)
     }
 
-    /// Like [`resolve`](Self::resolve), but reads the files on a blocking thread,
-    /// so a slow certificate volume doesn't stall the async runtime.
-    #[cfg(any(feature = "arrow-flight", test))]
-    pub(crate) async fn resolve_off_runtime(&self) -> ZerobusResult<ResolvedTls> {
-        if !self.reads_files() {
-            return self.resolve();
-        }
-        self.resolve_on_blocking_thread(TlsSettings::resolve).await
-    }
-
     /// Runs `read` on a copy of the settings on a blocking thread.
     pub(crate) async fn resolve_on_blocking_thread(
         &self,
@@ -411,6 +402,16 @@ impl TlsSettings {
                     "reading the TLS files did not finish: {err}"
                 ))),
             })
+    }
+
+    /// The trust settings, compared without reading any file.
+    pub(crate) fn trust_inputs(&self) -> TrustInputs {
+        let mut hasher = DefaultHasher::new();
+        self.mode.hash(&mut hasher);
+        self.native_roots.hash(&mut hasher);
+        self.ca_certificates.hash(&mut hasher);
+        self.domain_name.hash(&mut hasher);
+        TrustInputs(hasher.finish())
     }
 
     /// Whether [`resolve`](Self::resolve) reads any file.
@@ -483,6 +484,11 @@ pub(crate) struct TlsFingerprint(u64);
 /// except the client identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrustFingerprint(u64);
+
+/// Identifies the trust settings as given, before any file is read: the CA
+/// certificates as PEM data or file paths, the native roots and the domain name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrustInputs(u64);
 
 impl ResolvedTls {
     pub(crate) fn fingerprint(&self) -> TlsFingerprint {
@@ -661,7 +667,10 @@ impl TlsConfig for NoTlsConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::grpc_channel::FileRead;
 
     /// A self-signed CA certificate (CN=zerobus-test-ca). It holds no private key.
     const TEST_CA_PEM: &str = "\
@@ -933,8 +942,31 @@ OXAXnIE7l91w/88HcoR0
             .reads_files());
     }
 
+    #[test]
+    fn trust_inputs_compare_the_trust_settings_without_reading_files() {
+        let base = TlsSettings::new().with_ca_certificate_file("/etc/zerobus/ca.pem");
+        let inputs = base.trust_inputs();
+
+        // A rotated identity, and a change inside the same CA file, look the same here.
+        assert_eq!(
+            base.clone()
+                .with_client_identity_pem("cert", "key")
+                .trust_inputs(),
+            inputs
+        );
+        for changed in [
+            base.clone().with_ca_certificate_pem(TEST_CA_PEM),
+            base.clone().with_domain_name("other.example.com"),
+            base.clone().without_native_roots(),
+            TlsSettings::new().with_ca_certificate_file("/etc/zerobus/other-ca.pem"),
+            TlsSettings::new().with_ca_certificate_pem(TEST_CA_PEM),
+        ] {
+            assert_ne!(changed.trust_inputs(), inputs, "{changed:?}");
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn resolve_off_runtime_reads_files_and_applies_them() {
+    async fn a_file_read_on_a_blocking_thread_reads_files_and_applies_them() {
         let dir = tempfile::tempdir().unwrap();
         let ca_path = dir.path().join("ca.pem");
         std::fs::write(&ca_path, TEST_CA_PEM).unwrap();
@@ -944,17 +976,20 @@ OXAXnIE7l91w/88HcoR0
             .with_ca_certificate_pem(TEST_CA_PEM)
             .with_domain_name("localhost");
 
-        let off_runtime = settings.resolve_off_runtime().await.unwrap();
+        let off_runtime = Arc::new(FileRead::default())
+            .resolve(&settings)
+            .await
+            .unwrap();
 
         assert_eq!(off_runtime.ca_certificates.len(), 2);
         assert!(off_runtime.apply(endpoint()).is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn resolve_off_runtime_reports_an_unreadable_file_with_its_path() {
+    async fn a_file_read_on_a_blocking_thread_reports_an_unreadable_file_with_its_path() {
         let settings = TlsSettings::new().with_ca_certificate_file("/nonexistent/ca.pem");
 
-        let Err(err) = settings.resolve_off_runtime().await else {
+        let Err(err) = Arc::new(FileRead::default()).resolve(&settings).await else {
             panic!("a missing CA file must fail");
         };
 

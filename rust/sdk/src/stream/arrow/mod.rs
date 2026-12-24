@@ -32,6 +32,7 @@ pub use self::options::{
 use self::supervisor::{Supervisor, SupervisorTaskHandle};
 use crate::backoff::retry_with_delays;
 use crate::errors::{should_retry_initial_connection, ZerobusError};
+use crate::grpc_channel::FileRead;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
 use crate::offset_generator::{OffsetId, OffsetIdGenerator};
@@ -68,6 +69,7 @@ type BatchSender = Arc<Mutex<Option<mpsc::Sender<BatchItem>>>>;
 struct FlightConnectionParameters<'a> {
     endpoint: &'a str,
     tls_config: &'a Arc<dyn TlsConfig>,
+    tls_file_read: &'a Arc<FileRead>,
     connector_factory: Option<&'a ConnectorFactory>,
     table_properties: &'a ArrowTableProperties,
     options: &'a ArrowStreamConfigurationOptions,
@@ -234,6 +236,10 @@ pub struct ZerobusArrowStream {
     endpoint: String,
     /// TLS configuration for the connection.
     tls_config: Arc<dyn TlsConfig>,
+    /// Keeps the stream's TLS file reads to one at a time across its first open
+    /// and reconnects, so attempts that time out on a stalled certificate volume
+    /// don't each leave a blocking thread behind.
+    tls_file_read: Arc<FileRead>,
     /// Proxy connector policy, reused for every replacement channel.
     connector_factory: Option<ConnectorFactory>,
     headers_provider: Arc<dyn HeadersProvider>,
@@ -363,6 +369,7 @@ impl ZerobusArrowStream {
             recovery_attempts,
             endpoint: endpoint.to_string(),
             tls_config,
+            tls_file_read: Arc::default(),
             connector_factory,
             headers_provider,
             ingest_mutex: Arc::new(Mutex::new(())),
@@ -382,6 +389,7 @@ impl ZerobusArrowStream {
         // Initialize the connection with retry logic.
         let endpoint = stream.endpoint.clone();
         let tls_config = Arc::clone(&stream.tls_config);
+        let tls_file_read = Arc::clone(&stream.tls_file_read);
         let connector_factory = stream.connector_factory.clone();
         let table_properties = stream.table_properties.clone();
         let options = stream.options.clone();
@@ -391,6 +399,7 @@ impl ZerobusArrowStream {
         let create_attempt = || {
             let endpoint = endpoint.clone();
             let tls_config = Arc::clone(&tls_config);
+            let tls_file_read = Arc::clone(&tls_file_read);
             let connector_factory = connector_factory.clone();
             let table_properties = table_properties.clone();
             let options = options.clone();
@@ -405,6 +414,7 @@ impl ZerobusArrowStream {
                 let parameters = FlightConnectionParameters {
                     endpoint: &endpoint,
                     tls_config: &tls_config,
+                    tls_file_read: &tls_file_read,
                     connector_factory: connector_factory.as_ref(),
                     table_properties: &table_properties,
                     options: &options,
