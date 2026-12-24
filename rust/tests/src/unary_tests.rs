@@ -1549,6 +1549,36 @@ async fn missing_tls_file_fails_the_first_call_without_sending_or_retrying() {
 }
 
 #[tokio::test]
+async fn header_failure_precedes_tls_file_error() {
+    setup_tracing();
+    let (server, url) = start_mock_server().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let settings = TlsSettings::new()
+        .without_native_roots()
+        .with_ca_certificate_file(dir.path().join("missing-ca.pem"))
+        .with_domain_name("localhost");
+    let sdk = ZerobusSdk::builder()
+        .endpoint(&url)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(settings))
+        .build()
+        .unwrap();
+    let provider = TestProvider::failing(TABLE_NAME, 1);
+    let client = client(&sdk, &provider, |b| b.recovery(false)).await;
+
+    let error = bounded(client.ingest_records(records(0..1)))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, ZerobusError::TokenFetchError(_)),
+        "{error:?}"
+    );
+    assert_eq!(provider.get_headers_calls(), 1);
+    assert!(requests(&server).await.is_empty());
+}
+
+#[tokio::test]
 async fn unary_clients_of_one_sdk_share_one_connection() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();

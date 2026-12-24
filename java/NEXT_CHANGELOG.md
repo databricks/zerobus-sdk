@@ -65,6 +65,18 @@
 
 ### Bug Fixes
 
+- TLS certificate files from `TlsOptions` are read on a background thread, one
+  read at a time per channel or Arrow stream, so a slow certificate volume no
+  longer stalls other streams. A read that hangs fails stream creation or recovery after the recovery
+  timeout, and the next attempt uses that read once it ends.
+- For JSON, protobuf and Avro streams, a rotated client certificate and key no
+  longer replace a working channel before the new one reaches the server: when
+  the server rejects the new identity, a retry uses the previous channel. A
+  stream's first open on its own connection, the `connectionPerStream(true)`
+  default, has no previous channel to go back to, and Arrow streams never go
+  back: each attempt opens a new channel from the current files. A changed CA
+  file or domain name keeps no previous channel, so a removed CA is not trusted
+  again, even when the new settings can't be used.
 - Behavior change (no API change): when a non-persistent stream fails on its own,
   `ingestRecordOffset()`, `ingestRecordsOffset()`, Arrow `ingestBatch()`, the deprecated
   `ingestRecord()`, and the replay inside `recreateStream()` / `recreateArrowStream()`, now

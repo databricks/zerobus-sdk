@@ -23,6 +23,7 @@ use super::{
 };
 use crate::backoff::{retry_delay, rotation_backoff_delay};
 use crate::errors::ZerobusError;
+use crate::grpc_channel::FileRead;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
 use crate::proxy::ConnectorFactory;
@@ -33,6 +34,7 @@ use crate::ZerobusResult;
 pub(super) struct Supervisor {
     endpoint: String,
     tls_config: Arc<dyn TlsConfig>,
+    tls_file_read: Arc<FileRead>,
     connector_factory: Option<ConnectorFactory>,
     table_properties: ArrowTableProperties,
     options: ArrowStreamConfigurationOptions,
@@ -83,6 +85,7 @@ impl Supervisor {
         Self {
             endpoint: stream.endpoint.clone(),
             tls_config: Arc::clone(&stream.tls_config),
+            tls_file_read: Arc::clone(&stream.tls_file_read),
             connector_factory: stream.connector_factory.clone(),
             table_properties: stream.table_properties.clone(),
             options: stream.options.clone(),
@@ -465,6 +468,7 @@ impl Supervisor {
         let parameters = FlightConnectionParameters {
             endpoint: &self.endpoint,
             tls_config: &self.tls_config,
+            tls_file_read: &self.tls_file_read,
             connector_factory: self.connector_factory.as_ref(),
             table_properties: &self.table_properties,
             options: &self.options,
