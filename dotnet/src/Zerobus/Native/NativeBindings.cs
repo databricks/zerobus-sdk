@@ -403,7 +403,7 @@ internal static class FfiStructKind
 
 /// <summary>
 /// Options for <c>zerobus_proto_schema_fetch_async</c>.
-/// Matches: typedef struct CSchemaFetchOptions { uintptr_t struct_size; uint32_t timeout_ms; }
+/// Matches: typedef struct CSchemaFetchOptions { uintptr_t struct_size; uint32_t timeout_ms; uint32_t reserved0; }
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct CSchemaFetchOptions
@@ -412,6 +412,9 @@ internal struct CSchemaFetchOptions
 
     /// <summary>Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.</summary>
     public uint TimeoutMs;
+
+    /// <summary>Must be 0. Ends the struct at its last field, with no tail padding.</summary>
+    public uint Reserved0;
 
     private static readonly nuint Size = (nuint)Marshal.SizeOf<CSchemaFetchOptions>();
 
