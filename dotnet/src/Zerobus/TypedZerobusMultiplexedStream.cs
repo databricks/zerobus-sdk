@@ -98,10 +98,14 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
         {
             return Task.FromCanceled(cancellationToken);
         }
-        return _inner.WaitForMessageIdAsync(messageId).WaitAsync(cancellationToken);
+        return _inner.WaitForMessageIdAsync(messageId, cancellationToken);
     }
 
-    /// <summary>Waits until every record queued on every sub-stream is acknowledged.</summary>
+    /// <summary>
+    /// Waits for earlier async ingests to queue and for acknowledgments on
+    /// all sub-streams. Both waits share one <see cref="StreamConfigurationOptions.FlushTimeout"/>.
+    /// A later flush or close gets a fresh timeout.
+    /// </summary>
     /// <exception cref="ZerobusException">
     /// The flush timed out, the stream is closed, or a sub-stream failed; check
     /// <see cref="IsClosed"/> to tell a failed stream from a timeout, and recover
@@ -121,7 +125,7 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
         {
             return Task.FromCanceled(cancellationToken);
         }
-        return _inner.FlushAsync().WaitAsync(cancellationToken);
+        return _inner.FlushAsync(cancellationToken);
     }
 
     /// <summary>
@@ -273,7 +277,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
         {
             return Task.FromCanceled<string[]>(cancellationToken);
         }
-        return Inner.GetUnackedJsonRecordsAsync().WaitAsync(cancellationToken);
+        return Inner.GetUnackedJsonRecordsAsync(cancellationToken);
     }
 }
 
@@ -372,6 +376,6 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
         {
             return Task.FromCanceled<ReadOnlyMemory<byte>[]>(cancellationToken);
         }
-        return Inner.GetUnackedRecordsAsync().WaitAsync(cancellationToken);
+        return Inner.GetUnackedRecordsAsync(cancellationToken);
     }
 }

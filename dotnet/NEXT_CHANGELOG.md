@@ -109,6 +109,8 @@
   `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
   of the multiplexed streams, and `DisposeAsync`. Async calls support best-effort cancellation;
   `Dispose()` and `DisposeAsync()` wait for pending async calls and log close errors.
+  Each multiplexed flush uses one `FlushTimeout` for pending async ingests and
+  acknowledgments on all sub-streams.
 
 
 

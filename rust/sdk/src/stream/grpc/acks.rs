@@ -71,6 +71,7 @@ impl ZerobusStream {
         &self,
         offset_to_wait: OffsetId,
         operation_name: &str,
+        timeout: Duration,
     ) -> ZerobusResult<()> {
         let mut offset_receiver = self.logical_last_received_offset_id_tx.subscribe();
         let mut error_rx = self.server_error_rx.clone();
@@ -163,12 +164,7 @@ impl ZerobusStream {
             )))
         };
 
-        match tokio::time::timeout(
-            Duration::from_millis(self.options.flush_timeout_ms),
-            wait_operation,
-        )
-        .await
-        {
+        match tokio::time::timeout(timeout, wait_operation).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e),
             Err(_) => {
@@ -234,11 +230,17 @@ impl ZerobusStream {
     /// ```
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
+        self.flush_with_timeout(Duration::from_millis(self.options.flush_timeout_ms))
+            .await
+    }
+
+    pub(crate) async fn flush_with_timeout(&self, timeout: Duration) -> ZerobusResult<()> {
         let offset_to_wait = match self.logical_offset_id_generator.last() {
             Some(offset) => offset,
             None => return Ok(()), // Nothing to flush.
         };
-        self.wait_for_offset_internal(offset_to_wait, "Flush").await
+        self.wait_for_offset_internal(offset_to_wait, "Flush", timeout)
+            .await
     }
 
     /// Waits for server acknowledgment of a specific logical offset.
@@ -279,8 +281,12 @@ impl ZerobusStream {
     /// # }
     /// ```
     pub async fn wait_for_offset(&self, offset: OffsetId) -> ZerobusResult<()> {
-        self.wait_for_offset_internal(offset, "Waiting for acknowledgement")
-            .await
+        self.wait_for_offset_internal(
+            offset,
+            "Waiting for acknowledgement",
+            Duration::from_millis(self.options.flush_timeout_ms),
+        )
+        .await
     }
 
     /// Test-only: pauses a wait after its timeout fires and before it checks the ACK watermark.

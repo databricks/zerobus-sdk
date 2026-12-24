@@ -2649,16 +2649,14 @@ bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedSt
  * Wait until every record queued on every sub-stream is acknowledged (Beta).
  *
  * Covers blocking ingests that have returned and every `_async` ingest
- * accepted before this call: it first waits, up to `flush_timeout_ms`, for
- * their background tasks to queue them, then waits up to `flush_timeout_ms`
- * again for the acknowledgments, so a flush can take up to twice
- * `flush_timeout_ms`. If the first wait times out, the flush still flushes
- * what is queued, then reports a timeout. A timeout does not mean the
- * records are lost: some may be acknowledged already, so recover with
- * `zerobus_multiplexed_stream_get_unacked_records`, which returns only the
- * ones that are not, instead of re-sending everything. `_async` ingests
- * submitted during the flush may not be covered; the next flush or close
- * covers them.
+ * accepted before this call. One `flush_timeout_ms` covers both queueing the
+ * accepted calls and waiting for all sub-stream acknowledgments. A terminal
+ * failure observed by the deadline takes precedence over a timeout. A later
+ * flush or close gets its own timeout and can report a failure that arrived
+ * after this flush returned. Some records may already be acknowledged.
+ * Use `zerobus_multiplexed_stream_get_unacked_records` to recover only
+ * unacknowledged records. The next flush or close covers any `_async`
+ * ingests submitted during the flush that this call missed.
  *
  * Returns false with `result` set on a timeout, on a closed mux, or once any
  * sub-stream has failed, even if the other sub-streams flushed. Check
@@ -2689,9 +2687,7 @@ bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
  * `has_callback_max_wait_time_ms` false there is no limit. After it, queued
  * callbacks are dropped and a running one can outlive close. `_async`
  * completion callbacks can still run after close returns. Close runs its own
- * flush, also after a flush that timed out, and a flush can itself take twice
- * `flush_timeout_ms`, so a flush followed by a close can wait up to three
- * times `flush_timeout_ms`.
+ * flush with a fresh `flush_timeout_ms`, even after a previous flush timed out.
  */
 bool zerobus_multiplexed_stream_close(struct CZerobusMultiplexedStream *mux,
                                       struct CResult *result);

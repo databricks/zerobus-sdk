@@ -391,7 +391,7 @@ internal static partial class NativeInterop
             }, "async batch ingest");
     }
 
-    public static Task MultiplexedWaitForMessageIdAsync(IntPtr mux, long messageId)
+    public static Task<bool> MultiplexedWaitForMessageIdAsync(IntPtr mux, long messageId)
     {
         return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
             (BoolAsyncCallback callback, ref CResult result) =>
@@ -399,7 +399,7 @@ internal static partial class NativeInterop
             "async wait");
     }
 
-    public static Task MultiplexedFlushAsync(IntPtr mux)
+    public static Task<bool> MultiplexedFlushAsync(IntPtr mux)
     {
         return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
             (BoolAsyncCallback callback, ref CResult result) =>
@@ -407,7 +407,7 @@ internal static partial class NativeInterop
             "async flush");
     }
 
-    public static Task MultiplexedCloseAsync(IntPtr mux)
+    public static Task<bool> MultiplexedCloseAsync(IntPtr mux)
     {
         return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
             (BoolAsyncCallback callback, ref CResult result) =>
