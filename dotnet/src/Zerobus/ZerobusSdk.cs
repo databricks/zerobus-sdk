@@ -708,7 +708,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
-        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
         // Create the callback bridge that the native code will invoke. The bridge
         // holds both delegate instances, so rooting the bridge keeps their native
@@ -723,6 +722,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
+        // Attach after the fallible managed work, so a throw above leaks no callback handle.
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
         IntPtr streamPtr;
         try
@@ -759,13 +760,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
-        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
         var bridge = new HeadersProviderBridge(headersProvider);
 
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
+        // Attach after the fallible managed work, so a throw above leaks no callback handle.
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
         // Ownership transfer point: this call hands the bridge GCHandle to the
         // FFI as user_data. The native side invokes the free callback after the

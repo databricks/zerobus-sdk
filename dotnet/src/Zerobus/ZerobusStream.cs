@@ -553,14 +553,22 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (!BeginDispose()) return;
 
         Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
-        using var handle = WithWriteLock();
-        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (ptr == IntPtr.Zero)
+        IntPtr ptr;
+        bool shouldClose;
+        // Close and free outside the write lock, as DisposeAsync does: an ack callback that
+        // calls this stream must not block on the lock while native free waits for it.
+        using (WithWriteLock())
         {
-            return;
+            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            shouldClose = disposing && !NativeMethods.StreamIsClosed(ptr);
         }
 
-        if (disposing && !NativeMethods.StreamIsClosed(ptr))
+        if (shouldClose)
         {
             try
             {
@@ -656,13 +664,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             try { pending.GetAwaiter().GetResult(); } catch { }
         }
 
-        using var handle = WithWriteLock();
-
-        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        IntPtr oldPtr;
+        using (WithWriteLock())
+            oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
         var newStream = new ZerobusStream(newPtr, newAck);
 
-        // Free the old native stream (don't Close — it's already failed/closed).
-        // The old stream drops its own ack reference; the new stream holds the one taken for the recreate.
+        // Free the old native stream (don't Close — it's already failed/closed), outside the
+        // write lock like Dispose. The old stream drops its own ack reference; the new stream
+        // holds the one taken for the recreate.
         if (oldPtr != IntPtr.Zero)
             FreeNative(oldPtr);
 

@@ -77,10 +77,13 @@ await stream.FlushAsync();
 
 - Callbacks run on an SDK thread, in offset order, one at a time per stream. Keep them short:
   a slow callback delays the later callbacks of that stream.
+- Do not call the owning stream from a callback, and do not wait in a callback for anything
+  the disposing thread holds: close and dispose wait for a running callback.
 - An exception thrown by a callback is caught, reported through `System.Diagnostics.Trace`,
   and dropped. Later callbacks still run.
 - The SDK keeps the callback alive until the stream is disposed. A stream recreated with
-  `RecreateStream` shares it.
+  `RecreateStream` shares it, and both streams can call it at the same time: make it
+  thread-safe.
 - `CallbackMaxWaitTime` limits how long close waits for pending callbacks; later ones are dropped.
   The default is 5 seconds. `Timeout.InfiniteTimeSpan` removes the limit.
 - Known limit: when a stream closes after a failure, some `OnError` calls can be lost. Check
