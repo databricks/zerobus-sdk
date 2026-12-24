@@ -452,7 +452,7 @@ like a value from `zerobus_alloc_cstring`. Raw binary in `CHeader.value` is not
 supported.
 
 This callback returns an empty header set. A real provider can allocate an array
-and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`, and
+with `zerobus_alloc_header_array`, its strings with `zerobus_alloc_cstring`, and
 `-bin` values with `zerobus_alloc_binary_header_value`.
 
 ```c

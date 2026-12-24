@@ -961,8 +961,9 @@ char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
  * Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. Ownership moves to
  * the SDK when the callback stores the value in the `CHeaders` it returns; the SDK
  * frees it with `zerobus_free_headers` after the callback. Do not free it or use it
- * after that. To drop a value that is never returned, store it in a `CHeaders` the
- * callback builds and frees with `zerobus_free_headers`.
+ * after that. To drop a value that is never returned, store it in a `CHeader` of an
+ * array from `zerobus_alloc_header_array`, in a `CHeaders` whose `struct_size` is
+ * `sizeof(CHeaders)`, and free that `CHeaders` with `zerobus_free_headers`.
  * Thread-safe: can be called from any thread.
  */
 char *zerobus_alloc_binary_header_value(const uint8_t *data, uintptr_t len);
