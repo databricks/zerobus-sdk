@@ -847,23 +847,44 @@ for (var i = 0; i < batchCount; i++)
 await stream.FlushAsync(); // One flush for all queued batches.
 ```
 
+- `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
+- A flush covers only ingest calls that have returned, or whose `IngestIpcBatchAsync` task has
+  completed. Await the ingest tasks before you flush.
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestIpcBatchAsync` calls. Each
+  pending call keeps its decoded batch in memory, so await the tasks, or flush, every N batches.
+  Offsets follow task completion, not call order.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
-- See `examples/ArrowIpc` for a complete program. Use pyarrow's `pa.ipc.new_stream` to
-  write two IPC files: schema only for the schema file, and schema + one batch for the batch file.
+
+See [`examples/ArrowIpc`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowIpc)
+for a runnable version. Besides the usual connection variables, it reads two IPC files:
+`ZEROBUS_ARROW_SCHEMA_IPC_FILE` (schema only) and `ZEROBUS_ARROW_BATCH_IPC_FILE` (schema and one
+batch). This pyarrow script writes both; change the schema to match your table:
+
+```python
+import pyarrow as pa
+
+schema = pa.schema([("id", pa.int64()), ("name", pa.string())])
+with pa.ipc.new_stream("schema.arrows", schema):
+    pass
+batch = pa.record_batch([pa.array([1, 2]), pa.array(["a", "b"])], schema=schema)
+with pa.ipc.new_stream("batch.arrows", schema) as writer:
+    writer.write_batch(batch)
+```
 
 #### `ArrowStreamConfigurationOptions`
 
-A `null` field keeps the native default. Durations must be non-negative and use whole milliseconds.
+A `null` field keeps the native default. Durations must be non-negative. They are truncated to
+whole milliseconds; a positive value below 1 ms becomes zero.
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightBatches` | 1,000 | Batches sent but not acknowledged; range 1–2,305,843,009,213,693,951 on 64-bit and 1–536,870,911 on 32-bit. Out-of-range values fail creation with a non-retryable `ZerobusException` (`InvalidArgument`) |
+| `MaxInflightBatches` | 1,000 | Batches sent but not acknowledged; it does not bound pending async calls. Range 1–2,305,843,009,213,693,951 on 64-bit and 1–536,870,911 on 32-bit. Out-of-range values fail creation with a non-retryable `ZerobusException` (`InvalidArgument`) |
 | `Recovery` | `true` | Enable reconnects; also enables first-open retries when `CreateRetries` is null |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
-| `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount |
+| `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. Zero fails fast |
 | `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |

@@ -30,6 +30,8 @@ public sealed record ArrowStreamConfigurationOptions
     /// 2,305,843,009,213,693,951 on a 64-bit process and 536,870,911 on a 32-bit process.
     /// An out-of-range value fails stream creation with a non-retryable
     /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>).
+    /// It bounds admitted batches, not pending <see cref="ZerobusArrowStream.IngestIpcBatchAsync"/>
+    /// calls; bound those yourself by awaiting the tasks, or flushing, every N batches.
     /// </summary>
     public ulong? MaxInflightBatches { get; init; }
 
@@ -42,15 +44,19 @@ public sealed record ArrowStreamConfigurationOptions
 
     /// <summary>
     /// Timeout for each stream creation or recovery attempt. <c>null</c> uses the native default
-    /// of 15 seconds. Values are truncated to whole milliseconds. Negative values are rejected at
-    /// the create call.
+    /// of 15 seconds. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
+    /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? RecoveryTimeout { get; init; }
 
     /// <summary>
     /// Base delay between creation and recovery retries. Each wait is this value plus random
-    /// jitter of up to the same amount. <c>null</c> uses the native default of 2 seconds.
-    /// Values are truncated to whole milliseconds. Negative values are rejected at the create call.
+    /// jitter of up to the same amount, so it lies between this value and twice this value. A
+    /// longer server RetryInfo delay, or a token endpoint's <c>Retry-After</c> after a 408 or 429
+    /// (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to
+    /// 120 s. <see cref="TimeSpan.Zero"/> retries immediately unless the server sends such a delay.
+    /// <c>null</c> uses the native default of 2 seconds. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
+    /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? RecoveryBackoff { get; init; }
 
@@ -70,18 +76,21 @@ public sealed record ArrowStreamConfigurationOptions
 
     /// <summary>
     /// Server acknowledgment timeout. <c>null</c> uses the native default of 60 seconds.
+    /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
     /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? ServerLackOfAckTimeout { get; init; }
 
     /// <summary>
     /// Flush operation timeout. <c>null</c> uses the native default of 5 minutes.
+    /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
     /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? FlushTimeout { get; init; }
 
     /// <summary>
     /// Connection timeout. <c>null</c> uses the native default of 30 seconds.
+    /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
     /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? ConnectionTimeout { get; init; }
@@ -89,7 +98,8 @@ public sealed record ArrowStreamConfigurationOptions
     /// <summary>
     /// Maximum time to wait for acknowledgments during a server-initiated rotation.
     /// <c>null</c> uses the server's grace period. <see cref="TimeSpan.Zero"/> skips the
-    /// acknowledgment wait. Negative values are rejected at the create call.
+    /// acknowledgment wait. Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
+    /// Negative values are rejected at the create call.
     /// </summary>
     public TimeSpan? StreamPausedMaxWaitTime { get; init; }
 
