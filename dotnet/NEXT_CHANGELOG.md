@@ -190,6 +190,15 @@
   SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
+- Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
+  `IAckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
+  call for each pending record if the stream fails. An exception thrown by a callback is caught
+  and logged with `Trace.TraceError`. `StreamConfigurationOptions.CallbackMaxWaitTime` sets how
+  long `Close()` and `Dispose()` wait for pending callbacks: `null` keeps the SDK default of
+  5,000 ms, and `Timeout.InfiniteTimeSpan` waits without a limit.
+  `RecreateStream` keeps the callback; offsets restart on the new stream. After a stream
+  failure, callbacks can still run after `Close()` returns, until `Dispose()`, and some
+  `OnError` calls may not arrive.
 
 - Added Avro streams (Beta) with `CreateAvroStream` / `CreateAvroStreamAsync`
   using `StreamAuth`. Set `TableProperties.AvroSchema` to the JSON writer schema;
@@ -463,3 +472,5 @@
 - Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
   `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
   `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
+- Added the `IAckCallback` interface, the `StreamConfigurationOptions.AckCallback` and
+  `StreamConfigurationOptions.CallbackMaxWaitTime` properties (Beta).

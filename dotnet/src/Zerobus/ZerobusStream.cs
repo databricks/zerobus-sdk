@@ -22,8 +22,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private List<Task>? _closeWaits;
     private int _recreateClaimed;
 
-    internal ZerobusStream(IntPtr ptr)
+    internal long AckKey { get; }
+
+    internal ZerobusStream(IntPtr ptr, long ackKey = 0)
     {
+        AckKey = ackKey;
         _ptr = ptr;
     }
 
@@ -565,7 +568,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        ReleaseNativeStream(ptr);
         GC.SuppressFinalize(this);
 
         if (closeError is not null)
@@ -596,7 +599,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        ReleaseNativeStream(ptr);
 
         if (disposing && closeError is not null)
             StreamDiagnostics.LogDisposeFailure(closeError);
@@ -689,13 +692,34 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     internal void ClaimRecreate()
     {
-        ThrowIfDisposed();
-        if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
-            throw new ZerobusException("The source stream is already claimed for recreation.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, null);
+        _lifetimeLock.EnterReadLock();
+        try
+        {
+            ThrowIfDisposed();
+            if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
+                throw new ZerobusException("The source stream is already claimed for recreation.",
+                    isRetryable: false, ZerobusErrorCode.InvalidState, null);
+            // Reserve the replacement's registration before disposal can release the source.
+            AckCallbackRegistry.AddRef(AckKey);
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);
+    internal void ReleaseRecreate()
+    {
+        AckCallbackRegistry.Release(AckKey);
+        Volatile.Write(ref _recreateClaimed, 0);
+    }
+
+    private void ReleaseNativeStream(IntPtr ptr)
+    {
+        AckCallbackRegistry.Release(AckKey);
+        if (AckKey == 0)
+            NativeMethods.StreamFree(ptr);
+        else
+            // A callback that outlived close must not block the finalizer or caller.
+            ThreadPool.UnsafeQueueUserWorkItem(static p => NativeMethods.StreamFree(p), ptr, preferLocal: false);
+    }
 
     /// <summary>
     /// Transfers this stream's native pointer to a new wrapper around
@@ -707,7 +731,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     {
         // Disposal owns the original handle once it has begun. Native has already
         // retained the source and the caller still owns the completed replacement.
-        if (!BeginDispose()) return new ZerobusStream(newPtr);
+        if (!BeginDispose()) return new ZerobusStream(newPtr, AckKey);
         var pending = Volatile.Read(ref _pendingClose);
         if (pending is not null)
         {
@@ -717,11 +741,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         using var handle = WithWriteLock();
 
         var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        var newStream = new ZerobusStream(newPtr);
+        var newStream = new ZerobusStream(newPtr, AckKey);
 
         // Free the old native stream (don't Close — it's already failed/closed)
         if (oldPtr != IntPtr.Zero)
-            NativeMethods.StreamFree(oldPtr);
+            ReleaseNativeStream(oldPtr);
 
         return newStream;
     }

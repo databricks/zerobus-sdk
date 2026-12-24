@@ -53,6 +53,111 @@ batch returns `null`).
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
 
+### Ack callback (Beta)
+
+To track acknowledgments without waiting, set `AckCallback` in the options to an
+`IAckCallback`. The SDK calls `OnAck` once per ingest call that queued records, in offset
+order. It calls `OnError` only when the stream fails: once for each pending record or batch,
+with the error text. The stream is then closed, so send `GetUnackedRecords()` on a new stream.
+
+Callbacks run on the SDK's background threads. One stream's callbacks run one at a time; a
+callback shared by several streams can run concurrently. Keep them short and thread-safe, and
+move longer work to your own task: a slow or blocking callback can delay `Flush()`, `Close()`
+and other streams. Do not call stream or `ZerobusSdk` methods (such as `CreateStream` or
+`RecreateStream`) from a callback; do recovery on your own task. A stream method called from
+a callback while `Close()` runs stalls `Close()` until its callback wait ends. An exception
+thrown by a callback is caught and logged with `Trace.TraceError`.
+
+`Flush()` can return before the last `OnAck` has run. When `Close()` returns, all callbacks
+have run, unless its wait for them took longer than `CallbackMaxWaitTime` (default 5 s;
+`Timeout.InfiniteTimeSpan`: no limit). `Dispose()` does the same, so read the state the
+callbacks update after it:
+
+```csharp
+var tracker = new AckTracker();   // implements IAckCallback
+var options = StreamConfigurationOptions.Default with { AckCallback = tracker };
+using (var stream = sdk.CreateJsonStream(new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), options))
+{
+    foreach (var record in records)
+    {
+        stream.IngestRecord(record);
+    }
+    stream.Flush();
+}
+// Dispose at the end of the using block waited for pending callbacks.
+Console.WriteLine($"last acknowledged offset: {tracker.LastAckedOffset}");
+```
+
+Call `Dispose()` on every stream that has a callback: the SDK holds the callback strongly, so a
+callback that references its stream keeps it alive, and its finalizer never runs. After `Dispose()`
+returns, a callback that was about to start may still start, but no other callback runs. After the
+stream fails, `Close()` can return before pending callbacks run: they may still run until
+`Dispose()`, and `Dispose()` drops the rest. So some `OnError` calls may not arrive; use the error
+from `Flush()` and `GetUnackedRecords()` as the source of truth for which records failed. See
+[`examples/JsonAckCallback/`](examples/JsonAckCallback/).
+
+## Authentication
+
+Pass a reusable `StreamAuth` to the JSON, protobuf, Avro, or untyped create methods.
+For OAuth client credentials, configure the workspace URL and use
+`StreamAuth.OAuth(clientId, clientSecret)`. For custom headers, use a thread-safe
+provider that the SDK can call on its own threads:
+
+```csharp
+var auth = StreamAuth.Headers(new MyHeadersProvider());
+using var stream = sdk.CreateJsonStream(new TableProperties("catalog.schema.table"), auth);
+foreach (var record in records)
+    stream.IngestRecord(record);
+stream.Flush();
+```
+
+Use `StreamAuth.HeadersAsync(provider)` for an `IAsyncHeadersProvider`.
+Header and token suppliers may run concurrently across streams. Bound their
+latency and avoid calling the stream from a callback. Throw a retryable
+`ZerobusException` for transient failures. Keep credentials out of exceptions.
+
+### Federated authentication
+
+To exchange an identity provider token for a Databricks token, configure the
+workspace URL on the builder. In [JsonFederated](examples/JsonFederated/Program.cs),
+set `IDP_TOKEN_FILE` to a file your provider refreshes.
+Set `DATABRICKS_CLIENT_ID` to the service principal ID for workload identity
+federation, or leave it unset for account-level federation.
+
+```csharp
+var tokenFile = Environment.GetEnvironmentVariable("IDP_TOKEN_FILE");
+if (string.IsNullOrWhiteSpace(tokenFile))
+    throw new InvalidOperationException("IDP_TOKEN_FILE is required for federation");
+var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
+var auth = StreamAuth.FederatedAsync(
+    async ct => (await File.ReadAllTextAsync(tokenFile, ct)).Trim(), clientId);
+await using var stream = await sdk.CreateJsonStreamAsync(new TableProperties(tableName), auth);
+foreach (var record in records)
+    await stream.IngestRecordAsync(record);
+await stream.FlushAsync();
+```
+
+Use `StreamAuth.Federated` for a synchronous token supplier. The optional
+cancellation token passed to `FederatedAsync` or `HeadersAsync` applies for
+the authentication value's lifetime, including refreshes on every stream
+using it. Use a separate authentication value for each account identity.
+Workload identity federation caches by client ID.
+
+The SDK caches exchanged OAuth and federation tokens by table and identity.
+`TokenCacheEnabled(false)` disables caching. `TokenRefreshBuffer(TimeSpan)`
+sets the maximum refresh window before expiration. It defaults to five minutes.
+For short-lived tokens, the window is capped at half the token's original lifetime.
+Use a non-negative whole number of milliseconds.
+
+`StreamAuth.PersonalAccessToken(token)` requires the native `pat-auth` feature,
+server-side enablement and a token with the `zerobus` scope (Private Preview).
+Arrow Flight does not support personal access tokens.
+
+The positional OAuth and `WithHeadersProvider` overloads remain available in 1.0.
+They emit `ZEROBUS0001` and are scheduled for removal in 2.0. Use the
+corresponding overload that takes a `StreamAuth` value.
+Each create method also has an `Async` variant.
+
 ## Arrow Flight ingestion
 
 Arrow Flight streams accept Apache Arrow `RecordBatch` values. The schema
@@ -565,6 +670,10 @@ the replacement. A synchronous recreation called from a native callback fails wi
 While a recreate of a source stream runs, another recreate of the same source fails
 with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
+With an ack callback, the new stream uses the same callback. Its offsets restart, so
+replayed records are acked again with new offsets. Pending `OnError` calls of the old
+stream may be lost or arrive late, mixed with the new stream's acks.
+
 #### `GetToken`
 
 Static. Mints a table-scoped OAuth token and its expiry. See
@@ -817,6 +926,18 @@ A value is immutable and can be used for several streams. Then the SDK can call 
 provider or token supplier from several threads at the same time. `ToString()` never shows
 the client secret or the token. The set of variants is fixed: code outside the SDK cannot add new ones.
 
+### `IAckCallback`
+
+Receives acknowledgments in the background (Beta). See [Ack callback](#ack-callback-beta).
+
+```csharp
+public interface IAckCallback
+{
+    void OnAck(long offset);
+    void OnError(long offset, string errorMessage);
+}
+```
+
 ### `StreamConfigurationOptions`
 
 Use C# record `with` expressions to customise:
@@ -842,6 +963,8 @@ var options = StreamConfigurationOptions.Default with
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
+| `AckCallback`               | `null`    | Ack/error callback (Beta); see [Ack callback](#ack-callback-beta) |
+| `CallbackMaxWaitTime`       | `null`    | Close wait for pending callbacks (`null` = 5,000 ms, `Timeout.InfiniteTimeSpan` = no limit) (Beta) |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative and are truncated to whole milliseconds. A positive value below
@@ -1244,6 +1367,7 @@ dotnet/
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
+    ├── JsonAckCallback/                       # Ack callback (Beta)
     ├── JsonPat/                               # JSON ingestion with a personal access token
     └── AvroBatch/                             # Batch Avro datum ingestion
 ```
