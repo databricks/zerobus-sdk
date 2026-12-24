@@ -22,6 +22,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
 var options = StreamConfigurationOptions.Default with
 {
     MaxInflightRequests = 50_000,
+    MaxIngestPayloadBytes = 4 * 1024 * 1024, // Up to 4 MiB of UTF-8 JSON per batch.
     FlushTimeout = TimeSpan.FromMinutes(1),
 };
 

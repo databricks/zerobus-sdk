@@ -161,7 +161,7 @@ with a non-retryable error.
 
 `max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
 true. It is the largest total encoded record size, in bytes, per ingest call
-for JSON and proto records. Zero is rejected with a non-retryable error. A
+for JSON, protobuf and pre-encoded Avro records. Zero is rejected with a non-retryable error. A
 larger ingest call fails with a non-retryable error before any send; the
 `_nowait` calls drop such a record without reporting it. When the flag is
 false, the core default of 10,420,224 bytes applies. A value above the default
