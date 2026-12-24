@@ -791,6 +791,14 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
+    public static extern IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkRecreateArrowStreamAsync(
+        IntPtr sdk, IntPtr stream, CreateStreamAsyncCallback callback, IntPtr userData, ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
     public static extern unsafe long ArrowStreamIngestBatch(
         IntPtr stream,

@@ -847,6 +847,11 @@ for (var i = 0; i < batchCount; i++)
 await stream.FlushAsync(); // One flush for all queued batches.
 ```
 
+Recreate a closed IPC stream with `RecreateStream` or `RecreateStreamAsync` to replay
+its unacknowledged batches. Flush the new stream to confirm durability. The source is
+disposed on success. A failed recreate may already have re-sent batches, so a retry can
+send them twice. Other calls on the source fail while recreation runs.
+
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.

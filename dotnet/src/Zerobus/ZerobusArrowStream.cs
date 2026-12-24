@@ -29,6 +29,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
+    private int _recreateClaimed;
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
     private int _inflightAsyncOperations;
     private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
@@ -380,9 +381,66 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         Dispose(false);
     }
 
-    private IntPtr GetNativePointerForCall()
+    internal void ValidateNotDisposed() => ThrowIfDisposed();
+
+    // Block new operations while recreation snapshots and replays the closed source.
+    internal void ClaimRecreate()
+    {
+        _lifetimeLock.EnterWriteLock();
+        try
+        {
+            ThrowIfDisposed();
+            if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
+                throw new ZerobusException("The source stream is already claimed for recreation.",
+                    isRetryable: false, ZerobusErrorCode.InvalidState, null);
+        }
+        finally { _lifetimeLock.ExitWriteLock(); }
+    }
+
+    internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);
+
+    internal T WithRecreateOperation<T>(Func<IntPtr, T> call)
+    {
+        using var handle = WithReadLock();
+        _asyncOperationsDrained.Wait();
+        return call(GetNativePointerForCall(allowRecreate: true));
+    }
+
+    internal async Task<T> WithRecreateOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken token)
+    {
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null)
+        {
+            try { await pending.WaitAsync(token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { /* Recreate a failed or closed stream. */ }
+        }
+        await WaitForDrainAsync().WaitAsync(token).ConfigureAwait(false);
+        return await WithReadLockAsync(call, token, allowRecreate: true).ConfigureAwait(false);
+    }
+
+    internal void AdoptRecreatedPointer(IntPtr ptr) => _ptr = ptr;
+
+    internal void FinishRecreate()
+    {
+        ObjectDisposedException.ThrowIf(!BeginDispose(), this);
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null)
+        {
+            try { pending.GetAwaiter().GetResult(); } catch { }
+        }
+        using var handle = WithWriteLock();
+        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        if (oldPtr != IntPtr.Zero) NativeArrowInterop.FreeStream(oldPtr);
+        GC.SuppressFinalize(this);
+    }
+
+    private IntPtr GetNativePointerForCall(bool allowRecreate = false)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (!allowRecreate && Volatile.Read(ref _recreateClaimed) != 0)
+            throw new ZerobusException("The source stream is already claimed for recreation.",
+                isRetryable: false, ZerobusErrorCode.InvalidState, null);
         var ptr = _ptr;
         ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
         return ptr;
@@ -439,15 +497,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         call(GetNativePointerForCall());
     }
 
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, bool allowRecreate = false)
     {
         _lifetimeLock.EnterReadLock();
         try
         {
-            var ptr = GetNativePointerForCall();
+            var ptr = GetNativePointerForCall(allowRecreate);
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken);
+                return AfterCloseAsync(pending, call, cancellationToken, allowRecreate);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled<T>(cancellationToken);
@@ -456,17 +514,17 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             try { task = CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
             catch { EndAsyncOperation(); throw; }
-            return WithCancellation(task, cancellationToken);
+            return allowRecreate ? task : WithCancellation(task, cancellationToken);
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, bool allowRecreate)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
+        return await WithReadLockAsync(call, cancellationToken, allowRecreate).ConfigureAwait(false);
     }
 
     private LockHandle WithReadLock()

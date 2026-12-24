@@ -65,7 +65,7 @@ public class ArrowStreamConfigurationOptionsTests
 
     [Test]
     public void AsyncOperation_MissingExport_ReportsRequiredFfi(
-        [Values("ingest_batch", "wait_for_offset", "flush", "close", "get_unacked_batches")] string operation)
+        [Values("ingest_batch", "wait_for_offset", "flush", "close", "get_unacked_batches", "recreate")] string operation)
     {
         try
         {
@@ -76,9 +76,12 @@ public class ArrowStreamConfigurationOptionsTests
                 "wait_for_offset" => NativeArrowInterop.WaitForOffsetAsync(IntPtr.Zero, 0),
                 "flush" => NativeArrowInterop.FlushAsync(IntPtr.Zero),
                 "close" => NativeArrowInterop.CloseAsync(IntPtr.Zero),
+                "recreate" => NativeArrowInterop.RecreateStreamAsync(IntPtr.Zero, IntPtr.Zero),
                 _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero),
             });
-            AssertRequiresNewerFfi(ex!, $"zerobus_arrow_stream_{operation}_async");
+            AssertRequiresNewerFfi(ex!, operation == "recreate"
+                ? "zerobus_sdk_recreate_arrow_stream_async"
+                : $"zerobus_arrow_stream_{operation}_async");
         }
         finally
         {

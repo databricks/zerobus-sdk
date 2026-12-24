@@ -183,6 +183,32 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void RecreateArrowAsync_ValidatesBeforeCancellation()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = sdk.RecreateStreamAsync((ZerobusArrowStream)null!, cts.Token));
+        Assert.That(ex!.ParamName, Is.EqualTo("stream"));
+        var disposed = new ZerobusArrowStream(IntPtr.Zero);
+        disposed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(disposed, cts.Token));
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        Assert.That(sdk.RecreateStreamAsync(stream, cts.Token).IsCanceled, Is.True);
+        sdk.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(stream, cts.Token));
+    }
+
+    [Test]
+    public void RecreateArrowAsync_DisposedStream_ThrowsAtCall()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var stream = new ZerobusArrowStream(IntPtr.Zero);
+        stream.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(stream));
+    }
+
+    [Test]
     public void StreamAsync_NullInputs_ThrowAtCall()
     {
         using var stream = new ZerobusStream(IntPtr.Zero);
