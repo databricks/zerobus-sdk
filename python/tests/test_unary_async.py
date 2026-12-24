@@ -232,7 +232,18 @@ async def test_headers_error_is_not_retried():
     assert provider.calls == 1
 
 
-@pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two runtime worker threads")
+def _runtime_workers():
+    # tokio sizes its worker pool from TOKIO_WORKER_THREADS, else from the CPUs
+    # this process may use, not from all host CPUs. This checks the CPU affinity;
+    # a cgroup CPU quota can lower the count further.
+    if os.environ.get("TOKIO_WORKER_THREADS"):
+        return int(os.environ["TOKIO_WORKER_THREADS"])
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+@pytest.mark.skipif(_runtime_workers() < 2, reason="needs two runtime worker threads")
 async def test_one_client_serves_two_tasks_in_parallel():
     barrier = threading.Barrier(2, timeout=10)
     broken = []
