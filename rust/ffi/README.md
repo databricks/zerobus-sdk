@@ -228,12 +228,14 @@ every ingest callback has run, then call `zerobus_arrow_stream_close` or wait fo
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
 `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
 An async flush or close covers earlier sequentially submitted async ingests that succeed,
-even if their callbacks have not run. The wait for earlier calls and the flush or close
-share one `flush_timeout_ms` budget, counted from the call. When the budget runs out, a
-flush reports the flush timeout. A close publishes anyway, so an ingest still blocked
-on capacity fails with a closed error. The close then succeeds only if the batches it
-covers are already acknowledged. A wait or flush still running when close starts can
-fail; use the close result instead. Synchronous calls are not ordered with async calls.
+even if their callbacks have not run. The wait for earlier calls and the operation share
+one `flush_timeout_ms` budget, counted from the call. `zerobus_arrow_stream_wait_for_offset_async`,
+flush, and close use this budget. If the budget runs out before a flush gets its turn, the
+flush covers nothing and reports the flush timeout. A close publishes anyway, so an ingest
+still blocked on capacity fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds
+only if the batches it covers are already acknowledged. A wait or flush still running when
+close starts can fail; use the close result instead. Synchronous calls are not ordered with
+async calls.
 Before a synchronous flush or close, wait for all earlier ingest callbacks.
 
 For an IPC-only stream, pending operations still run after free, and the

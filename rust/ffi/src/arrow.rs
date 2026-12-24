@@ -12,10 +12,11 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_admission_ticket, arrow_stream_has_ingested_c_data,
-    close_arrow_stream, close_arrow_stream_ordered, enqueue_validated_arrow_batch,
-    flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
-    prepare_arrow_ipc_batch, wait_arrow_stream_for_offset_ordered,
+    abort_arrow_stream_and_wait, arrow_admission_ticket, arrow_admission_ticket_timed,
+    arrow_stream_has_ingested_c_data, close_arrow_stream, close_arrow_stream_ordered,
+    enqueue_validated_arrow_batch, flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice,
+    mark_arrow_stream_c_data_ingested, prepare_arrow_ipc_batch,
+    wait_arrow_stream_for_offset_ordered,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
@@ -1543,7 +1544,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        let ticket = arrow_admission_ticket(&stream);
+        let ticket = arrow_admission_ticket_timed(&stream);
         spawn_arrow_bool(
             async move { wait_arrow_stream_for_offset_ordered(&stream, ticket, offset).await },
             callback,
@@ -1563,7 +1564,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
 /// counted from this call. When it runs out, the callback reports the flush timeout
 /// (`ZEROBUS_ERROR_STREAM_CLOSED`, the same error as a flush that misses its
-/// acknowledgments) and no batch is snapshotted.
+/// acknowledgments). If the budget runs out before the flush's turn, the flush covers
+/// nothing and fails with the flush timeout.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1586,7 +1588,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        let ticket = arrow_admission_ticket(&stream);
+        let ticket = arrow_admission_ticket_timed(&stream);
         spawn_arrow_bool(
             async move { flush_arrow_stream_ordered(&stream, ticket).await },
             callback,
@@ -1605,9 +1607,9 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// their callbacks have not run. Callbacks may run in a different order.
 /// The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
 /// this call. If that wait runs out, close publishes anyway, so an ingest still blocked
-/// on capacity fails with a closed error. The close then has no time left: it succeeds
-/// only if the batches it covers are already acknowledged, and otherwise reports the
-/// flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
+/// on capacity fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then has no time
+/// left: it succeeds only if the batches it covers are already acknowledged, and otherwise
+/// reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 /// A wait or flush still running when close starts can fail; use the close result
 /// instead. Do not race synchronous calls with this close. On failure,
 /// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
@@ -1634,7 +1636,7 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        let ticket = arrow_admission_ticket(&stream);
+        let ticket = arrow_admission_ticket_timed(&stream);
         spawn_arrow_bool(
             async move { close_arrow_stream_ordered(&stream, ticket).await },
             callback,

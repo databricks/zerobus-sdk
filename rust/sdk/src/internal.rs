@@ -26,18 +26,26 @@ pub mod arrow_admission {
 
     /// A place in the fair admission queue, reserved before the task is spawned.
     pub struct Ticket {
-        issued_at: Instant,
+        issued_at: Option<Instant>,
         turn: Turn,
     }
 
     enum Turn {
         Ready(OwnedMutexGuard<()>),
         Waiting(Waiter),
+        Empty,
     }
 
     impl Ticket {
         pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
-            let issued_at = Instant::now();
+            Self::issue_with_time(queue, None)
+        }
+
+        pub(crate) fn issue_timed(queue: &Arc<Queue>) -> Self {
+            Self::issue_with_time(queue, Some(Instant::now()))
+        }
+
+        fn issue_with_time(queue: &Arc<Queue>, issued_at: Option<Instant>) -> Self {
             Self {
                 issued_at,
                 turn: Self::reserve(queue),
@@ -64,20 +72,47 @@ pub mod arrow_admission {
         /// When the call was submitted. Async deadlines count from here.
         pub(crate) fn issued_at(&self) -> Instant {
             self.issued_at
+                .expect("only timed admission tickets have an issue time")
         }
 
         /// Wait until all earlier admissions have finished.
-        pub async fn wait(self) -> OwnedMutexGuard<()> {
-            match self.turn {
+        pub async fn wait(mut self) -> OwnedMutexGuard<()> {
+            match std::mem::replace(&mut self.turn, Turn::Empty) {
                 Turn::Ready(guard) => guard,
                 Turn::Waiting(waiter) => waiter.await,
+                Turn::Empty => unreachable!("admission ticket was already consumed"),
             }
         }
 
-        /// Waits for the turn until `deadline`. On expiry the waiter is dropped, which
-        /// leaves the queue without blocking later tickets.
-        pub(crate) async fn wait_until(self, deadline: Instant) -> Option<OwnedMutexGuard<()>> {
-            tokio::time::timeout_at(deadline, self.wait()).await.ok()
+        fn poll_turn(&mut self, cx: &mut Context<'_>) -> Poll<OwnedMutexGuard<()>> {
+            match &mut self.turn {
+                Turn::Ready(_) => match std::mem::replace(&mut self.turn, Turn::Empty) {
+                    Turn::Ready(guard) => Poll::Ready(guard),
+                    _ => unreachable!("admission ticket changed while polling"),
+                },
+                Turn::Waiting(waiter) => match waiter.as_mut().poll(cx) {
+                    Poll::Ready(guard) => {
+                        self.turn = Turn::Empty;
+                        Poll::Ready(guard)
+                    }
+                    Poll::Pending => Poll::Pending,
+                },
+                Turn::Empty => unreachable!("admission ticket was already consumed"),
+            }
+        }
+
+        /// Waits for the turn until `deadline`. On expiry, return the ticket with its
+        /// waiter still queued so a state-changing caller can release it after publishing.
+        pub(crate) async fn wait_until(
+            mut self,
+            deadline: Instant,
+        ) -> Result<OwnedMutexGuard<()>, Self> {
+            match tokio::time::timeout_at(deadline, std::future::poll_fn(|cx| self.poll_turn(cx)))
+                .await
+            {
+                Ok(guard) => Ok(guard),
+                Err(_) => Err(self),
+            }
         }
     }
 
@@ -102,6 +137,31 @@ pub mod arrow_admission {
                 _guard = second.wait() => panic!("later ticket acquired first"),
             };
             drop(first_guard);
+        }
+
+        #[tokio::test]
+        async fn expired_turn_stays_queued_until_dropped() {
+            let queue = Arc::new(Queue::default());
+            let head = Ticket::issue(&queue);
+            let expired = Ticket::issue(&queue);
+            let later = Ticket::issue(&queue);
+            let expired = match expired.wait_until(Instant::now()).await {
+                Err(ticket) => ticket,
+                Ok(_) => panic!("ticket acquired while the head turn was held"),
+            };
+
+            drop(head);
+            let expired_wait = expired.wait();
+            let later_wait = later.wait();
+            tokio::pin!(expired_wait);
+            tokio::pin!(later_wait);
+            let expired_guard = tokio::select! {
+                biased;
+                guard = &mut expired_wait => guard,
+                _guard = &mut later_wait => panic!("later ticket passed the expired turn"),
+            };
+            drop(expired_guard);
+            drop(later_wait.await);
         }
 
         #[tokio::test]
@@ -131,6 +191,12 @@ pub mod arrow_admission {
 #[doc(hidden)]
 pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
     stream.ffi_admission_ticket()
+}
+
+/// Reserve a timed Arrow FFI admission turn for flush, wait, or close.
+#[doc(hidden)]
+pub fn arrow_admission_ticket_timed(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
+    stream.ffi_admission_ticket_timed()
 }
 
 /// Stops Arrow stream background work without flushing and waits for shutdown to complete.

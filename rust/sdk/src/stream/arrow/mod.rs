@@ -797,6 +797,11 @@ impl ZerobusArrowStream {
         crate::internal::arrow_admission::Ticket::issue(&self.ffi_admission)
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::arrow_admission::Ticket {
+        crate::internal::arrow_admission::Ticket::issue_timed(&self.ffi_admission)
+    }
+
     /// The deadline of an async call: `flush_timeout_ms` after it was submitted. Its
     /// admission wait and its own operation share this one budget.
     #[cfg(feature = "internal-arrow-c-data")]
@@ -1017,9 +1022,12 @@ impl ZerobusArrowStream {
     ) -> ZerobusResult<()> {
         let submitted_at = ticket.issued_at();
         let deadline = self.admission_deadline(submitted_at)?;
-        let Some(admission) = ticket.wait_until(deadline).await else {
-            error!(target: LOG_TARGET, "Flush timed out before its admission turn");
-            return Err(CloseCoordinator::flush_timeout_error());
+        let admission = match ticket.wait_until(deadline).await {
+            Ok(admission) => admission,
+            Err(_expired) => {
+                error!(target: LOG_TARGET, "Flush timed out before its admission turn");
+                return Err(CloseCoordinator::flush_timeout_error());
+            }
         };
         self.flush_with_admission(Some(submitted_at), move || drop(admission))
             .await
@@ -1229,7 +1237,12 @@ impl ZerobusArrowStream {
                                 admitted();
                             }
                         }
-                        CloseState::Finalized(result) => return result,
+                        CloseState::Finalized(result) => {
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
+                            return result;
+                        }
                     }
                 }
                 CloseState::Requested(_) => {
@@ -1240,7 +1253,12 @@ impl ZerobusArrowStream {
                         return Err(Self::close_coordinator_stopped_error());
                     }
                 }
-                CloseState::Finalized(result) => return result,
+                CloseState::Finalized(result) => {
+                    if let Some(admitted) = admitted.take() {
+                        admitted();
+                    }
+                    return result;
+                }
             }
         }
     }
