@@ -205,7 +205,11 @@ class StreamConfigurationOptions:
     def __repr__(self) -> str: ...
 
 class UnaryClientOptions:
-    """Options for a unary client; the defaults are the Rust core's. Creating the client raises ``ValueError`` for an out-of-range value."""
+    """Options for a unary client; the defaults are the Rust core's.
+
+    Creating the client raises ``ValueError`` for an out-of-range value. An integer
+    option given a ``bool`` raises ``TypeError`` at once.
+    """
 
     recovery: bool
     """Whether a call that failed with a retryable error is sent again (default: True)"""

@@ -88,6 +88,31 @@ def test_create_rejects_negative_retry_settings(name):
         sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(**{name: -1}))
 
 
+INT_OPTIONS = ["recovery_retries", "recovery_backoff_ms", "server_lack_of_ack_timeout_ms", "max_ingest_payload_bytes"]
+
+
+@pytest.mark.parametrize("name", INT_OPTIONS)
+@pytest.mark.parametrize("value", [True, False])
+def test_int_options_reject_bool(name, value):
+    with pytest.raises(TypeError) as info:
+        UnaryClientOptions(**{name: value})
+    assert str(info.value) == f"{name} must be an int, not bool"
+    options = UnaryClientOptions()
+    with pytest.raises(TypeError) as info:
+        setattr(options, name, value)
+    assert str(info.value) == f"{name} must be an int, not bool"
+    assert getattr(options, name) == getattr(UnaryClientOptions(), name)
+
+
+@pytest.mark.parametrize("name", INT_OPTIONS)
+def test_int_option_setters_store_ints(name):
+    options = UnaryClientOptions()
+    setattr(options, name, 7)
+    assert getattr(options, name) == 7
+    with pytest.raises(TypeError, match=name):
+        setattr(options, name, "7")
+
+
 @pytest.mark.parametrize("retries", [0, 2**32 - 1])
 def test_retry_bounds_are_accepted(retries):
     sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
@@ -225,6 +250,15 @@ def test_auth_of_another_type_raises_value_error(auth):
     sdk, fake = _sdk_with_fake()
     with pytest.raises(ValueError, match="auth"):
         sdk.create_unary_client(TABLE, auth)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("bad", ["", " ", "\t\r\n", None, 123])
+def test_create_rejects_empty_or_non_string_table_name(bad):
+    sdk, fake = _sdk_with_fake()
+    with pytest.raises(ValueError) as info:
+        sdk.create_unary_client(bad, Headers())
+    assert str(info.value) == "table_name must be a non-empty string"
     assert fake.calls == []
 
 
