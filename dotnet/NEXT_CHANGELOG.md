@@ -58,6 +58,13 @@
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
 
+- Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
+  `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
+  `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
+  client identity for mutual TLS, override the checked server name, or stop
+  trusting the system CA certificates. The last call between `DisableTls()` and
+  a TLS method wins.
+
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both

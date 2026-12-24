@@ -46,7 +46,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _applicationName;
     private string? _producerId;
     private bool? _connectionPerStream;
-    private bool _disableTls;
+    // TLS calls in call order, so the last call between DisableTls and a TLS setter wins.
+    private readonly List<TlsStep> _tlsSteps = [];
+
+    private delegate bool TlsStep(IntPtr builder, ref CResult result);
     private int _consumed;  // 0 = live, 1 = consumed/disposed
 
     internal ZerobusSdkBuilder() { }
@@ -181,12 +184,190 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Disables TLS for the gRPC connection. TLS is enabled by default.
     /// Only use this for local development or testing.
     /// </summary>
+    /// <remarks>
+    /// The last call between this method and a TLS method wins. A later TLS method turns
+    /// TLS on again, with the settings of all earlier TLS methods.
+    /// </remarks>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder DisableTls()
     {
         ThrowIfConsumed();
-        _disableTls = true;
+        _tlsSteps.Add(static (IntPtr builder, ref CResult _) =>
+        {
+            NativeMethods.SdkBuilderDisableTls(builder);
+            return true;
+        });
+        return this;
+    }
+
+    /// <summary>
+    /// Adds a CA certificate in PEM format for the Zerobus channel. Call it again to add
+    /// more CAs. The SDK copies the bytes before it returns.
+    /// </summary>
+    /// <remarks>
+    /// The SDK checks the data when a stream connects. PEM data with no certificate is
+    /// ignored. It fails with a non-retryable error only when no trusted CA is left
+    /// (see <see cref="TlsWithoutNativeRoots"/>). This method turns TLS on, and the last
+    /// call between it and <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <param name="pem">The CA certificate PEM bytes.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="pem"/> is empty.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsCaCertificatePem(ReadOnlySpan<byte> pem)
+    {
+        ThrowIfConsumed();
+        var bytes = RequireBytes(pem, nameof(pem));
+        _tlsSteps.Add((IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsCaCertificatePem(builder, bytes, (nuint)bytes.Length, ref result));
+        return this;
+    }
+
+    /// <summary>
+    /// Adds CA certificates from a PEM file for the Zerobus channel. Call it again to add
+    /// more files.
+    /// </summary>
+    /// <remarks>
+    /// The SDK reads the file when a stream connects and again on each connect, so a
+    /// changed file is used on the next connect or reconnect. A missing, unreadable or
+    /// non-regular file, or one larger than 1 MiB, fails with a non-retryable
+    /// <see cref="ZerobusErrorCode.InvalidArgument"/> error. Content the SDK cannot use, such
+    /// as a malformed certificate, fails with a retryable
+    /// <see cref="ZerobusErrorCode.ChannelCreation"/> error. A file with no certificate is
+    /// ignored like PEM data, unless it leaves no trusted CA; then it fails with that
+    /// retryable error. If the SDK cannot read or use the file when it reuses a gRPC
+    /// channel, it keeps that channel and logs a warning. Use an absolute path, because
+    /// the SDK resolves a relative path when it opens the channel. This method turns TLS
+    /// on, and the last call between it and <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <param name="path">The path of the PEM file.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="path"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="path"/> is empty or contains a NUL character.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsCaCertificateFile(string path)
+    {
+        ThrowIfConsumed();
+        RequireText(path, nameof(path));
+        _tlsSteps.Add((IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsCaCertificateFile(builder, path, ref result));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the client certificate chain and private key for mutual TLS, in PEM format.
+    /// This replaces any earlier client identity. The SDK copies the bytes before it returns.
+    /// </summary>
+    /// <remarks>
+    /// The SDK checks the data when a stream connects. Invalid data fails with a
+    /// non-retryable error, unless the settings also use files (then the error is
+    /// retryable). This method turns TLS on, and the last call between it and
+    /// <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <param name="certificatePem">The certificate chain PEM bytes.</param>
+    /// <param name="keyPem">The private key PEM bytes.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="certificatePem"/> or <paramref name="keyPem"/> is empty.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsClientIdentityPem(ReadOnlySpan<byte> certificatePem, ReadOnlySpan<byte> keyPem)
+    {
+        ThrowIfConsumed();
+        var cert = RequireBytes(certificatePem, nameof(certificatePem));
+        var key = RequireBytes(keyPem, nameof(keyPem));
+        _tlsSteps.Add((IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsClientIdentityPem(
+                builder, cert, (nuint)cert.Length, key, (nuint)key.Length, ref result));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the client certificate chain and private key for mutual TLS from two PEM files.
+    /// This replaces any earlier client identity.
+    /// </summary>
+    /// <remarks>
+    /// The SDK reads the files when a stream connects and again on each connect, so changed
+    /// files are used on the next connect or reconnect. A missing, unreadable or
+    /// non-regular file, or one larger than 1 MiB, fails with a non-retryable
+    /// <see cref="ZerobusErrorCode.InvalidArgument"/> error. Content the SDK cannot use, such
+    /// as a certificate that does not match its key, fails with a retryable
+    /// <see cref="ZerobusErrorCode.ChannelCreation"/> error. If the SDK cannot read or use the
+    /// files when it reuses a gRPC channel, it keeps that channel and logs a warning.
+    /// Replace the certificate and the key together: write both into a new directory, then
+    /// switch a symbolic link to that directory. Use absolute paths, because the SDK
+    /// resolves a relative path when it opens the channel. This method turns TLS on, and
+    /// the last call between it and <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <param name="certificatePath">The path of the certificate chain PEM file.</param>
+    /// <param name="keyPath">The path of the private key PEM file.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if a path is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if a path is empty or contains a NUL character.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsClientIdentityFiles(string certificatePath, string keyPath)
+    {
+        ThrowIfConsumed();
+        RequireText(certificatePath, nameof(certificatePath));
+        RequireText(keyPath, nameof(keyPath));
+        _tlsSteps.Add((IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsClientIdentityFiles(builder, certificatePath, keyPath, ref result));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the name the server certificate is checked against: a DNS name or an IP
+    /// address, with no scheme or port. This replaces any earlier domain name.
+    /// </summary>
+    /// <remarks>
+    /// This method checks the value at once. This method turns TLS on, and the last call
+    /// between it and <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <param name="domainName">The DNS name or IP address.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="domainName"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="domainName"/> is empty or contains a NUL character.</exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown (non-retryable, <see cref="ZerobusErrorCode.InvalidArgument"/>) if the value is not
+    /// a DNS name or an IP address, for example <c>https://host:443</c>. The message names the value.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsDomainName(string domainName)
+    {
+        ThrowIfConsumed();
+        RequireText(domainName, nameof(domainName));
+        TlsStep step = (IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsDomainName(builder, domainName, ref result);
+        // Check the value now with the native parser, on a builder that is then freed.
+        var scratch = NativeInterop.SdkBuilderNew();
+        try
+        {
+            ApplyTlsStep(scratch, step);
+        }
+        finally
+        {
+            NativeMethods.SdkBuilderFree(scratch);
+        }
+        _tlsSteps.Add(step);
+        return this;
+    }
+
+    /// <summary>
+    /// Stops the Zerobus channel from trusting the system CA certificates.
+    /// </summary>
+    /// <remarks>
+    /// Add a CA certificate when you use it: with no CA certificate, stream creation fails
+    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/> error. No method
+    /// turns the system CA certificates on again. It does not change the OAuth token
+    /// request to the workspace URL. This method turns TLS on, and the last call between
+    /// it and <see cref="DisableTls"/> wins.
+    /// </remarks>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TlsWithoutNativeRoots()
+    {
+        ThrowIfConsumed();
+        _tlsSteps.Add(static (IntPtr builder, ref CResult result) =>
+            NativeMethods.SdkBuilderTlsWithoutNativeRoots(builder, ref result));
         return this;
     }
 
@@ -223,8 +404,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
-            if (_disableTls)
-                NativeMethods.SdkBuilderDisableTls(builderPtr);
+            foreach (var step in _tlsSteps)
+                ApplyTlsStep(builderPtr, step);
         }
         catch
         {
@@ -235,6 +416,29 @@ public sealed class ZerobusSdkBuilder : IDisposable
         // SdkBuilderBuild consumes the native pointer on both success and failure.
         var sdkPtr = NativeInterop.SdkBuilderBuild(builderPtr);
         return new ZerobusSdk(sdkPtr);
+    }
+
+    private static void ApplyTlsStep(IntPtr builder, TlsStep step)
+    {
+        var result = CResult.Create();
+        if (!step(builder, ref result))
+            throw NativeInterop.ToException(ref result)
+                ?? new ZerobusException("Failed to apply a TLS setting", isRetryable: false);
+    }
+
+    private static byte[] RequireBytes(ReadOnlySpan<byte> value, string parameter)
+    {
+        if (value.IsEmpty)
+            throw new ArgumentException("Value must not be empty.", parameter);
+        return value.ToArray();
+    }
+
+    private static void RequireText(string value, string parameter)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value, parameter);
+        // The native string marshaler would cut the value at a NUL.
+        if (value.Contains('\0'))
+            throw new ArgumentException("Value must not contain a NUL character.", parameter);
     }
 
     private void ThrowIfConsumed()
