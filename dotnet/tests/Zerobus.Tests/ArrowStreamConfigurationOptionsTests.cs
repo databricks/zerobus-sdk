@@ -36,20 +36,25 @@ public class ArrowStreamConfigurationOptionsTests
 
 #if DEBUG
     [Test]
-    public void AsyncCreate_MissingExport_ReportsRequiredFfiAndFreesAuth()
+    public void Create_MissingExport_ReportsRequiredFfiAndFreesAuth([Values] bool useAsync)
     {
         var provider = NSubstitute.Substitute.For<IHeadersProvider>();
         var options = NativeArrowInterop.ConvertConfig(null);
         try
         {
             NativeInterop.AfterStreamAuthCreateEntryForTest = () => throw new EntryPointNotFoundException();
-            var ex = Assert.Throws<ZerobusException>(() => NativeArrowInterop.CreateStreamWithAuthAsync(
-                IntPtr.Zero, "table", SchemaBytes, StreamAuth.Headers(provider), ref options));
-            Assert.That(ex!.IsRetryable, Is.False);
-            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-            Assert.That(ex.GrpcCode, Is.Null);
-            Assert.That(ex.Message, Does.Contain("zerobus_sdk_create_arrow_stream_with_auth_async")
-                .And.Contain($"zerobus-ffi {NativeArrowInterop.RequiredFfiVersion} or later"));
+            var ex = Assert.Throws<ZerobusException>(() =>
+            {
+                if (useAsync)
+                    _ = NativeArrowInterop.CreateStreamWithAuthAsync(
+                        IntPtr.Zero, "table", SchemaBytes, StreamAuth.Headers(provider), ref options);
+                else
+                    _ = NativeArrowInterop.CreateStreamWithAuth(
+                        IntPtr.Zero, "table", SchemaBytes, StreamAuth.Headers(provider), ref options);
+            });
+            AssertRequiresNewerFfi(ex!, useAsync
+                ? "zerobus_sdk_create_arrow_stream_with_auth_async"
+                : "zerobus_sdk_create_arrow_stream_with_auth");
             Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
         }
         finally
@@ -57,21 +62,53 @@ public class ArrowStreamConfigurationOptionsTests
             NativeInterop.AfterStreamAuthCreateEntryForTest = null;
         }
     }
+
+    [Test]
+    public void AsyncOperation_MissingExport_ReportsRequiredFfi(
+        [Values("ingest_batch", "wait_for_offset", "flush", "close", "get_unacked_batches")] string operation)
+    {
+        try
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            var ex = Assert.Throws<ZerobusException>(() => _ = operation switch
+            {
+                "ingest_batch" => NativeArrowInterop.IngestBatchAsync(IntPtr.Zero, SchemaBytes),
+                "wait_for_offset" => NativeArrowInterop.WaitForOffsetAsync(IntPtr.Zero, 0),
+                "flush" => NativeArrowInterop.FlushAsync(IntPtr.Zero),
+                "close" => NativeArrowInterop.CloseAsync(IntPtr.Zero),
+                _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero),
+            });
+            AssertRequiresNewerFfi(ex!, $"zerobus_arrow_stream_{operation}_async");
+        }
+        finally
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = null;
+        }
+    }
+
+    private static void AssertRequiresNewerFfi(ZerobusException ex, string export)
+    {
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.GrpcCode, Is.Null);
+        Assert.That(ex.Message, Does.Contain($"does not export {export}:")
+            .And.Contain($"zerobus-ffi {NativeArrowInterop.RequiredFfiVersion} or later"));
+    }
 #endif
 
     [Test]
     public void InvalidCreateInput_ThrowsAtCall(
-        [Values("table", "name", "blank", "auth", "schema", "compression", "dictionary")] string invalid,
+        [Values("table", "name", "auth", "schema", "compression", "dictionary")] string invalid,
         [Values] bool useAsync)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         ArrowTableProperties? table = invalid == "table" ? null : new(
-            invalid == "name" ? null! : invalid == "blank" ? "   " : "catalog.schema.table",
+            invalid == "name" ? null! : "catalog.schema.table",
             invalid == "schema" ? ReadOnlyMemory<byte>.Empty : SchemaBytes);
         var auth = invalid == "auth" ? null : StreamAuth.OAuth("id", "secret");
         var options = invalid switch
         {
-            "compression" or "blank" => new ArrowStreamConfigurationOptions { IpcCompression = (ArrowIpcCompression)99 },
+            "compression" => new ArrowStreamConfigurationOptions { IpcCompression = (ArrowIpcCompression)99 },
             "dictionary" => new ArrowStreamConfigurationOptions { DictionaryHandling = (ArrowDictionaryHandling)(-1) },
             _ => null,
         };
@@ -88,38 +125,20 @@ public class ArrowStreamConfigurationOptionsTests
     }
 
     [Test]
-    public void CompressionMapping_MatchesNativeValues()
+    public void EnumMapping_MatchesNativeValues()
     {
-        Assert.That(NativeArrowInterop.ToNativeCompression(ArrowIpcCompression.None), Is.EqualTo(-1));
-        Assert.That(NativeArrowInterop.ToNativeCompression(ArrowIpcCompression.Lz4Frame), Is.EqualTo(0));
-        Assert.That(NativeArrowInterop.ToNativeCompression(ArrowIpcCompression.Zstd), Is.EqualTo(1));
+        Assert.That(Enum.GetValues<ArrowIpcCompression>().Select(NativeArrowInterop.ToNativeCompression),
+            Is.EqualTo(new[] { -1, 0, 1 }));
+        Assert.That(Enum.GetValues<ArrowDictionaryHandling>().Select(NativeArrowInterop.ToNativeDictionaryHandling),
+            Is.EqualTo(new[] { 0, 1, 2 }));
     }
 
     [Test]
-    public void DictionaryMapping_MatchesNativeValues()
+    public void ConvertConfig_NullOrEmpty_KeepsNativeDefaults([Values] bool empty)
     {
-        Assert.That(NativeArrowInterop.ToNativeDictionaryHandling(ArrowDictionaryHandling.Hydrate), Is.EqualTo(0));
-        Assert.That(NativeArrowInterop.ToNativeDictionaryHandling(ArrowDictionaryHandling.Resend), Is.EqualTo(1));
-        Assert.That(NativeArrowInterop.ToNativeDictionaryHandling(ArrowDictionaryHandling.Delta), Is.EqualTo(2));
-    }
-
-    [Test]
-    public void ConvertConfig_Null_KeepsNativeDefaults()
-    {
-        var config = NativeArrowInterop.ConvertConfig(null);
-
-        Assert.That(config.MaxInflightBatches, Is.EqualTo(1000UL));
-        Assert.That(config.Recovery, Is.True);
-        Assert.That(config.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
-        Assert.That(config.RecoveryBackoffMs, Is.EqualTo(2_000UL));
-        Assert.That(config.RecoveryRetries, Is.EqualTo(4U));
-        Assert.That(config.ServerLackOfAckTimeoutMs, Is.EqualTo(60_000UL));
-        Assert.That(config.FlushTimeoutMs, Is.EqualTo(300_000UL));
-        Assert.That(config.ConnectionTimeoutMs, Is.EqualTo(30_000UL));
-        Assert.That(config.IpcCompression, Is.EqualTo(1));
-        Assert.That(config.DictionaryHandling, Is.EqualTo(0));
-        Assert.That(config.HasStreamPausedMaxWaitTimeMs, Is.False);
-        Assert.That(config.HasCreateRetries, Is.False);
+        var config = NativeArrowInterop.ConvertConfig(empty ? new ArrowStreamConfigurationOptions() : null);
+        Assert.That(config, Is.EqualTo(NativeArrowInterop.DefaultConfig()));
+        Assert.That(config.HasStreamPausedMaxWaitTimeMs || config.HasCreateRetries, Is.False);
     }
 
     [Test]

@@ -408,20 +408,22 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Awaits a native create task. After a canceled wait, the cancel-path continuation is the only owner of a
-    /// stream the create still delivers, and disposes it.
+    /// stream the create still delivers, and disposes it with <paramref name="dispose"/> (default: a gRPC stream).
     /// </summary>
     private static Task<IntPtr> AwaitStreamCreationAsync(
         Task<IntPtr> createTask,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IntPtr, ValueTask>? dispose = null)
     {
         return cancellationToken.CanBeCanceled
-            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken)
+            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken, dispose ?? (ptr => new ZerobusStream(ptr).DisposeAsync()))
             : createTask;
     }
 
     private static async Task<IntPtr> AwaitCancellableStreamCreationAsync(
         Task<IntPtr> createTask,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IntPtr, ValueTask> dispose)
     {
         try
         {
@@ -430,10 +432,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         catch (OperationCanceledException)
         {
             _ = createTask.ContinueWith(
-                static t =>
+                t =>
                 {
                     if (t.IsCompletedSuccessfully)
-                        _ = DisposeAbandonedStreamAsync(t.Result);
+                        _ = DisposeAbandonedStreamAsync(t.Result, dispose);
                     else if (t.IsFaulted)
                         _ = t.Exception;
                 },
@@ -444,11 +446,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
     }
 
-    private static async Task DisposeAbandonedStreamAsync(IntPtr streamPtr)
+    private static async Task DisposeAbandonedStreamAsync(IntPtr streamPtr, Func<IntPtr, ValueTask> dispose)
     {
         try
         {
-            await new ZerobusStream(streamPtr).DisposeAsync().ConfigureAwait(false);
+            await dispose(streamPtr).ConfigureAwait(false);
         }
         catch
         {
@@ -1379,7 +1381,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
     /// <returns>A new <see cref="ZerobusArrowStream"/> ready for IPC ingestion.</returns>
-    /// <exception cref="ZerobusException">The stream cannot be created (auth failure, invalid schema, unreachable server, etc.).</exception>
+    /// <exception cref="ZerobusException">The stream cannot be created (auth failure, invalid schema, unreachable server, etc.), or the native library rejects an option such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.</exception>
     /// <exception cref="ArgumentException">The schema is empty.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
@@ -1400,6 +1402,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             auth,
             ref nativeOpts);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
 
         return new ZerobusArrowStream(streamPtr);
     }
@@ -1416,7 +1419,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
-    /// <exception cref="ZerobusException">The returned task reports a create failure.</exception>
+    /// <exception cref="ZerobusException">The returned task reports a create failure, including an option the native library rejects, such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null. Thrown at the call.</exception>
     /// <exception cref="ArgumentException">The schema is empty. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range. Thrown at the call.</exception>
@@ -1448,40 +1451,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             tableProperties.SchemaIpc.Span,
             auth,
             ref nativeOpts);
-        var streamPtr = await AwaitArrowStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
         GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
+        var streamPtr = await AwaitStreamCreationAsync(
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr).DisposeAsync()).ConfigureAwait(false);
 
         return new ZerobusArrowStream(streamPtr);
-    }
-
-    // Like AwaitStreamCreationAsync: after a canceled wait, the continuation frees a stream the
-    // create still delivers, because the caller never receives it.
-    private static async Task<IntPtr> AwaitArrowStreamCreationAsync(
-        Task<IntPtr> createTask,
-        CancellationToken cancellationToken)
-    {
-        if (!cancellationToken.CanBeCanceled)
-            return await createTask.ConfigureAwait(false);
-
-        try
-        {
-            return await createTask.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            _ = createTask.ContinueWith(
-                static t =>
-                {
-                    if (t.IsCompletedSuccessfully)
-                        NativeArrowInterop.FreeStream(t.Result);
-                    else if (t.IsFaulted)
-                        _ = t.Exception;
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            throw;
-        }
     }
 
     private ZerobusStream CreateStreamWithAuthCore(

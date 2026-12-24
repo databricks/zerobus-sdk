@@ -54,7 +54,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <param name="ipc">An Arrow IPC stream that holds the schema and one record batch.</param>
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
-    /// <exception cref="ZerobusException">The batch is invalid, or the stream is closed or failed.</exception>
+    /// <exception cref="ZerobusException">
+    /// The batch is invalid, or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// error describes the stream, not the batch; keep the batch.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
@@ -67,8 +70,17 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <param name="ipc">An Arrow IPC stream with the schema and one record batch. Do not change the bytes until the task completes; a pending close can delay decoding.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <remarks>
+    /// <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/> bounds admitted batches, not
+    /// pending calls, and each pending call keeps its decoded batch in memory. Bound your own window:
+    /// await the tasks, or flush, every N batches. Offsets follow task completion, not call order.
+    /// A flush covers only ingest tasks that have completed, so await them before you flush.
+    /// </remarks>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ZerobusException">
+    /// The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// error describes the stream, not the batch; keep the batch.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
@@ -95,9 +107,12 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         RunAsync(ptr => NativeArrowInterop.WaitForOffsetAsync(ptr, offset), cancellationToken);
 
     /// <summary>
-    /// Waits until the server acknowledges every batch queued before the call.
+    /// Waits until the server acknowledges every batch that has an offset when the flush starts.
     /// </summary>
-    /// <remarks>Batches queued while the flush runs are not included.</remarks>
+    /// <remarks>
+    /// A flush covers only ingest calls that have returned, or whose task has completed. Await the
+    /// ingest tasks before you flush. Batches queued while the flush runs are not included.
+    /// </remarks>
     /// <exception cref="ZerobusException">The flush timed out or a batch failed.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     /// <example>
@@ -125,6 +140,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// readable for recovery paths (for example <see cref="GetUnackedIpcBatches"/>).
     /// </summary>
     /// <remarks>
+    /// If the stream already failed in the background, close reports that failure.
     /// This method does not free native resources. Call <see cref="Dispose()"/>
     /// after you have finished any recovery operations. Later close calls join the same operation.
     /// Once a caller receives a close failure, later close calls succeed, unless that close failed
@@ -206,8 +222,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Returns the unacknowledged batches of a closed or failed stream, each as a self-contained
     /// Arrow IPC stream (schema and one batch).
     /// </summary>
+    /// <remarks>
+    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch.
+    /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
-    /// <exception cref="ZerobusException">The batches could not be read.</exception>
+    /// <exception cref="ZerobusException">
+    /// The batches could not be read. An open stream gives <see cref="ZerobusErrorCode.InvalidState"/>.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public byte[][] GetUnackedIpcBatches() => WithReadLock(NativeArrowInterop.GetUnackedBatches);
 
@@ -225,11 +246,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         {
             _asyncOperationsDrained.Wait();
             BeginAsyncOperation();
-            try
-            {
-                if (!NativeArrowInterop.IsClosed(ptr))
-                    NativeArrowInterop.Close(ptr);
-            }
+            // Close even a stream that is already closed: a stream that failed in the background
+            // reports its stored failure here.
+            try { NativeArrowInterop.Close(ptr); }
             finally { EndAsyncOperation(); }
             MarkCloseObserved(completion.Task);
             completion.TrySetResult();
@@ -247,11 +266,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         {
             await WaitForDrainAsync().ConfigureAwait(false);
             BeginAsyncOperation();
-            try
-            {
-                if (!NativeArrowInterop.IsClosed(ptr))
-                    await NativeArrowInterop.CloseAsync(ptr).ConfigureAwait(false);
-            }
+            try { await NativeArrowInterop.CloseAsync(ptr).ConfigureAwait(false); }
             finally { EndAsyncOperation(); }
             completion.TrySetResult();
         }
@@ -300,7 +315,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         {
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
             if (ptr == IntPtr.Zero) return;
-            shouldClose = !NativeArrowInterop.IsClosed(ptr);
+            shouldClose = NeedsClose(ptr);
         }
 
         if (shouldClose)
@@ -321,7 +336,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         using var handle = WithWriteLock();
         var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
         if (ptr == IntPtr.Zero) return;
-        if (disposing && !NativeArrowInterop.IsClosed(ptr))
+        if (disposing && NeedsClose(ptr))
         {
             try { NativeArrowInterop.Close(ptr); }
             catch (Exception ex) { closeError ??= ex; }
@@ -330,6 +345,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         if (disposing && closeError is not null)
             ExceptionDispatchInfo.Capture(closeError).Throw();
     }
+
+    // With no close attempt, close even a closed stream, so a background failure is reported.
+    private bool NeedsClose(IntPtr ptr) =>
+        Volatile.Read(ref _pendingClose) is null || !NativeArrowInterop.IsClosed(ptr);
 
     private bool BeginDispose()
     {
