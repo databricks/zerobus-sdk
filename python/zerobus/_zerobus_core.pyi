@@ -788,14 +788,14 @@ class aio:
         One client can be shared by many tasks; concurrent calls run in parallel.
         """
 
-        async def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:
+        def ingest_records(self, records: List[str] | List[Any]) -> Awaitable[UnaryIngestResult]:
             """
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once). An empty list sends nothing.
-            The records are converted when the method is called, so a TypeError is
-            raised before the result is awaited.
+            This native method converts records when called. The public async wrapper
+            converts records when its coroutine runs.
 
             Args:
                 records: A list of records
@@ -811,7 +811,7 @@ class aio:
             """
             ...
 
-        async def ingest_record(self, record: str | Any) -> UnaryIngestResult:
+        def ingest_record(self, record: str | Any) -> Awaitable[UnaryIngestResult]:
             """
             Send one record and return once it is durable. Each call waits for the server.
 

@@ -350,11 +350,12 @@ async def main(server_endpoint, workspace_url, client_id, client_secret):
 
 **Semantics:**
 - A successful call means the records are durable.
-- With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to never write a batch twice. After an error that follows the send, it is unknown whether the batch was written.
+- With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to disable automatic retries. After an error that follows the send, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off.
+- If an async call is cancelled, for example by `asyncio.wait_for` timing out or `task.cancel()`, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off. Async record conversion and the request start when the coroutine runs.
 - All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. The error names the 0-based index of a bad record. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
 - An empty batch returns at once without sending anything. `ingest_records` and `ingest_record` return an empty `UnaryIngestResult`.
 - Each call waits for the server, so one record per call is slow. For continuous or high-volume ingestion, use a stream and `flush()`.
-- One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. An async unary client can be shared by many tasks. A custom headers provider or token supplier must also be safe for concurrent use.
+- One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. An async unary client can be shared by many tasks on the event loop that created it. A custom headers provider or token supplier must also be safe for concurrent use.
 - All unary clients of one SDK share one connection, which opens on the first call. It is separate from streams.
 - Errors are `ZerobusException` (retryable, after retries are used up) and `NonRetriableException`.
 
@@ -850,10 +851,10 @@ client = sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClie
 client.ingest_records(records)  # -> UnaryIngestResult
 client.ingest_record(record)  # -> UnaryIngestResult
 
-# Async
-async def send_batch(sdk, table_name, auth, records):
-    client = await sdk.create_unary_client(table_name, auth, options=None)
-    await client.ingest_records(records)  # -> UnaryIngestResult
+# Async: create the client once, then call it per batch
+client = await sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClient
+await client.ingest_records(records)  # -> UnaryIngestResult
+await client.ingest_record(record)  # -> UnaryIngestResult
 ```
 
 ### `ZerobusStream`

@@ -180,10 +180,12 @@
 
 ### API Changes
 
-- Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` and `UnaryClient`
-  to `zerobus`, `zerobus.sdk.sync` and `zerobus.sdk.aio`, `UnaryClientOptions` and
-  `UnaryIngestResult` to `zerobus`, `zerobus.sdk.sync`, `zerobus.sdk.aio` and
-  `zerobus.sdk.shared`, and `OAuthCredentials` to `zerobus` and `zerobus.sdk.shared`.
+- Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` to the sync
+  and async SDKs, with separate `zerobus.sdk.sync.UnaryClient` and
+  `zerobus.sdk.aio.UnaryClient` classes. `zerobus` exports the sync client.
+  Added `UnaryClientOptions` and `UnaryIngestResult` to `zerobus`, `zerobus.sdk.sync`,
+  `zerobus.sdk.aio` and `zerobus.sdk.shared`, and `OAuthCredentials` to `zerobus`
+  and `zerobus.sdk.shared`.
 - Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
   `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
   The options accept `None` (unset); the builder method takes an integer only. A
