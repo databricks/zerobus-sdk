@@ -765,6 +765,15 @@ during a synchronous close or before an asynchronous close callback.
 The free rules here do not apply to Arrow or persistent stream handles; the
 close rule applies to Arrow streams too.
 
+Sequential async ingest and flush calls on one gRPC stream are admitted in submission
+order, as for Arrow streams above: a call is ordered after every such call on the same
+stream that returned before it started, on any thread. Calls that overlap have no defined
+order, and callbacks can run in a different order. An async flush covers earlier
+async ingests that succeeded, even if their callbacks have not run. Its `flush_timeout_ms`
+budget also covers its wait for that turn. `zerobus_stream_wait_for_offset_async` takes no
+turn. Close takes no turn either, so wait for the callbacks of earlier async calls before
+close. Synchronous calls are not ordered with async calls.
+
 ### Producer id
 
 To send a producer id, the name of the application or component that writes the

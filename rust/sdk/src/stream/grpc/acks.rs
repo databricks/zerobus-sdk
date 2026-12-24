@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "test-hooks")]
 use tokio::sync::Notify;
-use tokio::time::Duration;
+use tokio::time::{Duration, Instant};
 use tracing::{debug, error, instrument, trace};
 
 use super::ZerobusStream;
@@ -66,12 +66,16 @@ impl ZerobusStream {
     }
 
     /// Internal method to wait for a specific offset to be acknowledged.
-    /// Used by both `flush()` and `wait_for_offset()`.
+    /// Used by `flush()`, `wait_for_offset()` and the ordered async flush. The wait ends
+    /// `flush_timeout_ms` after `started_at`.
     async fn wait_for_offset_internal(
         &self,
         offset_to_wait: OffsetId,
         operation_name: &str,
+        started_at: Instant,
     ) -> ZerobusResult<()> {
+        let remaining = Duration::from_millis(self.options.flush_timeout_ms)
+            .saturating_sub(started_at.elapsed());
         let mut offset_receiver = self.logical_last_received_offset_id_tx.subscribe();
         let mut error_rx = self.server_error_rx.clone();
         let wait_operation = async {
@@ -163,12 +167,7 @@ impl ZerobusStream {
             )))
         };
 
-        match tokio::time::timeout(
-            Duration::from_millis(self.options.flush_timeout_ms),
-            wait_operation,
-        )
-        .await
-        {
+        match tokio::time::timeout(remaining, wait_operation).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e),
             Err(_) => {
@@ -238,7 +237,43 @@ impl ZerobusStream {
             Some(offset) => offset,
             None => return Ok(()), // Nothing to flush.
         };
-        self.wait_for_offset_internal(offset_to_wait, "Flush").await
+        self.wait_for_offset_internal(offset_to_wait, "Flush", Instant::now())
+            .await
+    }
+
+    /// Ordered async flush for the FFI. Waits for its turn, snapshots the target offset
+    /// after every earlier admitted ingest, then waits for acknowledgments. The turn wait
+    /// and the acknowledgment wait share one `flush_timeout_ms` budget counted from the
+    /// ticket's submission. If the turn does not come in time, the flush covers nothing.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn flush_ordered(
+        &self,
+        ticket: crate::internal::ffi_admission::Ticket,
+    ) -> ZerobusResult<()> {
+        let submitted_at = ticket.issued_at();
+        let budget = Duration::from_millis(self.options.flush_timeout_ms);
+        let admission = match submitted_at.checked_add(budget) {
+            Some(deadline) => match ticket.wait_until(deadline).await {
+                Ok(admission) => admission,
+                Err(_expired) => {
+                    error!(table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
+                    return Err(ZerobusError::StreamClosedError(
+                        GrpcStatus::deadline_exceeded("Flush timed out"),
+                    ));
+                }
+            },
+            // A budget too large for the clock cannot expire, so wait for the turn alone.
+            None => ticket.wait().await,
+        };
+        let target = self.logical_offset_id_generator.last();
+        drop(admission);
+        match target {
+            Some(offset) => {
+                self.wait_for_offset_internal(offset, "Flush", submitted_at)
+                    .await
+            }
+            None => Ok(()),
+        }
     }
 
     /// Waits for server acknowledgment of a specific logical offset.
@@ -279,7 +314,7 @@ impl ZerobusStream {
     /// # }
     /// ```
     pub async fn wait_for_offset(&self, offset: OffsetId) -> ZerobusResult<()> {
-        self.wait_for_offset_internal(offset, "Waiting for acknowledgement")
+        self.wait_for_offset_internal(offset, "Waiting for acknowledgement", Instant::now())
             .await
     }
 

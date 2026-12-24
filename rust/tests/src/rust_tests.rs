@@ -9898,3 +9898,468 @@ mod create_retries_tests {
         Ok(())
     }
 }
+
+/// Submission order of async gRPC FFI calls on one stream. Mirrors the Arrow tests in
+/// `arrow_c_data_ffi_tests.rs`. Sync FFI calls block on the FFI runtime, so stream setup
+/// and teardown run on blocking threads. The callbacks run on the FFI runtime.
+mod ffi_submission_order_tests {
+    use super::*;
+    use std::ffi::{c_char, c_void, CString};
+    use std::ptr;
+    use std::time::Duration;
+
+    use databricks_zerobus_ingest_sdk::internal::{
+        flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
+    };
+    use databricks_zerobus_ingest_sdk::ZerobusStream;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    use zerobus_ffi::{
+        zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
+        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
+        zerobus_stream_close_async, zerobus_stream_flush_async, zerobus_stream_free,
+        zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
+        zerobus_stream_wait_for_offset_async, CHeaders, CResult, CZerobusSdk, CZerobusStream,
+        ZEROBUS_ERROR_STREAM_CLOSED, ZEROBUS_RECORD_TYPE_JSON,
+    };
+
+    /// Outcome of one async call, as its callback saw it.
+    #[derive(Debug)]
+    struct Outcome {
+        value: i64,
+        success: bool,
+        error_code: i32,
+        is_retryable: bool,
+    }
+
+    type Callback = UnboundedSender<Outcome>;
+
+    fn outcome(value: i64, result: *const CResult) -> Outcome {
+        let result = unsafe { &*result };
+        Outcome {
+            value,
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+        }
+    }
+
+    extern "C" fn offset_callback(offset: i64, result: *const CResult, user_data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(user_data as *mut Callback) };
+        let _ = sender.send(outcome(offset, result));
+    }
+
+    extern "C" fn bool_callback(value: bool, result: *const CResult, user_data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(user_data as *mut Callback) };
+        let _ = sender.send(outcome(i64::from(value), result));
+    }
+
+    extern "C" fn no_headers(_user_data: *mut c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
+        }
+    }
+
+    fn scheduling_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: false,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Frees the FFI-owned message and returns it, so `result` can be reused.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { std::ffi::CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// Schedules one async call. A rejected call frees its callback without running it.
+    fn scheduled(
+        what: &str,
+        schedule: impl FnOnce(*mut c_void, *mut CResult) -> bool,
+    ) -> UnboundedReceiver<Outcome> {
+        let (tx, rx) = unbounded_channel::<Outcome>();
+        let user_data = Box::into_raw(Box::new(tx)) as *mut c_void;
+        let mut result = scheduling_result();
+        if !schedule(user_data, &mut result) {
+            let message = take_error(&mut result);
+            drop(unsafe { Box::from_raw(user_data as *mut Callback) });
+            panic!("{what} was not scheduled: {message:?}");
+        }
+        rx
+    }
+
+    fn schedule_json_record(stream: *mut CZerobusStream, json: &str) -> UnboundedReceiver<Outcome> {
+        let json = CString::new(json).unwrap();
+        scheduled("json record", |user_data, result| {
+            zerobus_stream_ingest_json_record_async(
+                stream,
+                json.as_ptr(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_json_batch(
+        stream: *mut CZerobusStream,
+        records: &[String],
+    ) -> UnboundedReceiver<Outcome> {
+        let records: Vec<CString> = records
+            .iter()
+            .map(|record| CString::new(record.as_str()).unwrap())
+            .collect();
+        let pointers: Vec<*const c_char> = records.iter().map(|record| record.as_ptr()).collect();
+        scheduled("json batch", |user_data, result| {
+            zerobus_stream_ingest_json_records_async(
+                stream,
+                pointers.as_ptr(),
+                pointers.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_flush(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        scheduled("flush", |user_data, result| {
+            zerobus_stream_flush_async(stream, Some(bool_callback), user_data, result)
+        })
+    }
+
+    fn schedule_wait(stream: *mut CZerobusStream, offset: i64) -> UnboundedReceiver<Outcome> {
+        scheduled("wait", |user_data, result| {
+            zerobus_stream_wait_for_offset_async(
+                stream,
+                offset,
+                Some(bool_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_close(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        scheduled("close", |user_data, result| {
+            zerobus_stream_close_async(stream, Some(bool_callback), user_data, result)
+        })
+    }
+
+    /// Waits for one callback. The 60 s limit only catches a hang.
+    async fn next_outcome(callbacks: &mut UnboundedReceiver<Outcome>) -> Outcome {
+        tokio::time::timeout(Duration::from_secs(60), callbacks.recv())
+            .await
+            .expect("callback never ran")
+            .expect("callback channel closed")
+    }
+
+    /// Creates an SDK and a JSON gRPC stream with one-record-at-a-time options.
+    async fn create_json_stream(
+        server_url: String,
+        max_inflight_requests: u64,
+        flush_timeout_ms: u64,
+    ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+        let (sdk, stream) = tokio::task::spawn_blocking(move || {
+            let mut result = scheduling_result();
+            let endpoint = CString::new(server_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(!sdk.is_null(), "sdk build: {:?}", take_error(&mut result));
+            let table = CString::new(TABLE_NAME).unwrap();
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.recovery = false;
+            options.max_inflight_requests = max_inflight_requests;
+            options.flush_timeout_ms = flush_timeout_ms;
+            let stream = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                no_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+            (sdk as usize, stream as usize)
+        })
+        .await
+        .unwrap();
+        (sdk as *mut CZerobusSdk, stream as *mut CZerobusStream)
+    }
+
+    async fn free_stream(sdk: *mut CZerobusSdk, stream: *mut CZerobusStream) {
+        let (sdk, stream) = (sdk as usize, stream as usize);
+        tokio::task::spawn_blocking(move || {
+            zerobus_stream_free(stream as *mut CZerobusStream);
+            zerobus_sdk_free(sdk as *mut CZerobusSdk);
+        })
+        .await
+        .unwrap();
+    }
+
+    const ORDER_CALLS: usize = 6;
+
+    #[tokio::test]
+    async fn test_ffi_async_ingests_take_offsets_in_call_order_and_flush_covers_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        // The first ack is held, and the stream has one slot. Every later call must wait
+        // for capacity, so the order of the waits is what decides the offsets.
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        let mut responses = vec![
+            MockResponse::CreateStream {
+                stream_id: "test_stream_ffi_async_order".to_string(),
+                delay_ms: 0,
+            },
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: 0,
+                gate: Arc::clone(&ack_gate),
+            },
+        ];
+        responses.extend(
+            (1..ORDER_CALLS as i64).map(|offset| MockResponse::RecordAck {
+                ack_up_to_offset: offset,
+                delay_ms: 0,
+            }),
+        );
+        mock_server.inject_responses(TABLE_NAME, responses).await;
+
+        let (sdk, stream) = create_json_stream(server_url, 1, 30_000).await;
+        let mut pending = Vec::new();
+        let mut expected_records = 0_u64;
+        for call in 0..ORDER_CALLS {
+            if call % 3 == 2 {
+                let records = [
+                    format!(r#"{{"call":{call},"part":0}}"#),
+                    format!(r#"{{"call":{call},"part":1}}"#),
+                ];
+                pending.push(schedule_json_batch(stream, &records));
+                expected_records += records.len() as u64;
+            } else {
+                pending.push(schedule_json_record(
+                    stream,
+                    &format!(r#"{{"call":{call}}}"#),
+                ));
+                expected_records += 1;
+            }
+        }
+        let mut flush = schedule_flush(stream);
+        ack_gate.release();
+
+        for (call, callbacks) in pending.iter_mut().enumerate() {
+            let outcome = next_outcome(callbacks).await;
+            assert!(outcome.success, "call {call} failed: {outcome:?}");
+            assert_eq!(
+                outcome.value, call as i64,
+                "call {call} got offset {}, not its call order",
+                outcome.value
+            );
+        }
+        let flushed = next_outcome(&mut flush).await;
+        assert!(
+            flushed.success,
+            "flush after the ingests failed: {flushed:?}"
+        );
+        assert_eq!(
+            mock_server.get_write_count().await,
+            expected_records,
+            "flush returned before every earlier record was sent"
+        );
+
+        let mut close = schedule_close(stream);
+        assert!(next_outcome(&mut close).await.success);
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// The flush budget counts from submission, so a turn that never comes back makes
+    /// the flush fail with the retryable flush timeout. The held turn is released only
+    /// after the flush has failed.
+    #[tokio::test]
+    async fn test_ffi_async_flush_budget_includes_the_turn_wait(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_ffi_async_flush_turn".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 1, 200).await;
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut flush = schedule_flush(stream);
+        let outcome = next_outcome(&mut flush).await;
+        drop(held);
+
+        assert!(
+            !outcome.success,
+            "flush behind a held turn must fail: {outcome:?}"
+        );
+        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+        assert!(outcome.is_retryable, "a flush timeout must be retryable");
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// A wait takes no turn: an acknowledged offset succeeds while a turn is held.
+    #[tokio::test]
+    async fn test_ffi_async_wait_takes_no_turn() -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_async_wait_turn".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 100, 10_000).await;
+
+        let mut ingest = schedule_json_record(stream, r#"{"id":0}"#);
+        let ingested = next_outcome(&mut ingest).await;
+        assert!(ingested.success, "ingest failed: {ingested:?}");
+        assert_eq!(ingested.value, 0);
+        let mut flush = schedule_flush(stream);
+        assert!(next_outcome(&mut flush).await.success, "setup flush failed");
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut wait = schedule_wait(stream, 0);
+        let waited = next_outcome(&mut wait).await;
+        drop(held);
+        assert!(
+            waited.success,
+            "wait for an acknowledged offset failed while a turn was held: {waited:?}"
+        );
+
+        let mut close = schedule_close(stream);
+        assert!(next_outcome(&mut close).await.success);
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// Core level, paused time. The turn wait and the acknowledgment wait share one
+    /// `flush_timeout_ms` budget counted from submission. The flush gets its turn at
+    /// 75 ms, so its acknowledgment wait ends at the 100 ms budget, not 175 ms.
+    #[tokio::test]
+    async fn test_grpc_ordered_flush_budget_includes_the_turn_wait(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const BUDGET_MS: u64 = 100;
+        const RELEASE_MS: u64 = 75;
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (mock_server, server_url) = start_mock_server().await?;
+                let ack_gate = Arc::new(grpc::MockResponseGate::new());
+                mock_server
+                    .inject_responses(
+                        TABLE_NAME,
+                        vec![
+                            MockResponse::CreateStream {
+                                stream_id: "test_stream_ordered_flush_budget".to_string(),
+                                delay_ms: 0,
+                            },
+                            MockResponse::GatedRecordAck {
+                                ack_up_to_offset: 0,
+                                gate: Arc::clone(&ack_gate),
+                            },
+                        ],
+                    )
+                    .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .json()
+                    .recovery(false)
+                    .flush_timeout_ms(BUDGET_MS)
+                    .build()
+                    .await?;
+                stream
+                    .ingest_record_offset(r#"{"id":0}"#.to_string())
+                    .await?;
+
+                // Offset 0 stays unacknowledged while the flush runs.
+                tokio::time::pause();
+                let held = grpc_admission_ticket(&stream).wait().await;
+                let start = tokio::time::Instant::now();
+                let later = grpc_admission_ticket_timed(&stream);
+                let flush = flush_grpc_stream_ordered(&stream, later);
+                tokio::pin!(flush);
+                assert!(
+                    futures::poll!(flush.as_mut()).is_pending(),
+                    "flush must wait for the earlier turn"
+                );
+                tokio::time::advance(Duration::from_millis(RELEASE_MS)).await;
+                drop(held);
+                let result = loop {
+                    if let std::task::Poll::Ready(result) = futures::poll!(flush.as_mut()) {
+                        break result;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_millis(BUDGET_MS + 10),
+                        "flush outlived its {BUDGET_MS} ms budget"
+                    );
+                    tokio::time::advance(Duration::from_millis(1)).await;
+                };
+
+                match result {
+                    Err(ZerobusError::StreamClosedError(status)) => {
+                        assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                        assert_eq!(status.message(), "Flush timed out");
+                    }
+                    other => panic!("flush must time out while its ack is held, got {other:?}"),
+                }
+                let elapsed = start.elapsed();
+                assert!(
+                    elapsed >= Duration::from_millis(BUDGET_MS)
+                        && elapsed <= Duration::from_millis(BUDGET_MS + 5),
+                    "turn wait must not restart the flush budget, finished at {elapsed:?}"
+                );
+                ack_gate.release();
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+}

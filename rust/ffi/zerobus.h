@@ -2004,6 +2004,12 @@ int64_t zerobus_stream_ingest_proto_record(struct CZerobusStream *stream,
 /**
  * Ingest a protobuf record on a background task and report the assigned offset via callback.
  *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the record is queued, not durable; flush or wait for its
+ * acknowledgment.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -2029,6 +2035,12 @@ int64_t zerobus_stream_ingest_json_record(struct CZerobusStream *stream,
 
 /**
  * Ingest a JSON record on a background task and report the assigned offset via callback.
+ *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the record is queued, not durable; flush or wait for its
+ * acknowledgment.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2059,6 +2071,12 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
  * Ingest a batch of protobuf records on a background task and report the batch
  * submission offset via callback.
  *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the batch is queued, not durable; flush or wait for its
+ * acknowledgment.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -2088,6 +2106,12 @@ int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
 /**
  * Ingest a batch of JSON records on a background task and report the batch
  * submission offset via callback.
+ *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the batch is queued, not durable; flush or wait for its
+ * acknowledgment.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2169,6 +2193,9 @@ bool zerobus_stream_wait_for_offset(struct CZerobusStream *stream,
 /**
  * Wait for an offset on a background task and report completion via callback.
  *
+ * The wait takes no turn: it waits only for the acknowledgment, within its own
+ * `flush_timeout_ms`, so an acknowledged offset succeeds at once.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -2179,7 +2206,8 @@ bool zerobus_stream_wait_for_offset_async(struct CZerobusStream *stream,
                                           struct CResult *result);
 
 /**
- * Flush all pending records
+ * Flush all pending records. Not ordered with async calls: wait for their callbacks
+ * first.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
@@ -2189,6 +2217,15 @@ bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result)
 
 /**
  * Flush all pending records on a background task and report completion via callback.
+ *
+ * Sequential async ingest and flush calls are admitted in submission order (see
+ * `zerobus_stream_ingest_proto_record_async`). The flush covers every earlier async
+ * ingest that succeeded, even if its callback has not run. The wait for those ingests
+ * and the acknowledgment wait share one `flush_timeout_ms` budget, counted from this
+ * call. If the budget runs out before the flush gets its turn, the flush covers nothing.
+ * When the budget runs out, the callback reports the flush timeout
+ * (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable). Synchronous calls are not ordered with
+ * async calls.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2248,6 +2285,9 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
  * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
  * Do not call `zerobus_stream_free`, or any other function on this handle,
  * while close is running. The close is running until its callback fires.
+ *
+ * Close takes no turn, so it is not ordered with earlier async calls. Wait for their
+ * callbacks first.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
