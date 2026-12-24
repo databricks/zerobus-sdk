@@ -159,6 +159,9 @@
   the feature requires Rust 1.88 or newer for apache-avro. Query
   `ZEROBUS_FEATURE_AVRO` via `zerobus_ffi_features` to detect availability.
 
+- Added `zerobus_proto_schema_fetch_async` to build a dynamic protobuf
+  schema directly from Unity Catalog with OAuth client credentials.
+
 ### Bug Fixes
 
 - Async functions now reject a NULL callback with a non-retryable

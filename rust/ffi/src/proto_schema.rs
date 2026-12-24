@@ -1,7 +1,12 @@
 //! Dynamic protobuf schema FFI surface.
 
 use crate::common::*;
-use databricks_zerobus_ingest_sdk::schema::{descriptor_from_uc_schema, UcTableSchema};
+use crate::stream::SendPtr;
+use databricks_zerobus_ingest_sdk::schema::{
+    descriptor_from_uc_schema, fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions,
+    UcTableSchema,
+};
+use databricks_zerobus_ingest_sdk::ZerobusError;
 use prost::Message;
 use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor};
 use std::os::raw::c_char;
@@ -36,7 +41,8 @@ struct ProtoSchema {
 /// # Safety
 ///
 /// `schema` must be null or a live handle from
-/// [`zerobus_proto_schema_from_uc_json`]. The caller must not free the handle
+/// [`zerobus_proto_schema_from_uc_json`] or [`zerobus_proto_schema_fetch_async`].
+/// The caller must not free the handle
 /// (via [`zerobus_proto_schema_free`]) for the lifetime of the returned borrow.
 unsafe fn proto_schema_ref<'a>(
     schema: *const CZerobusProtoSchema,
@@ -51,7 +57,11 @@ unsafe fn proto_schema_ref<'a>(
 fn build_proto_schema(uc_table_json: &str) -> Result<ProtoSchema, String> {
     let schema: UcTableSchema = serde_json::from_str(uc_table_json)
         .map_err(|e| format!("failed to parse Unity Catalog table JSON: {e}"))?;
-    let descriptor = descriptor_from_uc_schema(&schema).map_err(|e| e.to_string())?;
+    prepare_schema(&schema)
+}
+
+fn prepare_schema(schema: &UcTableSchema) -> Result<ProtoSchema, String> {
+    let descriptor = descriptor_from_uc_schema(schema).map_err(|e| e.to_string())?;
     let descriptor_bytes = descriptor.encode_to_vec();
     let message_name = descriptor.name().to_string();
 
@@ -273,7 +283,7 @@ pub extern "C" fn zerobus_free_proto_bytes(data: *mut u8, len: usize) {
     })
 }
 
-/// Free a handle from `zerobus_proto_schema_from_uc_json`. Call exactly once,
+/// Free a handle built from JSON or returned by a fetch callback. Call exactly once,
 /// after every other call using this handle has returned. The handle may be
 /// shared by concurrent readers (`descriptor_bytes`, `encode_json`), but `free`
 /// must not race any of them.
@@ -287,4 +297,147 @@ pub extern "C" fn zerobus_proto_schema_free(schema: *mut CZerobusProtoSchema) {
             }
         }
     })
+}
+
+/// Receives ownership of a fetched schema, or NULL on error. Free a non-null
+/// schema with `zerobus_proto_schema_free`. The result and its error message
+/// are borrowed for the callback only. Do not unwind or block the runtime thread.
+pub type FetchProtoSchemaCallback = Option<
+    extern "C" fn(
+        schema: *mut CZerobusProtoSchema,
+        result: *const CResult,
+        user_data: *mut std::ffi::c_void,
+    ),
+>;
+
+/// Fetches a descriptor and encoder from Unity Catalog using OAuth client
+/// credentials. The service principal needs USE CATALOG, USE SCHEMA and SELECT.
+/// The workspace URL must use HTTPS (HTTP is allowed for loopback IPs in tests).
+/// Each of the two HTTP requests has a 30-second timeout and makes one attempt.
+///
+/// All input strings must be valid NUL-terminated UTF-8 and are copied before
+/// return. A true result schedules exactly one callback, possibly before this
+/// function returns. Keep user_data valid until the callback returns. A false
+/// result reports an immediate error in result and no callback will run.
+#[no_mangle]
+pub extern "C" fn zerobus_proto_schema_fetch_async(
+    workspace_url: *const c_char,
+    table_name: *const c_char,
+    client_id: *const c_char,
+    client_secret: *const c_char,
+    callback: FetchProtoSchemaCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_error_code(
+                result,
+                "Schema callback is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return false;
+        };
+        let mut inputs = [String::new(), String::new(), String::new(), String::new()];
+        for (target, value) in
+            inputs
+                .iter_mut()
+                .zip([workspace_url, table_name, client_id, client_secret])
+        {
+            // SAFETY: the caller supplies null or a live, NUL-terminated string for this call.
+            match unsafe { c_str_to_string(value) } {
+                Ok(text) => *target = text,
+                Err(message) => {
+                    write_error_code(result, message, false, input_error_code(value.is_null()));
+                    return false;
+                }
+            }
+        }
+        let [workspace, table, id, secret] = inputs;
+        let user_data = SendPtr::new(user_data);
+        // Await a task handle so even an unexpected panic completes the foreign future.
+        let fetch = RUNTIME.spawn(async move {
+            let options = SchemaFetchOptions::default();
+            let token = fetch_uc_read_token(&workspace, &table, &id, &secret, &options).await?;
+            let schema = fetch_uc_table_schema(&workspace, &table, &token, &options).await?;
+            prepare_schema(&schema).map_err(ZerobusError::InvalidArgument)
+        });
+        RUNTIME.spawn(async move {
+            let (schema, result) = match fetch.await {
+                Ok(Ok(schema)) => (Box::into_raw(Box::new(schema)).cast(), CResult::success()),
+                Ok(Err(err)) => (ptr::null_mut(), CResult::error(err)),
+                Err(_) => (
+                    ptr::null_mut(),
+                    CResult::message("Schema fetch task failed", false, ZEROBUS_ERROR_PANIC),
+                ),
+            };
+            callback(schema, &result, user_data.get());
+            crate::zerobus_free_error_message(result.error_message);
+        });
+        write_success_result(result);
+        true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::{c_void, CString};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    extern "C" fn receive(
+        schema: *mut CZerobusProtoSchema,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        // SAFETY: the successful call transfers the boxed sender to this one-shot callback.
+        let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(bool, i32)>>()) };
+        // SAFETY: the result is live during the callback.
+        let code = unsafe { (*result).error_code };
+        let _ = sender.send((schema.is_null(), code));
+        zerobus_proto_schema_free(schema);
+    }
+
+    #[test]
+    fn fetch_rejects_null_inputs_before_scheduling() {
+        let mut result = CResult::success();
+        let valid_callback: FetchProtoSchemaCallback = Some(receive);
+        for callback in [None, valid_callback] {
+            assert!(!zerobus_proto_schema_fetch_async(
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                callback,
+                ptr::null_mut(),
+                &mut result,
+            ));
+            assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+            crate::zerobus_free_error_message(result.error_message);
+            result = CResult::success();
+        }
+    }
+
+    #[test]
+    fn invalid_table_reaches_callback_with_typed_error() {
+        let (tx, rx) = mpsc::channel::<(bool, i32)>();
+        let mut result = CResult::success();
+        let input = CString::new("invalid").unwrap();
+        assert!(zerobus_proto_schema_fetch_async(
+            input.as_ptr(),
+            input.as_ptr(),
+            input.as_ptr(),
+            input.as_ptr(),
+            Some(receive),
+            Box::into_raw(Box::new(tx)).cast(),
+            &mut result,
+        ));
+        drop(input);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (true, ZEROBUS_ERROR_INVALID_TABLE_NAME)
+        );
+    }
 }
