@@ -470,6 +470,9 @@
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
+- Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
+  and `SchemaFetchOptions` with `Timeout`. Tracks the new FFI function
+  `zerobus_proto_schema_fetch_async`.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

@@ -32,8 +32,8 @@ public sealed class ProtoSchema : IDisposable
     /// <remarks>
     /// <para>
     /// The workspace URL must use <c>https</c>. Plain <c>http</c> is accepted only for a loopback IP
-    /// address, for tests. The SDK mints a token with the client credentials. The token needs
-    /// <c>USE CATALOG</c> and <c>USE SCHEMA</c> on the parents and <c>SELECT</c> on the table.
+    /// address, for tests. The SDK mints a workspace OAuth token with the client credentials.
+    /// The principal needs <c>USE CATALOG</c> and <c>USE SCHEMA</c> on the parents and <c>SELECT</c> on the table.
     /// </para>
     /// <para>
     /// <see cref="SchemaFetchOptions.Timeout"/> applies to each HTTP request. The default is 30 seconds.
@@ -41,7 +41,7 @@ public sealed class ProtoSchema : IDisposable
     /// <para>
     /// Errors: <c>InvalidTableName</c> and <c>InvalidUcEndpoint</c> are not retryable. <c>TokenFetch</c>
     /// and <c>TokenTemporarilyUnavailable</c> are retryable. <c>InvalidUcToken</c> is not retryable.
-    /// <c>SchemaFetch</c> is retryable for network errors, timeouts, and HTTP 5xx except 501, 408, and 429.
+    /// <c>SchemaFetch</c> is retryable for network errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501.
     /// A column type the SDK cannot map gives a non-retryable <c>InvalidArgument</c>.
     /// </para>
     /// <para>

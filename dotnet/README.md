@@ -790,8 +790,8 @@ public sealed class SchemaFetchOptions
   The task returns the schema, or a `ZerobusException` with the native `ErrorCode`
   and `IsRetryable`. Errors: `InvalidTableName` and `InvalidUcEndpoint` are not retryable;
   `TokenFetch` and `TokenTemporarilyUnavailable` are retryable; `InvalidUcToken` is not
-  retryable; `SchemaFetch` is retryable for network errors, timeouts, and HTTP 5xx except
-  501, 408, and 429. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
+  retryable; `SchemaFetch` is retryable for network errors, timeouts, HTTP 408 and 429,
+  and HTTP 5xx except 501. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
 - `Timeout` applies to each HTTP request. It must be greater than zero and at most
   4,294,967,295 milliseconds. A value below 1 ms rounds up to 1 ms. Otherwise,
   `FetchAsync` throws `ArgumentOutOfRangeException` at the call.
