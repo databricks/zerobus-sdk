@@ -155,6 +155,37 @@ const _: () = assert!(C_SCHEMA_FETCH_OPTIONS_MIN_SIZE == 12);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<CSchemaFetchOptions>() == 16);
 
+/// Maps caller options to core options. NULL or a zero timeout_ms keeps the
+/// 30 s default.
+///
+/// # Safety
+/// A non-null `options` must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn schema_fetch_options(
+    options: *const CSchemaFetchOptions,
+) -> Result<SchemaFetchOptions, CResult> {
+    let defaults = SchemaFetchOptions::default();
+    if options.is_null() {
+        return Ok(defaults);
+    }
+    let zeroed = CSchemaFetchOptions {
+        struct_size: 0,
+        timeout_ms: 0,
+    };
+    let read = read_sized_struct(
+        options,
+        C_SCHEMA_FETCH_OPTIONS_MIN_SIZE,
+        zeroed,
+        "CSchemaFetchOptions",
+        &[],
+    )
+    .map_err(CResult::error)?;
+    Ok(if read.timeout_ms == 0 {
+        defaults
+    } else {
+        defaults.with_timeout(Duration::from_millis(u64::from(read.timeout_ms)))
+    })
+}
+
 /// Fetch a protobuf schema on an SDK runtime thread.
 ///
 /// The fetch mints a workspace OAuth token with the client credentials, then
@@ -222,27 +253,11 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
                 }
             }
         }
-        let timeout_ms = if options.is_null() {
-            0
-        } else {
-            let defaults = CSchemaFetchOptions {
-                struct_size: 0,
-                timeout_ms: 0,
-            };
-            match unsafe {
-                read_sized_struct(
-                    options,
-                    C_SCHEMA_FETCH_OPTIONS_MIN_SIZE,
-                    defaults,
-                    "CSchemaFetchOptions",
-                    &[],
-                )
-            } {
-                Ok(read) => read.timeout_ms,
-                Err(error) => {
-                    write_result(result, CResult::error(error));
-                    return false;
-                }
+        let fetch_options = match unsafe { schema_fetch_options(options) } {
+            Ok(options) => options,
+            Err(error) => {
+                write_result(result, error);
+                return false;
             }
         };
         let mut values = inputs.into_iter();
@@ -250,11 +265,6 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
         let table_name = values.next().unwrap();
         let client_id = values.next().unwrap();
         let client_secret = values.next().unwrap();
-        let mut fetch_options = SchemaFetchOptions::default();
-        if timeout_ms != 0 {
-            fetch_options =
-                fetch_options.with_timeout(Duration::from_millis(u64::from(timeout_ms)));
-        }
         let user_data = SendPtr::new(user_data);
         // The callback can run before this call returns and release result.
         write_success_result(result);

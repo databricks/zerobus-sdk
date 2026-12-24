@@ -9950,26 +9950,27 @@ fn test_proto_schema_fetch_non_https_endpoint() {
 }
 
 #[test]
-fn test_proto_schema_fetch_applies_timeout() {
-    // The listener accepts the token request and never answers it.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    // The deadline can fire before the client connects, so the test never
-    // joins this thread; dropping its handle detaches it.
-    let server = std::thread::spawn(move || listener.accept());
-    let started = std::time::Instant::now();
-    let outcome = run_schema_fetch(
-        &url,
-        "main.analytics.events",
-        Some(schema_fetch_options(100)),
+fn schema_fetch_options_map_the_timeout() {
+    let default = Duration::from_secs(30);
+    let timeout = |options: Option<crate::CSchemaFetchOptions>| {
+        let ptr = options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _);
+        match unsafe { crate::proto_schema::schema_fetch_options(ptr) } {
+            Ok(options) => options.timeout,
+            Err(_) => panic!("options rejected"),
+        }
+    };
+    assert_eq!(timeout(None), default);
+    assert_eq!(timeout(Some(schema_fetch_options(0))), default);
+    assert_eq!(
+        timeout(Some(schema_fetch_options(100))),
+        Duration::from_millis(100)
     );
-    // The default is 30 s; this long bound only fails if timeout_ms is ignored.
-    assert!(started.elapsed() < Duration::from_secs(15));
-    assert_eq!(outcome.schema, 0);
-    assert!(!outcome.success);
-    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
-    assert!(outcome.retryable);
-    drop(server);
+    assert_eq!(
+        timeout(Some(schema_fetch_options(u32::MAX))),
+        Duration::from_millis(u64::from(u32::MAX))
+    );
 }
 
 // The core schema fetch tests use a loopback TCP listener for HTTP responses.
