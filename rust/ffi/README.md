@@ -660,6 +660,8 @@ channel.
 TLS settings apply to an `https://` endpoint or one with no scheme. An
 `http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
 settings the SDK cannot read or use still fail stream creation.
+With TLS disabled, stream creation works only for an `http://` endpoint. An
+endpoint with no scheme becomes `https://` at build, so stream creation fails.
 
 ### JSON/protobuf stream handle lifetime
 

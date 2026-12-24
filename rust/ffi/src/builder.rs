@@ -137,6 +137,51 @@ fn write_null_builder(result: *mut CResult) {
     );
 }
 
+/// Copies a required PEM input or writes a named validation error.
+unsafe fn required_pem(
+    pem: *const u8,
+    len: usize,
+    what: &str,
+    result: *mut CResult,
+) -> Option<Vec<u8>> {
+    if pem.is_null() {
+        let message = format!("Invalid argument: {what} pointer is null.");
+        write_error_code(result, &message, false, input_error_code(true));
+        return None;
+    }
+    if len == 0 {
+        let message = format!("{what} must not be empty");
+        write_invalid_argument(result, &message, false);
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(pem, len) }.to_vec())
+}
+
+/// Reads a required, non-empty C string or writes a named validation error.
+unsafe fn required_str(ptr: *const c_char, what: &str, result: *mut CResult) -> Option<String> {
+    if ptr.is_null() {
+        let message = format!("Invalid argument: {what} pointer is null.");
+        write_error_code(result, &message, false, input_error_code(true));
+        return None;
+    }
+    let Ok(value) = unsafe { CStr::from_ptr(ptr) }.to_str() else {
+        let message = format!("Invalid argument: {what} is not valid UTF-8.");
+        write_invalid_argument(result, &message, false);
+        return None;
+    };
+    if value.is_empty() {
+        let message = format!("{what} must not be empty");
+        write_invalid_argument(result, &message, false);
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+/// Reads a required path or writes a named validation error.
+unsafe fn required_path(path: *const c_char, what: &str, result: *mut CResult) -> Option<PathBuf> {
+    unsafe { required_str(path, what, result) }.map(PathBuf::from)
+}
+
 // ============================================================================
 // ZerobusSdkBuilder FFI
 // ============================================================================
@@ -348,7 +393,9 @@ pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
 /// settings of all earlier TLS setters. TLS settings apply to an `https://`
 /// endpoint or one with no scheme. An `http://` endpoint is always plaintext:
 /// TLS settings do not protect it, but TLS settings the SDK cannot read or use
-/// still fail stream creation. No-op on null.
+/// still fail stream creation. With TLS disabled, stream creation works only
+/// for an `http://` endpoint. An endpoint with no scheme becomes `https://` at
+/// build, so stream creation fails. No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
     ffi_guard(ptr::null_mut(), (), move || unsafe {
@@ -376,20 +423,10 @@ pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_pem(
             write_null_builder(result);
             return false;
         }
-        if pem.is_null() {
-            write_error_code(
-                result,
-                "Invalid argument: Null pointer passed.",
-                false,
-                input_error_code(true),
-            );
+        let Some(pem) = (unsafe { required_pem(pem, pem_len, "TLS CA certificate PEM", result) })
+        else {
             return false;
-        }
-        if pem_len == 0 {
-            write_invalid_argument(result, "TLS CA certificate PEM must not be empty", false);
-            return false;
-        }
-        let pem = unsafe { std::slice::from_raw_parts(pem, pem_len) }.to_vec();
+        };
         unsafe { with_builder(builder, |b| b.tls_ca_certificate_pem(pem)) };
         write_success_result(result);
         true
@@ -420,16 +457,8 @@ pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_file(
             write_null_builder(result);
             return false;
         }
-        let path = match unsafe { required_c_str(path) } {
-            Ok(path) if !path.is_empty() => PathBuf::from(path),
-            Ok(_) => {
-                write_invalid_argument(result, "TLS CA certificate path must not be empty", false);
-                return false;
-            }
-            Err(err) => {
-                write_result(result, err);
-                return false;
-            }
+        let Some(path) = (unsafe { required_path(path, "TLS CA certificate path", result) }) else {
+            return false;
         };
         unsafe { with_builder(builder, |b| b.tls_ca_certificate_file(path)) };
         write_success_result(result);
@@ -458,38 +487,15 @@ pub extern "C" fn zerobus_sdk_builder_tls_client_identity_pem(
             write_null_builder(result);
             return false;
         }
-        if cert.is_null() {
-            write_error_code(
-                result,
-                "Invalid argument: Null pointer passed.",
-                false,
-                input_error_code(true),
-            );
+        let Some(cert) =
+            (unsafe { required_pem(cert, cert_len, "TLS client certificate PEM", result) })
+        else {
             return false;
-        }
-        if cert_len == 0 {
-            write_invalid_argument(
-                result,
-                "TLS client certificate PEM must not be empty",
-                false,
-            );
+        };
+        let Some(key) = (unsafe { required_pem(key, key_len, "TLS client key PEM", result) })
+        else {
             return false;
-        }
-        if key.is_null() {
-            write_error_code(
-                result,
-                "Invalid argument: Null pointer passed.",
-                false,
-                input_error_code(true),
-            );
-            return false;
-        }
-        if key_len == 0 {
-            write_invalid_argument(result, "TLS client key PEM must not be empty", false);
-            return false;
-        }
-        let cert = unsafe { std::slice::from_raw_parts(cert, cert_len) }.to_vec();
-        let key = unsafe { std::slice::from_raw_parts(key, key_len) }.to_vec();
+        };
         unsafe { with_builder(builder, |b| b.tls_client_identity_pem(cert, key)) };
         write_success_result(result);
         true
@@ -522,31 +528,14 @@ pub extern "C" fn zerobus_sdk_builder_tls_client_identity_files(
             write_null_builder(result);
             return false;
         }
-        let cert_path = match unsafe { required_c_str(cert_path) } {
-            Ok(path) if !path.is_empty() => PathBuf::from(path),
-            Ok(_) => {
-                write_invalid_argument(
-                    result,
-                    "TLS client certificate path must not be empty",
-                    false,
-                );
-                return false;
-            }
-            Err(err) => {
-                write_result(result, err);
-                return false;
-            }
+        let Some(cert_path) =
+            (unsafe { required_path(cert_path, "TLS client certificate path", result) })
+        else {
+            return false;
         };
-        let key_path = match unsafe { required_c_str(key_path) } {
-            Ok(path) if !path.is_empty() => PathBuf::from(path),
-            Ok(_) => {
-                write_invalid_argument(result, "TLS client key path must not be empty", false);
-                return false;
-            }
-            Err(err) => {
-                write_result(result, err);
-                return false;
-            }
+        let Some(key_path) = (unsafe { required_path(key_path, "TLS client key path", result) })
+        else {
+            return false;
         };
         unsafe {
             with_builder(builder, |b| {
@@ -575,27 +564,18 @@ pub extern "C" fn zerobus_sdk_builder_tls_domain_name(
             write_null_builder(result);
             return false;
         }
-        let domain_name = match unsafe { required_c_str(domain_name) } {
-            Ok(name) if name.is_empty() => {
-                write_invalid_argument(result, "TLS domain name must not be empty", false);
-                return false;
-            }
-            // The core checks the name the same way when a stream connects.
-            Ok(name) => {
-                if let Err(err) = rustls_pki_types::ServerName::try_from(name.as_str()) {
-                    let message = format!(
-                        "TLS domain name {name:?} is not a DNS name or an IP address: {err}"
-                    );
-                    write_invalid_argument(result, &message, false);
-                    return false;
-                }
-                name
-            }
-            Err(err) => {
-                write_result(result, err);
-                return false;
-            }
+        let Some(domain_name) = (unsafe { required_str(domain_name, "TLS domain name", result) })
+        else {
+            return false;
         };
+        // The core checks the name the same way when a stream connects.
+        if let Err(err) = rustls_pki_types::ServerName::try_from(domain_name.as_str()) {
+            let message = format!(
+                "TLS domain name {domain_name:?} is not a DNS name or an IP address: {err}"
+            );
+            write_invalid_argument(result, &message, false);
+            return false;
+        }
         unsafe { with_builder(builder, |b| b.tls_domain_name(domain_name)) };
         write_success_result(result);
         true

@@ -1371,7 +1371,9 @@ void zerobus_sdk_builder_token_refresh_buffer_ms(struct CZerobusSdkBuilder *buil
  * settings of all earlier TLS setters. TLS settings apply to an `https://`
  * endpoint or one with no scheme. An `http://` endpoint is always plaintext:
  * TLS settings do not protect it, but TLS settings the SDK cannot read or use
- * still fail stream creation. No-op on null.
+ * still fail stream creation. With TLS disabled, stream creation works only
+ * for an `http://` endpoint. An endpoint with no scheme becomes `https://` at
+ * build, so stream creation fails. No-op on null.
  */
 void zerobus_sdk_builder_disable_tls(struct CZerobusSdkBuilder *builder);
 
