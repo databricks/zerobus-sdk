@@ -591,17 +591,33 @@ public class CustomHeadersProvider : IHeadersProvider
             ["x-databricks-zerobus-table-name"] = "catalog.schema.table",
         };
     }
+
+    public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
+        new Dictionary<string, ReadOnlyMemory<byte>>
+        {
+            ["x-context-bin"] = new byte[] { 0x00, 0xff },
+        };
 }
 ```
+
+`GetBinaryHeaders()` is optional. Return null or an empty map for no binary
+headers. Use valid gRPC metadata keys ending in lowercase `-bin`. Prefer lowercase
+keys. Empty byte values are allowed. Do not return the same key in both maps;
+key comparisons ignore case. The SDK encodes binary values for transport. A text
+header with a `-bin` key must contain standard base64, with or without padding.
+Invalid headers fail with a non-retryable error. To await binary header I/O,
+override `GetBinaryHeadersAsync`. Its default calls `GetBinaryHeaders()`. The SDK
+fetches text and binary headers in order and passes `CancellationToken.None` to
+both async methods.
 
 `GetHeaders()` may be called from an internal SDK thread. One call runs at a
 time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
 can still be running after a failed create returns; state it uses must stay
 valid until it returns. A call from a failed create can still be running when a
 later create calls the same provider, so calls can overlap; make the provider
-safe for concurrent calls.
+safe for concurrent calls. The same rules apply to the binary methods.
 
-An exception from `GetHeaders()` is permanent by default and fails the stream.
+An exception from `GetHeaders()` or a binary method is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with
 `isRetryable: true`. First-open retries use `CreateRetries` (or `RecoveryRetries`
 when unset and recovery is enabled); reconnect retries follow `Recovery` and

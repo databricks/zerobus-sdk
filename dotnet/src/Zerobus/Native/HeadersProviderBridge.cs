@@ -138,26 +138,31 @@ internal sealed class HeadersProviderBridge
             // async providers alike. A completed ValueTask (the default GetHeadersAsync)
             // is read without allocating a Task. GetResult rethrows the provider's own
             // exception, not an AggregateException, so the catch below reports it as before.
-            ValueTask<IDictionary<string, string>> pending;
-            var synchronizationContext = SynchronizationContext.Current;
-            try
-            {
-                SynchronizationContext.SetSynchronizationContext(null);
-                pending = _provider.GetHeadersAsync();
-            }
-            finally
-            {
-                SynchronizationContext.SetSynchronizationContext(synchronizationContext);
-            }
-
-            var source = pending.IsCompleted
-                ? pending.GetAwaiter().GetResult()
-                : pending.AsTask().GetAwaiter().GetResult();
+            var source = WaitForProvider(() => _provider.GetHeadersAsync());
             if (source != null)
             {
                 foreach (var header in source)
                 {
                     headers.Add(header);
+                }
+            }
+
+            var binary = WaitForProvider(() => _provider.GetBinaryHeadersAsync());
+            if (binary != null && binary.Count > 0)
+            {
+                // gRPC normalizes header names, so compare across maps without case.
+                var textKeys = new HashSet<string>(headers.Select(header => header.Key), StringComparer.OrdinalIgnoreCase);
+                foreach (var (key, value) in binary)
+                {
+                    if (!IsBinaryKey(key))
+                    {
+                        throw new ArgumentException($"Invalid binary header key '{DisplayKey(key)}': expected a valid metadata key ending in lowercase -bin");
+                    }
+                    if (textKeys.Contains(key))
+                    {
+                        throw new ArgumentException($"Header '{key}' is present in both text and binary headers");
+                    }
+                    headers.Add(new(key, Convert.ToBase64String(value.Span)));
                 }
             }
 
@@ -232,6 +237,40 @@ internal sealed class HeadersProviderBridge
 
         return result;
     }
+
+    private static T WaitForProvider<T>(Func<ValueTask<T>> getHeaders)
+    {
+        ValueTask<T> pending;
+        var synchronizationContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            pending = getHeaders();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+        }
+
+        return pending.IsCompleted
+            ? pending.GetAwaiter().GetResult()
+            : pending.AsTask().GetAwaiter().GetResult();
+    }
+
+    // The core tests the suffix before tonic normalizes the rest of the name.
+    private static bool IsBinaryKey(string? key)
+    {
+        if (key is null || key.Length > 65535 || !key.EndsWith("-bin", StringComparison.Ordinal)) return false;
+        foreach (char c in key)
+        {
+            if (c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' ||
+                "!#$%&'*+-.^_`|~".Contains(c)) continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static string DisplayKey(string? key) => (key ?? "<null>").Replace("\0", "\\0");
 
     // A non-null message always signals an error: a NULL ErrorMessage means success.
     private static unsafe IntPtr AllocErrorMessage(Exception ex)

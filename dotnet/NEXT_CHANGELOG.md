@@ -55,6 +55,10 @@
 
 ### New Features and Improvements
 
+- `IHeadersProvider` can return binary gRPC headers. Use `GetBinaryHeaders()` or
+  `GetBinaryHeadersAsync()` for byte values under keys ending in lowercase `-bin`.
+  Do not return the same key in both text and binary maps. Text values under
+  `-bin` keys must be standard base64, with or without padding.
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both
@@ -396,6 +400,8 @@
 
 ### API Changes
 
+- Added default `IHeadersProvider.GetBinaryHeaders()` and
+  `GetBinaryHeadersAsync(CancellationToken)` members.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on

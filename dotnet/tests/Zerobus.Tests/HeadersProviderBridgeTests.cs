@@ -388,6 +388,182 @@ public class HeadersProviderBridgeTests
         }
     }
 
+    private sealed class BinaryProvider(
+        IDictionary<string, string> text,
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? binary) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => text;
+        public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() => binary;
+    }
+
+    private sealed class AsyncBinaryProvider : IHeadersProvider
+    {
+        public SynchronizationContext? CapturedContext { get; private set; }
+        public CancellationToken Token { get; private set; }
+        public IDictionary<string, string> GetHeaders() => throw new InvalidOperationException("sync text called");
+        public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
+            throw new InvalidOperationException("sync binary called");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            return new Dictionary<string, string> { ["authorization"] = "token" };
+        }
+
+        public async ValueTask<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?> GetBinaryHeadersAsync(
+            CancellationToken cancellationToken = default)
+        {
+            CapturedContext = SynchronizationContext.Current;
+            Token = cancellationToken;
+            await Task.Yield();
+            return new Dictionary<string, ReadOnlyMemory<byte>> { ["x-async-bin"] = new byte[] { 0, 255 } };
+        }
+    }
+
+    private sealed class ThrowingBinaryAsyncProvider(Exception exception) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>();
+        public async ValueTask<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?> GetBinaryHeadersAsync(
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            throw exception;
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeCallback_AsyncBinaryException_UsesProviderErrorMapping(bool retryable)
+    {
+        var exception = retryable
+            ? new ZerobusException("binary boom", isRetryable: true)
+            : (Exception)new InvalidOperationException("binary boom");
+        var expected = InvokeCallback(exception);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(new ThrowingBinaryAsyncProvider(exception)));
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo(Marshal.PtrToStringUTF8(expected.ErrorMessage)));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref expected);
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    [Test]
+    public async Task BinaryDefaults_ReturnNullOrDelegateToSyncWithoutCheckingCancellation()
+    {
+        IHeadersProvider oldProvider = new MapProvider();
+        Assert.That(oldProvider.GetBinaryHeaders(), Is.Null);
+        Assert.That(await oldProvider.GetBinaryHeadersAsync(), Is.Null);
+
+        var binary = new Dictionary<string, ReadOnlyMemory<byte>> { ["x-data-bin"] = new byte[] { 1 } };
+        IHeadersProvider provider = new BinaryProvider(new Dictionary<string, string>(), binary);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        Assert.That(await provider.GetBinaryHeadersAsync(cancellation.Token), Is.SameAs(binary));
+    }
+
+    [Test]
+    public unsafe void NativeCallback_EncodesBinaryAndPreservesText()
+    {
+        var provider = new BinaryProvider(
+            new Dictionary<string, string> { ["authorization"] = "token" },
+            new Dictionary<string, ReadOnlyMemory<byte>>
+            {
+                ["X-data-bin"] = new byte[] { 0x00, 0xff, 0xc3, 0x28 },
+                ["x-empty-bin"] = ReadOnlyMemory<byte>.Empty,
+            });
+        var result = InvokeCallback(new HeadersProviderBridge(provider));
+        try
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)3));
+            var headers = (CHeader*)result.Headers;
+            Assert.That(Marshal.PtrToStringUTF8(headers[0].Value), Is.EqualTo("token"));
+            Assert.That(Marshal.PtrToStringUTF8(headers[1].Key), Is.EqualTo("X-data-bin"));
+            Assert.That(Marshal.PtrToStringUTF8(headers[1].Value), Is.EqualTo("AP/DKA=="));
+            Assert.That(Marshal.PtrToStringUTF8(headers[2].Value), Is.Empty);
+        }
+        finally { NativeMethods.FreeHeaders(ref result); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeCallback_NullOrEmptyBinaryMap_ReturnsNoHeaders(bool empty)
+    {
+        var binary = empty ? new Dictionary<string, ReadOnlyMemory<byte>>() : null;
+        var result = InvokeCallback(new HeadersProviderBridge(new BinaryProvider(new Dictionary<string, string>(), binary)));
+        try
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)0));
+        }
+        finally { NativeMethods.FreeHeaders(ref result); }
+    }
+
+    [TestCase("x-data", "Invalid binary header key 'x-data': expected a valid metadata key ending in lowercase -bin")]
+    [TestCase("x-data-BIN", "Invalid binary header key 'x-data-BIN': expected a valid metadata key ending in lowercase -bin")]
+    [TestCase("x data-bin", "Invalid binary header key 'x data-bin': expected a valid metadata key ending in lowercase -bin")]
+    public void NativeCallback_InvalidBinaryKey_ReturnsPermanentError(string key, string message)
+    {
+        var binary = new Dictionary<string, ReadOnlyMemory<byte>> { [key] = new byte[] { 1 } };
+        var result = InvokeCallback(new HeadersProviderBridge(new BinaryProvider(new Dictionary<string, string>(), binary)));
+        try
+        {
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)0));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo(message));
+        }
+        finally { NativeMethods.FreeHeaders(ref result); }
+    }
+
+    [Test]
+    public void NativeCallback_DuplicateKey_IgnoresCaseAndNamesConflict()
+    {
+        var text = new Dictionary<string, string> { ["X-data-bin"] = "YQ==" };
+        var binary = new Dictionary<string, ReadOnlyMemory<byte>> { ["x-data-bin"] = new byte[] { 1 } };
+        var result = InvokeCallback(new HeadersProviderBridge(new BinaryProvider(text, binary)));
+        try
+        {
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage),
+                Is.EqualTo("Header 'x-data-bin' is present in both text and binary headers"));
+        }
+        finally { NativeMethods.FreeHeaders(ref result); }
+    }
+
+    [Test]
+    public unsafe void NativeCallback_AsyncBinaryProvider_WaitsWithoutSynchronizationContext()
+    {
+        var provider = new AsyncBinaryProvider();
+        var previousContext = SynchronizationContext.Current;
+        var callerContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(callerContext);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new HeadersProviderBridge(provider));
+            Assert.That(provider.CapturedContext, Is.Null);
+            Assert.That(provider.Token, Is.EqualTo(CancellationToken.None));
+            Assert.That(SynchronizationContext.Current, Is.SameAs(callerContext));
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)2));
+            var headers = (CHeader*)result.Headers;
+            Assert.That(Marshal.PtrToStringUTF8(headers[1].Value), Is.EqualTo("AP8="));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
     // Completes after a yield, so the bridge takes the pending (AsTask) path.
     private sealed class DelayedAsyncProvider : IHeadersProvider
     {

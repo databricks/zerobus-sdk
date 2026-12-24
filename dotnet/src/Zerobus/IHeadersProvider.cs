@@ -9,6 +9,9 @@ namespace Databricks.Zerobus;
 /// If it holds a <c>producer/</c> token, the server uses that token, not the one set with <see cref="ZerobusSdkBuilder.ProducerId(string)"/>.
 /// </summary>
 /// <remarks>
+/// These lifetime, threading, blocking, and error rules also apply to
+/// <see cref="GetBinaryHeaders"/> and <see cref="GetBinaryHeadersAsync"/>.
+/// <para>
 /// Lifetime: the SDK owns the provider for the stream's lifetime and releases it
 /// only after any in-flight <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>
 /// call (including one during connection recovery) has returned, so you do not need
@@ -22,6 +25,7 @@ namespace Databricks.Zerobus;
 /// fetches for that stream and delays the provider's release; put a timeout inside
 /// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>. A call can still be running
 /// after a failed create returns; state it uses must stay valid until it returns.
+/// </para>
 /// <para>
 /// Do not call the stream that this provider authenticates from <see cref="GetHeaders"/>
 /// or <see cref="GetHeadersAsync"/>. A recreate or close of that stream can wait for
@@ -63,7 +67,9 @@ public interface IHeadersProvider
     /// <summary>
     /// Returns the headers to be used for authentication.
     /// The default <see cref="GetHeadersAsync"/> calls this method, so the SDK calls it
-    /// unless <see cref="GetHeadersAsync"/> is overridden.
+    /// unless <see cref="GetHeadersAsync"/> is overridden. A key ending in lowercase
+    /// <c>-bin</c> must have a standard base64 value, with or without padding. For raw
+    /// bytes, use <see cref="GetBinaryHeaders"/> instead.
     /// </summary>
     /// <returns>A dictionary of header key-value pairs.</returns>
     /// <exception cref="ZerobusException">
@@ -97,4 +103,29 @@ public interface IHeadersProvider
     /// <exception cref="Exception">Any other exception is a permanent failure.</exception>
     ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
         => new(GetHeaders());
+
+    /// <summary>
+    /// Returns binary authentication headers. The default returns null.
+    /// Each key must end in lowercase <c>-bin</c> and be a valid gRPC metadata key.
+    /// Do not return the same key from both the text and binary methods.
+    /// Empty values are allowed. The SDK encodes the bytes for transport.
+    /// </summary>
+    /// <returns>Binary header values, or null for no binary headers.</returns>
+    /// <remarks>
+    /// The lifetime, threading, blocking, and error rules for <see cref="GetHeaders"/>
+    /// also apply to this method and <see cref="GetBinaryHeadersAsync"/>.
+    /// </remarks>
+    IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() => null;
+
+    /// <summary>
+    /// Asynchronous form of <see cref="GetBinaryHeaders"/>. The SDK calls this method
+    /// when authentication is needed. The default calls <see cref="GetBinaryHeaders"/>.
+    /// An SDK blocking-pool thread waits for the result. Bound any I/O wait yourself.
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// A token for the implementation to observe. The SDK currently passes <see cref="CancellationToken.None"/>.
+    /// </param>
+    /// <returns>A value task that completes with the binary headers, or null.</returns>
+    ValueTask<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?> GetBinaryHeadersAsync(CancellationToken cancellationToken = default)
+        => new(GetBinaryHeaders());
 }
