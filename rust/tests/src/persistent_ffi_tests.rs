@@ -758,7 +758,7 @@ fn null_pointers_are_rejected() {
 }
 
 #[test]
-fn proto_batch_accepts_a_null_pointer_for_an_empty_record() {
+fn proto_batch_accepts_a_null_pointer_only_for_an_empty_record() {
     use prost::Message;
     let env = Env::new();
     let descriptor = prost_types::DescriptorProto {
@@ -774,6 +774,25 @@ fn proto_batch_accepts_a_null_pointer_for_an_empty_record() {
     // Go passes a NULL pointer for an empty []byte.
     let record = [0x08u8, 0x01];
     let ptrs = [record.as_ptr(), ptr::null()];
+    let mut rejected = new_result();
+    assert_eq!(
+        zerobus_persistent_stream_ingest_proto_records(
+            stream,
+            ptrs.as_ptr(),
+            [record.len(), 5].as_ptr(),
+            ptrs.len(),
+            &mut rejected,
+        ),
+        -1
+    );
+    assert!(!rejected.success && !rejected.is_retryable);
+    assert_eq!(
+        rejected.error_code,
+        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+    );
+    assert!(take_error(&mut rejected).is_some());
+
+    // The failed batch must leave the initial offset available.
     let lens = [record.len(), 0];
     let mut result = new_result();
     let offset = zerobus_persistent_stream_ingest_proto_records(

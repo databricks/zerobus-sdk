@@ -187,20 +187,11 @@ unsafe fn copy_records(
 ) -> Option<Vec<Vec<u8>>> {
     let records = std::slice::from_raw_parts(records, num_records);
     let lens = std::slice::from_raw_parts(record_lens, num_records);
-    if records
-        .iter()
-        .zip(lens)
-        .any(|(ptr, len)| ptr.is_null() && *len > 0)
-    {
-        return None;
+    let mut payloads = Vec::with_capacity(num_records);
+    for (&data, &len) in records.iter().zip(lens) {
+        payloads.push(copy_bytes(data, len).ok()?);
     }
-    Some(
-        records
-            .iter()
-            .zip(lens)
-            .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-            .collect(),
-    )
+    Some(payloads)
 }
 
 /// Ingest a pre-encoded Avro datum (Beta).
