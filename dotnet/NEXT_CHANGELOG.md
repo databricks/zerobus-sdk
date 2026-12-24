@@ -292,6 +292,8 @@
 
 ### Bug Fixes
 
+- Source builds now copy the library from the same target directory Cargo
+  builds into, including when `CARGO_TARGET_DIR` is set.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
