@@ -149,6 +149,12 @@ pub struct CSchemaFetchOptions {
 const C_SCHEMA_FETCH_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CSchemaFetchOptions, timeout_ms) + std::mem::size_of::<u32>();
 
+// Pin the layout on 64-bit targets, like the other sized structs.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(C_SCHEMA_FETCH_OPTIONS_MIN_SIZE == 12);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CSchemaFetchOptions>() == 16);
+
 /// Fetch a protobuf schema on an SDK runtime thread.
 ///
 /// The fetch mints a workspace OAuth token with the client credentials, then
