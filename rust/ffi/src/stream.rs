@@ -3226,10 +3226,13 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 
 /// Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
 /// `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
-/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A bad table
-/// name, schema, or options struct also returns false without a callback. Option
-/// values that the stream builder checks, such as `max_inflight_batches` above its
-/// maximum, fail in the callback with the same error as the synchronous create.
+/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL,
+/// non-UTF-8 or empty table name, missing or unparseable schema bytes, or an
+/// options struct that fails its size or field checks also returns false without
+/// a callback. A table name that is not a valid header value, a schema that the
+/// create rejects, and option values that the stream builder checks, such as
+/// `max_inflight_batches` above its maximum, fail in the callback with the same
+/// error as the synchronous create.
 /// Returns true once the create is scheduled; then calls `callback`
 /// exactly once on an SDK runtime thread, possibly before return, including when
 /// the create task panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC`
