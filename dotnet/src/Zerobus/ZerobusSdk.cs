@@ -1383,7 +1383,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A new <see cref="ZerobusArrowStream"/> ready for IPC ingestion.</returns>
     /// <exception cref="ZerobusException">The stream cannot be created (auth failure, invalid schema, unreachable server, etc.), or the native library rejects an option such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.</exception>
-    /// <exception cref="ArgumentException">The schema is empty.</exception>
+    /// <exception cref="ArgumentException">The schema is empty, or the table name contains a NUL character.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public ZerobusArrowStream CreateArrowStream(
@@ -1411,7 +1411,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
     /// <exception cref="ZerobusException">The returned task reports a create failure, including an option the native library rejects, such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null. Thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The schema is empty. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The schema is empty, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range. Thrown at the call.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
