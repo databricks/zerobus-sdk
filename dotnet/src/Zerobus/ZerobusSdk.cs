@@ -722,8 +722,17 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
-        // Attach after the fallible managed work, so a throw above leaks no callback handle.
-        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        AckCallbackRegistration? ack;
+        try
+        {
+            ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        }
+        catch
+        {
+            // The provider handle has not transferred to the FFI yet.
+            HeadersProviderBridge.NativeFree(handlePtr);
+            throw;
+        }
 
         IntPtr streamPtr;
         try
@@ -766,8 +775,17 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
-        // Attach after the fallible managed work, so a throw above leaks no callback handle.
-        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        AckCallbackRegistration? ack;
+        try
+        {
+            ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        }
+        catch
+        {
+            // The provider handle has not transferred to the FFI yet.
+            HeadersProviderBridge.NativeFree(handlePtr);
+            throw;
+        }
 
         // Ownership transfer point: this call hands the bridge GCHandle to the
         // FFI as user_data. The native side invokes the free callback after the

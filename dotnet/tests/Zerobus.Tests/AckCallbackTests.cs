@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
@@ -145,6 +146,79 @@ public class AckCallbackTests
         }
 
         Assert.That(callback.Acks, Is.EqualTo(new long[] { 1, 3 }));
+    }
+
+    [Test]
+    public void Attach_GCHandleAloneKeepsCallbackAlive()
+    {
+        var (userData, weakCallback) = AttachWithOnlyHandleReference();
+        CollectGarbage();
+
+        Assert.That(weakCallback.IsAlive, Is.True, "The callback was collected while its GCHandle holds it.");
+        var registration = GCHandle.FromIntPtr(userData).Target as AckCallbackRegistration;
+        Assert.That(registration, Is.Not.Null);
+        registration!.Release();
+    }
+
+    // The registration is not kept in a local, so only its GCHandle (ack_user_data) roots it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (IntPtr UserData, WeakReference Callback) AttachWithOnlyHandleReference()
+    {
+        var callback = new RecordingCallback();
+        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
+        _ = AckCallbackRegistration.Attach(callback, ref native);
+        return (native.AckUserData, new WeakReference(callback));
+    }
+
+    [Test]
+    public void Release_AfterLastReference_AllowsCallbackCollection()
+    {
+        var weakCallback = CreateAndReleaseCallback();
+        CollectGarbage();
+
+        Assert.That(weakCallback.IsAlive, Is.False);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference CreateAndReleaseCallback()
+    {
+        var callback = new RecordingCallback();
+        var weakCallback = new WeakReference(callback);
+        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
+        var registration = AckCallbackRegistration.Attach(callback, ref native)!;
+        registration.AddRef();
+        registration.Release();
+        registration.Release();
+        return weakCallback;
+    }
+
+    [Test]
+    public void FailedCreate_ReleasesAckCallbackRegistration()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var weakCallback = FailCreateWithCallback(sdk);
+        CollectGarbage();
+
+        Assert.That(weakCallback.IsAlive, Is.False);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailCreateWithCallback(ZerobusSdk sdk)
+    {
+        var callback = new RecordingCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = StreamConfigurationOptions.Default with { AckCallback = callback };
+
+        Assert.Throws<ZerobusException>(() => sdk.CreateJsonStream(
+            new TableProperties("table"), StreamAuth.OAuth("id", "secret"), options));
+        return weakCallback;
+    }
+
+    private static void CollectGarbage()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 
     [Test]

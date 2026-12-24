@@ -62,32 +62,40 @@ without waiting. Ingest in a loop, then call `FlushAsync()` once. Do not wait af
 every record.
 
 ```csharp
+var options = StreamConfigurationOptions.Default with { AckCallback = new AckLogger() };
+await using var stream = sdk.CreateJsonStream(
+    new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), options);
+for (var i = 0; i < records.Count; i++)
+    _ = stream.IngestRecord(records[i]);
+await stream.FlushAsync();
+
 sealed class AckLogger : IAckCallback
 {
     public void OnAck(long offset) => Console.WriteLine($"acked {offset}");
     public void OnError(long offset, string message) => Console.WriteLine($"failed {offset}: {message}");
 }
-
-var options = StreamConfigurationOptions.Default with { AckCallback = new AckLogger() };
-await using var stream = sdk.CreateJsonStream(new TableProperties(tableName), auth, options);
-for (var i = 0; i < records.Count; i++)
-    _ = stream.IngestRecord(records[i]);
-await stream.FlushAsync();
 ```
 
-- Callbacks run on an SDK thread, in offset order, one at a time per stream. Keep them short:
-  a slow callback delays the later callbacks of that stream.
-- Do not call the owning stream from a callback, and do not wait in a callback for anything
-  the disposing thread holds: close and dispose wait for a running callback.
-- An exception thrown by a callback is caught, reported through `System.Diagnostics.Trace`,
-  and dropped. Later callbacks still run.
-- The SDK keeps the callback alive until the stream is disposed. A stream recreated with
-  `RecreateStream` shares it, and both streams can call it at the same time: make it
-  thread-safe.
-- `CallbackMaxWaitTime` limits how long close waits for pending callbacks; later ones are dropped.
-  The default is 5 seconds. `Timeout.InfiniteTimeSpan` removes the limit.
-- Known limit: when a stream closes after a failure, some `OnError` calls can be lost. Check
-  the `FlushAsync()` result as well.
+- Callbacks run on an SDK thread, in offset order per stream, one at a time. Keep them short:
+  a slow callback delays later callbacks of that stream.
+- Do not call the owning stream from a callback. Do not wait in a callback for anything the
+  closing or disposing thread holds. Dispose waits for a callback that is already running; a
+  callback can still run after close returns.
+- An exception thrown by a callback is caught, reported through the configured SDK logger when
+  set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
+- The SDK keeps the callback alive until the stream is disposed. A callback that references its
+  stream keeps the stream alive until you dispose it; always dispose the stream. One instance
+  that serves more than one stream, as with a reused options object or a recreated stream, can
+  be called by those streams at the same time. Make it thread-safe.
+- `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
+  from 0. On a stream failure, `OnError` runs for each pending record. `RecreateStream` replays
+  those records, so an `OnError` does not always mean the record was lost.
+- Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open
+  stream, close or dispose runs queued callbacks, within `CallbackMaxWaitTime`. The default is
+  5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
+  is not stopped when the bound expires.
+- Known limit: for a failed (closed) stream, dispose and recreate free the native stream without
+  closing it. Queued `OnAck` and `OnError` calls can both be lost. Check the flush or ingest result.
 
 ## Installation
 
@@ -756,10 +764,11 @@ var options = StreamConfigurationOptions.Default with
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
 | `AckCallback` | `null` | Beta. Receives acks and errors; see [Ack callbacks](#ack-callbacks-beta) |
-| `CallbackMaxWaitTime` | 5 seconds | Beta. Limit on how long close waits for pending ack callbacks; `Timeout.InfiniteTimeSpan` for no limit |
+| `CallbackMaxWaitTime` | 5 seconds | Beta. Limit on how long close waits for queued ack callbacks; `Timeout.InfiniteTimeSpan` for no limit |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
-non-negative and are truncated to whole milliseconds. A positive value below
+non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
+for no limit. Values are truncated to whole milliseconds. A positive value below
 one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
 time to wait. An operation that completes without waiting can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as

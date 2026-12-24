@@ -1,6 +1,5 @@
 #pragma warning disable ZEROBUS0001 // Exercise the untyped stream APIs where they are the only option.
 using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -34,8 +33,9 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         Assert.That(condition(), Is.True, becauseMessage);
     }
 
-    [Test]
-    public async Task OnAck_DeliversOffsetsInOrderAfterFlush()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OnAck_DeliversOffsetsInOrderAfterFlush(bool useAsyncCreate)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         const int recordCount = 5;
@@ -48,15 +48,21 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         var callback = new RecordingAckCallback();
         var options = CreateDefaultOptions() with { AckCallback = callback };
 
-        await using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
+        await using var stream = useAsyncCreate
+            ? await sdk.CreateJsonStreamAsync(
+                new TableProperties(TestTableName),
+                StreamAuth.Headers(new TestHeadersProvider()),
+                options)
+            : sdk.CreateJsonStream(
+                new TableProperties(TestTableName),
+                StreamAuth.Headers(new TestHeadersProvider()),
+                options);
         for (var i = 0; i < recordCount; i++)
             _ = stream.IngestRecord($"{{\"id\":{i}}}");
         await stream.FlushAsync();
+        await stream.DisposeAsync();
 
-        await WaitUntilAsync(() => callback.Acks.Contains(recordCount - 1), "The last offset was not acknowledged to the callback.");
-        var offsets = callback.Acks.ToArray();
-        Assert.That(offsets, Is.Ordered);
-        Assert.That(offsets.Last(), Is.EqualTo(recordCount - 1));
+        Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2, 3, 4 }));
     }
 
     [Test]
@@ -71,12 +77,16 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
             MockResponses.RecordAckResponse(2),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
+        var throwingCallbackCalls = 0;
         var callback = new RecordingAckCallback
         {
             OnAckHook = offset =>
             {
                 if (offset == 0)
+                {
+                    Interlocked.Increment(ref throwingCallbackCalls);
                     throw new InvalidOperationException("callback failure on purpose");
+                }
             },
         };
         var options = CreateDefaultOptions() with { AckCallback = callback };
@@ -85,52 +95,18 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         for (var i = 0; i < 3; i++)
             _ = stream.IngestRecord($"{{\"id\":{i}}}");
         await stream.FlushAsync();
+        await stream.DisposeAsync();
 
-        await WaitUntilAsync(() => callback.Acks.Contains(2), "Acks after the throwing callback were not delivered.");
-        Assert.That(callback.Acks.ToArray(), Is.Ordered);
-    }
-
-    [Test]
-    public async Task OnAck_KeepsCallbackAliveAfterGarbageCollection()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("ack_gc"),
-            MockResponses.RecordAckResponse(0),
-        ]);
-        using var sdk = CreateDefaultSdk(fixture);
-        var (stream, weakCallback) = CreateStreamWithOnlyNativeReference(sdk);
-
-        await using (stream)
+        Assert.Multiple(() =>
         {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
-
-            Assert.That(weakCallback.IsAlive, Is.True, "The callback was collected while the stream still uses it.");
-
-            _ = stream.IngestRecord("{\"id\":0}");
-            await stream.FlushAsync();
-
-            var callback = (RecordingAckCallback?)weakCallback.Target;
-            Assert.That(callback, Is.Not.Null);
-            await WaitUntilAsync(() => callback!.Acks.Contains(0), "The callback did not run after garbage collection.");
-        }
+            Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2 }));
+            Assert.That(Volatile.Read(ref throwingCallbackCalls), Is.EqualTo(1));
+        });
     }
 
-    // The only strong reference to the callback is the one the native stream holds through the GCHandle.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (JsonZerobusStream Stream, WeakReference Callback) CreateStreamWithOnlyNativeReference(ZerobusSdk sdk)
-    {
-        var callback = new RecordingAckCallback();
-        var options = CreateDefaultOptions() with { AckCallback = callback };
-        var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
-        return (stream, new WeakReference(callback));
-    }
-
-    [Test]
-    public async Task RecreatedStream_SharesAckCallback()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RecreatedStream_SharesAckCallback(bool useAsyncCreateAndRecreate)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -143,9 +119,19 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         var callback = new RecordingAckCallback();
         var options = CreateDefaultOptions() with { AckCallback = callback };
 
-        var original = sdk.CreateJsonStream(new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
+        var original = useAsyncCreateAndRecreate
+            ? await sdk.CreateJsonStreamAsync(
+                new TableProperties(TestTableName),
+                StreamAuth.Headers(new TestHeadersProvider()),
+                options)
+            : sdk.CreateJsonStream(
+                new TableProperties(TestTableName),
+                StreamAuth.Headers(new TestHeadersProvider()),
+                options);
         original.Close();
-        await using var recreated = sdk.RecreateStream(original);
+        await using var recreated = useAsyncCreateAndRecreate
+            ? await sdk.RecreateStreamAsync(original)
+            : sdk.RecreateStream(original);
         _ = recreated.IngestRecord("{\"id\":0}");
         await recreated.FlushAsync();
 

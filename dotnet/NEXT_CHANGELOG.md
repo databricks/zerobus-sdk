@@ -55,10 +55,10 @@
 
 ### New Features and Improvements
 
-- Beta: `StreamConfigurationOptions.AckCallback` (`IAckCallback`) receives acknowledgments
-  and errors for gRPC streams, in offset order, instead of waiting with `WaitForOffset` or
-  `Flush`. `StreamConfigurationOptions.CallbackMaxWaitTime` limits how long close waits for
-  pending callbacks; `Timeout.InfiniteTimeSpan` means no limit. The default is 5 seconds.
+- Beta: `IAckCallback` receives acknowledgments and errors for gRPC streams without a wait
+  after each record; still call `Flush` once at the end.
+  `CallbackMaxWaitTime` bounds close's wait for queued callbacks, except for a callback
+  already running. The default is 5 seconds; `Timeout.InfiniteTimeSpan` removes the bound.
 
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
@@ -401,6 +401,9 @@
 
 ### API Changes
 
+- Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
+  `StreamConfigurationOptions.AckCallback` and
+  `StreamConfigurationOptions.CallbackMaxWaitTime`.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on

@@ -19,10 +19,12 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 
 // Configure stream options (optional).
+var ackCallback = new BatchAckCallback();
 var options = StreamConfigurationOptions.Default with
 {
     MaxInflightRequests = 50_000,
     FlushTimeout = TimeSpan.FromMinutes(1),
+    AckCallback = ackCallback,
 };
 
 // Create JSON stream.
@@ -47,4 +49,17 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 // Wait once for the entire batch to be acknowledged.
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
-Console.WriteLine("Batch successfully acknowledged!");
+stream.Dispose(); // Drain pending callbacks before reading their count.
+Console.WriteLine($"Flush completed; received {ackCallback.AckCount} ack callbacks.");
+
+sealed class BatchAckCallback : IAckCallback
+{
+    private long _ackCount;
+
+    public long AckCount => Interlocked.Read(ref _ackCount);
+
+    public void OnAck(long offset) => Interlocked.Increment(ref _ackCount);
+
+    public void OnError(long offset, string message) =>
+        Console.Error.WriteLine($"Record at offset {offset} failed: {message}");
+}

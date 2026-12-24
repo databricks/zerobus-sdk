@@ -76,7 +76,7 @@ internal sealed unsafe class AckCallbackRegistration
         }
         catch (Exception ex)
         {
-            ReportFailure("OnAck", ex);
+            ReportFailure("OnAck", offset, ex);
         }
     }
 
@@ -90,15 +90,19 @@ internal sealed unsafe class AckCallbackRegistration
         }
         catch (Exception ex)
         {
-            ReportFailure("OnError", ex);
+            ReportFailure("OnError", offset, ex);
         }
     }
 
-    private static void ReportFailure(string method, Exception ex)
+    private static void ReportFailure(string method, long offset, Exception ex)
     {
+        var message = $"Zerobus: IAckCallback.{method} threw for offset {offset}.";
+        if (NativeLogBridge.TryLogManagedCallbackFailure(message, ex))
+            return;
+
         try
         {
-            Trace.TraceError($"Zerobus: IAckCallback.{method} threw: {ex}");
+            Trace.TraceError($"{message} {ex}");
         }
         catch
         {

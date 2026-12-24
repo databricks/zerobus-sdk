@@ -158,6 +158,31 @@ internal static unsafe class NativeLogBridge
         }
     }
 
+    /// <summary>Logs a managed callback failure through the configured SDK logger.</summary>
+    /// <returns><c>true</c> when a configured logger handled the failure.</returns>
+    internal static bool TryLogManagedCallbackFailure(string message, Exception exception)
+    {
+        var registration = Volatile.Read(ref s_registration);
+        if (registration is null)
+            return false;
+
+        try
+        {
+            const string category = "Databricks.Zerobus";
+            var logger = registration.Loggers.GetOrAdd(
+                category,
+                static (name, factory) => factory.CreateLogger(name),
+                registration.Factory);
+            if (logger.IsEnabled(LogLevel.Error))
+                logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Holds the current registration after a successful native set, or
     /// frees the handle after a successful clear. Called under s_lock.

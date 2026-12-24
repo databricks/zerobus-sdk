@@ -14,6 +14,18 @@ public class NativeLogBridgeTests
     private const string Core = NativeLogBridge.CoreCategory;
     private const string Native = NativeLogBridge.NativeCategory;
 
+    [Test]
+    public void ManagedCallbackFailure_UsesSdkLogger() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+
+        var exception = new InvalidOperationException("callback failure");
+        var message = "Zerobus: IAckCallback.OnAck threw for offset 3.";
+        Assert.That(NativeLogBridge.TryLogManagedCallbackFailure(message, exception), Is.True);
+        Assert.That(factory.Entries, Is.EqualTo(new[] { ("Databricks.Zerobus", LogLevel.Error, message) }));
+    });
+
     [TestCase(1, LogLevel.Error)]
     [TestCase(2, LogLevel.Warning)]
     [TestCase(3, LogLevel.Information)]
