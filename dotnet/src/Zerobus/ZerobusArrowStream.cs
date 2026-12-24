@@ -321,8 +321,16 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         {
             // Each entry holds one batch; fail rather than drop an entry that has none.
             foreach (var ipc in ipcBatches)
-                batches.Add(ArrowIpc.DeserializeBatch(ipc) ?? throw new ZerobusException(
+            {
+                RecordBatch? batch;
+                try { batch = ArrowIpc.DeserializeBatch(ipc); }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    throw new ZerobusException($"An unacknowledged Arrow IPC stream could not be read: {e.Message}", isRetryable: false);
+                }
+                batches.Add(batch ?? throw new ZerobusException(
                     "An unacknowledged Arrow IPC stream holds no record batch.", isRetryable: false));
+            }
         }
         catch
         {

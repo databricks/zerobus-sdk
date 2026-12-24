@@ -55,7 +55,7 @@ internal static class ArrowIpc
         long total = 0;
         foreach (var buffer in data.Buffers)
             total += buffer.Length;
-        foreach (var child in data.Children)
+        foreach (var child in data.Children ?? [])
             total += BufferBytes(child);
         if (data.Dictionary is { } dictionary)
             total += BufferBytes(dictionary);

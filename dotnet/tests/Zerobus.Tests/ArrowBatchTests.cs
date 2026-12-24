@@ -47,7 +47,7 @@ public class ArrowBatchTests
     }
 
     [Test]
-    public void ToBatches_ReadsEachBatch_AndFailsOnAnEntryWithoutOne()
+    public void ToBatches_ReadsEachBatch_AndFailsOnABadEntry()
     {
         using var batch = TestBatch();
         var ipc = ArrowIpc.SerializeBatch(batch).ToArray();
@@ -56,9 +56,12 @@ public class ArrowBatchTests
         Assert.That(batches.Select(b => b.Length), Is.EqualTo(new[] { 2, 2 }));
         foreach (var b in batches) b.Dispose();
 
-        var ex = Assert.Throws<ZerobusException>(() => ZerobusArrowStream.ToBatches([ipc, ArrowIpc.SerializeSchema(TestSchema)]));
-        Assert.That(ex!.IsRetryable, Is.False);
-        Assert.That(ex.Message, Does.Contain("holds no record batch"));
+        foreach (var bad in new[] { ArrowIpc.SerializeSchema(TestSchema), new byte[] { 1, 2, 3 } })
+        {
+            var ex = Assert.Throws<ZerobusException>(() => ZerobusArrowStream.ToBatches([ipc, bad]));
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.Message, Does.Contain("An unacknowledged Arrow IPC stream"));
+        }
     }
 
     [Test]
