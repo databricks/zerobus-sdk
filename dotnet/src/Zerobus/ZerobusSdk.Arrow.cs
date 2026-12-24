@@ -14,6 +14,7 @@ public sealed partial class ZerobusSdk
     /// <exception cref="ArgumentException">The table name or configuration is invalid.</exception>
     /// <exception cref="ZerobusException">The authentication uses a personal access token, or the native create fails.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public ZerobusArrowStream CreateArrowStream(string tableName, ReadOnlyMemory<byte> schema, StreamAuth auth,
         ArrowStreamConfigurationOptions? options = null)
     {
@@ -76,6 +77,7 @@ public sealed partial class ZerobusSdk
     /// <exception cref="ArgumentNullException">The source is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source has been disposed.</exception>
     /// <exception cref="ZerobusException">The source is still active or recreation fails.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public ZerobusArrowStream RecreateArrowStream(ZerobusArrowStream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);

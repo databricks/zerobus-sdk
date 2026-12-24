@@ -99,7 +99,7 @@ pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
 /// Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
-/// Reserved for blocking calls in multiplexed ack callbacks; unused.
+/// A synchronous create or blocking multiplexed call ran inside a callback.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
 /// An error kind with no code in this library.
 pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
@@ -902,6 +902,96 @@ pub(crate) unsafe fn read_stream_auth(
     })
 }
 
+thread_local! {
+    /// Set while an FFI callback runs on this thread.
+    static IN_FFI_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the current thread as running an FFI callback until dropped.
+pub(crate) struct FfiCallbackScope {
+    previous: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl FfiCallbackScope {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: IN_FFI_CALLBACK.with(|flag| flag.replace(true)),
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for FfiCallbackScope {
+    fn drop(&mut self) {
+        IN_FFI_CALLBACK.with(|flag| flag.set(self.previous));
+    }
+}
+
+pub(crate) const BLOCKING_CALL_IN_FFI_CALLBACK: &str =
+    "Synchronous stream create calls and blocking multiplexed stream calls (ingest, \
+     wait_for_message_id, flush, close, get_unacked_records) cannot be called from an \
+     FFI callback: callbacks may run on runtime threads that must not block. Use the \
+     _async calls where they exist, or hand the work to another thread.";
+
+/// Fails a blocking call made from inside an FFI callback, where blocking
+/// the runtime thread could deadlock a close that waits for the callback.
+pub(crate) fn blocking_call_in_ffi_callback(result: *mut CResult) -> bool {
+    let inside = IN_FFI_CALLBACK.with(Cell::get);
+    if inside {
+        write_error_code(
+            result,
+            BLOCKING_CALL_IN_FFI_CALLBACK,
+            false,
+            ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK,
+        );
+    }
+    inside
+}
+
+/// Calls `free` (when set) on `user_data` that nothing else took. A panic in
+/// `free` is logged and contained. `owner` names the owner in that log line.
+pub(crate) fn release_user_data(
+    user_data: *mut std::ffi::c_void,
+    free: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    owner: &str,
+) {
+    if let Some(free) = free {
+        // Contain panics: unwinding across the FFI boundary is UB.
+        if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+            tracing::error!("{owner} free callback panicked; contained at FFI boundary");
+        }
+    }
+}
+
+/// Queues calls into a C headers callback shared by every sub-stream.
+///
+/// A mux hands one custom provider to all of its sub-streams, which open and
+/// recover independently. `CallbackHeadersProvider` rejects overlapping calls,
+/// so this wrapper serializes them, keeping the contract that the C callback
+/// need not be reentrant.
+pub(crate) struct SerializedHeadersProvider {
+    inner: Arc<dyn HeadersProvider>,
+    lock: tokio::sync::Mutex<()>,
+}
+
+impl SerializedHeadersProvider {
+    pub(crate) fn new(inner: Arc<dyn HeadersProvider>) -> Self {
+        Self {
+            inner,
+            lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+#[async_trait]
+impl HeadersProvider for SerializedHeadersProvider {
+    async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        let _guard = self.lock.lock().await;
+        self.inner.get_headers().await
+    }
+}
+
 /// Function pointer type for async stream creation completion.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
@@ -1050,7 +1140,10 @@ impl CallbackHeadersState {
         // Providers may wait for credentials on another thread. Allow Tokio to
         // keep serving unrelated streams even when all workers enter callbacks.
         // The callback still runs inline and borrows the same output buffer.
-        let mut invoke = || (self.callback)(self.user_data, &mut c_headers);
+        let mut invoke = || {
+            let _scope = FfiCallbackScope::enter();
+            (self.callback)(self.user_data, &mut c_headers)
+        };
         if tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
             runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
         }) {
@@ -1499,6 +1592,7 @@ impl AckCallback for CallbackAckCallback {
     fn on_ack(&self, offset_id: OffsetId) {
         if let Some(cb) = self.on_ack {
             self.gate.run(|| {
+                let _scope = FfiCallbackScope::enter();
                 // Contain panics: unwinding across the FFI boundary is UB. Log
                 // rather than silently discard a panicking user callback.
                 if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
@@ -1517,6 +1611,7 @@ impl AckCallback for CallbackAckCallback {
             let c_message = CString::new(error_message)
                 .unwrap_or_else(|_| CString::new("error message contained NUL byte").unwrap());
             self.gate.run(|| {
+                let _scope = FfiCallbackScope::enter();
                 // Contain panics: unwinding across the FFI boundary is UB. Log
                 // rather than silently discard a panicking user callback.
                 let result = catch_unwind(AssertUnwindSafe(|| {
