@@ -44,9 +44,10 @@ mod logging;
 // avro follows persistent_stream.
 #[cfg(feature = "avro")]
 mod avro;
-// version is declared last so its functions append to the generated header
-// and existing ones stay put. cbindgen puts its constants at the top.
+// Keep version queries at their current position in the generated header.
 mod version;
+// Stats callbacks follow the version queries.
+mod telemetry;
 
 // Test module
 #[cfg(test)]
@@ -68,5 +69,6 @@ pub use persistent_stream::*;
 pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;
+pub use telemetry::*;
 pub use token::*;
 pub use version::*;

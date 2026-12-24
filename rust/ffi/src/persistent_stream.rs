@@ -50,6 +50,7 @@ pub(crate) struct NativePersistentStream {
     // Ingest, flush, and wait take the read lock. Close takes the write lock,
     // because the core's `close` takes `&mut self`.
     stream: RwLock<PersistentStream>,
+    stats: databricks_zerobus_ingest_sdk::StreamStatsReader,
     // Set before close waits for the write lock, so `is_closed` reports true
     // while a close is pending or running.
     closing: AtomicBool,
@@ -166,6 +167,7 @@ impl NativePersistentStream {
         })?;
         let resume_watermark = stream.resume_watermark();
         let native = NativePersistentStream {
+            stats: stream.stats_reader(),
             stream: RwLock::new(stream),
             closing: AtomicBool::new(false),
             stream_id,
@@ -923,5 +925,17 @@ pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistent
             }
             drop(native);
         }
+    })
+}
+
+/// Reads a persistent stream snapshot. Same ownership and size rules as zerobus_stream_stats.
+#[no_mangle]
+pub extern "C" fn zerobus_persistent_stream_stats(
+    stream: *mut CZerobusPersistentStream,
+    out: *mut crate::CStreamStats,
+) -> bool {
+    ffi_guard(ptr::null_mut(), false, || {
+        validate_persistent_ptr(stream)
+            .is_ok_and(|s| crate::telemetry::write_stats(out, s.stats.stats()))
     })
 }

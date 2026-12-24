@@ -89,6 +89,8 @@ internal-arrow-c-data = [
     "arrow-array/ffi",
     "arrow-schema/ffi",
 ]
+# Wrapper-only counters. Collection is disabled until a binding opts in.
+internal-stream-metrics = []
 # Zero-copy protobuf parser.
 zeroparser = ["dep:self_cell", "dep:prost-build"]
 # Persistent streams with exactly-once semantics (EoS); API is in development.

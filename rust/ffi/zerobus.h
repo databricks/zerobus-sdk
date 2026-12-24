@@ -261,6 +261,36 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_LOG_RECORD 12
 
 /**
+ * `CStreamStats`.
+ */
+#define ZEROBUS_STRUCT_STREAM_STATS 13
+
+/**
+ * `CArrowStreamStat`.
+ */
+#define ZEROBUS_STRUCT_ARROW_STREAM_STAT 14
+
+#define ZEROBUS_STAT_BATCH_SENT 1
+
+#define ZEROBUS_STAT_BATCH_ACKED 2
+
+#define ZEROBUS_STAT_RECONNECTED 3
+
+#define ZEROBUS_METRIC_RECORDS_SENT 1
+
+#define ZEROBUS_METRIC_BYTES_SENT 2
+
+#define ZEROBUS_METRIC_RECORDS_ACKED 3
+
+#define ZEROBUS_METRIC_BYTES_ACKED 4
+
+#define ZEROBUS_METRIC_RECORDS_IN_FLIGHT 5
+
+#define ZEROBUS_METRIC_RECONNECTS 6
+
+#define ZEROBUS_METRIC_ERRORS 7
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -371,7 +401,7 @@ typedef struct CArrowStreamConfigurationOptions {
   int32_t dictionary_handling;
   /**
    * Must be 0; another value fails stream creation with a non-retryable
-   * error. Ends the struct at its last field, with no tail padding.
+   * error. Reserved for ABI compatibility.
    */
   uint32_t reserved0;
   /**
@@ -389,6 +419,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * recovery_backoff_ms sets; both apply even with recovery disabled.
    */
   uint32_t create_retries;
+  /**
+   * Optional ID from zerobus_arrow_stats_register. Zero disables telemetry.
+   */
+  uint64_t stats_exporter_id;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -897,6 +931,38 @@ typedef struct CZerobusPersistentStream {
 #endif
 
 /**
+ * Per-stream snapshot. Set struct_size to sizeof(CStreamStats) before calling.
+ * Independent reads can reflect slightly different moments. A snapshot does
+ * not clear the last error or drain records. Release last_error_message with
+ * zerobus_free_error_message before reusing the output.
+ */
+typedef struct CStreamStats {
+  uintptr_t struct_size;
+  uint64_t records_in_flight;
+  /**
+   * -1 until the first fully acknowledged offset.
+   */
+  int64_t last_acked_offset;
+  uint64_t reconnects;
+  /**
+   * NULL until an error has been recorded. Other error fields apply only
+   * when non-NULL. The message is UTF-8 and the caller owns it.
+   */
+  char *last_error_message;
+  uint64_t last_error_timestamp_ms;
+  int32_t last_error_code;
+  /**
+   * Standard gRPC status or -1 if unavailable.
+   */
+  int32_t last_error_grpc_code;
+  /**
+   * Server retry hint in milliseconds or -1 if absent.
+   */
+  int64_t last_error_retry_delay_ms;
+  bool last_error_is_retryable;
+} CStreamStats;
+
+/**
  * Log severity. Lower values are more severe.
  */
 typedef int32_t CLogLevel;
@@ -920,6 +986,36 @@ typedef struct CLogRecord {
  * Called with a log record and the registered user data.
  */
 typedef void (*CLogCallback)(const struct CLogRecord*, void*);
+
+/**
+ * Arrow Flight telemetry (Beta). Read only fields covered by struct_size
+ * and ignore unrecognized kinds. Offsets identify batches, not rows.
+ */
+typedef struct CArrowStreamStat {
+  uintptr_t struct_size;
+  /**
+   * A ZEROBUS_STAT_* value.
+   */
+  int32_t kind;
+  /**
+   * Sent and acknowledged events.
+   */
+  int64_t offset;
+  /**
+   * Sent only. Zero on the first transmission, positive on retries.
+   */
+  uint32_t attempt;
+  /**
+   * Sent only. Counts the transmitted suffix on replay.
+   */
+  uint64_t records;
+  uint64_t approximate_wire_bytes;
+  uint64_t uncompressed_bytes;
+  /**
+   * Reconnected only. True for a graceful server rotation.
+   */
+  bool server_rotation;
+} CArrowStreamStat;
 
 #ifdef __cplusplus
 extern "C" {
@@ -2499,6 +2595,14 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
 
+#if defined(ZEROBUS_EOS)
+/**
+ * Reads a persistent stream snapshot. Same ownership and size rules as zerobus_stream_stats.
+ */
+bool zerobus_persistent_stream_stats(struct CZerobusPersistentStream *stream,
+                                     struct CStreamStats *out);
+#endif
+
 /**
  * Sets or clears the process-wide log callback. With a callback, `min_level`
  * must be ERROR through TRACE; a clear (NULL `callback`) ignores it. The callback
@@ -2747,6 +2851,56 @@ uint64_t zerobus_ffi_features(void);
  * other call.
  */
 uintptr_t zerobus_ffi_struct_size(int32_t kind);
+
+/**
+ * Reads stats from a live gRPC stream handle, including after close.
+ * Returns false for NULL, undersized or larger than 4096-byte output. Keep the stream alive
+ * throughout the call. The caller owns out->last_error_message.
+ */
+bool zerobus_stream_stats(struct CZerobusStream *stream, struct CStreamStats *out);
+
+/**
+ * Reads Arrow Flight stats. Same ownership and size rules as zerobus_stream_stats.
+ */
+bool zerobus_arrow_stream_stats(struct CArrowStream *stream, struct CStreamStats *out);
+
+/**
+ * Registers a reusable Arrow stats callback (Beta). Set stats_exporter_id
+ * in the Arrow options to the returned ID. Returns 0 for a NULL callback.
+ * The event is valid only during the callback.
+ * Ownership of user_data transfers on entry, including on failure.
+ * Call zerobus_arrow_stats_unregister when finished creating streams.
+ * Callback and free_user_data may run on any thread. They must be thread-safe,
+ * must not unwind or call SDK functions, and must return immediately. The
+ * callback runs inline on I/O tasks: only update atomics or try a nonblocking
+ * enqueue. A stream recreated from the original retains the same exporter.
+ */
+uint64_t zerobus_arrow_stats_register(void (*callback)(const struct CArrowStreamStat *event,
+                                                       void *user_data),
+                                      void *user_data,
+                                      void (*free_user_data)(void *user_data));
+
+/**
+ * Makes id unavailable to future creates. Existing streams and pending async
+ * creates keep it alive. free_user_data runs once after the final user
+ * finishes. Unregistering an unknown ID is a no-op.
+ */
+void zerobus_arrow_stats_unregister(uint64_t id);
+
+/**
+ * Enables process-wide cumulative metrics on subsequently created streams.
+ * Call once before creating streams. Existing streams remain unchanged.
+ */
+void zerobus_enable_stream_metrics(void);
+
+/**
+ * Reads a ZEROBUS_METRIC_* counter, or 0 for an unknown kind.
+ * Sent counts logical rows accepted for sending, excluding automatic
+ * retries. Byte counts measure gRPC record payloads or estimated Arrow buffer
+ * sizes. Arrow bytes are acknowledged on full batch durability. Errors count
+ * writes to the last-error slot. Only records in flight is a gauge.
+ */
+uint64_t zerobus_stream_metric(int32_t kind);
 
 #ifdef __cplusplus
 }  // extern "C"

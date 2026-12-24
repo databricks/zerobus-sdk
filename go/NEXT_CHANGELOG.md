@@ -88,6 +88,7 @@
 
 ### Internal Changes
 
+- Mirrored the optional Arrow stats exporter ID in the native options layout.
 - Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`, in a file
   compiled only with the `zerobus_pat` build tag, so untagged builds never reference
   the symbol and still link against an FFI archive built without `pat-auth`. The Go
