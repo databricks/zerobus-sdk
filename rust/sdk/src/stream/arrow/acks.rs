@@ -734,12 +734,14 @@ impl AckProcessor {
                             }
                         }
                         Some(Err(error)) => {
-                            Self::update_rotation_error(
-                                &mut terminal_error,
-                                ZerobusError::StreamClosedError(GrpcStatus::from_flight_error(
-                                    error,
-                                )),
-                            );
+                            let error =
+                                ZerobusError::StreamClosedError(GrpcStatus::from_flight_error(error));
+                            // A close's outcome may be its own flush timeout, which isn't
+                            // recorded, so the server's status is recorded here.
+                            if close.is_some() {
+                                self.server_error_tx.record(&error);
+                            }
+                            Self::update_rotation_error(&mut terminal_error, error);
                             response_finished = true;
                         }
                         None => response_finished = true,
