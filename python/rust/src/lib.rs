@@ -10,6 +10,7 @@ mod common;
 mod persistent;
 mod sync_wrapper;
 mod token;
+mod unary;
 
 #[pymodule]
 fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -34,6 +35,8 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<common::TableProperties>()?;
     m.add_class::<common::AckCallback>()?;
     m.add_class::<persistent::PersistentStreamSettings>()?;
+    m.add_class::<unary::UnaryClientOptions>()?;
+    m.add_class::<unary::UnaryIngestResult>()?;
 
     // Add exception types
     m.add(
@@ -67,6 +70,7 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     sync_module.add_class::<sync_wrapper::ZerobusStream>()?;
     sync_module.add_class::<sync_wrapper::PersistentStream>()?;
     sync_module.add_class::<sync_wrapper::RecordAcknowledgment>()?;
+    sync_module.add_class::<unary::UnaryClient>()?;
     m.add_submodule(&sync_module)?;
     sys_modules.set_item("zerobus._zerobus_core.sync", &sync_module)?;
 
