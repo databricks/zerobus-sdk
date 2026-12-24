@@ -1659,9 +1659,7 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
                 // as C Data free requires.
                 match tokio::task::spawn_blocking(move || arrow_batches_to_ipc(batches)).await {
                     Ok(batches) => batches,
-                    Err(error) if error.is_panic() => {
-                        std::panic::resume_unwind(error.into_panic())
-                    }
+                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
                     Err(error) => Err(ZerobusError::InvalidStateError(format!(
                         "Arrow unacknowledged batch read failed: {error}"
                     ))),
