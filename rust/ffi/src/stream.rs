@@ -364,28 +364,13 @@ async fn catch_create_panic<T>(
     catch_task_panic(async move { create.await.map_err(CResult::error) }, Err).await
 }
 
-pub(crate) fn invoke_create_stream_async_callback<T>(
+fn invoke_create_stream_async_callback<T>(
     callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
     stream: *mut T,
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
-    let callback_result = result;
-    let callback_result_ptr = &callback_result as *const CResult;
-
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        callback(stream, callback_result_ptr, user_data)
-    }))
-    .is_err()
-    {
-        tracing::error!("async callback panicked; contained at FFI boundary");
-    }
-
-    if !callback_result.error_message.is_null() {
-        unsafe {
-            let _ = CString::from_raw(callback_result.error_message);
-        }
-    }
+    invoke_owned_async_callback("create_stream", callback, stream, result, user_data);
 }
 
 pub(crate) fn invoke_offset_async_callback(

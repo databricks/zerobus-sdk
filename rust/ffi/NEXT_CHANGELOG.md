@@ -25,6 +25,9 @@
   stream type exposes them, the unacknowledged records are available through
   the retrieval calls, so nothing is silently re-sent.
 
+- Added `zerobus_proto_schema_fetch_async` to fetch a Unity Catalog table
+  schema with OAuth client credentials and build a `CZerobusProtoSchema`, so a C
+  caller no longer makes the table request itself.
 - Added `CStreamAuth` to select stream authentication in one struct. PAT
   authentication requires the `pat-auth` feature.
 - Added `zerobus_sdk_create_stream_with_auth` and
@@ -362,9 +365,11 @@
 
 ### API Changes
 
-- Added `zerobus_proto_schema_fetch_async` and `ProtoSchemaFetchAsyncCallback`.
-  The function fetches a Unity Catalog table schema with OAuth client
-  credentials and passes an owned `CZerobusProtoSchema` to the callback.
+- Added `zerobus_proto_schema_fetch_async`, `ProtoSchemaFetchAsyncCallback`,
+  `CSchemaFetchOptions`, and `ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS` (13) for
+  `zerobus_ffi_struct_size`. The function fetches a Unity Catalog table schema
+  with OAuth client credentials and passes an owned `CZerobusProtoSchema` to the
+  callback.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is

@@ -256,6 +256,11 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_LOG_RECORD 12
 
 /**
+ * `CSchemaFetchOptions`.
+ */
+#define ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS 13
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -864,9 +869,30 @@ typedef struct CZerobusProtoSchema {
 } CZerobusProtoSchema;
 
 /**
- * Receives the schema and a result on an SDK runtime thread. The result and
- * its error message are borrowed and valid only during the callback. Copy the
- * message if needed. Do not free it. Do not unwind across the C boundary.
+ * Options for `zerobus_proto_schema_fetch_async`.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `struct_size` to
+ * `sizeof(CSchemaFetchOptions)`. New fields are only appended. A
+ * `struct_size` smaller than the end of `timeout_ms`, above 4096 bytes, or a
+ * larger struct with non-zero unknown bytes, fails the call with
+ * ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get defaults for fields they do
+ * not cover.
+ */
+typedef struct CSchemaFetchOptions {
+  uintptr_t struct_size;
+  /**
+   * Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.
+   */
+  uint32_t timeout_ms;
+} CSchemaFetchOptions;
+
+/**
+ * Receives the schema and a result. The result and its error message are
+ * borrowed and valid only during the callback. Copy the message if needed. Do
+ * not free it. The callback runs on an SDK runtime thread and must not unwind.
+ * Blocking FFI calls, such as zerobus_sdk_create_stream, flush, close, or
+ * wait, fail with ZEROBUS_ERROR_PANIC on this thread; use
+ * zerobus_sdk_create_stream_async or hand that work to another thread.
  */
 typedef void (*ProtoSchemaFetchAsyncCallback)(struct CZerobusProtoSchema *schema,
                                               const struct CResult *result,
@@ -2134,14 +2160,22 @@ struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_tab
 /**
  * Fetch a protobuf schema on an SDK runtime thread.
  *
+ * The fetch mints a workspace OAuth token with the client credentials, then
+ * reads the table. The principal needs USE CATALOG and USE SCHEMA on the
+ * parents and SELECT on the table.
+ *
  * A true return means scheduled: the callback runs exactly once, possibly
- * before this function returns. A false return means it will not run. A NULL
- * callback returns ZEROBUS_ERROR_INVALID_POINTER. Free any scheduling error
- * message with zerobus_free_error_message. Keep user_data valid until the
- * callback. Inputs are copied before this function returns.
+ * before this function returns. A false return means it will not run:
+ * ZEROBUS_ERROR_INVALID_POINTER for a NULL string or callback, and
+ * ZEROBUS_ERROR_INVALID_ARGUMENT for a string that is not UTF-8 or a bad
+ * options struct. Free any scheduling error message with
+ * zerobus_free_error_message. Keep user_data valid until the callback. Inputs
+ * and options are copied before this function returns. NULL options select
+ * the defaults.
  * On success, free the owned schema with zerobus_proto_schema_free. On failure,
  * the schema is NULL. The callback result and its error message are borrowed;
- * copy the message before the callback returns. Do not free it.
+ * copy the message before the callback returns. Do not free it. See
+ * ProtoSchemaFetchAsyncCallback for the calls the callback must not make.
  *
  * workspace_url must use https; http is accepted only for a loopback IP
  * address, for tests. Errors the core finds after scheduling reach the
@@ -2151,17 +2185,21 @@ struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_tab
  * ZEROBUS_ERROR_TOKEN_FETCH or ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
  * (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN. A
  * failed table request gives ZEROBUS_ERROR_SCHEMA_FETCH, retryable for
- * network errors, timeouts, 5xx (except 501), 408 and 429. A column type the
- * SDK cannot map gives a non-retryable ZEROBUS_ERROR_INVALID_ARGUMENT.
+ * network errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501; a
+ * malformed response or a table without columns is a non-retryable
+ * ZEROBUS_ERROR_SCHEMA_FETCH. A schema the SDK cannot convert, such as an
+ * unsupported column type, gives a non-retryable
+ * ZEROBUS_ERROR_INVALID_ARGUMENT. A panic in the SDK gives ZEROBUS_ERROR_PANIC.
  *
- * timeout_ms applies to each HTTP request. 0 selects the 30 s default. The
- * maximum is 4294967295 ms. A fetch cannot be cancelled.
+ * timeout_ms applies to each HTTP request. The fetch sends two requests
+ * (token, then table), so the callback can come up to 2 x timeout_ms after
+ * the call (60 s by default). A fetch cannot be cancelled.
  */
 bool zerobus_proto_schema_fetch_async(const char *workspace_url,
                                       const char *table_name,
                                       const char *client_id,
                                       const char *client_secret,
-                                      uint64_t timeout_ms,
+                                      const struct CSchemaFetchOptions *options,
                                       ProtoSchemaFetchAsyncCallback callback,
                                       void *user_data,
                                       struct CResult *result);
@@ -2209,7 +2247,8 @@ bool zerobus_proto_schema_encode_json(const struct CZerobusProtoSchema *schema,
 void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
 
 /**
- * Free a handle from `zerobus_proto_schema_from_uc_json`. Call exactly once,
+ * Free a handle from `zerobus_proto_schema_from_uc_json` or the
+ * `zerobus_proto_schema_fetch_async` callback. Call exactly once,
  * after every other call using this handle has returned. The handle may be
  * shared by concurrent readers (`descriptor_bytes`, `encode_json`), but `free`
  * must not race any of them.

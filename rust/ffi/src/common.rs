@@ -903,6 +903,34 @@ pub(crate) unsafe fn read_stream_auth(
     })
 }
 
+/// Calls a completion callback that receives an owned handle, contains a panic
+/// in it, and then frees the result's error message. `label` names the
+/// operation in the panic log.
+pub(crate) fn invoke_owned_async_callback<T>(
+    label: &'static str,
+    callback: extern "C" fn(*mut T, *const CResult, *mut std::ffi::c_void),
+    handle: *mut T,
+    result: CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let callback_result = result;
+    let callback_result_ptr = &callback_result as *const CResult;
+
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        callback(handle, callback_result_ptr, user_data)
+    }))
+    .is_err()
+    {
+        tracing::error!("async {label} callback panicked; contained at FFI boundary");
+    }
+
+    if !callback_result.error_message.is_null() {
+        unsafe {
+            let _ = CString::from_raw(callback_result.error_message);
+        }
+    }
+}
+
 /// Function pointer type for async stream creation completion.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return

@@ -7628,6 +7628,10 @@ fn ffi_struct_size_matches_each_public_struct() {
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
         std::mem::size_of::<crate::logging::CLogRecord>()
     );
+    assert_eq!(
+        zerobus_ffi_struct_size(crate::ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS),
+        std::mem::size_of::<crate::proto_schema::CSchemaFetchOptions>()
+    );
 }
 
 #[test]
@@ -9756,12 +9760,24 @@ extern "C" fn schema_fetch_callback(
         .unwrap();
 }
 
+// Set by schema_fetch_never_called. A panic there would be contained and only
+// logged, so the test reads this flag instead.
+static SCHEMA_FETCH_REJECTED_CALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 extern "C" fn schema_fetch_never_called(
     _: *mut crate::CZerobusProtoSchema,
     _: *const CResult,
     _: *mut std::ffi::c_void,
 ) {
-    panic!("rejected fetch must not call back");
+    SCHEMA_FETCH_REJECTED_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn schema_fetch_options(timeout_ms: u32) -> crate::CSchemaFetchOptions {
+    crate::CSchemaFetchOptions {
+        struct_size: std::mem::size_of::<crate::CSchemaFetchOptions>(),
+        timeout_ms,
+    }
 }
 
 #[test]
@@ -9775,7 +9791,7 @@ fn test_proto_schema_fetch_rejects_inputs() {
         inputs[1],
         inputs[2],
         inputs[3],
-        0,
+        ptr::null(),
         None,
         ptr::null_mut(),
         &mut result
@@ -9803,7 +9819,7 @@ fn test_proto_schema_fetch_rejects_inputs() {
                 args[1],
                 args[2],
                 args[3],
-                0,
+                ptr::null(),
                 Some(schema_fetch_never_called),
                 ptr::null_mut(),
                 &mut result
@@ -9814,33 +9830,64 @@ fn test_proto_schema_fetch_rejects_inputs() {
             zerobus_free_error_message(result.error_message);
         }
     }
-    let mut result = unwritten_result();
-    assert!(!crate::zerobus_proto_schema_fetch_async(
-        inputs[0],
-        inputs[1],
-        inputs[2],
-        inputs[3],
-        u32::MAX as u64 + 1,
-        Some(schema_fetch_never_called),
-        ptr::null_mut(),
-        &mut result
-    ));
-    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-    assert!(!result.is_retryable);
-    assert_eq!(
-        unsafe { CStr::from_ptr(result.error_message) }
+    // A struct_size below the end of timeout_ms, and a larger struct with a
+    // non-zero unknown byte, are rejected before scheduling.
+    #[repr(C)]
+    struct LargerOptions {
+        options: crate::CSchemaFetchOptions,
+        extra: u64,
+    }
+    let mut too_small = schema_fetch_options(0);
+    too_small.struct_size = std::mem::size_of::<usize>();
+    let larger = LargerOptions {
+        options: crate::CSchemaFetchOptions {
+            struct_size: std::mem::size_of::<LargerOptions>(),
+            timeout_ms: 0,
+        },
+        extra: 1,
+    };
+    for (options, expected) in [
+        (
+            &too_small as *const crate::CSchemaFetchOptions,
+            "CSchemaFetchOptions.struct_size is 8; the minimum is 12",
+        ),
+        (
+            &larger.options as *const crate::CSchemaFetchOptions,
+            "extra bytes are not zero",
+        ),
+    ] {
+        let mut result = unwritten_result();
+        assert!(!crate::zerobus_proto_schema_fetch_async(
+            inputs[0],
+            inputs[1],
+            inputs[2],
+            inputs[3],
+            options,
+            Some(schema_fetch_never_called),
+            ptr::null_mut(),
+            &mut result
+        ));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(!result.is_retryable);
+        let message = unsafe { CStr::from_ptr(result.error_message) }
             .to_str()
-            .unwrap(),
-        "timeout_ms must not exceed 4294967295"
-    );
-    zerobus_free_error_message(result.error_message);
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(expected), "{message}");
+        zerobus_free_error_message(result.error_message);
+    }
+    assert!(!SCHEMA_FETCH_REJECTED_CALLED.load(std::sync::atomic::Ordering::SeqCst));
 }
 
-fn run_schema_fetch(workspace: &str, table: &str, timeout_ms: u64) -> SchemaFetchOutcome {
+fn run_schema_fetch(
+    workspace: &str,
+    table: &str,
+    options: Option<crate::CSchemaFetchOptions>,
+) -> SchemaFetchOutcome {
     let workspace = CString::new(workspace).unwrap();
     let table = CString::new(table).unwrap();
-    let client = CString::new("client").unwrap();
-    let secret = CString::new("secret").unwrap();
+    let client = CString::new("fetch-client").unwrap();
+    let secret = CString::new("fetch-secret").unwrap();
     let (sender, receiver) = mpsc::channel();
     let user_data = Box::into_raw(Box::new(sender)).cast();
     let mut result = unwritten_result();
@@ -9849,7 +9896,9 @@ fn run_schema_fetch(workspace: &str, table: &str, timeout_ms: u64) -> SchemaFetc
         table.as_ptr(),
         client.as_ptr(),
         secret.as_ptr(),
-        timeout_ms,
+        options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _),
         Some(schema_fetch_callback),
         user_data,
         &mut result
@@ -9865,7 +9914,7 @@ fn run_schema_fetch(workspace: &str, table: &str, timeout_ms: u64) -> SchemaFetc
 
 #[test]
 fn test_proto_schema_fetch_invalid_table() {
-    let outcome = run_schema_fetch("http://127.0.0.1:1", "bad", 0);
+    let outcome = run_schema_fetch("http://127.0.0.1:1", "bad", None);
     assert_eq!(outcome.schema, 0);
     assert!(!outcome.success);
     assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_TABLE_NAME);
@@ -9878,12 +9927,42 @@ fn test_proto_schema_fetch_unreachable() {
     let outcome = run_schema_fetch(
         "http://127.0.0.1:1",
         "main.analytics.events",
-        u32::MAX as u64,
+        Some(schema_fetch_options(u32::MAX)),
     );
     assert_eq!(outcome.schema, 0);
     assert!(!outcome.success);
     assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
     assert!(outcome.retryable);
+}
+
+#[test]
+fn test_proto_schema_fetch_non_https_endpoint() {
+    let outcome = run_schema_fetch("http://example.com", "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_UC_ENDPOINT);
+    assert!(!outcome.retryable);
+}
+
+#[test]
+fn test_proto_schema_fetch_applies_timeout() {
+    // The listener accepts the token request and never answers it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || listener.accept().unwrap());
+    let started = std::time::Instant::now();
+    let outcome = run_schema_fetch(
+        &url,
+        "main.analytics.events",
+        Some(schema_fetch_options(100)),
+    );
+    // The default is 30 s; this long bound only fails if timeout_ms is ignored.
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    assert!(outcome.retryable);
+    drop(server.join().unwrap());
 }
 
 // The core schema fetch tests use a loopback TCP listener for HTTP responses.
@@ -9941,7 +10020,7 @@ fn schema_fetch_server(
 fn test_proto_schema_fetch_success() {
     let (url, server) =
         schema_fetch_server(200, sample_uc_table_json().to_str().unwrap().to_owned());
-    let outcome = run_schema_fetch(&url, "main.analytics.events", 0);
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
     assert!(outcome.success, "{}", outcome.message);
     assert_eq!(outcome.code, crate::ZEROBUS_ERROR_NONE);
     assert!(!outcome.retryable);
@@ -9974,6 +10053,12 @@ fn test_proto_schema_fetch_success() {
     zerobus_proto_schema_free(schema);
     let requests = server.join().unwrap();
     assert!(requests[0].starts_with("POST /oidc/v1/token "));
+    // Basic base64("fetch-client:fetch-secret").
+    assert!(
+        requests[0].contains("Basic ZmV0Y2gtY2xpZW50OmZldGNoLXNlY3JldA=="),
+        "{}",
+        requests[0]
+    );
     assert!(requests[1].starts_with("GET /api/2.1/unity-catalog/tables/main.analytics.events "));
     assert!(requests[1]
         .to_ascii_lowercase()
@@ -9981,9 +10066,28 @@ fn test_proto_schema_fetch_success() {
 }
 
 #[test]
+fn test_proto_schema_fetch_unsupported_column_type() {
+    let body = r#"{"name": "t", "catalog_name": "c", "schema_name": "s",
+        "columns": [{"name": "x", "type_name": "GEOGRAPHY", "type_text": "geography",
+        "nullable": true, "position": 0}]}"#;
+    let (url, server) = schema_fetch_server(200, body.into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.retryable);
+    assert!(
+        outcome.message.to_ascii_lowercase().contains("geography"),
+        "{}",
+        outcome.message
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn test_proto_schema_fetch_schema_error() {
     let (url, server) = schema_fetch_server(503, "unavailable".into());
-    let outcome = run_schema_fetch(&url, "main.analytics.events", 0);
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
     assert_eq!(outcome.schema, 0);
     assert!(!outcome.success);
     assert_eq!(outcome.code, crate::ZEROBUS_ERROR_SCHEMA_FETCH);
