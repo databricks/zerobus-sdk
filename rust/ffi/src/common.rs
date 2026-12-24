@@ -233,6 +233,10 @@ pub(crate) fn c_error_code(err: &ZerobusError) -> i32 {
         ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
         ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
         ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
+        #[cfg(feature = "avro")]
+        ZerobusError::AvroSchemaParseError(_) => ZEROBUS_ERROR_INVALID_SCHEMA,
+        #[cfg(feature = "avro")]
+        ZerobusError::AvroEncodingError(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
         ZerobusError::UnexpectedStreamResponseError(_) => ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE,
         ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
         ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
@@ -515,8 +519,8 @@ pub struct CStreamConfigurationOptions {
     pub ack_user_data: *mut std::ffi::c_void,
     /// When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
     pub has_max_ingest_payload_bytes: bool,
-    /// Maximum total encoded record bytes per ingest call, for JSON and proto
-    /// records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+    /// Maximum total encoded record bytes per ingest call, for JSON, proto, and
+    /// Avro records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
     /// A larger ingest call fails with a non-retryable error before any send;
     /// the `_nowait` calls drop such a record without reporting it. A value
     /// above the default passes this check, but the server rejects a request
@@ -869,7 +873,11 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
             "Record type is not specified".to_string(),
         )),
         4 => Err(ZerobusError::InvalidArgument(
-            "Avro record type is not supported".to_string(),
+            if cfg!(feature = "avro") {
+                "Avro record type requires zerobus_sdk_create_avro_stream_with_auth, which takes the writer schema"
+            } else {
+                "Avro record type is not supported: the library was built without the avro feature; use zerobus_sdk_create_avro_stream_with_auth from a build with --features avro"
+            }.to_string(),
         )),
         other => Err(ZerobusError::InvalidArgument(format!(
             "Unknown record_type {other}; use ZEROBUS_RECORD_TYPE_PROTO (1) or \

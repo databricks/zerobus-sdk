@@ -5,7 +5,7 @@ High-performance .NET SDK for streaming data ingestion into Databricks Delta tab
 ## Requirements
 
 - Consumers: .NET 8 or .NET 10
-- Building from source: .NET 10 SDK and a Rust toolchain
+- Building from source: .NET 10 SDK and a Rust toolchain (1.89 or newer; the bundled FFI build includes the `avro` feature)
 
 ## Quick Start
 
@@ -199,8 +199,8 @@ To skip the automatic native build (e.g. when the library is pre-built):
 dotnet build -p:SkipNativeBuild=true
 ```
 
-To use PAT authentication with a pre-built library, build it with the FFI's
-`pat-auth` feature; see [Native Library Setup](#native-library-setup).
+A pre-built library needs the FFI's `pat-auth` feature for PAT authentication
+and its `avro` feature for Avro streams. See [Native Library Setup](#native-library-setup).
 
 ## Migrating from 0.1
 
@@ -248,7 +248,7 @@ await using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 ```
 
-`ConnectionPerStream` applies to JSON/protobuf streams.
+Each JSON, protobuf, or Avro stream uses a dedicated gRPC connection by default.
 
 HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
 workloads over the public internet, packet loss and TCP retransmissions can
@@ -561,6 +561,36 @@ See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/ma
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
+#### Avro streams (Beta)
+
+**Beta:** Avro uses pre-encoded binary datums and supports ephemeral streams only.
+Set the Avro writer schema as JSON on `TableProperties.AvroSchema`, then pass
+OAuth, personal access token (Private Preview), federated, or headers-provider authentication
+through `StreamAuth`:
+
+```csharp
+var schemaJson = """{"type":"record","name":"event","fields":[{"name":"id","type":"long"}]}""";
+var properties = new TableProperties("catalog.schema.table") { AvroSchema = schemaJson };
+using var stream = sdk.CreateAvroStream(properties, StreamAuth.OAuth(clientId, clientSecret));
+byte[][] datums = [[0x02], [0x04]]; // IDs 1 and 2, encoded as Avro longs.
+foreach (byte[] datum in datums)
+    stream.IngestRecord(datum);
+stream.Flush();
+```
+
+Encode each datum against the writer schema yourself; the SDK has no encoder and
+sends malformed datums to the server. For a runnable batch example, see
+[`examples/AvroBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/AvroBatch). The SDK validates the schema before
+opening a connection. A NUL character in the table name or schema throws
+`ArgumentException`. `IngestRecord`, `IngestRecords`, `GetUnackedRecords`, and
+`CreateAvroStream` each have async variants; `RecreateStream` retains the schema.
+`CreateAvroStreamAsync`, `RecreateStreamAsync(AvroZerobusStream)`, and `IngestRecordAsync`,
+`IngestRecordsAsync` and `GetUnackedRecordsAsync` on `AvroZerobusStream` do not take a
+`CancellationToken` yet.
+Passing `RecordType.Avro` to a generic create fails with a non-retryable error
+naming the Avro factory. The native library must include the `avro` feature; the
+SDK build and NuGet package enable it by default.
+
 #### `RecreateStream`
 
 Recreates a stream for recovery after the original stream has failed or closed.
@@ -615,6 +645,20 @@ for (int id = 1; id <= 100; id++)
 {
     byte[] protoBytes = myMessage.ToByteArray();
     stream.IngestRecord(protoBytes);
+}
+stream.Flush();
+```
+
+### `AvroZerobusStream` (Beta)
+
+Accepts pre-encoded Avro binary datums only; see
+[Avro streams (Beta)](#avro-streams-beta) for how to create one.
+
+```csharp
+for (int id = 1; id <= 100; id++)
+{
+    byte[] datum = EncodeSensorSample(id, "Hello");  // your Avro encoding
+    stream.IngestRecord(datum);
 }
 stream.Flush();
 ```
@@ -1031,7 +1075,9 @@ task.
 
 ### Cancellation
 
-Every async method except `DisposeAsync` takes an optional `CancellationToken`.
+Every async method except `DisposeAsync`, `CreateAvroStreamAsync`, `RecreateStreamAsync(AvroZerobusStream)`,
+and `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on `AvroZerobusStream`
+(which do not take one yet) takes an optional `CancellationToken`.
 An already-canceled token starts no native work, so it is safe to retry. Except for
 recreate, cancellation after scheduling stops the wait only. The native operation
 continues. A canceled ingest may still become durable. Do not retry it, or you may
@@ -1350,18 +1396,20 @@ rest of the producer setup.
 The native `zerobus_ffi` shared library is built automatically when you run `dotnet build`. The MSBuild target invokes `build_native.sh`, which:
 
 1. Detects your OS and architecture
-2. Runs `cargo build --release --features pat-auth` in the `zerobus-ffi` crate
+2. Runs `cargo build --release --features pat-auth,avro` in the `zerobus-ffi` crate
 3. Copies the shared library (`.dylib` / `.so` / `.dll`) to `src/Zerobus/runtimes/<RID>/native/`
 4. Uses Cargo's incremental build to avoid recompiling unchanged dependencies
 
-The FFI's `pat-auth` feature exports the personal access token entry points that the
-`*WithPersonalAccessToken` methods call. The SDK's build and its NuGet package always
-include it. If you supply your own `libzerobus_ffi` (for example with
+The `avro` feature enables Avro streams. The FFI's `pat-auth` feature exports the personal access token entry points that the
+`*WithPersonalAccessToken` methods call. The SDK's build and its NuGet package always include both `pat-auth` and `avro`.
+If you supply your own `libzerobus_ffi` (for example with
 `-p:SkipNativeBuild=true`), build it with
-`cargo build -p zerobus-ffi --release --features pat-auth`; otherwise the PAT methods
+`cargo build -p zerobus-ffi --release --features pat-auth,avro`; otherwise the PAT methods
 and creates using `StreamAuth.PersonalAccessToken` throw a non-retryable
 `ZerobusException` that names the required feature. OAuth and custom-headers stream
-factories do not require `pat-auth`.
+factories do not require `pat-auth`. An Avro factory used with a library built without
+`avro` throws a non-retryable `ZerobusException` with `ZerobusErrorCode.InvalidArgument`
+naming the missing feature.
 
 ### Manual Build
 
@@ -1425,6 +1473,11 @@ The integration tests cover:
 | `IngestBatchRecords`                                | Batch ingest of 5 records                  |
 | `IngestRecordsAfterClose`                           | Batch ingest after close throws            |
 
+The suite also covers the Avro format (Beta): single/batch sync and async ingest,
+bad-schema rejection, wrong-format rejection, unacked-record recovery, and stream
+recreation, plus missing-feature checks for native libraries built without
+`avro`.
+
 Each test gets its own mock gRPC server on a unique port, so all tests run in parallel.
 
 ### Running All Tests
@@ -1447,14 +1500,15 @@ dotnet/
 │       ├── Zerobus.csproj
 │       ├── ZerobusSdk.cs                      # SDK entry point (IDisposable)
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
+│       ├── AvroZerobusStream.cs               # Typed Avro stream wrapper (Beta)
 │       ├── ZerobusException.cs                # Error type with ErrorCode and GrpcCode
 │       ├── ZerobusErrorCode.cs                # Stable error kinds
 │       ├── IHeadersProvider.cs                # Custom auth interface
 │       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
-│       ├── RecordType.cs                      # Proto / Json / Unspecified enum
+│       ├── RecordType.cs                      # Proto / Json / Avro / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── StreamStats.cs                     # GetStats snapshot types (Beta)
-│       ├── TableProperties.cs                 # Table name + optional descriptor
+│       ├── TableProperties.cs                 # Table name, descriptor, or Avro schema
 │       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/
 │       │   └── AssemblyInfo.cs
@@ -1468,7 +1522,9 @@ dotnet/
 │   ├── Zerobus.Tests/                         # Unit tests (NUnit)
 │   └── Zerobus.IntegrationTests/              # Integration tests (NUnit + gRPC mock)
 │       ├── Zerobus.IntegrationTests.csproj
-│       ├── IntegrationTests.cs                # 11 integration tests
+│       ├── AvroIntegrationTests.cs            # Avro and StreamAuth coverage
+│       ├── MissingAvroFeatureIntegrationTests.cs # Missing native feature coverage
+│       ├── StreamAuthIntegrationTests.cs      # Stream authentication coverage
 │       ├── MockZerobusServer.cs               # Mock gRPC server
 │       ├── TestHelpers.cs                     # Fixtures, response builders, interceptor
 │       └── Protos/
@@ -1481,7 +1537,8 @@ dotnet/
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)
-    └── JsonPat/                               # JSON ingestion with a personal access token
+    ├── JsonPat/                               # JSON ingestion with a personal access token
+    └── AvroBatch/                             # Batch Avro datum ingestion
 ```
 
 ## Architecture

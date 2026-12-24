@@ -99,6 +99,7 @@ jobs:
       - name: Verify compatibility with the default FFI build
         if: matrix.os == 'linux-ubuntu-latest'
         env:
+          ZEROBUS_TEST_FFI_NO_AVRO: '1'
           ZEROBUS_TEST_FFI_NO_PAT: '1'
         # Same target triple as build_native.sh, so dependency artifacts are reused. This
         # overwrites the pat-auth library in that target directory; no later step reads it,
@@ -107,7 +108,7 @@ jobs:
           cargo build --release --manifest-path ../rust/Cargo.toml -p zerobus-ffi --target x86_64-unknown-linux-gnu
           cp ../rust/target/x86_64-unknown-linux-gnu/release/libzerobus_ffi.so src/Zerobus/runtimes/linux-x64/native/
           dotnet test tests/Zerobus.IntegrationTests/Zerobus.IntegrationTests.csproj \
-            -p:SkipNativeBuild=true --filter 'FullyQualifiedName~MissingPatFeatureIntegrationTests'
+            -p:SkipNativeBuild=true --filter 'FullyQualifiedName~MissingPatFeatureIntegrationTests|FullyQualifiedName~MissingAvroFeatureIntegrationTests'
 
   user-experience:
     if: inputs.run_published_artifact_tests
@@ -176,4 +177,8 @@ jobs:
 
       - name: Test Arrow batch example builds
         working-directory: dotnet/examples/ArrowBatch
+        run: dotnet build
+
+      - name: Test Avro batch example builds
+        working-directory: dotnet/examples/AvroBatch
         run: dotnet build

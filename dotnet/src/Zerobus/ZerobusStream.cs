@@ -273,6 +273,46 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken);
     }
 
+    // ── Avro ingestion (internal; Beta) ──────────────────────────────────
+    // Only AvroZerobusStream exposes these; the generic create methods reject
+    // RecordType.Avro, so an untyped Avro stream cannot exist.
+
+    /// <inheritdoc cref="IngestRecord(byte[])"/>
+    internal long IngestAvroRecord(byte[] payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return IngestAvroRecord(payload.AsSpan());
+    }
+
+    /// <inheritdoc cref="IngestRecord(byte[])"/>
+    internal Task<long> IngestAvroRecordAsync(byte[] payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        return _lifetime.WithReadLockAsync(ptr => NativeInterop.StreamIngestAvroRecordAsync(ptr, payload));
+    }
+
+    /// <inheritdoc cref="IngestRecord(ReadOnlySpan{byte})"/>
+    internal long IngestAvroRecord(ReadOnlySpan<byte> payload)
+    {
+        using var handle = _lifetime.WithReadLock();
+        return NativeInterop.StreamIngestAvroRecord(_lifetime.GetNativePointerForCall(), payload);
+    }
+
+    /// <inheritdoc cref="IngestRecords(byte[][])"/>
+    internal long? IngestAvroRecords(byte[][] records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestAvroRecords(ptr, records));
+    }
+
+    /// <inheritdoc cref="IngestRecords(byte[][])"/>
+    internal Task<long?> IngestAvroRecordsAsync(byte[][] records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        NativeInterop.ThrowIfNullRecord(records);
+        return _lifetime.WithReadLockAsync(ptr => NativeInterop.StreamIngestAvroRecordsAsync(ptr, records));
+    }
+
     // ── Acknowledgment / flush ───────────────────────────────────────────
 
     /// <summary>

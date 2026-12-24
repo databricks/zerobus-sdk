@@ -1,6 +1,7 @@
 #pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Buffers;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -341,6 +342,7 @@ public class StreamAuthTests
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
     }
+
 }
 
 // The ownership hooks and counters exist only in Debug builds.
@@ -388,6 +390,33 @@ public class StreamAuthOwnershipTests
             Assert.Throws<InvalidOperationException>(() => sdk.CreateStreamWithHeadersProvider(table, provider));
         }
         Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedAvroNativeCreateReleasesProvider(bool asyncCreate)
+    {
+        var weak = FailAvroCreate(asyncCreate);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(weak.IsAlive, Is.False, "Avro create retained the provider after failure");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailAvroCreate(bool asyncCreate)
+    {
+        var provider = new CountingProvider();
+        var weak = new WeakReference(provider);
+        var auth = StreamAuth.Headers(provider);
+        var options = NativeInterop.ConvertConfig(null);
+        if (asyncCreate)
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                IntPtr.Zero, "table", "{}", auth, ref options).GetAwaiter().GetResult());
+        else
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuth(
+                IntPtr.Zero, "table", "{}", auth, ref options));
+        return weak;
     }
 
     [TestCase(false)]
@@ -502,6 +531,8 @@ public class StreamAuthOwnershipTests
     [TestCase("json", true, 0ul)]
     [TestCase("proto", false, 0ul)]
     [TestCase("proto", true, 0ul)]
+    [TestCase("avro", false, 0ul)]
+    [TestCase("avro", true, 0ul)]
     // 2 = ZEROBUS_FEATURE_EOS (1 << 1); FfiFeature has no EOS constant.
     [TestCase("generic", false, 2ul)]
     public void CreateStream_PatFeatureOff_RejectsBeforeNativeEntry(string format, bool useAsync, ulong features)
@@ -516,6 +547,7 @@ public class StreamAuthOwnershipTests
             // FileDescriptorSet containing a file and one message, as in the integration fixture.
             byte[] descriptor = [0x0a, 0x10, 0x0a, 0x06, 0x74, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x22, 0x06, 0x0a, 0x04, 0x54, 0x65, 0x73, 0x74];
             var table = new TableProperties("table", descriptor);
+            var avroTable = new TableProperties("table") { AvroSchema = """{"type":"record","name":"r","fields":[{"name":"id","type":"long"}]}""" };
             ZerobusException? ex;
             if (useAsync)
             {
@@ -523,6 +555,7 @@ public class StreamAuthOwnershipTests
                 {
                     "generic" => sdk.CreateStreamAsync(table, auth),
                     "json" => sdk.CreateJsonStreamAsync(new TableProperties("table"), auth),
+                    "avro" => sdk.CreateAvroStreamAsync(avroTable, auth),
                     _ => sdk.CreateProtoStreamAsync(new TableProperties("table", descriptor), auth),
                 };
                 ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
@@ -535,6 +568,7 @@ public class StreamAuthOwnershipTests
                     {
                         case "generic": sdk.CreateStream(table, auth); break;
                         case "json": sdk.CreateJsonStream(new TableProperties("table"), auth); break;
+                        case "avro": sdk.CreateAvroStream(avroTable, auth); break;
                         default: sdk.CreateProtoStream(new TableProperties("table", descriptor), auth); break;
                     }
                 });

@@ -32,6 +32,14 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+The Avro entry points (Beta, see [Avro streams](#avro-streams)) are compiled
+only with the `avro` feature, which is off by default. To build with Avro,
+use Rust 1.89 or newer:
+
+```bash
+cargo build -p zerobus-ffi --release --features avro
+```
+
 ## Logging and threads
 
 `zerobus_set_log_callback` registers a process-wide log callback and minimum
@@ -115,7 +123,7 @@ A caller can verify the library it linked against before using it:
 |-------------|---------|
 | `zerobus_ffi_version()` | The library version as a static string; never free it. |
 | `zerobus_ffi_abi_version()` | The ABI version (`ZEROBUS_FFI_ABI_VERSION`), bumped only on a breaking struct layout or signature change. |
-| `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
+| `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`, `ZEROBUS_FEATURE_AVRO`. Unknown bits are reserved; ignore them. |
 | `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
 
 Check for equality only for fixed-layout structs. For a struct with
@@ -152,7 +160,7 @@ with a non-retryable error.
 
 `max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
 true. It is the largest total encoded record size, in bytes, per ingest call
-for JSON and proto records. Zero is rejected with a non-retryable error. A
+for JSON, proto, and Avro records. Zero is rejected with a non-retryable error. A
 larger ingest call fails with a non-retryable error before any send; the
 `_nowait` calls drop such a record without reporting it. When the flag is
 false, the core default of 10,420,224 bytes applies. A value above the default
@@ -459,7 +467,9 @@ on its first record.
 ### Choosing an auth mode
 
 Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
-protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to
+protobuf streams. For Avro, use `zerobus_sdk_create_avro_stream_with_auth`
+or its `_async` variant. It accepts the same kinds, including PAT only when
+`pat-auth` is enabled. Zero-initialize `CStreamAuth`, set `struct_size` to
 `sizeof(CStreamAuth)`, and select one kind. The minimum accepted size is the end
 of `cache_identity` (80 bytes on 64-bit targets). This minimum does not change
 when fields are appended.
@@ -572,6 +582,37 @@ the minimum or above 4096, leaves `user_data` with the caller. A null
 See `CStreamAuth` in the header for sizes, callback lifetime, and threading
 rules.
 The existing per-auth create functions remain available.
+
+### Avro streams
+
+**Beta:** the Avro record format is opt-in at build time and supports
+ephemeral streams only. The entry points are exported only when the library
+is built with `--features avro` (which requires Rust 1.89). `zerobus.h`
+declares them only when `ZEROBUS_AVRO` is defined before it is included. The
+prebuilt FFI release libraries do not include them.
+
+| Operation | Entry points |
+|-----------|--------------|
+| Create | `zerobus_sdk_create_avro_stream_with_auth`, `zerobus_sdk_create_avro_stream_with_auth_async` |
+| Ingest | `zerobus_stream_ingest_avro_record`, `zerobus_stream_ingest_avro_records` (each with an `_async` variant) |
+
+The writer schema is passed as an Avro schema JSON string once at creation and
+validated before any connection opens; a malformed schema fails with a
+non-retryable error. `zerobus_sdk_recreate_stream` carries the schema over.
+Records are pre-encoded Avro binary datums (no container files, no framing):
+the FFI holds no encoder, so encode each datum in your own language against
+the writer schema and pass the bytes. `zerobus_stream_get_unacked_records`
+returns Avro datums as `CRecord`s with `is_json = false`, like proto bytes.
+Passing `record_type = 4` to the generic create functions fails with a message
+that names the dedicated create function, and ingesting a datum into a stream
+of another record format fails without sending anything. Persistent streams
+reject Avro. Check `zerobus_ffi_features() & ZEROBUS_FEATURE_AVRO` before using
+these entry points. The SDK handle must be valid during the async create call;
+the pending create keeps its own reference, and free does not cancel it.
+Keep `callback_user_data` valid until the callback runs. Handle lifetime and close
+ordering match JSON and protobuf streams, including waiting for async ingest callbacks
+before close, and async ingest and flush calls are admitted in submission order; see
+[JSON/protobuf stream handle lifetime](#jsonprotobuf-stream-handle-lifetime).
 
 ### Authentication
 
@@ -1024,7 +1065,8 @@ For callers that do not want to block a thread in the synchronous stream
 creation functions, use `zerobus_sdk_create_stream_async`,
 `zerobus_sdk_create_stream_with_headers_provider_async`,
 `zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature), or
-`zerobus_sdk_create_stream_with_auth_async`. Each
+`zerobus_sdk_create_stream_with_auth_async`, or
+`zerobus_sdk_create_avro_stream_with_auth_async` (`avro` feature). Each
 validates the request, writes `result`, and queues the work on the Rust
 runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The

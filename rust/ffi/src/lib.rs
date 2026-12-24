@@ -40,6 +40,10 @@ mod token;
 mod persistent_stream;
 // logging follows the existing entry points.
 mod logging;
+
+// avro follows persistent_stream.
+#[cfg(feature = "avro")]
+mod avro;
 // version is declared last so its functions append to the generated header
 // and existing ones stay put. cbindgen puts its constants at the top.
 mod version;
@@ -50,6 +54,8 @@ mod tests;
 
 pub use arrow::*;
 pub use arrow_c_data::*;
+#[cfg(feature = "avro")]
+pub use avro::*;
 pub use builder::*;
 pub use common::*;
 pub use federated::{CIdpToken, IdpTokenSupplierCallback};

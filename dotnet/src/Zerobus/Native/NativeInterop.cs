@@ -15,6 +15,7 @@ internal static class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
     private const string MissingPatFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
+    internal const string MissingAvroFeatureMessage = "The native Zerobus library was built without the 'avro' feature. Rebuild it with --features avro to use Avro streams.";
 
     private static readonly ulong MaxUnixTimeMs = (ulong)DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
@@ -330,6 +331,68 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+    internal static IntPtr SdkCreateAvroStreamWithAuth(
+        IntPtr sdkPtr, string tableName, string schema, StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        using var nativeAuth = NativeStreamAuth.Create(auth);
+        CheckPatSupport(auth);
+        var result = CResult.Create();
+        IntPtr ptr;
+        try
+        {
+            ptr = NativeMethods.SdkCreateAvroStreamWithAuth(
+                sdkPtr, tableName, schema, ref nativeAuth.Value, ref options, ref result);
+            nativeAuth.TransferOwnership();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            throw new ZerobusException(MissingAvroFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+        }
+        if (ptr == IntPtr.Zero)
+            throw ToException(ref result) ?? new ZerobusException("Failed to create Avro stream", isRetryable: false);
+        return ptr;
+    }
+
+    internal static unsafe Task<IntPtr> SdkCreateAvroStreamWithAuthAsync(
+        IntPtr sdkPtr, string tableName, string schema, StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        using var nativeAuth = NativeStreamAuth.Create(auth);
+        CheckPatSupport(auth);
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CreateStreamAsyncCallback callback = (stream, result, _) => ApplyResult(tcs, (CResult*)result, stream);
+        var callbackHandle = GCHandle.Alloc(callback);
+        try
+        {
+            var result = CResult.Create();
+            bool scheduled;
+            try
+            {
+                scheduled = NativeMethods.SdkCreateAvroStreamWithAuthAsync(
+                    sdkPtr, tableName, schema, ref nativeAuth.Value, ref options, callback, IntPtr.Zero, ref result);
+                nativeAuth.TransferOwnership();
+            }
+            catch (EntryPointNotFoundException)
+            {
+                throw new ZerobusException(MissingAvroFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+            }
+            if (!scheduled)
+                tcs.TrySetException(ToException(ref result)
+                    ?? new ZerobusException("Failed to schedule async Avro stream creation", isRetryable: false));
+        }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
+        }
+        _ = tcs.Task.ContinueWith(
+            _ => callbackHandle.Free(),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return tcs.Task;
+    }
 
     /// <summary>
     /// Creates a stream with a personal access token.
@@ -1336,6 +1399,241 @@ internal static class NativeInterop
             if (records[i] is null) throw NullBatchRecord(i);
     }
 
+    // --- Avro ingestion (Beta) ---
+
+    private static readonly OffsetAsyncCallback AvroIngestCallback = CompleteAvroIngest;
+
+    private static readonly OffsetAsyncCallback AvroBatchIngestCallback = CompleteAvroBatchIngest;
+
+    private static unsafe void CompleteAvroIngest(long offset, IntPtr result, IntPtr userData)
+    {
+        var handle = GCHandle.FromIntPtr(userData);
+        var completion = (TaskCompletionSource<long>)handle.Target!;
+        handle.Free();
+        ApplyResult(completion, (CResult*)result, offset);
+    }
+
+    private static unsafe void CompleteAvroBatchIngest(long offset, IntPtr result, IntPtr userData)
+    {
+        var handle = GCHandle.FromIntPtr(userData);
+        var completion = (TaskCompletionSource<long?>)handle.Target!;
+        handle.Free();
+        ApplyResult(completion, (CResult*)result, offset == -2 ? (long?)null : offset);
+    }
+
+    /// <summary>
+    /// Ingests a single pre-encoded Avro datum and returns the offset (Beta).
+    /// </summary>
+    public static unsafe long StreamIngestAvroRecord(IntPtr streamPtr, ReadOnlySpan<byte> data)
+    {
+        var result = CResult.Create();
+        long offset;
+
+        // An empty record schema encodes to zero bytes. The FFI requires a non-null
+        // pointer even in this case, and `fixed` would supply a null pointer.
+        byte sentinel = 0;
+        fixed (byte* dataPtr = data)
+        {
+            offset = NativeMethods.StreamIngestAvroRecord(
+                streamPtr,
+                data.IsEmpty ? &sentinel : dataPtr,
+                (nuint)data.Length,
+                ref result);
+        }
+
+        if (offset < 0)
+        {
+            ThrowIfFailed(ref result);
+            throw new ZerobusException("Ingest failed with unknown error", isRetryable: false);
+        }
+
+        return offset;
+    }
+
+    /// <summary>
+    /// Ingests a single pre-encoded Avro datum asynchronously and returns the offset (Beta).
+    /// </summary>
+    public static Task<long> StreamIngestAvroRecordAsync(
+        IntPtr streamPtr,
+        byte[] data)
+    {
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var callbackHandle = GCHandle.Alloc(tcs);
+
+        var scheduleResult = CResult.Create();
+        bool scheduled;
+        try
+        {
+            unsafe
+            {
+                // Pass a non-null pointer for a zero-byte datum, as in StreamIngestAvroRecord.
+                // The FFI copies the bytes before it returns.
+                byte sentinel = 0;
+                fixed (byte* dataPtr = data)
+                {
+                    scheduled = NativeMethods.StreamIngestAvroRecordAsync(
+                        streamPtr,
+                        data.Length == 0 ? &sentinel : dataPtr,
+                        (nuint)data.Length,
+                        AvroIngestCallback,
+                        GCHandle.ToIntPtr(callbackHandle),
+                        ref scheduleResult);
+                }
+            }
+        }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            // Native rejected the submission and will not invoke the callback.
+            callbackHandle.Free();
+            var error = ToException(ref scheduleResult)
+                        ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
+            tcs.TrySetException(error);
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Ingests a batch of pre-encoded Avro datums and returns the batch offset (or null if empty).
+    /// </summary>
+    public static unsafe long? StreamIngestAvroRecords(IntPtr streamPtr, byte[][] records)
+    {
+        if (records.Length == 0)
+            return null;
+
+        var result = CResult.Create();
+        var numRecords = (nuint)records.Length;
+
+        // Pin all record buffers and collect pointers.
+        // Use stackalloc for small batches, heap array for large ones.
+        // Compare by length: Length * IntPtr.Size can overflow int.
+        var useStack = records.Length <= StackAllocThresholdBytes / IntPtr.Size;
+        var handles = new GCHandle[records.Length];
+        var ptrs = useStack ? stackalloc IntPtr[records.Length] : new IntPtr[records.Length];
+        var lens = useStack ? stackalloc nuint[records.Length] : new nuint[records.Length];
+
+        try
+        {
+            for (var i = 0; i < records.Length; i++)
+            {
+                // Read the slot once: a second read could see a replacement array.
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
+                ptrs[i] = handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)record.Length;
+            }
+
+            fixed (IntPtr* pointers = ptrs)
+            fixed (nuint* lengths = lens)
+            {
+                var offset = NativeMethods.StreamIngestAvroRecords(
+                    streamPtr,
+                    (byte**)pointers,
+                    lengths,
+                    numRecords,
+                    ref result);
+
+                if (offset == -2) return null; // empty batch
+                if (offset < 0)
+                {
+                    ThrowIfFailed(ref result);
+                    throw new ZerobusException("Batch ingest failed with unknown error", isRetryable: false);
+                }
+
+                return offset;
+            }
+        }
+        finally
+        {
+            for (var i = 0; i < handles.Length; i++)
+            {
+                if (handles[i].IsAllocated)
+                    handles[i].Free();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ingests a batch of pre-encoded Avro datums asynchronously and returns the batch
+    /// offset (or null if empty).
+    /// </summary>
+    public static Task<long?> StreamIngestAvroRecordsAsync(
+        IntPtr streamPtr,
+        byte[][] records)
+    {
+        if (records.Length == 0)
+            return Task.FromResult<long?>(null);
+
+        var tcs = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var numRecords = (nuint)records.Length;
+        var handles = new GCHandle[records.Length];
+
+        // Compare by length: Length * IntPtr.Size can overflow int.
+        var useStack = records.Length <= StackAllocThresholdBytes / IntPtr.Size;
+        var ptrs = useStack ? stackalloc IntPtr[records.Length] : new IntPtr[records.Length];
+        var lens = useStack ? stackalloc nuint[records.Length] : new nuint[records.Length];
+        var callbackHandle = GCHandle.Alloc(tcs);
+
+        var scheduleResult = CResult.Create();
+        bool scheduled;
+        try
+        {
+            for (var i = 0; i < records.Length; i++)
+            {
+                // Read the slot once: a second read could see a replacement array.
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
+                ptrs[i] = handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)record.Length;
+            }
+
+            unsafe
+            {
+                fixed (IntPtr* pointers = ptrs)
+                fixed (nuint* lengths = lens)
+                {
+                    scheduled = NativeMethods.StreamIngestAvroRecordsAsync(
+                        streamPtr,
+                        (byte**)pointers,
+                        lengths,
+                        numRecords,
+                        AvroBatchIngestCallback,
+                        GCHandle.ToIntPtr(callbackHandle),
+                        ref scheduleResult);
+                }
+            }
+        }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
+        }
+        finally
+        {
+            for (var i = 0; i < handles.Length; i++)
+            {
+                if (handles[i].IsAllocated)
+                    handles[i].Free();
+            }
+        }
+
+        if (!scheduled)
+        {
+            // Native rejected the submission and will not invoke the callback.
+            callbackHandle.Free();
+            var error = ToException(ref scheduleResult)
+                        ?? new ZerobusException("Failed to schedule async batch ingest", isRetryable: false);
+            tcs.TrySetException(error);
+        }
+        return tcs.Task;
+    }
+
     /// <summary>
     /// Waits for a specific offset to be acknowledged.
     /// </summary>
@@ -1721,7 +2019,7 @@ internal static class NativeInterop
         config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
 #pragma warning disable ZEROBUS0001 // Preserve the record type for legacy untyped creates.
         if (options.RecordType != RecordType.Unspecified)
-            config.RecordType = (int)options.RecordType;
+            config.RecordType = ToNativeRecordType(options.RecordType);
 #pragma warning restore ZEROBUS0001
 
         if (options.StreamPausedMaxWaitTime.HasValue)
@@ -1751,6 +2049,22 @@ internal static class NativeInterop
     internal static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
         ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
         : null;
+
+    /// <summary>
+    /// Maps a <see cref="RecordType"/> to the FFI's <c>record_type</c> code. Each member
+    /// is mapped by name rather than by casting, so a numbering mismatch cannot send a
+    /// record through the wrong ingest path. The values match the wire schema, where
+    /// <c>3</c> is reserved and Avro is <c>4</c>.
+    /// </summary>
+    private static int ToNativeRecordType(RecordType recordType) => recordType switch
+    {
+        RecordType.Proto => 1,  // CRecordType::Proto
+        RecordType.Json => 2,   // CRecordType::Json
+        RecordType.Avro => 4,   // CRecordType::Avro
+        // Unknown values fall through to the FFI, which treats them as unspecified and
+        // rejects them with a non-retryable error.
+        _ => (int)recordType,
+    };
 
     /// <summary>
     /// Allocates a new native SDK builder. Must be terminated with

@@ -34,11 +34,11 @@ def test_gate_order_and_terminal_states():
 
 
 def test_capability_table_matches_shipped_sdks():
-    # avro ships on rust/python/typescript/java (not purego/cpp/dotnet).
+    # avro ships on rust/python/typescript/java/dotnet (not purego/cpp).
     assert is_supported("typescript", "grpc", "avro")
     assert is_supported("java", "grpc", "avro")
     assert not is_supported("purego", "grpc", "avro")
-    assert not is_supported("dotnet", "grpc", "avro")
+    assert is_supported("dotnet", "grpc", "avro")
     # Arrow Flight ships on cpp too (not purego/dotnet).
     assert is_supported("cpp", "arrow_flight", "arrow")
     assert not is_supported("purego", "arrow_flight", "arrow")
@@ -50,6 +50,7 @@ def test_supported_but_unwired_reports_not_wired_not_unsupported():
     # UNSUPPORTED ("does not support").
     c = classify("typescript", "grpc", "avro", None, frozenset({"avro"}))
     assert c.state is State.NOT_WIRED and "no conformance harness" in c.reason
+    assert classify("dotnet", "grpc", "avro", None, frozenset({"avro"})).state is State.NOT_WIRED
     # cpp ships Arrow Flight but the harness does not wire it yet.
     c2 = classify("cpp", "arrow_flight", "arrow", None, frozenset({"arrow"}))
     assert c2.state is State.NOT_WIRED and "no conformance harness" in c2.reason

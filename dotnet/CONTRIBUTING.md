@@ -61,7 +61,7 @@ make lint
 ```
 
 This runs:
-- Rust linting via `cargo clippy --all --features pat-auth -- -D warnings`
+- Rust linting via `cargo clippy --all --features pat-auth,avro -- -D warnings`
 - .NET lint target currently prints a message and does not run standalone analyzers
 
 ## Testing
@@ -73,7 +73,7 @@ make test
 ```
 
 This runs:
-- Rust FFI tests via `cargo test --features pat-auth`
+- Rust FFI tests via `cargo test --features pat-auth,avro`
 - .NET tests via `dotnet test -p:SkipNativeBuild=true`
 
 ### Running Tests Individually
@@ -112,16 +112,18 @@ When making FFI-related changes:
 
 - `dotnet build` automatically invokes `build_native.sh` from MSBuild.
 - `build_native.sh`, the release workflow, and `make lint` / `make test` build the FFI
-  with its `pat-auth` feature, which exports the PAT entry points that
-  `src/Zerobus/Native/` binds. A new cargo invocation for the .NET SDK needs it too.
+  with the `pat-auth` and `avro` features, which export the entry points that
+  `src/Zerobus/Native/` binds. Include both in new .NET build paths.
 - To skip automatic native build when a prebuilt library is already present, use the
-  command below. PAT factories require the library to be built with `--features pat-auth`;
-  OAuth and custom-headers factories work without it.
+  command below. PAT factories require `pat-auth` and Avro factories require `avro`.
+  JSON and protobuf with OAuth or custom headers work without either.
   ```bash
   dotnet build -p:SkipNativeBuild=true
   ```
 - The script invokes Cargo on every build so that Cargo can detect changes to any
   dependency and apply the correct features. `--force` remains a compatibility alias.
+- The native build needs Rust 1.89 or newer: Avro requires 1.89, and the FFI's always-enabled
+  Arrow Flight dependency requires 1.88.
 
 ## NuGet lock files
 
