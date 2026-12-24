@@ -362,6 +362,9 @@
 
 ### API Changes
 
+- Added `zerobus_proto_schema_fetch_async` and `ProtoSchemaFetchAsyncCallback`.
+  The function fetches a Unity Catalog table schema with OAuth client
+  credentials and passes an owned `CZerobusProtoSchema` to the callback.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is

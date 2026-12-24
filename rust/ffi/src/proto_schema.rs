@@ -1,11 +1,19 @@
 //! Dynamic protobuf schema FFI surface.
 
 use crate::common::*;
-use databricks_zerobus_ingest_sdk::schema::{descriptor_from_uc_schema, UcTableSchema};
+use crate::stream::SendPtr;
+use databricks_zerobus_ingest_sdk::schema::{
+    descriptor_from_uc_schema, fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions,
+    UcTableSchema,
+};
+use futures::FutureExt;
 use prost::Message;
 use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor};
+use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
+use std::panic::AssertUnwindSafe;
 use std::ptr;
+use std::time::Duration;
 
 // ============================================================================
 // Dynamic Protobuf FFI
@@ -51,7 +59,11 @@ unsafe fn proto_schema_ref<'a>(
 fn build_proto_schema(uc_table_json: &str) -> Result<ProtoSchema, String> {
     let schema: UcTableSchema = serde_json::from_str(uc_table_json)
         .map_err(|e| format!("failed to parse Unity Catalog table JSON: {e}"))?;
-    let descriptor = descriptor_from_uc_schema(&schema).map_err(|e| e.to_string())?;
+    proto_schema_from_uc_schema(&schema)
+}
+
+fn proto_schema_from_uc_schema(schema: &UcTableSchema) -> Result<ProtoSchema, String> {
+    let descriptor = descriptor_from_uc_schema(schema).map_err(|e| e.to_string())?;
     let descriptor_bytes = descriptor.encode_to_vec();
     let message_name = descriptor.name().to_string();
 
@@ -103,6 +115,122 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
                 ptr::null_mut()
             }
         }
+    })
+}
+
+/// Receives the schema and a result on an SDK runtime thread. The result and
+/// its error message are borrowed and valid only during the callback. Copy the
+/// message if needed. Do not free it. Do not unwind across the C boundary.
+pub type ProtoSchemaFetchAsyncCallback = Option<
+    extern "C" fn(schema: *mut CZerobusProtoSchema, result: *const CResult, user_data: *mut c_void),
+>;
+
+// Bound request deadlines to a portable duration that cannot overflow an Instant.
+const MAX_SCHEMA_FETCH_TIMEOUT_MS: u64 = u32::MAX as u64;
+
+/// Fetch a protobuf schema on an SDK runtime thread.
+///
+/// A true return means scheduled: the callback runs exactly once, possibly
+/// before this function returns. A false return means it will not run. A NULL
+/// callback returns ZEROBUS_ERROR_INVALID_POINTER. Free any scheduling error
+/// message with zerobus_free_error_message. Keep user_data valid until the
+/// callback. Inputs are copied before this function returns.
+/// On success, free the owned schema with zerobus_proto_schema_free. On failure,
+/// the schema is NULL. The callback result and its error message are borrowed;
+/// copy the message before the callback returns. Do not free it.
+///
+/// timeout_ms applies to each HTTP request. 0 selects the 30 s default. The
+/// maximum is 4294967295 ms. A fetch cannot be cancelled.
+#[no_mangle]
+pub extern "C" fn zerobus_proto_schema_fetch_async(
+    workspace_url: *const c_char,
+    table_name: *const c_char,
+    client_id: *const c_char,
+    client_secret: *const c_char,
+    timeout_ms: u64,
+    callback: ProtoSchemaFetchAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_error_code(
+                result,
+                "Callback must not be NULL",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return false;
+        };
+        let mut inputs = Vec::with_capacity(4);
+        for input in [workspace_url, table_name, client_id, client_secret] {
+            match unsafe { required_c_str(input) } {
+                Ok(value) => inputs.push(value),
+                Err(error) => {
+                    write_result(result, error);
+                    return false;
+                }
+            }
+        }
+        if timeout_ms > MAX_SCHEMA_FETCH_TIMEOUT_MS {
+            write_invalid_argument(result, "timeout_ms must not exceed 4294967295", false);
+            return false;
+        }
+        let mut values = inputs.into_iter();
+        let workspace_url = values.next().unwrap();
+        let table_name = values.next().unwrap();
+        let client_id = values.next().unwrap();
+        let client_secret = values.next().unwrap();
+        let mut options = SchemaFetchOptions::default();
+        if timeout_ms != 0 {
+            options = options.with_timeout(Duration::from_millis(timeout_ms));
+        }
+        let user_data = SendPtr::new(user_data);
+        // The callback can run before this call returns and release result.
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let fetch = async {
+                let token = fetch_uc_read_token(
+                    &workspace_url,
+                    &table_name,
+                    &client_id,
+                    &client_secret,
+                    &options,
+                )
+                .await
+                .map_err(CResult::error)?;
+                let schema = fetch_uc_table_schema(&workspace_url, &table_name, &token, &options)
+                    .await
+                    .map_err(CResult::error)?;
+                proto_schema_from_uc_schema(&schema).map_err(|message| {
+                    CResult::message(&message, false, ZEROBUS_ERROR_INVALID_ARGUMENT)
+                })
+            };
+            let (schema, callback_result) = match AssertUnwindSafe(fetch).catch_unwind().await {
+                Ok(Ok(schema)) => (
+                    Box::into_raw(Box::new(schema)) as *mut CZerobusProtoSchema,
+                    CResult::success(),
+                ),
+                Ok(Err(error)) => (ptr::null_mut(), error),
+                Err(payload) => (
+                    ptr::null_mut(),
+                    CResult::message(&panic_message(payload.as_ref()), false, ZEROBUS_ERROR_PANIC),
+                ),
+            };
+            if std::panic::catch_unwind(AssertUnwindSafe(|| {
+                callback(schema, &callback_result, user_data.get());
+            }))
+            .is_err()
+            {
+                tracing::error!("async schema fetch callback panicked; contained at FFI boundary");
+            }
+            if !callback_result.error_message.is_null() {
+                unsafe {
+                    drop(CString::from_raw(callback_result.error_message));
+                }
+            }
+        });
+        true
     })
 }
 

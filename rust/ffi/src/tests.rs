@@ -9721,3 +9721,273 @@ mod log_callback {
         assert_eq!(rec.message, "a\u{fffd}b l13 k=\"v\" n=7");
     }
 }
+
+#[derive(Debug)]
+struct SchemaFetchOutcome {
+    schema: usize,
+    success: bool,
+    code: i32,
+    retryable: bool,
+    message: String,
+}
+
+extern "C" fn schema_fetch_callback(
+    schema: *mut crate::CZerobusProtoSchema,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<SchemaFetchOutcome>>()) };
+    let result = unsafe { &*result };
+    let message = if result.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    sender
+        .send(SchemaFetchOutcome {
+            schema: schema as usize,
+            success: result.success,
+            code: result.error_code,
+            retryable: result.is_retryable,
+            message,
+        })
+        .unwrap();
+}
+
+extern "C" fn schema_fetch_never_called(
+    _: *mut crate::CZerobusProtoSchema,
+    _: *const CResult,
+    _: *mut std::ffi::c_void,
+) {
+    panic!("rejected fetch must not call back");
+}
+
+#[test]
+fn test_proto_schema_fetch_rejects_inputs() {
+    let good = CString::new("value").unwrap();
+    let bad = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let inputs = [good.as_ptr(); 4];
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_proto_schema_fetch_async(
+        inputs[0],
+        inputs[1],
+        inputs[2],
+        inputs[3],
+        0,
+        None,
+        ptr::null_mut(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+    assert!(!result.is_retryable);
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap(),
+        "Callback must not be NULL"
+    );
+    zerobus_free_error_message(result.error_message);
+
+    for index in 0..4 {
+        for (value, code) in [
+            (ptr::null(), ZEROBUS_ERROR_INVALID_POINTER),
+            (bad.as_ptr(), ZEROBUS_ERROR_INVALID_ARGUMENT),
+        ] {
+            let mut args = inputs;
+            args[index] = value;
+            let mut result = unwritten_result();
+            assert!(!crate::zerobus_proto_schema_fetch_async(
+                args[0],
+                args[1],
+                args[2],
+                args[3],
+                0,
+                Some(schema_fetch_never_called),
+                ptr::null_mut(),
+                &mut result
+            ));
+            assert!(!result.success);
+            assert_eq!(result.error_code, code);
+            assert!(!result.is_retryable);
+            zerobus_free_error_message(result.error_message);
+        }
+    }
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_proto_schema_fetch_async(
+        inputs[0],
+        inputs[1],
+        inputs[2],
+        inputs[3],
+        u32::MAX as u64 + 1,
+        Some(schema_fetch_never_called),
+        ptr::null_mut(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!result.is_retryable);
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap(),
+        "timeout_ms must not exceed 4294967295"
+    );
+    zerobus_free_error_message(result.error_message);
+}
+
+fn run_schema_fetch(workspace: &str, table: &str, timeout_ms: u64) -> SchemaFetchOutcome {
+    let workspace = CString::new(workspace).unwrap();
+    let table = CString::new(table).unwrap();
+    let client = CString::new("client").unwrap();
+    let secret = CString::new("secret").unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let user_data = Box::into_raw(Box::new(sender)).cast();
+    let mut result = unwritten_result();
+    assert!(crate::zerobus_proto_schema_fetch_async(
+        workspace.as_ptr(),
+        table.as_ptr(),
+        client.as_ptr(),
+        secret.as_ptr(),
+        timeout_ms,
+        Some(schema_fetch_callback),
+        user_data,
+        &mut result
+    ));
+    assert!(result.success);
+    let outcome = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(
+        receiver.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    outcome
+}
+
+#[test]
+fn test_proto_schema_fetch_invalid_table() {
+    let outcome = run_schema_fetch("http://127.0.0.1:1", "bad", 0);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_TABLE_NAME);
+    assert!(!outcome.retryable);
+    assert_eq!(outcome.message, "Specified UC table name is invalid: Table name must have exactly 3 parts (catalog.schema.table), found 1 parts.");
+}
+
+#[test]
+fn test_proto_schema_fetch_unreachable() {
+    let outcome = run_schema_fetch(
+        "http://127.0.0.1:1",
+        "main.analytics.events",
+        u32::MAX as u64,
+    );
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    assert!(outcome.retryable);
+}
+
+// The core schema fetch tests use a loopback TCP listener for HTTP responses.
+fn schema_fetch_server(
+    schema_status: u16,
+    schema_body: String,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in [
+            (200, r#"{"access_token":"read-token"}"#.to_string()),
+            (schema_status, schema_body),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let count = stream.read(&mut buf).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (url, server)
+}
+
+#[test]
+fn test_proto_schema_fetch_success() {
+    let (url, server) =
+        schema_fetch_server(200, sample_uc_table_json().to_str().unwrap().to_owned());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", 0);
+    assert!(outcome.success, "{}", outcome.message);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_NONE);
+    assert!(!outcome.retryable);
+    let schema = outcome.schema as *mut crate::CZerobusProtoSchema;
+    assert!(!schema.is_null());
+    let mut len = 0;
+    let bytes = zerobus_proto_schema_descriptor_bytes(schema, &mut len);
+    assert!(!bytes.is_null());
+    let descriptor =
+        message_descriptor_from_bytes(unsafe { std::slice::from_raw_parts(bytes, len) });
+    let json = CString::new(r#"{"id":"42"}"#).unwrap();
+    let (mut data, mut size) = (ptr::null_mut(), 0);
+    let mut result = unwritten_result();
+    assert!(zerobus_proto_schema_encode_json(
+        schema,
+        json.as_ptr(),
+        &mut data,
+        &mut size,
+        &mut result
+    ));
+    let decoded = DynamicMessage::decode(descriptor, unsafe {
+        std::slice::from_raw_parts(data, size)
+    })
+    .unwrap();
+    assert_eq!(
+        decoded.get_field_by_name("id").unwrap().as_ref(),
+        &prost_reflect::Value::I64(42)
+    );
+    zerobus_free_proto_bytes(data, size);
+    zerobus_proto_schema_free(schema);
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /oidc/v1/token "));
+    assert!(requests[1].starts_with("GET /api/2.1/unity-catalog/tables/main.analytics.events "));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer read-token"));
+}
+
+#[test]
+fn test_proto_schema_fetch_schema_error() {
+    let (url, server) = schema_fetch_server(503, "unavailable".into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", 0);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_SCHEMA_FETCH);
+    assert!(outcome.retryable);
+    assert!(outcome.message.contains("503"));
+    server.join().unwrap();
+}

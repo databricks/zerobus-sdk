@@ -864,6 +864,15 @@ typedef struct CZerobusProtoSchema {
 } CZerobusProtoSchema;
 
 /**
+ * Receives the schema and a result on an SDK runtime thread. The result and
+ * its error message are borrowed and valid only during the callback. Copy the
+ * message if needed. Do not free it. Do not unwind across the C boundary.
+ */
+typedef void (*ProtoSchemaFetchAsyncCallback)(struct CZerobusProtoSchema *schema,
+                                              const struct CResult *result,
+                                              void *user_data);
+
+/**
  * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
  */
 typedef struct CZerobusToken {
@@ -2121,6 +2130,30 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  */
 struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_table_json,
                                                               struct CResult *result);
+
+/**
+ * Fetch a protobuf schema on an SDK runtime thread.
+ *
+ * A true return means scheduled: the callback runs exactly once, possibly
+ * before this function returns. A false return means it will not run. A NULL
+ * callback returns ZEROBUS_ERROR_INVALID_POINTER. Free any scheduling error
+ * message with zerobus_free_error_message. Keep user_data valid until the
+ * callback. Inputs are copied before this function returns.
+ * On success, free the owned schema with zerobus_proto_schema_free. On failure,
+ * the schema is NULL. The callback result and its error message are borrowed;
+ * copy the message before the callback returns. Do not free it.
+ *
+ * timeout_ms applies to each HTTP request. 0 selects the 30 s default. The
+ * maximum is 4294967295 ms. A fetch cannot be cancelled.
+ */
+bool zerobus_proto_schema_fetch_async(const char *workspace_url,
+                                      const char *table_name,
+                                      const char *client_id,
+                                      const char *client_secret,
+                                      uint64_t timeout_ms,
+                                      ProtoSchemaFetchAsyncCallback callback,
+                                      void *user_data,
+                                      struct CResult *result);
 
 /**
  * Borrow the serialized descriptor bytes. Valid until `zerobus_proto_schema_free`.

@@ -671,8 +671,19 @@ valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
-Build a protobuf descriptor and encode records straight from Unity Catalog
-table metadata — no pre-generated `.proto` file and no second Rust crate:
+Use `zerobus_proto_schema_fetch_async` to fetch table metadata with OAuth client
+credentials and build a schema. See the [workspace URL format](../../README.md#1-connection-urls-and-workspace-id).
+A `timeout_ms` of 0 uses the 30-second default. The maximum is 4294967295 ms,
+and the timeout applies to each HTTP request. The fetch cannot be cancelled.
+
+A true return means the callback runs exactly once on an SDK runtime thread,
+possibly before the call returns. A false return means no callback. Keep
+`user_data` valid until the callback runs. Free a successful schema with
+`zerobus_proto_schema_free`. The callback result and its error message are
+borrowed; copy the message during the callback and do not free it.
+
+Alternatively, build a protobuf descriptor and encode records from table
+metadata JSON — no pre-generated `.proto` file and no second Rust crate:
 
 ```c
 CResult r = { .struct_size = sizeof(CResult) };
