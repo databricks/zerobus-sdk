@@ -32,6 +32,20 @@ public class ArrowRecreateTests
     }
 
     [Test]
+    public void Recreate_FromNativeCallback_FailsBeforeNativeCall()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        using var callback = new NativeCallbackScope();
+
+        var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Is.EqualTo(
+            "Cannot recreate a stream synchronously from a native callback. Start RecreateStreamAsync on another thread and return from the callback without waiting for it."));
+    }
+
+    [Test]
     public void Recreate_OnlyOneClaim_AndFailureReleasesClaim()
     {
         using var stream = new ZerobusArrowStream(IntPtr.Zero);

@@ -1,4 +1,5 @@
 #pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
+using System.Reflection;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -98,6 +99,9 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
         Assert.That(createTask.IsCompleted, Is.False, "the delayed create must still be pending after disposal");
 
         using var stream = await createTask;
+        var sdkPtr = typeof(ZerobusSdk).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.That((IntPtr)sdkPtr.GetValue(sdk)!, Is.EqualTo(IntPtr.Zero),
+            "the last admitted create must free the native SDK");
         _ = stream.IngestRecord("after-sdk-dispose"u8.ToArray());
         stream.Flush();
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));

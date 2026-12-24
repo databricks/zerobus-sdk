@@ -383,9 +383,16 @@ internal sealed class StreamLifetime
     private bool NeedsClose(IntPtr ptr) =>
         (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
 
-    internal T DetachForRecreate<T>(Func<T> createReplacement)
+    internal T DetachForRecreate<T>(Func<T> createReplacement, bool throwIfDisposed = false)
     {
-        ObjectDisposedException.ThrowIf(!BeginDispose(), _owner);
+        // Native recreation retained the source and returned the replacement before this handoff.
+        // If disposal already owns the source handle, the replacement still belongs to the caller.
+        // The Arrow handoff still throws ObjectDisposedException here, as before.
+        if (!BeginDispose())
+        {
+            ObjectDisposedException.ThrowIf(throwIfDisposed, _owner);
+            return createReplacement();
+        }
         var pending = Volatile.Read(ref _pendingClose);
         if (pending is not null)
         {
@@ -488,7 +495,7 @@ internal sealed class StreamLifetime
     // Frees the source after the replacement adopted its handle; the replacement already exists.
     internal void FinishRecreate()
     {
-        DetachForRecreate<object?>(() => null);
+        DetachForRecreate<object?>(() => null, throwIfDisposed: true);
         GC.SuppressFinalize(_owner);
     }
 
@@ -582,7 +589,8 @@ internal sealed class StreamLifetime
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
-        bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false, bool countErrors = false)
+        bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false, bool countErrors = false,
+        bool trackOperation = true)
     {
         ZerobusException? error = null;
         Task<T> task;
@@ -595,13 +603,14 @@ internal sealed class StreamLifetime
             catch { lease?.Dispose(); throw; }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate, countErrors: countErrors);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate, countErrors: countErrors, trackOperation: trackOperation);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
             {
                 lease?.Dispose();
                 return Task.FromCanceled<T>(cancellationToken);
             }
+            if (!trackOperation) return call(ptr);
             BeginAsyncOperation();
             try { task = call(ptr); }
             catch (ZerobusException ex) { EndAsyncOperation(); error = ex; return Task.FromException<T>(ex); }
@@ -664,7 +673,7 @@ internal sealed class StreamLifetime
     }
 
     private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
-        bool cancelResultWait, IDisposable? lease, bool allowRecreate, bool countErrors)
+        bool cancelResultWait, IDisposable? lease, bool allowRecreate, bool countErrors, bool trackOperation)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -675,7 +684,7 @@ internal sealed class StreamLifetime
         }
         catch { /* run against the closed stream */ }
         return await WithReadLockAsync(call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease,
-            allowRecreate: allowRecreate, countErrors: countErrors).ConfigureAwait(false);
+            allowRecreate: allowRecreate, countErrors: countErrors, trackOperation: trackOperation).ConfigureAwait(false);
     }
 
     private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken,
