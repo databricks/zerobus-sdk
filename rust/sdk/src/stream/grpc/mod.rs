@@ -134,11 +134,10 @@ pub struct ZerobusStream {
     landing_zone: RecordLandingZone,
     /// Map of logical offset to oneshot sender.
     oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
-    /// Supervisor task that manages the stream lifecycle such as stream creation, recovery, etc.
-    /// It orchestrates the receiver and sender tasks.
-    supervisor_task: tokio::task::JoinHandle<Result<(), ZerobusError>>,
-    /// Cached outcome of the bounded supervisor shutdown attempt.
-    supervisor_shutdown_result: Option<ZerobusResult<()>>,
+    // Only teardown needs exclusive access. Ingest and wait never take this lock.
+    shutdown: tokio::sync::Mutex<Shutdown>,
+    // A close submitted during teardown must see that same flush outcome.
+    close_result: OnceLock<ZerobusResult<()>>,
     /// The generator of logical offset IDs. Used to generate monotonically increasing offset IDs, even if the stream recovers.
     logical_offset_id_generator: OffsetIdGenerator,
     /// Signal that the stream is caught up to the given offset.
@@ -167,8 +166,6 @@ pub struct ZerobusStream {
     teardown_hooks: sender::TeardownHooks,
     /// Cancellation token to signal receiver and sender tasks to abort. It is sent either when stream is closed or dropped.
     cancellation_token: CancellationToken,
-    /// Callback handler task that executes callbacks in a separate thread.
-    callback_handler_task: Option<tokio::task::JoinHandle<()>>,
     /// Stops the callback handler task. Close cancels it only after the supervisor has shut
     /// down, so acks applied during that shutdown still reach the callback.
     callback_cancellation_token: CancellationToken,
@@ -182,6 +179,18 @@ pub struct ZerobusStream {
     receiver_teardown: Arc<tokio::sync::Notify>,
     #[cfg(feature = "test-hooks")]
     test_hooks: Arc<TestHooks>,
+}
+
+struct Shutdown {
+    /// Supervisor task that manages the stream lifecycle such as stream creation, recovery, etc.
+    /// It orchestrates the receiver and sender tasks.
+    supervisor_task: tokio::task::JoinHandle<Result<(), ZerobusError>>,
+    /// Cached outcome of the bounded supervisor shutdown attempt.
+    supervisor_shutdown_result: Option<ZerobusResult<()>>,
+    /// Cached outcome of the close flush so a cancelled teardown can resume.
+    flush_result: Option<ZerobusResult<()>>,
+    /// Callback handler task that executes callbacks in a separate thread.
+    callback_handler_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -412,8 +421,13 @@ impl ZerobusStream {
             last_committed_offset: init_info.last_committed_offset,
             landing_zone,
             oneshot_map,
-            supervisor_task,
-            supervisor_shutdown_result: None,
+            close_result: OnceLock::new(),
+            shutdown: tokio::sync::Mutex::new(Shutdown {
+                supervisor_task,
+                supervisor_shutdown_result: None,
+                flush_result: None,
+                callback_handler_task,
+            }),
             logical_offset_id_generator,
             logical_last_received_offset_id_tx,
             _logical_last_received_offset_id_rx,
@@ -429,7 +443,6 @@ impl ZerobusStream {
             #[cfg(feature = "test-hooks")]
             teardown_hooks,
             cancellation_token,
-            callback_handler_task,
             callback_cancellation_token,
             dynamic_message_descriptor,
             #[cfg(feature = "internal-arrow-c-data")]
@@ -548,8 +561,8 @@ impl Drop for ZerobusStream {
         self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         self.cancellation_token.cancel();
-        self.supervisor_task.abort();
-        if let Some(callback_handler_task) = self.callback_handler_task.take() {
+        self.shutdown.get_mut().supervisor_task.abort();
+        if let Some(callback_handler_task) = self.shutdown.get_mut().callback_handler_task.take() {
             callback_handler_task.abort();
         }
     }

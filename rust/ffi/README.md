@@ -867,22 +867,59 @@ endpoint with no scheme becomes `https://` at build, so stream creation fails.
 ### JSON/protobuf stream handle lifetime
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
-wait, flush, unacked-record read, or recreate call has taken its stream reference,
+wait, flush, close, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.
-A headers-provider callback can still be running when free returns;
-`free_user_data` runs after it returns.
-Call close only after every other call on this handle has returned (an async
-call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
-background task after it returns, and nothing signals when that task ends: do
-not call close while such a task may still run. These rules should go away
-with https://github.com/databricks/zerobus-sdk/issues/1129.
-Do not call `zerobus_stream_free`, or any other function on this handle,
-during a synchronous close or before an asynchronous close callback.
-The free rules here do not apply to Arrow or persistent stream handles; the
-close rule applies to Arrow streams too. The exception is the stats getter for
-Arrow streams, `zerobus_arrow_stream_get_stats`, and for persistent streams,
-`zerobus_persistent_stream_get_stats`: both may run during close. The gRPC
-getter, `zerobus_stream_get_stats`, may not run during close.
+
+You may free the handle once an async call, including `zerobus_stream_close_async`,
+returns. The task retains any stream reference it needs through callback
+completion. Keep the completion callback and its data alive until it returns.
+Freeing the handle can suppress pending acknowledgment callbacks.
+After a failed close, reading or replaying unacknowledged records needs the handle,
+so keep it until a blocking close returns or the close callback reports.
+
+Authentication `user_data` has a separate lifetime. Neither freeing the handle
+nor receiving the close result means it is safe to release this data. A
+reconnect during the flush can call the headers provider or IdP token callback,
+and a slow callback can outlast the supervisor shutdown timeout. For owned
+data, supply `free_user_data` so the SDK releases it when it drops the last
+reference to the provider or token supplier. Without this hook, keep the data
+valid until you can independently guarantee that no authentication callback
+is running or can start.
+
+Before closing, stop submitting writes and wait for blocking ingests to return
+and async ingest callbacks to report their results. Close flushes only writes
+already queued when the flush starts. A successful close cannot guarantee
+delivery of `_nowait` writes because they may still be waiting to enqueue.
+Closes submitted during teardown share the flush result. A close submitted after
+teardown succeeds even if the earlier completion callback is still running.
+
+When closing an open stream, close attempts to drain acknowledgment callbacks
+after supervisor shutdown. It waits up to `callback_max_wait_time_ms`, or
+indefinitely when `has_callback_max_wait_time_ms` is false. On timeout it
+aborts the callback task without joining it and returns the flush result.
+A close on an already-terminal stream skips the callback drain even with an
+unlimited wait. A synchronous callback can therefore outlive close on timeout
+or terminal failure.
+
+Once every pending recreate completes and the last handle sharing the callback
+is freed, no new acknowledgment callback can start, even if an async close still
+holds the stream. Keep `ack_user_data` alive until then. The final release waits
+for callbacks on other threads. If the final release happens inside an
+acknowledgment callback for any of the shared handles, keep `ack_user_data`
+alive until that callback returns. An acknowledgment callback may schedule
+async close. Return from the callback before waiting for close to complete,
+regardless of the drain timeout. The FFI's Tokio runtime uses one worker
+thread per available CPU by default. With only one available CPU, blocking
+that thread in the callback can prevent the async close task from running
+even if you set a finite drain timeout.
+
+Wait for close to return or its callback to run before reading unacknowledged
+records or recreating the stream. Acknowledgments can still arrive during close.
+A wait or flush that runs during close can fail even if close later acknowledges
+its records; use the close result instead.
+
+These rules do not apply to Arrow or persistent stream handles. For Arrow close,
+follow the Arrow rules under Stream options.
 
 Sequential async ingest and flush calls on one gRPC stream are admitted in submission
 order, as for Arrow streams above: a call is ordered after every such call on the same
@@ -939,14 +976,10 @@ first. The minimum `struct_size` is 80 bytes on 64-bit targets, the end of
 `sizeof(CStreamStats)`, up to `struct_size`, are set to zero.
 
 The getters work after close, until free, and consume nothing. Call them from
-any thread, but not while free runs on the handle. The Arrow and persistent
-getters may also run during close. The gRPC getter, `zerobus_stream_get_stats`,
-may not run while `zerobus_stream_close` or `zerobus_stream_close_async` runs.
-That includes a call from an ack callback, because close can run ack callbacks
-while it waits for acknowledgments. Each field is read separately, so a snapshot
-taken during ingest can mix values from slightly different moments. A recreated
-stream starts with fresh counters, so read the old handle's stats before you
-free it.
+any thread, including during close, but not while free runs on the handle. Each
+field is read separately, so a snapshot taken during ingest can mix values from
+slightly different moments. A recreated stream starts with fresh counters, so
+read the old handle's stats before you free it.
 
 The stored error can differ from the code that a failing call returned. For
 example, when a server `InvalidArgument` status ends a gRPC stream,
