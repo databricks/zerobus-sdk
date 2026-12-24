@@ -13,7 +13,7 @@ namespace Databricks.Zerobus;
 /// </remarks>
 public enum ArrowDictionaryHandling
 {
-    /// <summary>Decode dictionary-encoded columns to plain values before sending. This is the core default.</summary>
+    /// <summary>Decode dictionary-encoded columns to plain values before sending. This is the native default.</summary>
     Hydrate,
 
     /// <summary>Resend a dictionary when its values change.</summary>

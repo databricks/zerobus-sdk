@@ -1796,7 +1796,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         if (options is null)
             return;
 
-        ValidateMaxInflightBatches(options.MaxInflightBatches, IntPtr.Size);
         ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
         ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));
         ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
@@ -1808,19 +1807,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             throw new ArgumentOutOfRangeException("options", compression, "IpcCompression is not a known value.");
         if (options.DictionaryHandling is { } handling && !Enum.IsDefined(handling))
             throw new ArgumentOutOfRangeException("options", handling, "DictionaryHandling is not a known value.");
-    }
-
-    // The core caps batches at its semaphore limit: usize::MAX >> 3 (2^61 - 1 on 64-bit, 2^29 - 1 on 32-bit).
-    internal static void ValidateMaxInflightBatches(ulong? value, int pointerSize)
-    {
-        if (value is null)
-            return;
-        if (value == 0)
-            throw new ArgumentOutOfRangeException("options", value, "MaxInflightBatches must be at least 1.");
-
-        var maximum = pointerSize == 8 ? 2_305_843_009_213_693_951UL : 536_870_911UL;
-        if (value > maximum)
-            throw new ArgumentOutOfRangeException("options", value, $"MaxInflightBatches must not exceed {maximum}.");
     }
 
     private static void ValidateDuration(TimeSpan? value, string propertyName)

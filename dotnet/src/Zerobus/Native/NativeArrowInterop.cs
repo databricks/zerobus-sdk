@@ -46,12 +46,12 @@ internal static class NativeArrowInterop
 
         config.MaxInflightBatches = options.MaxInflightBatches ?? config.MaxInflightBatches;
         config.Recovery = options.Recovery ?? config.Recovery;
-        config.RecoveryTimeoutMs = ToMilliseconds(options.RecoveryTimeout) ?? config.RecoveryTimeoutMs;
-        config.RecoveryBackoffMs = ToMilliseconds(options.RecoveryBackoff) ?? config.RecoveryBackoffMs;
+        config.RecoveryTimeoutMs = NativeInterop.ToMilliseconds(options.RecoveryTimeout) ?? config.RecoveryTimeoutMs;
+        config.RecoveryBackoffMs = NativeInterop.ToMilliseconds(options.RecoveryBackoff) ?? config.RecoveryBackoffMs;
         config.RecoveryRetries = options.RecoveryRetries ?? config.RecoveryRetries;
-        config.ServerLackOfAckTimeoutMs = ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
-        config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
-        config.ConnectionTimeoutMs = ToMilliseconds(options.ConnectionTimeout) ?? config.ConnectionTimeoutMs;
+        config.ServerLackOfAckTimeoutMs = NativeInterop.ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
+        config.FlushTimeoutMs = NativeInterop.ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
+        config.ConnectionTimeoutMs = NativeInterop.ToMilliseconds(options.ConnectionTimeout) ?? config.ConnectionTimeoutMs;
         config.IpcCompression = options.IpcCompression is { } compression
             ? ToNativeCompression(compression)
             : config.IpcCompression;
@@ -61,7 +61,7 @@ internal static class NativeArrowInterop
 
         if (options.StreamPausedMaxWaitTime is { } paused)
         {
-            config.StreamPausedMaxWaitTimeMs = ToMilliseconds(paused)!.Value;
+            config.StreamPausedMaxWaitTimeMs = NativeInterop.ToMilliseconds(paused)!.Value;
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
@@ -90,9 +90,11 @@ internal static class NativeArrowInterop
         _ => throw new ArgumentOutOfRangeException(nameof(handling), handling, "Unknown dictionary handling."),
     };
 
-    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
-        ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
-        : null;
+    internal const string RequiredFfiVersion = "2.0.0";
+
+    private static ZerobusException RequiresNewerFfi(string export, EntryPointNotFoundException exception) =>
+        new($"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {export} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
 
     internal static unsafe IntPtr CreateStreamWithAuth(
         IntPtr sdkPtr,
@@ -171,6 +173,9 @@ internal static class NativeArrowInterop
             fixed (byte* schemaPtr = schemaIpc)
             {
                 entered = true;
+#if DEBUG
+                NativeInterop.AfterStreamAuthCreateEntryForTest?.Invoke();
+#endif
                 scheduled = NativeMethods.SdkCreateArrowStreamWithAuthAsync(
                     sdkPtr,
                     tableNamePtr,
@@ -187,6 +192,8 @@ internal static class NativeArrowInterop
         {
             NativeInterop.FreeUserDataBeforeEntry(in nativeAuth);
             handle.Free();
+            if (e is EntryPointNotFoundException missing)
+                throw RequiresNewerFfi("zerobus_sdk_create_arrow_stream_with_auth_async", missing);
             throw;
         }
         finally
@@ -310,7 +317,16 @@ internal static class NativeArrowInterop
         };
         var handle = GCHandle.Alloc(callback);
         var result = CResult.Create();
-        var scheduled = NativeMethods.ArrowStreamGetUnackedBatchesAsync(stream, callback, IntPtr.Zero, ref result);
+        bool scheduled;
+        try
+        {
+            scheduled = NativeMethods.ArrowStreamGetUnackedBatchesAsync(stream, callback, IntPtr.Zero, ref result);
+        }
+        catch (EntryPointNotFoundException e)
+        {
+            handle.Free();
+            throw RequiresNewerFfi("zerobus_arrow_stream_get_unacked_batches_async", e);
+        }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");
     }
 

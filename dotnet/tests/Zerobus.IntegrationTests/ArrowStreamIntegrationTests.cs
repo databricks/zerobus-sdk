@@ -38,6 +38,18 @@ public class ArrowStreamIntegrationTests
         Assert.That(ex.Message, Does.Not.Contain("test-token-not-sent"));
     }
 
+    [Test]
+    public void CreateArrowStream_ZeroMaxInflightBatches_IsRejectedByNative()
+    {
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(UnreachableEndpoint).DisableTls().Build();
+        var ex = Assert.Throws<ZerobusException>(() => sdk.CreateArrowStream(
+            new ArrowTableProperties(TableName, SchemaIpc), StreamAuth.OAuth("id", "secret"),
+            new ArrowStreamConfigurationOptions { MaxInflightBatches = 0, CreateRetries = 0 }));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.RawMessage, Is.EqualTo("Invalid argument: max_inflight_batches must be greater than 0."));
+    }
+
     private sealed class StaticHeadersProvider : IHeadersProvider
     {
         public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>

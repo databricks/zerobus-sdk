@@ -34,22 +34,30 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.That(ex.Message, Does.StartWith($"{property} must be non-negative."));
     }
 
-    [TestCase(0UL, 8, "MaxInflightBatches must be at least 1.")]
-    [TestCase(2_305_843_009_213_693_952UL, 8, "MaxInflightBatches must not exceed 2305843009213693951.")]
-    [TestCase(536_870_912UL, 4, "MaxInflightBatches must not exceed 536870911.")]
-    public void ValidateMaxInflightBatches_Invalid_Throws(ulong value, int pointerSize, string message)
-    {
-        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => ZerobusSdk.ValidateMaxInflightBatches(value, pointerSize));
-        Assert.That(ex!.Message, Does.StartWith(message));
-    }
-
+#if DEBUG
     [Test]
-    public void ValidateMaxInflightBatches_AtLimit_Passes()
+    public void AsyncCreate_MissingExport_ReportsRequiredFfiAndFreesAuth()
     {
-        Assert.DoesNotThrow(() => ZerobusSdk.ValidateMaxInflightBatches(2_305_843_009_213_693_951UL, 8));
-        Assert.DoesNotThrow(() => ZerobusSdk.ValidateMaxInflightBatches(536_870_911UL, 4));
-        Assert.DoesNotThrow(() => ZerobusSdk.ValidateMaxInflightBatches(null, 4));
+        var provider = NSubstitute.Substitute.For<IHeadersProvider>();
+        var options = NativeArrowInterop.ConvertConfig(null);
+        try
+        {
+            NativeInterop.AfterStreamAuthCreateEntryForTest = () => throw new EntryPointNotFoundException();
+            var ex = Assert.Throws<ZerobusException>(() => NativeArrowInterop.CreateStreamWithAuthAsync(
+                IntPtr.Zero, "table", SchemaBytes, StreamAuth.Headers(provider), ref options));
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(ex.GrpcCode, Is.Null);
+            Assert.That(ex.Message, Does.Contain("zerobus_sdk_create_arrow_stream_with_auth_async")
+                .And.Contain($"zerobus-ffi {NativeArrowInterop.RequiredFfiVersion} or later"));
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+        }
+        finally
+        {
+            NativeInterop.AfterStreamAuthCreateEntryForTest = null;
+        }
     }
+#endif
 
     [Test]
     public void InvalidCreateInput_ThrowsAtCall(
@@ -115,7 +123,7 @@ public class ArrowStreamConfigurationOptionsTests
     }
 
     [Test]
-    public void ConvertConfig_ExplicitValues_AreCopied()
+    public void ConvertConfig_ExplicitValues_AreCopied([Values(0U, 2U)] uint createRetries)
     {
         var options = new ArrowStreamConfigurationOptions
         {
@@ -129,8 +137,8 @@ public class ArrowStreamConfigurationOptionsTests
             ConnectionTimeout = TimeSpan.FromMilliseconds(7_000),
             IpcCompression = ArrowIpcCompression.Lz4Frame,
             DictionaryHandling = ArrowDictionaryHandling.Delta,
-            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(5_000),
-            CreateRetries = 2,
+            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(createRetries * 2_500),
+            CreateRetries = createRetries,
         };
 
         var config = NativeArrowInterop.ConvertConfig(options);
@@ -146,23 +154,9 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.That(config.IpcCompression, Is.EqualTo(0));
         Assert.That(config.DictionaryHandling, Is.EqualTo(2));
         Assert.That(config.HasStreamPausedMaxWaitTimeMs, Is.True);
-        Assert.That(config.StreamPausedMaxWaitTimeMs, Is.EqualTo(5_000UL));
+        Assert.That(config.StreamPausedMaxWaitTimeMs, Is.EqualTo((ulong)createRetries * 2_500));
         Assert.That(config.HasCreateRetries, Is.True);
-        Assert.That(config.CreateRetries, Is.EqualTo(2U));
-    }
-
-    [Test]
-    public void ConvertConfig_ZeroOptionalValues_SetsFlags()
-    {
-        var config = NativeArrowInterop.ConvertConfig(new ArrowStreamConfigurationOptions
-        {
-            CreateRetries = 0,
-            StreamPausedMaxWaitTime = TimeSpan.Zero,
-        });
-        Assert.That(config.HasCreateRetries, Is.True);
-        Assert.That(config.CreateRetries, Is.EqualTo(0U));
-        Assert.That(config.HasStreamPausedMaxWaitTimeMs, Is.True);
-        Assert.That(config.StreamPausedMaxWaitTimeMs, Is.EqualTo(0UL));
+        Assert.That(config.CreateRetries, Is.EqualTo(createRetries));
     }
 
     [Test]

@@ -1562,7 +1562,7 @@ internal static class NativeInterop
         return config;
     }
 
-    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
+    internal static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
         ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
         : null;
 

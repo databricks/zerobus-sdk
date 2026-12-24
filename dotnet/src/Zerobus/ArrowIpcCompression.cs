@@ -12,6 +12,6 @@ public enum ArrowIpcCompression
     /// <summary>LZ4 frame compression.</summary>
     Lz4Frame,
 
-    /// <summary>Zstandard compression. This is the core default.</summary>
+    /// <summary>Zstandard compression. This is the native default.</summary>
     Zstd,
 }

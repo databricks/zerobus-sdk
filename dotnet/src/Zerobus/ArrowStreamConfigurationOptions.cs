@@ -8,8 +8,9 @@ namespace Databricks.Zerobus;
 /// <remarks>
 /// <para>Beta: this API may change in a minor release.</para>
 /// <para>
-/// A negative duration, a <see cref="MaxInflightBatches"/> of 0, or a value above its maximum
-/// throws <see cref="ArgumentOutOfRangeException"/> at the create call.
+/// A negative duration throws <see cref="ArgumentOutOfRangeException"/> at the create call.
+/// An out-of-range <see cref="MaxInflightBatches"/> fails stream creation with a non-retryable
+/// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>).
 /// </para>
 /// </remarks>
 /// <example>
@@ -27,6 +28,8 @@ public sealed record ArrowStreamConfigurationOptions
     /// Maximum number of batches that can be in-flight (sent but not acknowledged).
     /// <c>null</c> uses the native default of 1,000. Must be at least 1. Maximum
     /// 2,305,843,009,213,693,951 on a 64-bit process and 536,870,911 on a 32-bit process.
+    /// An out-of-range value fails stream creation with a non-retryable
+    /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>).
     /// </summary>
     public ulong? MaxInflightBatches { get; init; }
 
@@ -91,13 +94,13 @@ public sealed record ArrowStreamConfigurationOptions
     public TimeSpan? StreamPausedMaxWaitTime { get; init; }
 
     /// <summary>
-    /// Compression for each IPC batch. <c>null</c> uses the core default,
+    /// Compression for each IPC batch. <c>null</c> uses the native default,
     /// <see cref="ArrowIpcCompression.Zstd"/>.
     /// </summary>
     public ArrowIpcCompression? IpcCompression { get; init; }
 
     /// <summary>
-    /// How dictionary-encoded columns are sent. <c>null</c> uses the core default,
+    /// How dictionary-encoded columns are sent. <c>null</c> uses the native default,
     /// <see cref="ArrowDictionaryHandling.Hydrate"/>.
     /// </summary>
     public ArrowDictionaryHandling? DictionaryHandling { get; init; }
