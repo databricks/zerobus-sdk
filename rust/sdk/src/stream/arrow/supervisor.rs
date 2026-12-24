@@ -6,14 +6,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{mpsc, Mutex};
 use tokio::task::{spawn, AbortHandle, JoinError, JoinHandle};
 use tokio::time::{sleep, sleep_until, timeout_at, Duration, Instant};
 use tracing::{debug, error, info, warn};
 
 use super::acks::{pause_and_detach_sender, AckProcessOutcome, AckProcessor};
 use super::batch::{rebuild_pending_for_replay, refresh_pending_ack_deadlines, PendingBatch};
-use super::close::{CloseCoordinator, CloseFinalizer, CloseState};
+use super::close::{CloseCoordinator, CloseFinalizer, CloseState, ErrorSource};
 use super::connection::{
     FlightConnection, FlightResponseStream, RequestBodyControl, RequestBodyRegistry,
 };
@@ -27,6 +27,7 @@ use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
 use crate::proxy::ConnectorFactory;
 use crate::stats::{ReconnectReason, StatsExporter, StreamStat};
+use crate::stream_stats::{ServerErrorSender, StreamStatsState};
 use crate::tls_config::TlsConfig;
 use crate::ZerobusResult;
 
@@ -45,7 +46,8 @@ pub(super) struct Supervisor {
     request_bodies: RequestBodyRegistry,
     pending_batches: Arc<Mutex<Vec<PendingBatch>>>,
     recovery_attempts: Arc<AtomicU32>,
-    server_error_tx: watch::Sender<Option<ZerobusError>>,
+    server_error_tx: ServerErrorSender,
+    stream_stats: Arc<StreamStatsState>,
     cumulative_records_assigned: Arc<AtomicU64>,
     submitted_records: Arc<AtomicU64>,
     last_acked_records: Arc<AtomicU64>,
@@ -96,6 +98,7 @@ impl Supervisor {
             pending_batches: Arc::clone(&stream.pending_batches),
             recovery_attempts: Arc::clone(&stream.recovery_attempts),
             server_error_tx: stream.server_error_tx.clone(),
+            stream_stats: Arc::clone(&stream.stream_stats),
             cumulative_records_assigned: Arc::clone(&stream.cumulative_records_assigned),
             submitted_records: Arc::clone(&stream.submitted_records),
             last_acked_records: Arc::clone(&stream.last_acked_records),
@@ -122,7 +125,7 @@ impl Supervisor {
                 return;
             }
             let outcome = Self::unfinalized_exit_outcome(joined);
-            let _ = finalizer.finish(outcome).await;
+            let _ = finalizer.finish(outcome, ErrorSource::Local).await;
         });
         SupervisorTaskHandle {
             worker: worker_abort,
@@ -189,7 +192,9 @@ impl Supervisor {
     }
 
     async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
-        self.close_finalizer.finish(outcome).await
+        self.close_finalizer
+            .finish(outcome, ErrorSource::Stream)
+            .await
     }
 
     fn finalized_result(&self) -> ZerobusResult<()> {
@@ -242,12 +247,16 @@ impl Supervisor {
                         active_was_drained = drained;
                         reason
                     }
-                    Ok(AckProcessOutcome::Close { request, outcome }) => {
+                    Ok(AckProcessOutcome::Close {
+                        request,
+                        outcome,
+                        source,
+                    }) => {
                         debug_assert_eq!(self.close.request(), Some(request));
                         if let Err(error) = &outcome {
                             self.spawn_detached_auth_invalidation(error);
                         }
-                        return self.finish(outcome).await;
+                        return self.close_finalizer.finish(outcome, source).await;
                     }
                     // Live failures return before draining; retryability is checked below.
                     Err(error) => ReconnectReason::TransientFailure(error),
@@ -255,6 +264,9 @@ impl Supervisor {
             };
             // Preserve failures for retry gating and finalization; a clean rotation
             // uses the retryable rotation sentinel.
+            if let ReconnectReason::TransientFailure(error) = &reconnect_reason {
+                self.stream_stats.record_error(error);
+            }
             let active_error = AckProcessor::recovery_error(&reconnect_reason);
 
             if !reconnect_auth_retry {
@@ -278,9 +290,13 @@ impl Supervisor {
                             )
                             .await
                         {
-                            Ok(AckProcessOutcome::Close { request, outcome }) => {
+                            Ok(AckProcessOutcome::Close {
+                                request,
+                                outcome,
+                                source,
+                            }) => {
                                 debug_assert_eq!(self.close.request(), Some(request));
-                                return self.finish(outcome).await;
+                                return self.close_finalizer.finish(outcome, source).await;
                             }
                             Ok(AckProcessOutcome::Stopped) => {
                                 return self.finalized_result();
@@ -367,7 +383,7 @@ impl Supervisor {
                         return self.finalized_result();
                     }
 
-                    self.server_error_tx.send_replace(None);
+                    let _ = self.server_error_tx.send(None);
                     let recovery_deadline = match configured_deadline(
                         Instant::now(),
                         Duration::from_millis(self.options.recovery_timeout_ms),
@@ -400,6 +416,7 @@ impl Supervisor {
                     match reconnect_result {
                         Some(Ok(Some(connection))) => {
                             info!(target: super::LOG_TARGET, "Supervisor: Recovery successful, resuming");
+                            self.stream_stats.record_reconnect();
                             self.recovery_attempts.store(0, Ordering::Relaxed);
                             if let Some(exporter) = &self.stats_exporter {
                                 crate::stats::dispatch(

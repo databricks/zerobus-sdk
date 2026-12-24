@@ -271,6 +271,9 @@ mod tests {
             terminal_token: CancellationToken::new(),
             server_error_rx: error_rx,
             terminal_error: Arc::new(std::sync::OnceLock::new()),
+            stream_stats: Arc::new(Default::default()),
+            #[cfg(feature = "test-hooks")]
+            teardown_hooks: Arc::default(),
             cancellation_token: CancellationToken::new(),
             callback_cancellation_token: CancellationToken::new(),
             dynamic_message_descriptor: None,
@@ -288,9 +291,11 @@ mod tests {
     #[tokio::test]
     async fn ingest_in_closed_before_published_window_reads_terminal_cause() {
         use crate::stream::grpc::supervisor::{PauseBarrier, PauseGate};
+        use crate::stream_stats::ServerErrorSender;
 
         let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
 
+        let error_tx = ServerErrorSender::new(error_tx, Arc::clone(&stream.stream_stats));
         let reached = Arc::new(tokio::sync::Notify::new());
         let proceed = Arc::new(tokio::sync::Notify::new());
         let gate: PauseGate = Arc::new(Mutex::new(Some(PauseBarrier {
@@ -321,6 +326,7 @@ mod tests {
                 failed_records,
                 &error,
                 &callback_tx,
+                None,
                 Some(&gate),
             )
             .await;
@@ -328,6 +334,11 @@ mod tests {
 
         reached.notified().await;
         assert!(stream.is_closed());
+        // Stats are recorded before the closed flag, the watch and the token.
+        assert!(matches!(
+            stream.stats().last_error.map(|e| e.error),
+            Some(ZerobusError::InvalidArgument(_))
+        ));
         // Still in the window: the watch and the token come after the barrier.
         assert!(stream.server_error_rx.borrow().is_none());
         assert!(!stream.terminal_token.is_cancelled());

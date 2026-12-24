@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, error, info, instrument, warn};
 
+use super::sender::TeardownHooks;
 use super::transport::GrpcConnectionMode;
 use super::types::{CallbackMessage, OneshotMap, RecordLandingZone};
 use super::{ZerobusStream, STREAM_TEARDOWN_DRAIN_TIMEOUT_MS};
@@ -24,6 +25,7 @@ use crate::backoff::{retry_delay, retry_with_delays};
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::{GrpcCode, GrpcStatus};
+use crate::stream_stats::{ServerErrorSender, StreamStatsState};
 use crate::{
     EncodedBatch, HeadersProvider, OffsetId, StreamConfigurationOptions, TableProperties,
     ZerobusError, ZerobusResult,
@@ -78,10 +80,12 @@ impl ZerobusStream {
         terminal_error: Arc<OnceLock<ZerobusError>>,
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         stream_init_result_tx: tokio::sync::oneshot::Sender<ZerobusResult<StreamInitInfo>>,
-        server_error_tx: tokio::sync::watch::Sender<Option<ZerobusError>>,
+        server_error_tx: ServerErrorSender,
         cancellation_token: CancellationToken,
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
         #[cfg(feature = "test-hooks")] receiver_teardown: Arc<tokio::sync::Notify>,
+        stream_stats: Arc<StreamStatsState>,
+        sender_hooks: TeardownHooks,
     ) -> ZerobusResult<()> {
         let mut initial_stream_creation = true;
         // Whether the previous connection ended in a (retryable) failure rather
@@ -260,6 +264,7 @@ impl ZerobusStream {
                             failed_records.clone(),
                             &e,
                             &callback_tx,
+                            None,
                             #[cfg(feature = "test-hooks")]
                             None,
                         )
@@ -294,6 +299,7 @@ impl ZerobusStream {
                 info!(stream_id = %stream_id, "Successfully created stream");
             } else {
                 info!(stream_id = %stream_id, "Successfully recovered stream");
+                stream_stats.record_reconnect();
                 let _ = server_error_tx.send(None);
             }
 
@@ -313,6 +319,7 @@ impl ZerobusStream {
                         &oneshot_map,
                         &logical_last_received_offset_id_tx,
                         &callback_tx,
+                        &stream_stats,
                         watermark,
                     )
                     .await;
@@ -338,6 +345,8 @@ impl ZerobusStream {
 
             // 3. Spawn receiver and sender task.
             let is_paused = Arc::new(AtomicBool::new(false));
+            // Set by the sender just before it half-closes the request.
+            let request_half_closed = Arc::new(AtomicBool::new(false));
 
             // Per-stream child token
             let per_stream_token = cancellation_token.child_token();
@@ -358,6 +367,9 @@ impl ZerobusStream {
                 initial_last_acked_offset,
                 #[cfg(feature = "test-hooks")]
                 Arc::clone(&receiver_teardown),
+                Arc::clone(&stream_stats),
+                Arc::clone(&request_half_closed),
+                sender_hooks.clone(),
             ));
             let mut send_task = AbortOnDropHandle::new(Self::spawn_sender_task(
                 connection.sink,
@@ -365,6 +377,8 @@ impl ZerobusStream {
                 Arc::clone(&is_paused),
                 server_error_tx.clone(),
                 per_stream_token.clone(),
+                Arc::clone(&request_half_closed),
+                sender_hooks.clone(),
             ));
 
             // 4. Wait for any of the two tasks to end.
@@ -426,6 +440,8 @@ impl ZerobusStream {
             reconnect_server_delay = result.as_ref().err().and_then(|e| e.server_retry_delay());
             if let Err(error) = result {
                 error!(stream_id = %stream_id, "Stream failure detected: {}", error);
+                // The stats keep the original status-carrying error; callers get the mapped one.
+                let recorded = error.clone();
                 let error = match &error {
                     // Mapping this to pass certain e2e tests.
                     // TODO: Remove this once we fix tests.
@@ -448,6 +464,7 @@ impl ZerobusStream {
                         failed_records.clone(),
                         &error,
                         &callback_tx,
+                        Some(&recorded),
                         #[cfg(feature = "test-hooks")]
                         None,
                     )
@@ -484,6 +501,7 @@ impl ZerobusStream {
         oneshot_map: &Arc<tokio::sync::Mutex<OneshotMap>>,
         logical_last_received_offset_id_tx: &tokio::sync::watch::Sender<Option<OffsetId>>,
         callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
+        stream_stats: &StreamStatsState,
         watermark: OffsetId,
     ) {
         let committed = landing_zone.remove_observed_prefix(|item| item.offset_id <= watermark);
@@ -492,6 +510,11 @@ impl ZerobusStream {
         }
         let reconciled_records: usize =
             committed.iter().map(|r| r.payload.get_record_count()).sum();
+        // Count before waiters and callbacks see the acks, as `apply_ack` does.
+        if let Some(last) = committed.last() {
+            stream_stats.record_acked_records(reconciled_records as u64);
+            stream_stats.record_acked_offset(last.offset_id);
+        }
         let mut map = oneshot_map.lock().await;
         let mut highest = None;
         for item in &committed {
@@ -538,12 +561,13 @@ impl ZerobusStream {
         is_closed: &AtomicBool,
         terminal_token: &CancellationToken,
         terminal_error: &OnceLock<ZerobusError>,
-        server_error_tx: &tokio::sync::watch::Sender<Option<ZerobusError>>,
+        server_error_tx: &ServerErrorSender,
         landing_zone: RecordLandingZone,
         oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         error: &ZerobusError,
         callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
+        recorded: Option<&ZerobusError>,
         #[cfg(feature = "test-hooks")] fail_publish_barrier: Option<&PauseGate>,
     ) {
         // Acquire every async lock before publishing the terminal state. This
@@ -555,6 +579,10 @@ impl ZerobusStream {
         let mut failed = failed_records.write().await;
         let mut map = oneshot_map.lock().await;
 
+        // A later task may have published an error while the supervisor was
+        // stopping the stream. Preserve both the original failure for stats
+        // and the mapped terminal cause for waiters before waking them.
+        server_error_tx.record(recorded.unwrap_or(error));
         Self::publish_terminal_cause(terminal_error, is_closed, error);
         // Only an armed gate (a test) pauses here; the supervisor passes `None`,
         // so production adds no await.
@@ -569,7 +597,7 @@ impl ZerobusStream {
                 barrier.proceed.notified().await;
             }
         }
-        let _ = server_error_tx.send(Some(error.clone()));
+        let _ = server_error_tx.send_unrecorded(Some(error.clone()));
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
     }
@@ -637,6 +665,8 @@ mod tests {
         let terminal_token = CancellationToken::new();
         let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
+        let server_error_tx =
+            ServerErrorSender::new(server_error_tx, Arc::new(StreamStatsState::default()));
         let landing_zone = Arc::new(LandingZone::new(1));
         let oneshot_map = Arc::new(tokio::sync::Mutex::new(OneshotMap::new()));
         let failed_records = Arc::new(RwLock::new(Vec::new()));
@@ -661,6 +691,7 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
+            None,
             #[cfg(feature = "test-hooks")]
             None,
         ));
@@ -694,6 +725,8 @@ mod tests {
         let terminal_token = CancellationToken::new();
         let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
+        let server_error_tx =
+            ServerErrorSender::new(server_error_tx, Arc::new(StreamStatsState::default()));
         let batch = EncodedBatch::Proto(vec![b"recoverable".to_vec()].into());
         let reservation = landing_zone.reserve_capacity().await;
         landing_zone.enqueue_reserved(
@@ -718,6 +751,7 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
+            None,
             #[cfg(feature = "test-hooks")]
             None,
         ));

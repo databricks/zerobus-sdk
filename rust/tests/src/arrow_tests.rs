@@ -1735,6 +1735,10 @@ mod arrow_flight_tests {
                 .expect("the supervisor reaper must finalize an aborted worker")
                 .expect_err("aborted supervisor must produce an invariant error");
             assert!(matches!(error, ZerobusError::InvalidStateError(_)));
+            assert!(
+                stream.stats().last_error.is_none(),
+                "local supervisor cancellation is not a peer failure"
+            );
             let unacked: Vec<Vec<i64>> = stream
                 .get_unacked_batches()
                 .await?
@@ -3549,6 +3553,10 @@ mod arrow_flight_tests {
                 other => panic!("expected a flush timeout, got {other:?}"),
             }
 
+            assert!(
+                stream.stats().last_error.is_none(),
+                "a local flush deadline is not a peer failure"
+            );
             assert!(stream.is_closed());
             assert!(
                 stream.get_unacked_batches().await?.is_empty(),
