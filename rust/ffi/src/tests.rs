@@ -7915,22 +7915,68 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
     zerobus_sdk_free(sdk);
 }
 
+/// What an async copy recreate with an injected copy function reported.
+struct InjectedCopyOutcome {
+    stream_is_null: bool,
+    success: bool,
+    is_retryable: bool,
+    error_code: i32,
+    copy_pending: bool,
+    connections: (u64, u64),
+    batches: (u64, u64),
+}
+
 // A copy that panics must still release the copy guard. If it did not, free
 // would wait for the copy forever. The source has one acknowledged batch and
 // one unacknowledged batch, so the copy step runs and panics.
 #[test]
 fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
-    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc};
-    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
-    use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
-    use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
-
     fn panicking_copy(
         _stream: &ZerobusArrowStream,
         _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
     ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
         panic!("arrow copy boom");
     }
+
+    let outcome = recreate_with_injected_copy(panicking_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
+    assert!(
+        !outcome.copy_pending,
+        "the copy guard must be released after the panic"
+    );
+}
+
+// A copy that fails stops the recreate before it opens a stream or sends a batch.
+#[test]
+fn arrow_recreate_with_copy_failure_sends_nothing() {
+    fn failing_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        Err(ZerobusError::InvalidArgument(
+            "arrow copy failed".to_string(),
+        ))
+    }
+
+    let outcome = recreate_with_injected_copy(failing_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.copy_pending, "the copy guard must be released");
+    assert_eq!(
+        outcome.connections.0, outcome.connections.1,
+        "no new connection"
+    );
+    assert_eq!(outcome.batches.0, outcome.batches.1, "no batch sent");
+}
+
+/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
+/// with `copy` in place of the real copy, then checks that free returns.
+fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+    use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
+    use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
 
     extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         unsafe {
@@ -8030,6 +8076,7 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
             crate::zerobus_arrow_stream_flush(stream, &mut result),
             expect_flush_ok
         );
+        zerobus_free_error_message(result.error_message);
     }
     let mut result = unwritten_result();
     assert!(!crate::zerobus_arrow_stream_close(stream, &mut result));
@@ -8039,6 +8086,8 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
     let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
     mark_arrow_stream_c_data_ingested(stream_ref);
 
+    let connections_before = server.connection_count();
+    let batches_before = crate::common::RUNTIME.block_on(server.get_batch_count());
     let (completions, receiver) = ArrowCreateCompletions::new();
     let source = unsafe { clone_arrow_stream_arc(stream) };
     let sdk_arc = unsafe { clone_sdk_arc(sdk) };
@@ -8047,18 +8096,24 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
         source,
         record_arrow_create,
         completions.user_data(),
-        panicking_copy,
+        copy,
     );
-    // Hang guard only: the callback runs once the panic reaches the task.
+    // Hang guard only: the callback runs once the copy result reaches the task.
     let (stream_is_null, success, is_retryable, error_code, _grpc_code) = receiver
         .recv_timeout(Duration::from_secs(60))
-        .expect("the copy panic must reach the completion callback");
-    assert!(stream_is_null && !success && !is_retryable);
-    assert_eq!(error_code, ZEROBUS_ERROR_PANIC);
-    assert!(
-        !c_data_copy_pending(stream_ref),
-        "the copy guard must be released after the panic"
-    );
+        .expect("the copy result must reach the completion callback");
+    let outcome = InjectedCopyOutcome {
+        stream_is_null,
+        success,
+        is_retryable,
+        error_code,
+        copy_pending: c_data_copy_pending(stream_ref),
+        connections: (connections_before, server.connection_count()),
+        batches: (
+            batches_before,
+            crate::common::RUNTIME.block_on(server.get_batch_count()),
+        ),
+    };
 
     // Free must return. The hang guard fails the test instead of blocking it.
     let stream_addr = stream as usize;
@@ -8069,8 +8124,9 @@ fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
     });
     done_rx
         .recv_timeout(Duration::from_secs(60))
-        .expect("free must return after a panicking copy");
+        .expect("free must return after the copy");
     zerobus_sdk_free(sdk);
+    outcome
 }
 
 #[test]
