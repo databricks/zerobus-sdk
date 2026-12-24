@@ -87,7 +87,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ZerobusException">
+    /// The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// error describes the stream, not the batch; keep the batch.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
@@ -311,7 +314,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public async Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
         ToBatches(await GetUnackedIpcBatchesAsync(cancellationToken).ConfigureAwait(false));
 
-    private static RecordBatch[] ToBatches(byte[][] ipcBatches)
+    internal static RecordBatch[] ToBatches(byte[][] ipcBatches)
     {
         var batches = new List<RecordBatch>(ipcBatches.Length);
         try

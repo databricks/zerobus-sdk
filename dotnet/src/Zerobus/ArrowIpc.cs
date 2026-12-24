@@ -28,7 +28,8 @@ internal static class ArrowIpc
     /// </summary>
     internal static ArraySegment<byte> SerializeBatch(RecordBatch batch)
     {
-        var stream = new MemoryStream();
+        // Size the buffer up front so it does not grow by doubling and copy the payload again.
+        var stream = new MemoryStream((int)Math.Min(System.Array.MaxLength, BufferBytes(batch) + 4096));
         using (var writer = new ArrowStreamWriter(stream, batch.Schema, leaveOpen: true))
         {
             writer.WriteRecordBatch(batch);
@@ -38,6 +39,27 @@ internal static class ArrowIpc
         return stream.TryGetBuffer(out var segment)
             ? new ArraySegment<byte>(segment.Array!, 0, (int)stream.Length)
             : new ArraySegment<byte>(stream.ToArray());
+    }
+
+    // The bytes of the batch's buffers, a close lower bound of its IPC size.
+    private static long BufferBytes(RecordBatch batch)
+    {
+        long total = 0;
+        foreach (var array in batch.Arrays)
+            total += BufferBytes(array.Data);
+        return total;
+    }
+
+    private static long BufferBytes(ArrayData data)
+    {
+        long total = 0;
+        foreach (var buffer in data.Buffers)
+            total += buffer.Length;
+        foreach (var child in data.Children)
+            total += BufferBytes(child);
+        if (data.Dictionary is { } dictionary)
+            total += BufferBytes(dictionary);
+        return total;
     }
 
     /// <summary>Reads the schema from an IPC stream.</summary>

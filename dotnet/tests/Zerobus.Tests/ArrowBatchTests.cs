@@ -47,6 +47,21 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void ToBatches_ReadsEachBatch_AndFailsOnAnEntryWithoutOne()
+    {
+        using var batch = TestBatch();
+        var ipc = ArrowIpc.SerializeBatch(batch).ToArray();
+
+        var batches = ZerobusArrowStream.ToBatches([ipc, ipc]);
+        Assert.That(batches.Select(b => b.Length), Is.EqualTo(new[] { 2, 2 }));
+        foreach (var b in batches) b.Dispose();
+
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusArrowStream.ToBatches([ipc, ArrowIpc.SerializeSchema(TestSchema)]));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("holds no record batch"));
+    }
+
+    [Test]
     public void TableProperties_FromSchema_WritesSchemaOnlyIpc()
     {
         var props = new ArrowTableProperties("c.s.t", TestSchema);
