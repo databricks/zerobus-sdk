@@ -42,7 +42,7 @@ Example:
     >>> asyncio.run(main())
 """
 
-from typing import Any, Optional, Union
+from typing import Any, List, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
@@ -282,13 +282,14 @@ class UnaryClient:
     def __init__(self, rust_client: _core.aio.UnaryClient):
         self._inner = rust_client
 
-    async def ingest_records(self, records: Any) -> "UnaryIngestResult":
+    async def ingest_records(self, records: Union[List[str], List[Any]]) -> "UnaryIngestResult":
         """Send a batch of JSON records and wait until they are durable.
 
         Each record is JSON text or a JSON-serializable value. An empty batch
         sends nothing. A retry can write the batch more than once. If the call is
         cancelled, it is unknown whether the batch was written; sending it again
-        can write it twice, even with ``recovery=False``.
+        can write it twice, even with ``recovery=False``. Don't change the batch
+        until the call finishes.
 
         Raises:
             TypeError: A record cannot be serialized, or the batch is not iterable
@@ -299,7 +300,7 @@ class UnaryClient:
         """
         return await self._inner.ingest_records(records)
 
-    async def ingest_record(self, record: Any) -> "UnaryIngestResult":
+    async def ingest_record(self, record: Union[str, Any]) -> "UnaryIngestResult":
         """Send one JSON record and wait until it is durable.
 
         Each call waits for the server. If the call is cancelled, it is unknown

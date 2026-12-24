@@ -145,6 +145,8 @@ client = sdk.create_unary_client(TABLE_NAME, OAuthCredentials(CLIENT_ID, CLIENT_
 client.ingest_records([{"device_name": "sensor-1", "temp": 25, "humidity": 60}])
 ```
 
+The async example awaits `create_unary_client()` and each `ingest_records()` call.
+
 #### Avro (beta)
 **Files:** `sync_example_avro.py`, `async_example_avro.py`
 
