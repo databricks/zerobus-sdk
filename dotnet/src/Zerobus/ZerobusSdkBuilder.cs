@@ -163,7 +163,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Controls whether every JSON/protobuf stream receives a dedicated gRPC
+    /// Controls whether each JSON, protobuf, or Avro stream receives a dedicated gRPC
     /// connection. This is enabled by default. Pass <see langword="false"/> to
     /// share one HTTP/2 connection across streams.
     /// </summary>

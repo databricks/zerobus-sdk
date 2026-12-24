@@ -91,9 +91,10 @@ public sealed record StreamConfigurationOptions
     public TimeSpan? FlushTimeout { get; init; }
 
     /// <summary>
-    /// Type of record to ingest (Proto, Json, or Unspecified).
-    /// Typed factories such as <see cref="ZerobusSdk.CreateJsonStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/>
-    /// and <see cref="ZerobusSdk.CreateProtoStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/>
+    /// Type of record to ingest (Proto, Json, Avro, or Unspecified).
+    /// Typed factories such as <see cref="ZerobusSdk.CreateJsonStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/>,
+    /// <see cref="ZerobusSdk.CreateProtoStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/>,
+    /// and <see cref="ZerobusSdk.CreateAvroStream(Databricks.Zerobus.TableProperties, Databricks.Zerobus.StreamAuth, StreamConfigurationOptions?)"/>
     /// set this automatically.
     /// Default: <see cref="Zerobus.RecordType.Proto"/>.
     /// </summary>

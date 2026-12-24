@@ -46,6 +46,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
     private Dictionary<string, int> _responseIndices = new();
     private Dictionary<string, Dictionary<string, string>> _lastRequestHeadersByTable = new();
     private int _streamCounter;
+    private CreateIngestStreamRequest? _lastCreateRequest;
     private long _maxOffsetSent = -1;
     private ulong _writeCount;
     private int _activeEphemeralStreams;
@@ -71,6 +72,16 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         {
             _responseIndices[tableName] = 0;
         }
+    }
+
+    public int GetStreamCreateCount()
+    {
+        lock (_counterLock) { return _streamCounter; }
+    }
+
+    internal CreateIngestStreamRequest? GetLastCreateRequest()
+    {
+        lock (_counterLock) { return _lastCreateRequest?.Clone(); }
     }
 
     /// <summary>
@@ -118,7 +129,11 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_requestHeadersLock) { _lastRequestHeadersByTable = new Dictionary<string, Dictionary<string, string>>(); }
         lock (_offsetLock) { _maxOffsetSent = -1; }
         lock (_writeCountLock) { _writeCount = 0; }
-        lock (_counterLock) { _streamCounter = 0; }
+        lock (_counterLock)
+        {
+            _streamCounter = 0;
+            _lastCreateRequest = null;
+        }
     }
 
     /// <summary>
@@ -183,6 +198,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_counterLock)
         {
             _streamCounter++;
+            _lastCreateRequest = createReq;
             streamId = $"test_stream_{_streamCounter}";
         }
 
@@ -343,6 +359,10 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         else if (req.JsonBatch is { } jsonBatch)
         {
             recordCount = jsonBatch.Records.Count;
+        }
+        else if (req.AvroBatch is { } avroBatch)
+        {
+            recordCount = avroBatch.Records.Count;
         }
 
         // Update max offset.

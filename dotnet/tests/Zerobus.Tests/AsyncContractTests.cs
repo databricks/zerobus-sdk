@@ -11,6 +11,19 @@ public class AsyncContractTests
         public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>();
     }
 
+    [Test]
+    public void AvroFactoriesRejectInvalidTimeoutAtCall()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var table = new TableProperties("table") { AvroSchema = """{"type":"record","name":"r","fields":[]}""" };
+        var options = StreamConfigurationOptions.Default with { FlushTimeout = TimeSpan.FromSeconds(-1) };
+        var auth = StreamAuth.Headers(new Provider());
+        var sync = Assert.Throws<ArgumentOutOfRangeException>(() => sdk.CreateAvroStream(table, auth, options));
+        var asyncError = Assert.Throws<ArgumentOutOfRangeException>(() => _ = sdk.CreateAvroStreamAsync(table, auth, options));
+        Assert.That(sync!.ParamName, Is.EqualTo("options"));
+        Assert.That(asyncError!.Message, Is.EqualTo(sync.Message));
+    }
+
     [TestCase("auth", "untyped")]
     [TestCase("auth", "json")]
     [TestCase("auth", "proto")]

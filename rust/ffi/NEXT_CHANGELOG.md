@@ -135,6 +135,23 @@
   producer id, and the last call wins. A null value is a no-op and keeps the
   earlier id.
 
+- Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
+  feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
+  the new functions only when `ZEROBUS_AVRO` is defined. The two
+  `zerobus_sdk_create_avro_stream_with_auth*` functions take the writer schema as JSON
+  once at creation (a malformed schema fails with a non-retryable error before
+  any connection opens; the async create reports it through its callback). The
+  four `zerobus_stream_ingest_avro_record*` / `zerobus_stream_ingest_avro_records*`
+  functions ingest pre-encoded Avro binary datums — single and batch, with
+  synchronous and async variants; the FFI holds no encoder, so a wrapper that
+  offers a record-object API encodes datums in
+  its own language. Ephemeral streams only: persistent streams still reject
+  Avro, and passing `record_type = 4` to the generic create functions fails
+  with a message that names the dedicated create function. The header change
+  is additive and byte-identical with or without the feature. Building with
+  the feature requires Rust 1.88 or newer for apache-avro. Query
+  `ZEROBUS_FEATURE_AVRO` via `zerobus_ffi_features` to detect availability.
+
 ### Bug Fixes
 
 - Async functions now reject a NULL callback with a non-retryable
@@ -428,3 +445,11 @@
   creation with a non-retryable error. The struct ends at `reserved0`, with no
   tail padding.
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
+- Added `zerobus_sdk_create_avro_stream_with_auth` and
+  `zerobus_sdk_create_avro_stream_with_auth_async`, plus
+  `zerobus_stream_ingest_avro_record`, `zerobus_stream_ingest_avro_record_async`,
+  `zerobus_stream_ingest_avro_records`, and
+  `zerobus_stream_ingest_avro_records_async` (Beta) behind the off-by-default
+  `avro` feature. `zerobus.h` declares them under `#if defined(ZEROBUS_AVRO)`.
+  The additive `ZEROBUS_FEATURE_AVRO` bit reports whether the library exports
+  them; the ABI version remains 5.

@@ -184,6 +184,13 @@
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
+- Added Avro streams (Beta) with `CreateAvroStream` / `CreateAvroStreamAsync`
+  using `StreamAuth`. Set `TableProperties.AvroSchema` to the JSON writer schema;
+  `AvroZerobusStream` ingests pre-encoded datums. Generic creates reject Avro.
+  The native build enables `avro` and requires Rust 1.88 or newer. A library
+  without the feature raises a non-retryable `ZerobusException`. See
+  `examples/AvroBatch`.
+
 ### Deprecations
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
@@ -378,7 +385,7 @@
   `zerobus_get_default_config`.
 - Made the .NET release workflow build-only. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
-- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
+- The bundled native libraries enable `pat-auth` and `avro` for personal access token authentication and Avro ingestion.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
 ### API Changes
@@ -422,3 +429,7 @@
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
 - `ZerobusSdk` now implements `IAsyncDisposable` and adds `DisposeAsync()`.
   `IHeadersProvider` adds a default `GetHeadersAsync(CancellationToken)` member.
+
+- Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
+  `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
+  `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).

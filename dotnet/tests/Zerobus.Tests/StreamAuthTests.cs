@@ -1,6 +1,7 @@
 #pragma warning disable ZEROBUS0001 // Exercise legacy untyped stream APIs.
 using System.Buffers;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -323,6 +324,7 @@ public class StreamAuthTests
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
     }
+
 }
 
 // The ownership hooks and counters exist only in Debug builds.
@@ -370,6 +372,33 @@ public class StreamAuthOwnershipTests
             Assert.Throws<InvalidOperationException>(() => sdk.CreateStreamWithHeadersProvider(table, provider));
         }
         Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedAvroNativeCreateReleasesProvider(bool asyncCreate)
+    {
+        var weak = FailAvroCreate(asyncCreate);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(weak.IsAlive, Is.False, "Avro create retained the provider after failure");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailAvroCreate(bool asyncCreate)
+    {
+        var provider = new CountingProvider();
+        var weak = new WeakReference(provider);
+        var auth = StreamAuth.Headers(provider);
+        var options = NativeInterop.ConvertConfig(null);
+        if (asyncCreate)
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                IntPtr.Zero, "table", "{}", auth, ref options).GetAwaiter().GetResult());
+        else
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuth(
+                IntPtr.Zero, "table", "{}", auth, ref options));
+        return weak;
     }
 
     [TestCase(false)]

@@ -1418,7 +1418,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Recreates a JSON or Protocol Buffer stream from an existing stream.
+    /// Recreates a stream from an existing stream.
     /// This is used for recovery scenarios where a stream needs to be re-established
     /// using the existing stream's configuration and state.
     /// </summary>
@@ -1479,7 +1479,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Recreates a JSON or Protocol Buffer stream asynchronously from an existing stream.
+    /// Recreates a stream asynchronously from an existing stream.
     /// </summary>
     /// <param name="stream">The existing stream to recreate from.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
@@ -1621,6 +1621,128 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         return new ProtoZerobusStream(await task.ConfigureAwait(false));
     }
 
+    /// <summary>
+    /// Recreates an Avro-only stream after the original stream has failed or closed (Beta).
+    /// The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This method transfers ownership from <paramref name="stream"/> to the returned stream.
+    /// The input stream is disposed as part of recreation and cannot be used afterward.
+    /// </para>
+    /// <para>
+    /// <strong>Beta.</strong> Requires a native library built with the FFI's <c>avro</c> feature.
+    /// </para>
+    /// </remarks>
+    /// <param name="stream">The existing Avro stream to recreate from.</param>
+    /// <returns>A new <see cref="AvroZerobusStream"/> ready for record ingestion.</returns>
+    /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public AvroZerobusStream RecreateStream(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return new AvroZerobusStream(RecreateStream(stream.InnerStream));
+    }
+
+    /// <summary>
+    /// Recreates an Avro-only stream asynchronously after the original stream has failed or
+    /// closed (Beta). The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <inheritdoc cref="RecreateStream(AvroZerobusStream)" path="/remarks"/>
+    public Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return WrapAvroStreamAsync(RecreateStreamAsync(stream.InnerStream));
+    }
+
+    private static async Task<AvroZerobusStream> WrapAvroStreamAsync(Task<ZerobusStream> task)
+    {
+        return new AvroZerobusStream(await task.ConfigureAwait(false));
+    }
+
+    /// <summary>Creates an Avro stream with the given authentication (Beta).</summary>
+    /// <remarks>
+    /// The writer schema is read from <see cref="TableProperties.AvroSchema"/> and
+    /// validated before connecting. Records are pre-encoded Avro binary datums.
+    /// Avro streams are ephemeral and require the native <c>avro</c> feature.
+    /// <see cref="RecreateStream(AvroZerobusStream)"/> carries the schema over.
+    /// </remarks>
+    /// <param name="tableProperties">The table and Avro writer schema; no protobuf descriptor.</param>
+    /// <param name="auth">A reusable OAuth or headers-provider authentication value.</param>
+    /// <param name="options">Optional stream configuration.</param>
+    /// <returns>A stream ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentNullException">The table, table name, or authentication is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The table name or schema contains a NUL character, the schema is blank, or a descriptor is set.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
+    /// <exception cref="ZerobusException">The schema is malformed or stream creation fails.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    public AvroZerobusStream CreateAvroStream(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateAvroStreamConfiguration(tableProperties);
+        ValidateStreamOptions(options);
+        var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        var sdkPtr = AcquireCreate();
+        try
+        {
+            var ptr = NativeInterop.SdkCreateAvroStreamWithAuth(sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
+            return new AvroZerobusStream(new ZerobusStream(ptr));
+        }
+        finally
+        {
+            ReleaseCreate();
+        }
+    }
+
+    /// <summary>Creates an Avro stream asynchronously (Beta).</summary>
+    /// <remarks>Argument and disposal errors are thrown at the call. The returned task reports operational failures.</remarks>
+    /// <param name="tableProperties">The table and Avro writer schema; no protobuf descriptor.</param>
+    /// <param name="auth">A reusable authentication value.</param>
+    /// <param name="options">Optional stream configuration.</param>
+    /// <returns>A task yielding a stream ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentNullException">The table, table name, or authentication is null.</exception>
+    /// <exception cref="ArgumentException">
+    /// The table name or schema contains a NUL character, the schema is blank, or a descriptor is set.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
+    /// <exception cref="ZerobusException">The schema is malformed or stream creation fails.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    public Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateAvroStreamConfiguration(tableProperties);
+        ValidateStreamOptions(options);
+        return CreateAvroStreamCoreAsync(tableProperties, auth, options);
+    }
+
+    private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
+    {
+        var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        var sdkPtr = AcquireCreate();
+        try
+        {
+            var ptr = await NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions).ConfigureAwait(false);
+            return new AvroZerobusStream(new ZerobusStream(ptr));
+        }
+        finally
+        {
+            ReleaseCreate();
+        }
+    }
+
     private static StreamConfigurationOptions NormalizeStreamOptions(
         StreamConfigurationOptions? options,
         RecordType recordType)
@@ -1643,6 +1765,16 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             var recordType => recordType,
         };
 
+        if (effectiveRecordType == RecordType.Avro)
+        {
+            // Pre-check so the managed error names the .NET factory (the FFI's own
+            // rejection names its C function) and an Avro datum can never be misrouted
+            // through the generic create path.
+            throw new ZerobusException(
+                "Avro record type requires CreateAvroStream, which takes the Avro writer schema; the generic create methods cannot create Avro streams.",
+                isRetryable: false);
+        }
+
         // TableProperties turns empty memory into null, so a descriptor here is non-empty.
         var hasDescriptor = descriptor is not null;
 
@@ -1660,6 +1792,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 nameof(tableProperties));
         }
 
+        ValidateStreamOptions(options);
+    }
+
+    private static void ValidateStreamOptions(StreamConfigurationOptions? options)
+    {
         if (options is not null)
         {
             ValidateMaxInflightRequests(options.MaxInflightRequests, IntPtr.Size);
@@ -1689,6 +1826,27 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         public IntPtr Pointer { get; } = sdk.AcquireCreate();
         public void Dispose() => sdk.ReleaseCreate();
+    }
+
+    private static void ValidateAvroStreamConfiguration(TableProperties tableProperties)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        NativeString.Validate(tableProperties.TableName);
+
+        if (string.IsNullOrWhiteSpace(tableProperties.AvroSchema))
+        {
+            throw new ArgumentException(
+                "Avro streams require a non-blank TableProperties.AvroSchema with the writer schema. Set it with TableProperties { AvroSchema = schemaJson } or CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
+
+        NativeString.Validate(tableProperties.AvroSchema);
+        if (tableProperties.DescriptorProto is not null)
+        {
+            throw new ArgumentException(
+                "Avro streams cannot specify DescriptorProto. Use TableProperties(tableName) { AvroSchema = schemaJson } or CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
     }
 
     // Disposal prevents new leases and defers native release until the last
