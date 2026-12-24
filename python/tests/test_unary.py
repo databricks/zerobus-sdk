@@ -327,6 +327,10 @@ def test_ingest_converts_values_like_json_streams():
             client.ingest_record(object())
         with pytest.raises(TypeError):
             client.ingest_records({"id": 1})
+        circular = {}
+        circular["self"] = circular
+        with pytest.raises(ValueError, match="Circular reference"):
+            client.ingest_record(circular)
         assert endpoint.attempts == 1
 
 
