@@ -203,6 +203,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
                 _closeWaits.Add(wait);
             }
         }
+        catch (ZerobusException ex) when (!synchronous) { return Task.FromException(ex); }
         finally { _lifetimeLock.ExitWriteLock(); }
 
         if (completion is not null)
@@ -218,7 +219,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Arrow IPC stream (schema and one batch).
     /// </summary>
     /// <remarks>
-    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch.
+    /// To send them again, use <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, or create
+    /// a new stream and call <see cref="IngestIpcBatch"/> for each batch. Use one path, not both,
+    /// or the batches are sent twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -365,14 +368,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         return IsCloseObserved(pending) ? null : error;
     }
 
-    private Task WaitForDrainAsync()
+    private async Task WaitForDrainAsync(CancellationToken token = default)
     {
-        if (_asyncOperationsDrained.IsSet) return Task.CompletedTask;
+        if (_asyncOperationsDrained.IsSet) return;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
+        var registration = ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
             static (state, _) => ((TaskCompletionSource)state!).TrySetResult(),
             completion, Timeout.Infinite, executeOnlyOnce: true);
-        return completion.Task;
+        try { await completion.Task.WaitAsync(token).ConfigureAwait(false); }
+        finally { registration.Unregister(null); }
     }
 
     /// <summary>Frees leaked memory without close, which can block and invoke callbacks on native threads.</summary>
@@ -386,15 +390,48 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     // Block new operations while recreation snapshots and replays the closed source.
     internal void ClaimRecreate()
     {
+        ClaimRecreateFlag();
+        try { RecreateBarrier(); }
+        catch { ReleaseRecreate(); throw; }
+    }
+
+    internal async Task ClaimRecreateAsync(CancellationToken token)
+    {
+        ClaimRecreateFlag();
+        Task barrier;
+        try { barrier = Task.Run(RecreateBarrier); }
+        catch { ReleaseRecreate(); throw; }
+        try { await barrier.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Keep the claim until the abandoned barrier has finished.
+            _ = ReleaseAfterBarrierAsync(barrier);
+            throw;
+        }
+        catch { ReleaseRecreate(); throw; }
+    }
+
+    private async Task ReleaseAfterBarrierAsync(Task barrier)
+    {
+        try { await barrier.ConfigureAwait(false); }
+        catch { /* The canceled caller no longer observes the barrier. */ }
+        finally { ReleaseRecreate(); }
+    }
+
+    private void ClaimRecreateFlag()
+    {
         ThrowIfDisposed();
         // Claim first, so a second recreate fails at once instead of waiting for the lock.
         if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
             throw new ZerobusException("The source stream is already claimed for recreation.",
                 isRetryable: false, ZerobusErrorCode.InvalidState, null);
-        // The write lock is only a barrier: calls that started before the claim finish first.
+    }
+
+    private void RecreateBarrier()
+    {
+        // Enter and exit on the same thread. Calls before the claim finish at this barrier.
         _lifetimeLock.EnterWriteLock();
         try { ThrowIfDisposed(); }
-        catch { ReleaseRecreate(); throw; }
         finally { _lifetimeLock.ExitWriteLock(); }
     }
 
@@ -416,7 +453,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { /* Recreate a failed or closed stream. */ }
         }
-        await WaitForDrainAsync().WaitAsync(token).ConfigureAwait(false);
+        await WaitForDrainAsync(token).ConfigureAwait(false);
         return await WithReadLockAsync(call, token, allowRecreate: true).ConfigureAwait(false);
     }
 
@@ -503,10 +540,12 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         _lifetimeLock.EnterReadLock();
         try
         {
-            var ptr = GetNativePointerForCall(allowRecreate);
+            IntPtr ptr;
+            try { ptr = GetNativePointerForCall(allowRecreate); }
+            catch (ZerobusException ex) { return Task.FromException<T>(ex); }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken, allowRecreate);
+                return AfterCloseAsync(pending, call, cancellationToken);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled<T>(cancellationToken);
@@ -520,12 +559,12 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, bool allowRecreate)
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call, cancellationToken, allowRecreate).ConfigureAwait(false);
+        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
     }
 
     private LockHandle WithReadLock()

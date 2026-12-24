@@ -1598,17 +1598,18 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <summary>
     /// Recreates a closed Arrow stream and replays its unacknowledged IPC batches.
     /// </summary>
-    /// <param name="stream">The closed IPC source stream.</param>
+    /// <param name="stream">The closed Arrow source stream.</param>
     /// <returns>The replacement stream. Flush it to confirm the batches are durable.</returns>
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
-    /// <para>The source is disposed on success. On failure, it remains owned by the caller.
-    /// A failed recreate may already have re-sent batches, so a retry can send them twice.
-    /// Recreation supports IPC sources only. Other calls on the source fail while recreation runs.</para>
-    /// <para>The synchronous method fails on an SDK runtime thread. Use the async method there.</para>
+    /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
+    /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
+    /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>The synchronous method fails with Panic in a native callback on an SDK runtime thread.
+    /// Use the async method there.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
     /// <exception cref="ZerobusException">Recreation failed, the source is open, or another recreate is running.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ZerobusArrowStream RecreateStream(ZerobusArrowStream stream)
@@ -1617,10 +1618,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stream);
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
-        stream.ClaimRecreate();
+        var claimed = false;
         IntPtr ptr;
         try
         {
+            stream.ClaimRecreate();
+            claimed = true;
             ptr = stream.WithRecreateOperation(source =>
             {
                 var sdk = EnterRecreate();
@@ -1628,7 +1631,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 finally { ExitRecreate(); }
             });
         }
-        catch { stream.ReleaseRecreate(); throw; }
+        catch
+        {
+            if (claimed) stream.ReleaseRecreate();
+            GC.SuppressFinalize(replacement);
+            throw;
+        }
         GC.KeepAlive(this);
         replacement.AdoptRecreatedPointer(ptr);
         try
@@ -1646,14 +1654,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="RecreateStream(ZerobusArrowStream)" path="/*[not(self::exception or self::returns or self::param)]"/>
-    /// <param name="stream">The closed IPC source stream.</param>
+    /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
     /// <returns>A task that completes with the replacement stream.</returns>
     /// <exception cref="ArgumentNullException">The stream is null; thrown at the call.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports disposal before scheduling or handoff.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports disposal before scheduling or handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
     /// <exception cref="ZerobusException">The returned task reports an operation failure, or another recreate is running.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
-    /// <exception cref="OperationCanceledException">Canceled before scheduling. After scheduling, cancellation is ignored.</exception>
+    /// <exception cref="OperationCanceledException">Canceled before scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. After scheduling, cancellation is ignored.</exception>
     public Task<ZerobusArrowStream> RecreateStreamAsync(ZerobusArrowStream stream, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -1667,10 +1675,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
-        stream.ClaimRecreate();
+        var claimed = false;
         IntPtr ptr;
         try
         {
+            await stream.ClaimRecreateAsync(cancellationToken).ConfigureAwait(false);
+            claimed = true;
             var task = stream.WithRecreateOperationAsync(source =>
             {
                 var sdk = EnterRecreate();
@@ -1684,7 +1694,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             GC.KeepAlive(this);
             ptr = await task.ConfigureAwait(false);
         }
-        catch { stream.ReleaseRecreate(); throw; }
+        catch
+        {
+            if (claimed) stream.ReleaseRecreate();
+            GC.SuppressFinalize(replacement);
+            throw;
+        }
         replacement.AdoptRecreatedPointer(ptr);
         try
         {

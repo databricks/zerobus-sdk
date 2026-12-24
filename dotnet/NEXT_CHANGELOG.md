@@ -189,7 +189,7 @@
   bytes), a `StreamAuth` and optional `ArrowStreamConfigurationOptions`. The returned
   `ZerobusArrowStream` ingests Arrow IPC batch bytes and has the same lifecycle methods as
   the other streams. `RecreateStream` and `RecreateStreamAsync` replay unacknowledged
-  batches from a closed IPC stream. Flush the replacement to confirm durability. A failed
+  batches from a closed Arrow stream. Flush the replacement to confirm durability. A failed
   recreate may already have re-sent batches, so a retry can send them twice. Personal
   access token auth is not supported for Arrow streams.
 

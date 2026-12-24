@@ -30,27 +30,6 @@ public class ArrowRecreateTests
     public void Recreate_OnlyOneClaim_AndFailureReleasesClaim()
     {
         using var stream = new ZerobusArrowStream(IntPtr.Zero);
-        stream.ClaimRecreate();
-        var ex = Assert.Throws<ZerobusException>(stream.ClaimRecreate);
-        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
-        Assert.That(ex.IsRetryable, Is.False);
-        stream.ReleaseRecreate();
-        stream.ClaimRecreate();
-        stream.ReleaseRecreate();
-
-        using var sdk = new ZerobusSdk(IntPtr.Zero);
-        Assert.Throws<ObjectDisposedException>(() => sdk.RecreateStream(stream));
-        stream.ClaimRecreate();
-        stream.ReleaseRecreate();
-    }
-
-    [Test]
-    public void Recreate_SecondClaimFailsWithoutWaitingForTheLock()
-    {
-        // A running recreate holds the read lock. A second claim must fail with InvalidState
-        // before it asks for the write lock; on this thread a lock wait would throw
-        // LockRecursionException instead.
-        using var stream = new ZerobusArrowStream(IntPtr.Zero);
         var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusArrowStream)
             .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(stream)!;
@@ -60,12 +39,24 @@ public class ArrowRecreateTests
         {
             var ex = Assert.Throws<ZerobusException>(stream.ClaimRecreate);
             Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(ex.IsRetryable, Is.False);
         }
         finally
         {
             lifetimeLock.ExitReadLock();
             stream.ReleaseRecreate();
         }
+        // A failed write-lock barrier must also release the claim.
+        lifetimeLock.EnterReadLock();
+        try { Assert.Throws<LockRecursionException>(stream.ClaimRecreate); }
+        finally { lifetimeLock.ExitReadLock(); }
+        stream.ClaimRecreate();
+        stream.ReleaseRecreate();
+
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        Assert.Throws<ObjectDisposedException>(() => sdk.RecreateStream(stream));
+        stream.ClaimRecreate();
+        stream.ReleaseRecreate();
     }
 
     [Test]
@@ -82,6 +73,15 @@ public class ArrowRecreateTests
             var operation = stream.WithRecreateOperationAsync(_ => completion.Task, cts.Token);
             var ex = Assert.Throws<ZerobusException>(() => stream.Flush());
             Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            foreach (var call in new Func<Task>[] { () => stream.FlushAsync(), () => stream.CloseAsync() })
+            {
+                Task? task = null;
+                Assert.DoesNotThrow(() => task = call());
+                var asyncError = Assert.ThrowsAsync<ZerobusException>(async () => await task!.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.That(asyncError!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+                Assert.That(asyncError.IsRetryable, Is.False);
+                Assert.That(asyncError.RawMessage, Is.EqualTo("The source stream is already claimed for recreation."));
+            }
             cts.Cancel();
             Assert.That(operation.IsCompleted, Is.False);
             completion.SetResult(7);
@@ -97,34 +97,150 @@ public class ArrowRecreateTests
     }
 
     [Test]
-    public async Task RecreateOperation_CancelWhileDraining_DoesNotSchedule()
+    public async Task RecreateAsync_CancelBeforeScheduling_ReleasesClaim()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
         var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var disposed = typeof(ZerobusArrowStream).GetField("_disposed", flags)!;
+        var claimed = typeof(ZerobusArrowStream).GetField("_recreateClaimed", flags)!;
         var completion = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
         using var cts = new CancellationTokenSource();
         try
         {
             var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
             Func<IntPtr, Task<long>> start = _ => completion.Task;
             var pending = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, CancellationToken.None])!;
-            stream.ClaimRecreate();
-            var scheduled = false;
-            var recreate = stream.WithRecreateOperationAsync(_ => { scheduled = true; return Task.FromResult(1); }, cts.Token);
+            var recreate = sdk.RecreateStreamAsync(stream, cts.Token);
             Assert.That(recreate.IsCompleted, Is.False);
             cts.Cancel();
-            Assert.CatchAsync<OperationCanceledException>(async () => await recreate);
-            Assert.That(scheduled, Is.False);
+            Assert.CatchAsync<OperationCanceledException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(SpinWait.SpinUntil(() => (int)claimed.GetValue(stream)! == 0, TimeSpan.FromSeconds(10)), Is.True);
+            stream.ClaimRecreate(); // No manual release before this claim.
+            stream.ReleaseRecreate();
+            Assert.That(disposed.GetValue(stream), Is.EqualTo(0));
             completion.SetResult(0);
-            await pending;
+            await pending.WaitAsync(TimeSpan.FromSeconds(10));
         }
         finally
         {
             completion.TrySetResult(0);
+            ptr.SetValue(stream, IntPtr.Zero);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Test]
+    public async Task RecreateAsync_CancelWhileBarrierBlocked_ReleasesClaimAfterBarrier()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var claimed = typeof(ZerobusArrowStream).GetField("_recreateClaimed", flags)!;
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusArrowStream).GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var cts = new CancellationTokenSource();
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var holder = Task.Factory.StartNew(() =>
+        {
+            lifetimeLock.EnterReadLock();
+            try { entered.SetResult(); release.Wait(TimeSpan.FromSeconds(60)); }
+            finally { lifetimeLock.ExitReadLock(); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task<Task<ZerobusArrowStream>>? invocation = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            invocation = Task.Factory.StartNew(() => sdk.RecreateStreamAsync(stream, cts.Token));
+            var recreate = await invocation.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(recreate.IsCompleted, Is.False);
+            cts.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Throws<ZerobusException>(stream.ClaimRecreate);
+            release.Set();
+            await holder.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(SpinWait.SpinUntil(() => (int)claimed.GetValue(stream)! == 0, TimeSpan.FromSeconds(10)), Is.True);
+            stream.ClaimRecreate();
+            stream.ReleaseRecreate();
+        }
+        finally
+        {
+            cts.Cancel();
+            release.Set();
+            await holder.WaitAsync(TimeSpan.FromSeconds(10));
+            if (invocation is not null)
+            {
+                try { await (await invocation.WaitAsync(TimeSpan.FromSeconds(10))).WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (OperationCanceledException) { }
+            }
+            Assert.That(SpinWait.SpinUntil(() => (int)claimed.GetValue(stream)! == 0, TimeSpan.FromSeconds(10)), Is.True);
+            ptr.SetValue(stream, IntPtr.Zero);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+#if DEBUG
+    [Test]
+    public async Task RecreateAsync_SchedulingFailure_ReleasesClaim()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var disposed = typeof(ZerobusArrowStream).GetField("_disposed", flags)!;
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        try
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new InvalidOperationException("schedule failed");
+            var recreate = sdk.RecreateStreamAsync(stream);
+            var error = Assert.ThrowsAsync<InvalidOperationException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(error!.Message, Is.EqualTo("schedule failed"));
+            stream.ClaimRecreate();
+            stream.ReleaseRecreate();
+            Assert.That(disposed.GetValue(stream), Is.EqualTo(0));
+        }
+        finally
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = null;
+            ptr.SetValue(stream, IntPtr.Zero);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+#endif
+
+    [Test]
+    public async Task RecreateOperation_AfterFailedPendingClose_RunsOnce()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var closeField = typeof(ZerobusArrowStream).GetField("_pendingClose", flags)!;
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        closeField.SetValue(stream, close.Task);
+        var calls = 0;
+        try
+        {
+            stream.ClaimRecreate();
+            var recreate = stream.WithRecreateOperationAsync(source =>
+            {
+                calls++;
+                Assert.That(source, Is.EqualTo(new IntPtr(1)));
+                return Task.FromResult(7);
+            }, CancellationToken.None);
+            Assert.That(calls, Is.Zero);
+            Assert.That(recreate.IsCompleted, Is.False);
+            close.SetException(new InvalidOperationException("close failed"));
+            Assert.That(await recreate.WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(7));
+            Assert.That(calls, Is.EqualTo(1));
+        }
+        finally
+        {
+            close.TrySetResult();
+            closeField.SetValue(stream, null);
             stream.ReleaseRecreate();
             ptr.SetValue(stream, IntPtr.Zero);
-            await stream.DisposeAsync();
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
 
