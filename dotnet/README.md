@@ -227,7 +227,8 @@ header.
 
 TLS is on by default and uses the system CA certificates. To trust a private CA,
 use mutual TLS, or check the server certificate against another name, call the
-`Tls*` builder methods:
+`Tls*` builder methods. These settings apply to the Zerobus gRPC channel, not to
+the OAuth token request to the workspace URL.
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()

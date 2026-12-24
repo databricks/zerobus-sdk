@@ -209,8 +209,11 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// more CAs. The SDK copies the value before it returns.
     /// </summary>
     /// <remarks>
-    /// The SDK checks the data when a stream connects. PEM data with no certificate is
-    /// ignored. It fails with a non-retryable error only when no trusted CA is left
+    /// The SDK checks the data when a stream connects. Invalid data fails with a
+    /// non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/> error, unless the
+    /// settings also use files (then the error is a retryable
+    /// <see cref="ZerobusErrorCode.ChannelCreation"/> error). PEM data with no certificate
+    /// is ignored. It fails with a non-retryable error only when no trusted CA is left
     /// (see <see cref="TlsWithoutNativeRoots"/>). This method turns TLS on, and the last
     /// call between it and <see cref="DisableTls"/> wins.
     /// </remarks>
@@ -260,14 +263,16 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the client certificate chain and private key for mutual TLS, in PEM format.
-    /// This replaces any earlier client identity. The SDK copies the values before it returns.
+    /// Sets the client certificate chain and private key for mutual TLS on the Zerobus
+    /// channel, in PEM format. This replaces any earlier client identity. The SDK copies
+    /// the values before it returns.
     /// </summary>
     /// <remarks>
     /// The SDK checks the data when a stream connects. Invalid data fails with a
-    /// non-retryable error, unless the settings also use files (then the error is
-    /// retryable). This method turns TLS on, and the last call between it and
-    /// <see cref="DisableTls"/> wins.
+    /// non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/> error, unless the
+    /// settings also use files (then the error is a retryable
+    /// <see cref="ZerobusErrorCode.ChannelCreation"/> error). This method turns TLS on,
+    /// and the last call between it and <see cref="DisableTls"/> wins.
     /// </remarks>
     /// <param name="certificate">The certificate chain PEM text.</param>
     /// <param name="privateKey">The private key PEM text.</param>
@@ -287,8 +292,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the client certificate chain and private key for mutual TLS from two PEM files.
-    /// This replaces any earlier client identity.
+    /// Sets the client certificate chain and private key for mutual TLS on the Zerobus
+    /// channel from two PEM files. This replaces any earlier client identity.
     /// </summary>
     /// <remarks>
     /// The SDK reads the files when a stream connects and again on each connect, so changed
@@ -320,8 +325,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the name the server certificate is checked against: a DNS name or an IP
-    /// address, with no scheme or port. This replaces any earlier domain name.
+    /// Sets the name the Zerobus channel checks the server certificate against: a DNS
+    /// name or an IP address, with no scheme or port. This replaces any earlier domain
+    /// name.
     /// </summary>
     /// <remarks>
     /// This method checks the value at once. This method turns TLS on, and the last call

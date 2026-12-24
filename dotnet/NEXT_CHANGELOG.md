@@ -442,6 +442,10 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `ZerobusSdkBuilder.TlsCaCertificatePem(string)`,
+  `TlsCaCertificateFile(string)`, `TlsClientIdentityPem(string, string)`,
+  `TlsClientIdentityFiles(string, string)`, `TlsDomainName(string)`, and
+  `TlsWithoutNativeRoots()`.
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
