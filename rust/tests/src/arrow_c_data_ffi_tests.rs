@@ -1606,8 +1606,11 @@ mod ffi_async_tests {
     use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use databricks_zerobus_ingest_sdk::internal::arrow_stream_has_ingested_c_data;
-    use databricks_zerobus_ingest_sdk::ZerobusArrowStream;
+    use databricks_zerobus_ingest_sdk::internal::{
+        arrow_admission_ticket, arrow_admission_ticket_timed, arrow_stream_has_ingested_c_data,
+        close_arrow_stream_ordered, flush_arrow_stream_ordered,
+    };
+    use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusArrowStream, ZerobusSdk};
     use tonic::Status;
     use zerobus_ffi::{
         zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
@@ -2426,10 +2429,10 @@ mod ffi_async_tests {
         assert_eq!(outcome.error_code, code);
     }
 
-    /// Real time: the FFI runtime is a process-wide Tokio runtime, so it cannot be
-    /// paused. The held ack keeps an early flush visible; a slow runner can only hide
-    /// that regression, never fail a correct build.
-    const ORDER_ACK_HOLD_MS: u64 = 1_500;
+    /// Paused test time. The mock runs on the test runtime, so its held ack waits for
+    /// `tokio::time::advance`. The FFI runtime keeps real time and its timers are not
+    /// paused. The hold length only sets the advance target.
+    const ORDER_ACK_HOLD_MS: u64 = 60_000;
 
     #[tokio::test]
     async fn ffi_async_submissions_keep_order_and_flush() -> Result<(), Box<dyn std::error::Error>>
@@ -2464,6 +2467,9 @@ mod ffi_async_tests {
                     create_ffi_stream_with(server_url, Arc::clone(&schema), empty_headers, options)
                         .await
                         .map_err(|(message, _, _)| message)?;
+                // Pause after startup. The mock's batch 1 ack now waits for `advance`.
+                tokio::time::pause();
+                let delayed_ack_armed = server.delayed_ack_armed();
                 let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
                 let (reached, proceed) = stream_ref.arm_ingest_admission_barrier().await;
                 let mut admission_gate = TestBarrierGuard(Some(proceed));
@@ -2503,10 +2509,18 @@ mod ffi_async_tests {
                 .await;
                 body_reached.notified().await;
                 body_gate.release();
+                // Batch 1 is on the mock with its ack held. Batches 1 to 63 were
+                // submitted before flush, so flush ends only after batch 63 is
+                // acknowledged. A flush that captured offset 0 ends here, and this
+                // check catches it. A correct build cannot end flush while the ack is held.
+                delayed_ack_armed.notified().await;
+                assert!(
+                    flush.receiver.try_recv().is_err(),
+                    "flush ended while batch 1's ack was held"
+                );
+                // One extra millisecond: tokio fires a timer only after its deadline.
+                tokio::time::advance(Duration::from_millis(ORDER_ACK_HOLD_MS + 1)).await;
                 expect_ordered(&mut flush, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
-                // Batches 1 to 63 were submitted before flush, so flush ends only after
-                // the last one is acknowledged. A flush that captured offset 0 ends while
-                // batch 1's ack is held and later batches cannot be sent yet.
                 assert_eq!(
                     server.get_batch_count().await,
                     64,
@@ -2568,7 +2582,10 @@ mod ffi_async_tests {
 
         expect_bool_err(&mut flush.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
         let outcome = next_outcome(&mut wait.receiver).await;
-        assert!(!outcome.success, "wait behind an expired turn must fail");
+        assert!(
+            !outcome.success,
+            "wait for a never-acked offset must time out"
+        );
         assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
         // The held batch never acks, and close has not been scheduled to wake ingest.
         assert_eq!(
@@ -2593,6 +2610,178 @@ mod ffi_async_tests {
         held.release();
         free_ffi_handles(sdk, stream).await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_wait_and_close_succeed_on_acked_batches_behind_a_held_turn(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A turn that never comes back still lets finished work succeed: a wait takes
+        // no turn, and a close whose budget runs out succeeds when its batches are acked.
+        let (_mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let mut options = default_arrow_options();
+        options.flush_timeout_ms = BOUNDED_ADMISSION_TIMEOUT_MS;
+        let (sdk, stream) =
+            create_ffi_stream_with(server_url, Arc::clone(&schema), empty_headers, options)
+                .await
+                .map_err(|(message, _, _)| message)?;
+        let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+        let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
+        expect_offset_ok(&mut ingest.receiver, 0).await;
+        let mut acked = schedule_flush_recorded(stream);
+        expect_bool_ok(&mut acked.receiver, true).await;
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+        let held = arrow_admission_ticket(stream_ref).wait().await;
+        let mut wait = schedule_wait_recorded(stream, 0);
+        expect_bool_ok(&mut wait.receiver, true).await;
+        let mut close = schedule_close_recorded(stream);
+        expect_bool_ok(&mut close.receiver, true).await;
+        drop(held);
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    /// Paused time. Ordered admission and its wait share one `flush_timeout_ms` budget
+    /// counted from submission. The earlier turn is released at 75 ms, so the call must
+    /// still end at the 100 ms budget, not 175 ms.
+    const SHARED_BUDGET_MS: u64 = 100;
+    const SHARED_BUDGET_RELEASE_MS: u64 = 75;
+
+    /// A stream with one batch whose mock ack is held. The stream is built in real time,
+    /// then time is paused so the test drives every deadline.
+    async fn shared_budget_stream(
+    ) -> Result<(MockFlightServer, ZerobusSdk, ZerobusArrowStream), Box<dyn std::error::Error>>
+    {
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::BatchAck {
+                    ack_up_to_offset: 0,
+                    delay_ms: ORDER_ACK_HOLD_MS,
+                    ack_up_to_records: 1,
+                }],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        let schema = create_test_arrow_schema();
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(crate::utils::TestHeadersProvider::default()))
+            .arrow(schema.clone())
+            .flush_timeout_ms(SHARED_BUDGET_MS)
+            .build_arrow()
+            .await?;
+        tokio::time::pause();
+        let delayed_ack_armed = mock_server.delayed_ack_armed();
+        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+        assert_eq!(stream.ingest_batch(batch).await?, 0);
+        delayed_ack_armed.notified().await;
+        Ok((mock_server, sdk, stream))
+    }
+
+    /// Moves paused time one millisecond at a time until `op` completes, and returns
+    /// its output. Stepping keeps each timer expiry visible to the runtime.
+    async fn advance_until_done<F: std::future::Future>(
+        mut op: std::pin::Pin<&mut F>,
+    ) -> F::Output {
+        let budget = Duration::from_millis(SHARED_BUDGET_MS + 10);
+        let start = tokio::time::Instant::now();
+        loop {
+            if let std::task::Poll::Ready(output) = futures::poll!(op.as_mut()) {
+                return output;
+            }
+            assert!(
+                start.elapsed() < budget,
+                "operation outlived its {SHARED_BUDGET_MS} ms budget"
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn ordered_flush_budget_includes_admission_wait() -> Result<(), Box<dyn std::error::Error>>
+    {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (_server, _sdk, stream) = shared_budget_stream().await?;
+                let start = tokio::time::Instant::now();
+                let held = arrow_admission_ticket(&stream).wait().await;
+                let later = arrow_admission_ticket_timed(&stream);
+                let flush = flush_arrow_stream_ordered(&stream, later);
+                tokio::pin!(flush);
+                assert!(
+                    futures::poll!(flush.as_mut()).is_pending(),
+                    "flush must wait for the earlier turn"
+                );
+                tokio::time::advance(Duration::from_millis(SHARED_BUDGET_RELEASE_MS)).await;
+                drop(held);
+                let result = advance_until_done(flush.as_mut()).await;
+                assert!(result.is_err(), "flush must time out while its ack is held");
+                // Timers fire one tick after their deadline, so the budget ends at 101 ms.
+                assert_eq!(
+                    start.elapsed(),
+                    Duration::from_millis(SHARED_BUDGET_MS + 1),
+                    "admission wait must not restart the flush budget"
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    /// The SDK drains for 500 ms after the close deadline before it finishes close.
+    const CLOSE_DRAIN_MS: u64 = 500;
+
+    #[tokio::test]
+    async fn ordered_close_budget_includes_admission_wait() -> Result<(), Box<dyn std::error::Error>>
+    {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (_server, _sdk, stream) = shared_budget_stream().await?;
+                let start = tokio::time::Instant::now();
+                let held = arrow_admission_ticket(&stream).wait().await;
+                let later = arrow_admission_ticket_timed(&stream);
+                let close = close_arrow_stream_ordered(&stream, later);
+                tokio::pin!(close);
+                assert!(
+                    futures::poll!(close.as_mut()).is_pending(),
+                    "close must wait for the earlier turn"
+                );
+                tokio::time::advance(Duration::from_millis(SHARED_BUDGET_RELEASE_MS)).await;
+                drop(held);
+                let result = loop {
+                    if let std::task::Poll::Ready(result) = futures::poll!(close.as_mut()) {
+                        break result;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(1),
+                        "close outlived its deadline and drain"
+                    );
+                    tokio::time::advance(Duration::from_millis(1)).await;
+                };
+                assert!(result.is_err(), "close must fail while its ack is held");
+                // The drain starts at the close deadline, so close ends one drain later.
+                // A restarted budget would end about 75 ms later. Timer ticks add a few ms.
+                let finished = start.elapsed();
+                let expected = Duration::from_millis(SHARED_BUDGET_MS + CLOSE_DRAIN_MS);
+                assert!(
+                    finished >= expected && finished <= expected + Duration::from_millis(10),
+                    "admission wait must not restart the close deadline, finished at {finished:?}"
+                );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test]
@@ -3278,6 +3467,14 @@ mod ffi_async_tests {
         let queued = next_outcome(&mut queued_ingest.receiver).await;
         assert_eq!(queued.value, ArrowAsyncValue::Offset(-1));
         assert!(!queued.success);
+        assert!(
+            matches!(
+                queued.error_code,
+                ZEROBUS_ERROR_INVALID_STATE | ZEROBUS_ERROR_STREAM_CLOSED
+            ),
+            "unexpected queued ingest error code: {}",
+            queued.error_code
+        );
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 1);
 
         free_sdk(sdk).await;
