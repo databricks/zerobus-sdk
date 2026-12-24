@@ -2628,8 +2628,21 @@ mod ffi_async_tests {
         let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
         let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
         expect_offset_ok(&mut ingest.receiver, 0).await;
-        let mut acked = schedule_flush_recorded(stream);
-        expect_bool_ok(&mut acked.receiver, true).await;
+        // The FFI runtime keeps real time, so a loaded runner can run out of the short
+        // flush budget before the ack arrives. A timed-out flush is retryable: flush again.
+        loop {
+            let mut acked = schedule_flush_recorded(stream);
+            let outcome = next_outcome(&mut acked.receiver).await;
+            if outcome.success {
+                assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
+                break;
+            }
+            assert!(
+                outcome.is_retryable,
+                "setup flush failed: {:?}",
+                outcome.error_code
+            );
+        }
 
         let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
         let held = arrow_admission_ticket(stream_ref).wait().await;
