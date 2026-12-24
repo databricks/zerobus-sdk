@@ -96,10 +96,9 @@
   throw a non-retryable `ZerobusException`. Before, on 64-bit targets a `max_inflight_requests`
   value up to 1,152,921,504,606,846,975 crashed the process; a larger one, and any
   `max_inflight_batches` value above its maximum, made stream creation throw a generic panic
-  `ZerobusException`. A value
-  below the maximum whose memory cannot be reserved also makes stream creation throw a
-  non-retryable `ZerobusException`; on Linux, the OS can still kill the process later if it
-  overcommits memory. In-flight batches allocate nothing up front.
+  `ZerobusException`. A value below the maximum whose memory cannot be reserved also makes
+  stream creation throw a non-retryable `ZerobusException`; on Linux, the OS can still kill
+  the process later if it overcommits memory. In-flight batches allocate nothing up front.
 - Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `is_retryable() == false`.

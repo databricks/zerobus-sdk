@@ -91,9 +91,12 @@
 - `PersistentStreamBuilder.max_inflight_requests` above 576,460,752,303,423,487 on 64-bit
   targets (268,435,455 on 32-bit targets) now makes stream creation raise a non-retryable
   error, and so do `max_inflight_records` above 268,435,455 and `max_inflight_batches` above
-  536,870,911 on 32-bit targets. Before, such values crashed the process. A value below the
-  maximum whose memory cannot be reserved also makes stream creation raise a non-retryable
-  error; on Linux, the OS can still kill the process later if it overcommits memory.
+  536,870,911 on 32-bit targets. Before, a `max_inflight_requests` or `max_inflight_records`
+  value up to 1,152,921,504,606,846,975 on 64-bit targets (536,870,911 on 32-bit targets)
+  crashed the process; a larger one, and any `max_inflight_batches` value above its maximum,
+  raised a generic panic exception. A value below the maximum whose memory cannot be reserved
+  also makes stream creation raise a non-retryable error; on Linux, the OS can still kill the
+  process later if it overcommits memory.
 - Ingest after `close()` now raises the non-retryable `NonRetriableException` instead
   of the retryable `ZerobusException`. It still subclasses `ZerobusException`, so broad
   `except` handlers keep working. Ingest after a terminal stream failure now surfaces
