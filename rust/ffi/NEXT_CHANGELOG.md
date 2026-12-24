@@ -189,6 +189,10 @@
   change does not apply. No ABI change.
   Migration: ingest on a failed stream can now report a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+
+- Slow headers providers no longer hold up unrelated work on the native runtime.
+  The callback still completes synchronously before the SDK reads its result.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

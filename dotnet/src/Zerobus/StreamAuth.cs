@@ -145,6 +145,49 @@ public abstract class StreamAuth
         return new FederatedAuth(idpTokenSupplier, clientId);
     }
 
+    /// <summary>Obtains headers asynchronously during creation and recovery.</summary>
+    /// <remarks>
+    /// The token is shared by all streams using this authentication value. Cancel it
+    /// to stop supplying credentials, including on future recovery attempts.
+    /// </remarks>
+    public static StreamAuth HeadersAsync(IAsyncHeadersProvider provider, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        return Headers(new AsyncHeadersAdapter(provider, cancellationToken));
+    }
+
+    /// <summary>Exchanges tokens from an asynchronous identity provider.</summary>
+    /// <param name="tokenSupplier">Thread-safe supplier of a fresh external token on demand.</param>
+    /// <param name="clientId">Service principal ID, or null for account-level federation.</param>
+    /// <param name="cancellationToken">Shared by all streams using this authentication value.
+    /// Cancel it to stop supplying tokens on future refresh attempts.</param>
+    public static StreamAuth FederatedAsync(Func<CancellationToken, Task<string>> tokenSupplier,
+        string? clientId = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tokenSupplier);
+        string Supply() => InvokeAsync(tokenSupplier, cancellationToken);
+        return clientId is null ? Federated(Supply) : Federated(Supply, clientId);
+    }
+
+    // The C callback contract is synchronous. Run user code without a caller's
+    // synchronization context, including when a sync create originates on a UI thread.
+    private static T InvokeAsync<T>(Func<CancellationToken, Task<T>> callback, CancellationToken token)
+    {
+        try
+        {
+            return Task.Run(() => callback(token), token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw new ZerobusException("The credential supplier was canceled.", isRetryable: false);
+        }
+    }
+
+    private sealed class AsyncHeadersAdapter(IAsyncHeadersProvider provider, CancellationToken token) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => InvokeAsync(provider.GetHeadersAsync, token);
+    }
+
     /// <summary>The <see cref="OAuth"/> variant.</summary>
     internal sealed class OAuthCredentials : StreamAuth
     {

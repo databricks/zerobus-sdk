@@ -460,6 +460,11 @@ has only a synchronous one; for async federated auth, use
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 | Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
+A headers provider runs synchronously on an SDK thread. While it runs, the
+multithreaded runtime can schedule unrelated streams on other workers.
+Bound the time spent fetching credentials and avoid reentering the stream
+from the callback. A blocked callback can outlive the stream.
+
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
 that size. Set `struct_size` to the size written, at most the supplied size;

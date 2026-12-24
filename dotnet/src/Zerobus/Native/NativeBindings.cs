@@ -803,6 +803,14 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
     public static extern void SdkBuilderFree(IntPtr builder);
 
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial void SdkBuilderTokenCacheEnabled(IntPtr builder, [MarshalAs(UnmanagedType.U1)] bool enabled);
+
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial void SdkBuilderTokenRefreshBufferMs(IntPtr builder, ulong bufferMs);
+
     // --- OAuth token ---
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_token")]

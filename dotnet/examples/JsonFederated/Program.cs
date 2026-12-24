@@ -17,11 +17,10 @@ var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
 // The SDK calls this on its own native threads, possibly at the same time, so
 // it must be thread-safe. It reads the file on every call: platforms that
 // issue identity-provider tokens rotate the file before the token expires.
-string IdpTokenSupplier() => File.ReadAllText(idpTokenFile).Trim();
+async Task<string> IdpTokenSupplier(CancellationToken cancellationToken) =>
+    (await File.ReadAllTextAsync(idpTokenFile, cancellationToken)).Trim();
 
-var auth = string.IsNullOrEmpty(clientId)
-    ? StreamAuth.Federated(IdpTokenSupplier)
-    : StreamAuth.Federated(IdpTokenSupplier, clientId);
+var auth = StreamAuth.FederatedAsync(IdpTokenSupplier, string.IsNullOrEmpty(clientId) ? null : clientId);
 
 // Create SDK instance.
 using var sdk = ZerobusSdk.CreateBuilder()

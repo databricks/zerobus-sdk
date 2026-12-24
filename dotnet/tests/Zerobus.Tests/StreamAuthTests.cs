@@ -12,6 +12,25 @@ namespace Databricks.Zerobus.Tests;
 [NonParallelizable]
 public class StreamAuthTests
 {
+    [Test]
+    public void TokenRefreshBufferRequiresNonnegativeWholeMilliseconds()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.TokenRefreshBuffer(TimeSpan.FromTicks(1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.TokenRefreshBuffer(TimeSpan.FromSeconds(-1)));
+        builder.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenCacheEnabled(true));
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenRefreshBuffer(TimeSpan.Zero));
+    }
+
+    [Test]
+    public void AsyncFactoriesValidateSuppliers()
+    {
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.HeadersAsync(null!));
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.FederatedAsync(null!));
+        Assert.Throws<ArgumentException>(() => StreamAuth.FederatedAsync(_ => Task.FromResult("external"), " "));
+    }
+
     [TestCase(null, "secret", "clientId", true)]
     [TestCase("id", null, "clientSecret", true)]
     [TestCase("", "secret", "clientId", false)]

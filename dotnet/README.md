@@ -438,6 +438,15 @@ See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/ma
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
+Use `StreamAuth.FederatedAsync` when the identity provider supplies tokens asynchronously,
+or `StreamAuth.HeadersAsync` with an `IAsyncHeadersProvider` for custom request headers.
+Both accept a cancellation token shared by every stream that reuses that authentication
+value. Cancellation is terminal for both adapters. Cancel the token to stop future
+credential requests as well as the current request.
+On the SDK builder, `TokenCacheEnabled(false)` disables the per-SDK OAuth and federated
+token cache. `TokenRefreshBuffer(TimeSpan)` sets the proactive refresh window in whole
+milliseconds. The default is five minutes; zero disables proactive refresh.
+
 #### Avro streams (Beta)
 
 **Beta:** Avro uses pre-encoded binary datums and supports ephemeral streams only.

@@ -71,6 +71,12 @@
   close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- Builder setters for the endpoint, workspace URL, SDK identifier and application name
+  now reject embedded NUL characters.
+- Added `IAsyncHeadersProvider` and async credential suppliers via `StreamAuth.HeadersAsync` and
+  `StreamAuth.FederatedAsync`. The SDK builder can disable token caching or
+  set the proactive refresh window with `TokenCacheEnabled` and `TokenRefreshBuffer`.
+
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any

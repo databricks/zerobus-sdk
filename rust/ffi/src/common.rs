@@ -1047,7 +1047,17 @@ impl CallbackHeadersState {
         let buffer_size = std::mem::size_of::<CHeaders>();
         let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
         c_headers.struct_size = buffer_size;
-        (self.callback)(self.user_data, &mut c_headers);
+        // Providers may wait for credentials on another thread. Allow Tokio to
+        // keep serving unrelated streams even when all workers enter callbacks.
+        // The callback still runs inline and borrows the same output buffer.
+        let mut invoke = || (self.callback)(self.user_data, &mut c_headers);
+        if tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+            runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(invoke);
+        } else {
+            invoke();
+        }
 
         // Do not use read_sized_struct here: an oversize value must not make
         // us read past the buffer we actually gave to the callback.

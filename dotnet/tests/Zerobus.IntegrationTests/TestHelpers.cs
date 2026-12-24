@@ -221,7 +221,7 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         _app = app;
     }
 
-    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body)
+    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body, Action<IFormCollection>? onRequest = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -238,6 +238,7 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         app.MapPost("/oidc/v1/token", async context =>
         {
             var form = await context.Request.ReadFormAsync();
+            onRequest?.Invoke(form);
             Volatile.Write(ref fixture._lastForm, form.ToDictionary(pair => pair.Key, pair => pair.Value.ToString()));
             Volatile.Write(ref fixture._lastAuthorization, context.Request.Headers.Authorization.ToString());
             Interlocked.Increment(ref fixture._requestCount);
