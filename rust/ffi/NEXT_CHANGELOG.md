@@ -54,7 +54,8 @@
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
-  rejects sources that imported C Data.
+  rejects sources that imported C Data. To recreate such a source, use the Beta
+  `zerobus_sdk_recreate_arrow_stream_with_copy` and `_with_copy_async`.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
 
@@ -266,7 +267,9 @@
 
 - Already scheduled async Arrow operations keep the stream alive after
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
-  streams, free aborts them. Free drops unacknowledged batches for both kinds. To
+  streams, free aborts them, except a pending
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async`: free waits for its copy, and the
+  recreate then continues. Free drops unacknowledged batches for both kinds. To
   keep the data, wait for every ingest callback, then call
   `zerobus_arrow_stream_close` or wait for a successful
   `zerobus_arrow_stream_close_async` callback, then free; if close fails, read

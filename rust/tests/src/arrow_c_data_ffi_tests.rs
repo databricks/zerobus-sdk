@@ -2203,7 +2203,9 @@ mod ffi_async_tests {
     #[tokio::test]
     async fn ffi_recreate_with_copy_replays_c_data_sync_async_and_ipc(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        for (use_c_data, asynchronous) in [(true, false), (true, true), (false, false)] {
+        for (use_c_data, asynchronous) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
             let (server, url) = start_mock_flight_server().await?;
             server
                 .inject_responses(

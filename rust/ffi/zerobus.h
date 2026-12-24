@@ -2131,7 +2131,8 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  * copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
  * before it sends the batches. IPC-only sources are replayed without an extra
  * copy. The copy needs extra memory equal to the unacknowledged data, plus
- * temporary IPC buffers. A copy failure returns `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * temporary IPC buffers. A copy failure returns
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
  * Do not race this call with source ingestion or free. The source stays
  * valid and the caller must free it. On success, the re-sent batches are
  * queued, not necessarily durable. The caller owns the new stream and frees it
@@ -2156,7 +2157,8 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
  * the task copies each unacknowledged batch through Arrow IPC into SDK-owned
  * buffers before it sends the batches. IPC-only sources are replayed without
  * an extra copy. The copy needs extra memory equal to the unacknowledged data,
- * plus temporary IPC buffers. A copy failure reports `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * plus temporary IPC buffers. A copy failure reports
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
  * Do not ingest into the source until the callback runs. Do not
  * race scheduling with source free. After this call returns, the caller may
  * free the source at any time, including in the callback; the pending recreate

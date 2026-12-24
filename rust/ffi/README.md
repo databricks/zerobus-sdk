@@ -183,25 +183,24 @@ columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
-`zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async`
-re-send the unacknowledged batches of a closed Arrow stream. The synchronous call
-rejects an open source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects
-a source that imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
-The async call rejects C Data already imported at scheduling first, without a callback;
-otherwise an open source fails in the callback. To recreate a C Data source, use the `_with_copy` forms
-below. Do not race a synchronous call with
-source ingestion or free. For an async call, do not ingest into the source until the
-callback runs, and do not race scheduling with free. After the async call returns, the
-caller may free the source at any time, including in the callback; the pending recreate
-keeps its own reference. The caller must still free the source.
-The new stream uses the source's table, options, and auth callback with its `user_data`;
-`free_user_data` runs after the last of these streams is freed. Success means the re-sent
-batches are queued, not necessarily durable; flush the new stream to confirm durability.
-After success, recover from the new stream; recreating from the same source again re-sends
-its batches. A failed recreation can have re-sent batches already; a retry can send them
-twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
-close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
-that work to another thread.
+`zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async` re-send
+the unacknowledged batches of a closed Arrow stream. The synchronous call rejects an open
+source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects a source that
+imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. The async call
+rejects C Data already imported at scheduling first, without a callback; otherwise an open
+source fails in the callback. To recreate a C Data source, use the `_with_copy` forms
+below. Do not race a synchronous call with source ingestion or free. For an async call, do
+not ingest into the source until the callback runs, and do not race scheduling with free.
+After the async call returns, the caller may free the source at any time, including in the
+callback; the pending recreate keeps its own reference. The caller must still free the
+source. The new stream uses the source's table, options, and auth callback with its
+`user_data`; `free_user_data` runs after the last of these streams is freed. Success means
+the re-sent batches are queued, not necessarily durable; flush the new stream to confirm
+durability. After success, recover from the new stream; recreating from the same source
+again re-sends its batches. A failed recreation can have re-sent batches already; a retry
+can send them twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such
+as flush, close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this
+thread; hand that work to another thread.
 
 `zerobus_sdk_recreate_arrow_stream_with_copy` and
 `zerobus_sdk_recreate_arrow_stream_with_copy_async` are Beta: their names and shapes may
@@ -211,7 +210,8 @@ the unacknowledged data, plus temporary IPC buffers. A copy failure returns
 `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing. IPC-only sources are replayed without an
 extra copy. The async form reports an open source, C Data included, in its callback with
 `ZEROBUS_ERROR_INVALID_STATE`. Free of a C Data source waits until a pending async copy
-finishes.
+finishes. The rules above apply to the `_with_copy` forms, including no synchronous call on
+an SDK runtime thread.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
@@ -241,17 +241,19 @@ Flush and close cover only ingests that have an offset when they start. Call clo
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
 
-For an IPC-only stream, pending operations still run after free, and the
-stream runs with them, headers-provider and token callbacks included, until the
-last one completes. Without a `free_user_data` hook, nothing tells the caller
-when `user_data` is safe to free. To free it, pass a `free_user_data` hook: it
-runs only after the last headers-provider or token callback has returned. For a
-C Data stream, free aborts them: pending operations fail, except an ingest that
-already queued its batch, which still reports its offset. A headers-provider or
-token callback can still be running when free returns; `free_user_data` runs
-after it returns. Do not call any function on a handle concurrently with free.
-Already-scheduled work and its completion callbacks may continue. The header
-describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the stream
+runs with them, headers-provider and token callbacks included, until the last
+one completes. Without a `free_user_data` hook, nothing tells the caller when
+`user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs
+only after the last headers-provider or token callback has returned. For a C
+Data stream, free aborts them: pending operations fail, except an ingest that
+already queued its batch, which still reports its offset, and a pending
+`zerobus_sdk_recreate_arrow_stream_with_copy_async`: free waits for its copy,
+and the recreate then continues. A headers-provider or token callback can still
+be running when free returns; `free_user_data` runs after it returns. Do not
+call any function on a handle concurrently with free. Already-scheduled work and
+its completion callbacks may continue. The header describes the C Data shutdown
+requirements.
 
 ## Cross-compilation
 
