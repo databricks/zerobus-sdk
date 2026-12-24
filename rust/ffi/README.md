@@ -212,8 +212,9 @@ also returns false for null, empty or malformed IPC, a schema mismatch, or an em
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
 return, so the caller can then release the IPC bytes. Sequential async calls on one
-stream are admitted in submission order. Concurrent calls from different threads have
-no defined relative order. Their callbacks can run in a different order. A callback
+stream are admitted in submission order: a call is ordered after every async call on the
+same stream that returned before it started, on any thread. Concurrent calls from
+different threads have no defined relative order. Their callbacks can run in a different order. A callback
 offset means the batch is queued, not durable. Callbacks run on SDK runtime threads;
 hand blocking FFI work, such as flush, close or wait, to another thread. Arrow free is
 permitted from a completion callback under its documented restrictions.
@@ -232,7 +233,8 @@ even if their callbacks have not run. The wait for earlier calls and the operati
 one `flush_timeout_ms` budget, counted from the call.
 `zerobus_arrow_stream_wait_for_offset_async`, flush, and close use this budget. If the
 budget runs out before a flush gets its turn, the flush covers nothing and reports the
-flush timeout. A close publishes anyway, so an ingest still blocked on capacity fails with
+flush timeout. A close publishes anyway, so every earlier async ingest that has not yet
+queued its batch (still waiting for its turn or for capacity) fails with
 `ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds only if the batches it covers are
 already acknowledged. A wait or flush still running when close starts can fail; use the
 close result instead. Synchronous calls are not ordered with async calls.

@@ -1359,8 +1359,9 @@ pub(crate) fn spawn_arrow_bool(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Sequential async calls on this stream are admitted in submission order. Callbacks
-/// may run in a different order. The callback offset means the batch is queued, not durable;
+/// Sequential async calls on this stream are admitted in submission order: a call is
+/// ordered after every async call on the same stream that returned before it started,
+/// on any thread. Callbacks may run in a different order. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
@@ -1438,8 +1439,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Sequential async calls on this stream are admitted in submission order. Callbacks
-/// may run in a different order. The callback offset means the batch is queued, not durable;
+/// Sequential async calls on this stream are admitted in submission order: a call is
+/// ordered after every async call on the same stream that returned before it started,
+/// on any thread. Callbacks may run in a different order. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
@@ -1516,11 +1518,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Sequential async calls on this stream are admitted in submission order; the
-/// acknowledgment wait does not block later admissions. Callbacks may run out of order.
+/// Sequential async calls on this stream are admitted in submission order: a call is
+/// ordered after every async call on the same stream that returned before it started,
+/// on any thread. The acknowledgment wait does not block later admissions. Callbacks may run out of order.
 /// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
 /// counted from this call. If the budget runs out before the offset is acknowledged, the
-/// callback reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
+/// callback reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1606,8 +1609,9 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// Covers all earlier sequentially submitted async ingests that succeed, even if
 /// their callbacks have not run. Callbacks may run in a different order.
 /// The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
-/// this call. If that wait runs out, close publishes anyway, so an ingest still blocked
-/// on capacity fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then has no time
+/// this call. If that wait runs out, close publishes anyway, so every earlier async
+/// ingest that has not yet queued its batch (still waiting for its turn or for capacity)
+/// fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then has no time
 /// left: it succeeds only if the batches it covers are already acknowledged, and otherwise
 /// reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 /// A wait or flush still running when close starts can fail; use the close result

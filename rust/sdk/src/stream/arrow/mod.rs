@@ -1085,6 +1085,8 @@ impl ZerobusArrowStream {
     ) -> ZerobusResult<()> {
         let submitted_at = ticket.issued_at();
         let deadline = self.admission_deadline(submitted_at)?;
+        // The turn orders this wait after earlier async calls, as the FFI docs
+        // promise. It is released at once, so later calls do not wait for the ack.
         drop(ticket.wait_until(deadline).await);
         self.wait_for_offset_internal(offset, "Waiting for acknowledgement", submitted_at)
             .await
