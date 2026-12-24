@@ -66,6 +66,9 @@ class TestNativeBindingSignatures(unittest.TestCase):
     def test_sync_create_unary_client_options_optional(self):
         self._assert_optional(core.sync.ZerobusSdk.create_unary_client, "options")
 
+    def test_async_create_unary_client_options_optional(self):
+        self._assert_optional(core.aio.ZerobusSdk.create_unary_client, "options")
+
     def test_unary_client_options_keywords(self):
         # Python 3.9 cannot derive a Signature from a PyO3 builtin type. Calling
         # the constructor verifies that every documented keyword binds.

@@ -792,6 +792,56 @@ class sync:
 class aio:
     """Asynchronous Zerobus SDK."""
 
+    class UnaryClient:
+        """Ingests JSON records into one table without opening a stream (async).
+
+        One client can be shared by many tasks; concurrent calls run in parallel.
+        An exception raised by HeadersProvider.get_headers() is not retried; the
+        call raises NonRetriableException.
+        """
+
+        def ingest_records(self, records: List[str] | List[Any]) -> Awaitable[UnaryIngestResult]:
+            """
+            Send the records in one call and return once they are durable.
+
+            Each record is JSON text or a JSON-serializable value. A retried batch can
+            be written more than once (at-least-once); see UnaryClientOptions.recovery.
+            An empty list sends nothing.
+            This native method converts records when called. The public async wrapper
+            converts records when its coroutine runs.
+
+            Args:
+                records: A list of records
+
+            Raises:
+                ValueError: A value has a circular reference (from json.dumps)
+                TypeError: A value is not JSON-serializable, or the batch is a single
+                    string, bytes-like value, or mapping, or is not iterable
+                NonRetriableException: A record is not exactly one JSON object, the
+                    batch is larger than max_ingest_payload_bytes, or the server gives
+                    a terminal rejection, such as INVALID_ARGUMENT, NOT_FOUND, or
+                    PERMISSION_DENIED
+                ZerobusException: A retryable error remains after retries
+            """
+            ...
+
+        def ingest_record(self, record: str | Any) -> Awaitable[UnaryIngestResult]:
+            """
+            Send one record and return once it is durable. Each call waits for the server.
+
+            Args:
+                record: JSON text or a JSON-serializable value
+
+            Raises:
+                ValueError: The value has a circular reference (from json.dumps)
+                TypeError: The value is not JSON-serializable
+                NonRetriableException: The record is not exactly one JSON object, it
+                    exceeds max_ingest_payload_bytes, or the server gives a terminal
+                    rejection
+                ZerobusException: A retryable error remains after retries
+            """
+            ...
+
     class ZerobusStream:
         """Manages a single, stateful stream for ingesting records (async)."""
 
@@ -1056,6 +1106,33 @@ class aio:
 
             Returns:
                 A new ZerobusStream
+            """
+            ...
+
+        async def create_unary_client(
+            self,
+            table_name: str,
+            options: Optional[UnaryClientOptions] = None,
+            *,
+            client_id: Optional[str] = None,
+            client_secret: Optional[str] = None,
+            headers_provider: Optional[HeadersProvider] = None,
+            personal_access_token: Optional[str] = None,
+            idp_supplier: Optional[IdpSupplier] = None,
+            databricks_client_id: Optional[str] = None,
+        ) -> "UnaryClient":
+            """
+            Create a unary client. Give exactly one authentication mode: client_id with
+            client_secret, headers_provider (called before every call attempt),
+            personal_access_token, or idp_supplier (with databricks_client_id for
+            workload identity federation).
+
+            Args:
+                table_name: Fully qualified table name
+                options: Optional unary client options
+
+            Returns:
+                A new UnaryClient
             """
             ...
 

@@ -62,7 +62,7 @@ The Zerobus Python SDK is a thin wrapper around the [Zerobus Rust SDK](../rust/)
 
 - **Rust-backed performance** - Native Rust implementation via PyO3 bindings for maximum throughput
 - **Sync and Async support** - Both synchronous and asynchronous Python APIs
-- **Unary ingestion** - For sparse traffic, send a JSON batch in one request with `create_unary_client()`, without opening a stream (sync SDK). See [Unary Client](#unary-client)
+- **Unary ingestion** - For sparse traffic, send a JSON batch in one request with `create_unary_client()`, without opening a stream. See [Unary Client](#unary-client)
 - **Automatic recovery** - Built-in retry and reconnection for transient failures
 - **Multiple serialization formats** - JSON, Protocol Buffers, Avro, and Arrow Flight ingestion
 - **OAuth 2.0 authentication** - Secure authentication with client credentials, automatically refreshed
@@ -315,7 +315,7 @@ See the [`examples/`](examples/) directory for complete runnable examples.
 
 ## Unary Client
 
-For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous SDK has it; the async SDK does not yet.
+For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous and async SDKs both have it.
 
 ```python
 import os
@@ -337,13 +337,27 @@ client = sdk.create_unary_client(
 client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name": "sensor-002", "temp": 23}'])
 ```
 
+The async SDK uses the same options and authentication. Await each batch call.
+
+```python
+from zerobus.sdk.aio import ZerobusSdk
+from zerobus.sdk.shared import OAuthCredentials
+
+async def main(server_endpoint, workspace_url, client_id, client_secret):
+    sdk = ZerobusSdk(server_endpoint, workspace_url)
+    # Create the client once per table and reuse it.
+    client = await sdk.create_unary_client("catalog.schema.table", OAuthCredentials(client_id, client_secret))
+    await client.ingest_records([{"device_name": "sensor-001", "temp": 22}])
+```
+
 **Semantics:**
 - A successful call means the records are durable.
 - With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to disable automatic retries. After an error that follows the send, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off.
+- If an async call is cancelled, for example by `asyncio.wait_for` timing out or `task.cancel()`, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off. Async record conversion and the request start when the coroutine runs.
 - All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. A record that is not one JSON object raises `NonRetriableException`, and the error names its 0-based index. Errors from `json.dumps` pass through: a value that is not JSON-serializable raises `TypeError`, and a circular reference raises `ValueError`. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
 - An empty batch returns at once without sending anything. `ingest_records` and `ingest_record` return an empty `UnaryIngestResult`.
 - Each call waits for the server, so one record per call is slow. For continuous or high-volume ingestion, use a stream and `flush()`.
-- One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. A custom headers provider or token supplier must also be safe for concurrent use.
+- One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. An async unary client can be shared by many tasks on the event loop that created it. A custom headers provider or token supplier must also be safe for concurrent use.
 - All unary clients of one SDK share one connection, which opens on the first call. It is separate from streams.
 - Errors are `ZerobusException` (retryable, after retries are used up), `NonRetriableException`, `TypeError` for a value that is not JSON-serializable, and `ValueError` for a circular reference.
 - An exception raised by `HeadersProvider.get_headers()` is not retried. The call raises `NonRetriableException`.
@@ -354,7 +368,7 @@ client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name
 
 With the default options, one call can take up to about 316 s before it fails: 5 attempts of up to 60 s each, plus 4 waits of up to 4 s each. This bound assumes `HeadersProvider.get_headers()`, `HeadersProvider.invalidate()` and the IdP supplier return promptly. The attempt timeout cannot interrupt a blocking callback. A server retry hint, or a token endpoint `Retry-After` after HTTP 408 or 429, makes the waits longer. The SDK caps the token hint at 60 s, and each wait adds jitter of up to the hint, so with that hint on every retry one call can take up to about 780 s: 5 attempts of up to 60 s plus 4 waits of up to 120 s. The server's own retry hint is not capped.
 
-See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) for a complete example.
+See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) and [`examples/async_example_unary.py`](examples/async_example_unary.py) for complete examples.
 
 ## Authentication
 
@@ -837,10 +851,15 @@ async def create_async_stream(sdk):
 ```
 
 ```python
-# Unary client (sync only)
+# Unary client (sync)
 client = sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClient
 client.ingest_records(records)  # -> UnaryIngestResult
 client.ingest_record(record)  # -> UnaryIngestResult
+
+# Async: create the client once, then call it per batch
+client = await sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClient
+await client.ingest_records(records)  # -> UnaryIngestResult
+await client.ingest_record(record)  # -> UnaryIngestResult
 ```
 
 ### `ZerobusStream`
@@ -948,7 +967,7 @@ budget expires.
 
 ### `HeadersProvider`
 
-For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to the SDK. A sync unary client takes it as `auth` in `create_unary_client()` and calls it before every attempt. The same gRPC header rules and `invalidate()` hook apply. JSON, Protobuf, and Avro streams (gRPC) take the provider via `create_stream()`; for those streams and unary calls, the SDK uses the returned headers and adds no `authorization` header of its own, so return the headers your endpoint needs to authenticate the request, usually `authorization`. The SDK also does not add `x-databricks-zerobus-table-name` for these calls, so include it when the endpoint needs it, as the built-in providers do for the Databricks endpoint. Arrow Flight streams take the provider via `create_arrow_stream_with_headers_provider()`; the SDK sets the table-name header itself there and ignores the provider's value. Headers must be valid gRPC metadata; a `-bin` name is decoded from its standard base64 value and sent as binary metadata. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producer_id`. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
+For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to the SDK. A unary client (sync or async) takes it as `auth` in `create_unary_client()` and calls it before every attempt. The same gRPC header rules and `invalidate()` hook apply. JSON, Protobuf, and Avro streams (gRPC) take the provider via `create_stream()`; for those streams and unary calls, the SDK uses the returned headers and adds no `authorization` header of its own, so return the headers your endpoint needs to authenticate the request, usually `authorization`. The SDK also does not add `x-databricks-zerobus-table-name` for these calls, so include it when the endpoint needs it, as the built-in providers do for the Databricks endpoint. Arrow Flight streams take the provider via `create_arrow_stream_with_headers_provider()`; the SDK sets the table-name header itself there and ignores the provider's value. Headers must be valid gRPC metadata; a `-bin` name is decoded from its standard base64 value and sent as binary metadata. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producer_id`. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
 
 ### `RecordAcknowledgment` (Sync only, deprecated)
 

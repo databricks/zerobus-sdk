@@ -50,6 +50,7 @@ python examples/sync_example_pat.py       # Personal access token auth (set DATA
 python examples/sync_example_unary.py     # Unary client (JSON batches, no stream)
 
 # Asynchronous examples (non-blocking I/O)
+python examples/async_example_unary.py    # Async unary client
 python examples/async_example_proto.py    # Protobuf
 python examples/async_example_json.py     # JSON
 python examples/async_example_avro.py     # Avro
@@ -135,7 +136,7 @@ stream.flush()
 ```
 
 #### Unary client
-**Files:** `sync_example_unary.py`
+**Files:** `sync_example_unary.py`, `async_example_unary.py`
 
 Sends JSON batches without opening a stream, for sparse traffic. One `ingest_records()`
 call sends one batch and returns once the records are durable; there is no `flush()`.
@@ -146,6 +147,8 @@ high-volume ingestion, use a stream.
 client = sdk.create_unary_client(TABLE_NAME, OAuthCredentials(CLIENT_ID, CLIENT_SECRET))
 client.ingest_records([{"device_name": "sensor-1", "temp": 25, "humidity": 60}])
 ```
+
+The async example awaits `create_unary_client()` and each `ingest_records()` call.
 
 #### Avro (beta)
 **Files:** `sync_example_avro.py`, `async_example_avro.py`
