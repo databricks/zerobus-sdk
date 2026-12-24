@@ -49,7 +49,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     // TLS calls in call order, so the last call between DisableTls and a TLS setter wins.
     private readonly List<TlsStep> _tlsSteps = [];
 
-    private delegate bool TlsStep(IntPtr builder, ref CResult result);
+    internal delegate bool TlsStep(IntPtr builder, ref CResult result);
 
     /// <summary>The FFI version that added the TLS builder setters.</summary>
     private const string TlsRequiredFfiVersion = "2.0.0";
@@ -435,7 +435,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
         return new ZerobusSdk(sdkPtr);
     }
 
-    private static void ApplyTlsStep(IntPtr builder, TlsStep step)
+    internal static void ApplyTlsStep(IntPtr builder, TlsStep step)
     {
         var result = CResult.Create();
         bool ok;

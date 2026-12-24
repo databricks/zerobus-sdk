@@ -1,4 +1,5 @@
 using Databricks.Zerobus;
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -338,6 +339,17 @@ public class ZerobusSdkBuilderTests
             Assert.That(Assert.Throws<ArgumentException>(() => set(""))!.ParamName, Is.EqualTo(param));
             Assert.That(Assert.Throws<ArgumentException>(() => set("a\0b"))!.ParamName, Is.EqualTo(param));
         }
+    }
+
+    [Test]
+    public void ApplyTlsStep_MissingExport_ThrowsNonRetryable()
+    {
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdkBuilder.ApplyTlsStep(IntPtr.Zero,
+            (IntPtr _, ref CResult _) => throw new EntryPointNotFoundException("zerobus_sdk_builder_tls_domain_name")));
+
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.Message, Does.Contain("zerobus-ffi 2.0.0"));
     }
 
     [Test]
