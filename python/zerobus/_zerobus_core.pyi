@@ -813,6 +813,7 @@ class aio:
                 records: A list of records
 
             Raises:
+                ValueError: A value has a circular reference (from json.dumps)
                 TypeError: A value is not JSON-serializable, or the batch is a single
                     string, bytes-like value, or mapping, or is not iterable
                 NonRetriableException: A record is not exactly one JSON object, the
@@ -831,6 +832,7 @@ class aio:
                 record: JSON text or a JSON-serializable value
 
             Raises:
+                ValueError: The value has a circular reference (from json.dumps)
                 TypeError: The value is not JSON-serializable
                 NonRetriableException: The record is not exactly one JSON object, it
                     exceeds max_ingest_payload_bytes, or the server gives a terminal

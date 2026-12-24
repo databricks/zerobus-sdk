@@ -297,6 +297,7 @@ class UnaryClient:
         until the call finishes.
 
         Raises:
+            ValueError: A record has a circular reference (from ``json.dumps``).
             TypeError: A record cannot be serialized, or the batch is not iterable
                 or is a string, bytes-like value, or mapping.
             NonRetriableException: A record is not exactly one JSON object, the

@@ -157,13 +157,24 @@ async def test_ingest_works_with_create_task(method, records):
         assert endpoint.attempts == 1
 
 
-@pytest.mark.parametrize("method, records", [("ingest_records", {"id": 1}), ("ingest_record", object())])
-async def test_record_conversion_waits_until_coroutine_runs(method, records):
+CIRCULAR = {}
+CIRCULAR["self"] = CIRCULAR
+
+
+@pytest.mark.parametrize(
+    "method, records, exception",
+    [
+        ("ingest_records", {"id": 1}, TypeError),
+        ("ingest_record", object(), TypeError),
+        ("ingest_record", CIRCULAR, ValueError),
+    ],
+)
+async def test_record_conversion_waits_until_coroutine_runs(method, records, exception):
     with RefusingEndpoint() as endpoint:
         client = await make_client(endpoint.port)
         pending = getattr(client, method)(records)
         assert endpoint.attempts == 0
-        with pytest.raises(TypeError):
+        with pytest.raises(exception):
             await pending
         assert endpoint.attempts == 0
 
