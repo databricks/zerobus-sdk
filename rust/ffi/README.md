@@ -220,12 +220,14 @@ its documented restrictions.
 
 `zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
 `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
-and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL, non-UTF-8 or
-empty table name, missing or unparseable schema bytes, or an options struct that fails its
-size or field checks also returns false without a callback. A table name that is not a valid
-header value, a schema that the create rejects, and option values that the stream builder
-checks, such as `max_inflight_batches` above its maximum, fail in the
-`CreateArrowStreamAsyncCallback`. On success the caller owns the new stream.
+and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also return
+false without a callback: a NULL, non-UTF-8 or empty table name; missing or unparseable
+schema bytes; and an options struct with a bad `struct_size`, nonzero bytes past the fields
+this library knows, a bool field that is not 0 or 1, or a nonzero `reserved0`. These fail
+in the `CreateArrowStreamAsyncCallback`: a table name that is not a valid header value, a
+schema that the create rejects, an unknown `ipc_compression` or `dictionary_handling`, and
+option values that the stream builder checks, such as `max_inflight_batches` above its
+maximum. On success the caller owns the new stream.
 `zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
 closed or failed stream without blocking, so it may be called from a callback. An open
 stream fails in the callback with non-retryable `ZEROBUS_ERROR_INVALID_STATE` and an empty
