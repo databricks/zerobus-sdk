@@ -107,7 +107,7 @@ public interface IHeadersProvider
     /// <summary>
     /// Returns binary authentication headers. The default returns null.
     /// Each key must end in lowercase <c>-bin</c> and be a valid gRPC metadata key.
-    /// Do not return the same key from both the text and binary methods.
+    /// Do not return the same key twice, here or in the text headers; keys compare without case.
     /// Empty values are allowed. The SDK encodes the bytes for transport.
     /// </summary>
     /// <returns>Binary header values, or null for no binary headers.</returns>

@@ -523,17 +523,19 @@ public class HeadersProviderBridgeTests
         finally { NativeMethods.FreeHeaders(ref result); }
     }
 
-    [Test]
-    public void NativeCallback_DuplicateKey_IgnoresCaseAndNamesConflict()
+    [TestCase(true, "Header 'x-data-bin' is present in both text and binary headers")]
+    [TestCase(false, "Header 'X-data-bin' is returned more than once")]
+    public void NativeCallback_DuplicateKey_IgnoresCaseAndNamesConflict(bool inText, string message)
     {
-        var text = new Dictionary<string, string> { ["X-data-bin"] = "YQ==" };
+        var text = new Dictionary<string, string>();
         var binary = new Dictionary<string, ReadOnlyMemory<byte>> { ["x-data-bin"] = new byte[] { 1 } };
+        if (inText) text["X-data-bin"] = "YQ==";
+        else binary["X-data-bin"] = new byte[] { 2 };
         var result = InvokeCallback(new HeadersProviderBridge(new BinaryProvider(text, binary)));
         try
         {
             Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
-            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage),
-                Is.EqualTo("Header 'x-data-bin' is present in both text and binary headers"));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo(message));
         }
         finally { NativeMethods.FreeHeaders(ref result); }
     }

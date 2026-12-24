@@ -152,6 +152,7 @@ internal sealed class HeadersProviderBridge
             {
                 // gRPC normalizes header names, so compare across maps without case.
                 var textKeys = new HashSet<string>(headers.Select(header => header.Key), StringComparer.OrdinalIgnoreCase);
+                var binaryKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (key, value) in binary)
                 {
                     if (!IsBinaryKey(key))
@@ -161,6 +162,10 @@ internal sealed class HeadersProviderBridge
                     if (textKeys.Contains(key))
                     {
                         throw new ArgumentException($"Header '{key}' is present in both text and binary headers");
+                    }
+                    if (!binaryKeys.Add(key))
+                    {
+                        throw new ArgumentException($"Header '{key}' is returned more than once");
                     }
                     headers.Add(new(key, Convert.ToBase64String(value.Span)));
                 }

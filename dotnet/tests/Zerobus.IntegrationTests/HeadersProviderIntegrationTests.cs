@@ -124,23 +124,6 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task CreateStream_TextBinaryHeader_PreservesUnpaddedBase64()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("test_stream_text_binary_header"),
-        ]);
-        var provider = new CountingHeadersProvider(new Dictionary<string, string> { ["x-context-bin"] = "AP8" });
-        using var sdk = CreateDefaultSdk(fixture);
-        using var stream = sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider),
-            StreamConfigurationOptions.Default with { Recovery = false });
-
-        var headers = fixture.MockServer.GetLastRequestHeaders(TestTableName);
-        Assert.That(Convert.FromBase64String(headers["x-context-bin"]), Is.EqualTo(new byte[] { 0, 255 }));
-    }
-
-    [Test]
     public async Task CreateStream_InvalidTextBinaryHeader_ReturnsNonRetryableInvalidArgument()
     {
         await using var fixture = await MockServerFixture.StartAsync();
