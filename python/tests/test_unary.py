@@ -1,0 +1,226 @@
+"""Tests for the synchronous unary client (``create_unary_client``).
+
+The dispatch tests use a fake native ``_inner``. The other tests use the built
+extension and, where a request must reach a server, a local endpoint that answers
+every request with a gRPC error status (``RefusingEndpoint``); no credentials or
+real server are needed. The success path and the server round trip are covered by
+the Rust core tests.
+"""
+
+import pytest
+
+from tests.retry_helpers import Headers, RefusingEndpoint
+from zerobus import (
+    FederatedToken,
+    NonRetriableException,
+    OAuthCredentials,
+    PersonalAccessToken,
+    RecordType,
+    UnaryClientOptions,
+    UnaryIngestResult,
+    ZerobusException,
+    ZerobusSdk,
+)
+from zerobus import _zerobus_core as core
+
+GRPC_INVALID_ARGUMENT = 3
+GRPC_UNAVAILABLE = 14
+TABLE = "cat.sch.tbl"
+SECRET = "client-secret-value"
+
+
+class _FakeInner:
+    """Records the keyword arguments the wrapper passed to the native create."""
+
+    def __init__(self):
+        self.calls = []
+
+    def create_unary_client(self, table_name, options, **kwargs):
+        self.calls.append((table_name, options, kwargs))
+        return object()
+
+
+def _sdk_with_fake():
+    sdk = ZerobusSdk(host="https://example", unity_catalog_url="https://example")
+    fake = _FakeInner()
+    sdk._inner = fake
+    return sdk, fake
+
+
+def _client(port, options=None, auth=None):
+    sdk = ZerobusSdk(f"http://127.0.0.1:{port}", "http://127.0.0.1:1")
+    return sdk.create_unary_client(TABLE, auth or Headers(), options)
+
+
+def _fast_retries(**overrides):
+    return UnaryClientOptions(recovery_retries=2, recovery_backoff_ms=1, **overrides)
+
+
+def test_options_defaults_match_rust_core():
+    options = UnaryClientOptions()
+    assert options.recovery is True
+    assert options.recovery_retries == 4
+    assert options.recovery_backoff_ms == 2000
+    assert options.server_lack_of_ack_timeout_ms == 60000
+    assert options.max_ingest_payload_bytes == 10 * 1024 * 1024 - 64 * 1024
+    assert options.record_type == RecordType.UNSPECIFIED
+
+
+@pytest.mark.parametrize("name", ["server_lack_of_ack_timeout_ms", "max_ingest_payload_bytes"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_create_rejects_non_positive_limits(name, value):
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError, match=name):
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(**{name: value}))
+
+
+@pytest.mark.parametrize("name", ["recovery_retries", "recovery_backoff_ms"])
+def test_create_rejects_negative_retry_settings(name):
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError, match=name):
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(**{name: -1}))
+
+
+@pytest.mark.parametrize("record_type", [RecordType.UNSPECIFIED, RecordType.JSON])
+def test_create_accepts_json_record_types(record_type):
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    assert sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(record_type=record_type)) is not None
+
+
+@pytest.mark.parametrize("record_type", [RecordType.PROTO, RecordType.AVRO])
+def test_create_rejects_non_json_record_types(record_type):
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError, match="record_type"):
+        sdk.create_unary_client(TABLE, Headers(), UnaryClientOptions(record_type=record_type))
+
+
+def test_auth_oauth_dispatch():
+    sdk, fake = _sdk_with_fake()
+    options = UnaryClientOptions(recovery_retries=7)
+    sdk.create_unary_client(TABLE, OAuthCredentials("id", SECRET), options)
+    assert fake.calls == [(TABLE, options, {"client_id": "id", "client_secret": SECRET})]
+
+
+def test_auth_pat_dispatch():
+    sdk, fake = _sdk_with_fake()
+    sdk.create_unary_client(TABLE, PersonalAccessToken("dapi-token"))
+    assert fake.calls == [(TABLE, None, {"personal_access_token": "dapi-token"})]
+
+
+def test_auth_federated_dispatch():
+    sdk, fake = _sdk_with_fake()
+    sdk.create_unary_client(TABLE, FederatedToken(lambda: "jwt", databricks_client_id="sp-1"))
+    ((_, _, kwargs),) = fake.calls
+    assert kwargs["databricks_client_id"] == "sp-1"
+    assert isinstance(kwargs["idp_supplier"], core.IdpSupplier)
+
+
+def test_auth_headers_provider_dispatch():
+    sdk, fake = _sdk_with_fake()
+    provider = Headers()
+    sdk.create_unary_client(TABLE, provider)
+    assert fake.calls == [(TABLE, None, {"headers_provider": provider})]
+
+
+@pytest.mark.parametrize("auth", [None, "token", ("id", "secret"), {"client_id": "id"}, object()])
+def test_auth_of_another_type_raises_value_error(auth):
+    sdk, fake = _sdk_with_fake()
+    with pytest.raises(ValueError, match="auth"):
+        sdk.create_unary_client(TABLE, auth)
+    assert fake.calls == []
+
+
+def test_native_create_needs_exactly_one_auth_mode():
+    native = core.sync.ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    with pytest.raises(ValueError, match="exactly one"):
+        native.create_unary_client(TABLE)
+    with pytest.raises(ValueError, match="exactly one"):
+        native.create_unary_client(TABLE, personal_access_token="dapi-token", headers_provider=Headers())
+
+
+def test_oauth_credentials_repr_hides_secret():
+    text = repr(OAuthCredentials("my-client-id", SECRET))
+    assert "my-client-id" in text
+    assert SECRET not in text
+
+
+def test_ingest_validation_errors_name_the_record_index():
+    with RefusingEndpoint() as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(recovery=False))
+        with pytest.raises(NonRetriableException, match="record 1"):
+            client.ingest_records(['{"id": 1}', "{not json"])
+        with pytest.raises(NonRetriableException, match="record 0"):
+            client.ingest_records(["[1, 2]"])
+        with pytest.raises(NonRetriableException, match="record 0"):
+            client.ingest_record("[1, 2]")
+        assert endpoint.attempts == 0
+
+
+def test_ingest_rejects_batch_over_payload_limit_before_sending():
+    with RefusingEndpoint() as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException, match="record 0"):
+            client.ingest_records([{"id": 1, "name": "longer than ten bytes"}])
+        assert endpoint.attempts == 0
+
+
+def test_ingest_converts_values_like_json_streams():
+    with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(recovery=False))
+        # A dict and a JSON string both reach the server; the endpoint then rejects them.
+        with pytest.raises(NonRetriableException):
+            client.ingest_records([{"id": 1}, '{"id": 2}'])
+        with pytest.raises(TypeError):
+            client.ingest_record(object())
+        with pytest.raises(TypeError):
+            client.ingest_records({"id": 1})
+        assert endpoint.attempts == 1
+
+
+def test_empty_batch_sends_nothing():
+    with RefusingEndpoint() as endpoint:
+        client = _client(endpoint.port)
+        assert isinstance(client.ingest_records([]), UnaryIngestResult)
+        assert endpoint.attempts == 0
+
+
+def test_terminal_server_status_is_not_retried():
+    with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+        client = _client(endpoint.port, _fast_retries())
+        with pytest.raises(NonRetriableException):
+            client.ingest_record({"id": 1})
+        assert endpoint.attempts == 1
+
+
+def test_retryable_server_status_is_retried_up_to_recovery_retries():
+    with RefusingEndpoint(GRPC_UNAVAILABLE) as endpoint:
+        client = _client(endpoint.port, _fast_retries())
+        with pytest.raises(ZerobusException) as info:
+            client.ingest_records([{"id": 1}])
+        assert not isinstance(info.value, NonRetriableException)
+        assert endpoint.attempts == 3
+
+
+def test_recovery_off_sends_once():
+    with RefusingEndpoint(GRPC_UNAVAILABLE) as endpoint:
+        client = _client(endpoint.port, _fast_retries(recovery=False))
+        with pytest.raises(ZerobusException):
+            client.ingest_records([{"id": 1}])
+        assert endpoint.attempts == 1
+
+
+def test_headers_provider_is_called_on_every_attempt():
+    class CountingHeaders(Headers):
+        calls = 0
+
+        def get_headers(self):
+            self.calls += 1
+            return super().get_headers()
+
+    provider = CountingHeaders()
+    with RefusingEndpoint(GRPC_UNAVAILABLE) as endpoint:
+        client = _client(endpoint.port, _fast_retries(), provider)
+        with pytest.raises(ZerobusException):
+            client.ingest_record({"id": 1})
+        assert endpoint.attempts == 3
+    assert provider.calls == 3

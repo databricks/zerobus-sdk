@@ -19,6 +19,7 @@ use crate::common::{
     map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
+use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
 
 // =============================================================================
 // STREAM-BUILDER HELPERS
@@ -784,6 +785,52 @@ impl ZerobusSdk {
             format,
             idp_holder: Some(idp_holder),
         })
+    }
+
+    /// Create a unary client. Exactly one authentication mode must be given:
+    /// `client_id` with `client_secret`, `headers_provider`,
+    /// `personal_access_token`, or `idp_supplier` (with `databricks_client_id`
+    /// for workload identity federation). See `create_stream_federated` for the
+    /// supplier handle.
+    #[pyo3(signature = (
+        table_name,
+        options = None,
+        *,
+        client_id = None,
+        client_secret = None,
+        headers_provider = None,
+        personal_access_token = None,
+        idp_supplier = None,
+        databricks_client_id = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn create_unary_client(
+        &self,
+        py: Python,
+        table_name: String,
+        options: Option<UnaryClientOptions>,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+        headers_provider: Option<Py<PyAny>>,
+        personal_access_token: Option<String>,
+        idp_supplier: Option<Py<IdpSupplier>>,
+        databricks_client_id: Option<String>,
+    ) -> PyResult<UnaryClient> {
+        build_unary_client(
+            py,
+            self.inner.clone(),
+            self.runtime.clone(),
+            table_name,
+            options,
+            UnaryAuthArgs {
+                client_id,
+                client_secret,
+                headers_provider,
+                personal_access_token,
+                idp_supplier,
+                databricks_client_id,
+            },
+        )
     }
 
     /// Create a new Arrow Flight stream with OAuth authentication.

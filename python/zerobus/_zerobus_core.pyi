@@ -204,6 +204,43 @@ class StreamConfigurationOptions:
 
     def __repr__(self) -> str: ...
 
+class UnaryClientOptions:
+    """Options for a unary client; the defaults are the Rust core's. Creating the client raises ``ValueError`` for an out-of-range value."""
+
+    recovery: bool
+    """Whether a call that failed with a retryable error is sent again (default: True)"""
+
+    recovery_retries: int
+    """Maximum number of retries of a failed call, 0 to 4294967295 (default: 4)"""
+
+    recovery_backoff_ms: int
+    """Base backoff in ms between retries, 0 or more, plus random jitter of up to the same amount (default: 2000)"""
+
+    server_lack_of_ack_timeout_ms: int
+    """Timeout in ms for each call attempt; must be greater than 0 (default: 60000)"""
+
+    max_ingest_payload_bytes: int
+    """Maximum request body size in bytes per call; must be greater than 0 (default: 10420224)"""
+
+    record_type: RecordType
+    """UNSPECIFIED or JSON (both mean JSON); PROTO and AVRO raise ValueError (default: RecordType.UNSPECIFIED)"""
+
+    def __init__(
+        self,
+        recovery: bool = True,
+        recovery_retries: int = 4,
+        recovery_backoff_ms: int = 2000,
+        server_lack_of_ack_timeout_ms: int = 60000,
+        max_ingest_payload_bytes: int = 10420224,
+        record_type: RecordType = ...,
+    ) -> None: ...
+    def __repr__(self) -> str: ...
+
+class UnaryIngestResult:
+    """The result of a successful unary ingest call. It has no fields."""
+
+    ...
+
 class PersistentStreamSettings:
     """Settings collected by ``PersistentStreamBuilder``. Internal; not for direct use."""
 
@@ -345,6 +382,36 @@ class sync:
 
         def is_done(self) -> bool:
             """Check if the acknowledgment is done."""
+            ...
+
+    class UnaryClient:
+        """Ingests JSON records into one table without opening a stream."""
+
+        def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:
+            """
+            Send the records in one call and return once they are durable.
+
+            Each record is JSON text or a JSON-serializable value. A retried batch can
+            be written more than once (at-least-once). An empty list sends nothing.
+
+            Args:
+                records: A list of records
+
+            Raises:
+                NonRetriableException: A record is not exactly one JSON object, or the
+                    batch is larger than max_ingest_payload_bytes
+                ZerobusException: The server rejected the batch or could not be reached
+                    after retries
+            """
+            ...
+
+        def ingest_record(self, record: str | Any) -> UnaryIngestResult:
+            """
+            Send one record and return once it is durable. Each call waits for the server.
+
+            Args:
+                record: JSON text or a JSON-serializable value
+            """
             ...
 
     class ZerobusStream:
@@ -650,6 +717,33 @@ class sync:
 
             Returns:
                 A new ZerobusStream
+            """
+            ...
+
+        def create_unary_client(
+            self,
+            table_name: str,
+            options: Optional[UnaryClientOptions] = None,
+            *,
+            client_id: Optional[str] = None,
+            client_secret: Optional[str] = None,
+            headers_provider: Optional[HeadersProvider] = None,
+            personal_access_token: Optional[str] = None,
+            idp_supplier: Optional[IdpSupplier] = None,
+            databricks_client_id: Optional[str] = None,
+        ) -> "UnaryClient":
+            """
+            Create a unary client. Give exactly one authentication mode: client_id with
+            client_secret, headers_provider (called before every call attempt),
+            personal_access_token, or idp_supplier (with databricks_client_id for
+            workload identity federation).
+
+            Args:
+                table_name: Fully qualified table name
+                options: Optional unary client options
+
+            Returns:
+                A new UnaryClient
             """
             ...
 

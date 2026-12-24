@@ -15,6 +15,7 @@ A high-performance Python client for streaming data ingestion into Databricks De
   - [JSON (Simplest)](#option-1-json-simplest)
   - [Protocol Buffers](#option-2-protocol-buffers)
   - [Acknowledgments and throughput](#acknowledgments-and-throughput)
+- [Unary Client](#unary-client)
 - [Persistent Streams](#persistent-streams)
 - [Configuration](#configuration)
 - [Error Handling](#error-handling)
@@ -61,6 +62,7 @@ The Zerobus Python SDK is a thin wrapper around the [Zerobus Rust SDK](../rust/)
 
 - **Rust-backed performance** - Native Rust implementation via PyO3 bindings for maximum throughput
 - **Sync and Async support** - Both synchronous and asynchronous Python APIs
+- **Unary ingestion** - For sparse traffic, send a JSON batch in one request with `create_unary_client()`, without opening a stream (sync SDK). See [Unary Client](#unary-client)
 - **Automatic recovery** - Built-in retry and reconnection for transient failures
 - **Multiple serialization formats** - JSON, Protocol Buffers, Avro, and Arrow Flight ingestion
 - **OAuth 2.0 authentication** - Secure authentication with client credentials, automatically refreshed
@@ -310,6 +312,45 @@ asyncio.run(main())
 ```
 
 See the [`examples/`](examples/) directory for complete runnable examples.
+
+## Unary Client
+
+For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous SDK has it; the async SDK does not yet.
+
+```python
+from zerobus.sdk.shared import OAuthCredentials, UnaryClientOptions
+from zerobus.sdk.sync import ZerobusSdk
+
+sdk = ZerobusSdk(server_endpoint, workspace_url)
+
+# Create the client once per table and reuse it. Nothing is sent until the
+# first call; there is no flush() and no close().
+client = sdk.create_unary_client(
+    "catalog.schema.table",
+    OAuthCredentials(client_id, client_secret),
+    UnaryClientOptions(recovery_retries=4),
+)
+
+# One call for the whole batch; it returns once all records are durable.
+client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name": "sensor-002", "temp": 23}'])
+```
+
+**Semantics:**
+- A successful call means the records are durable.
+- With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to never write a batch twice. After an error that follows the send, it is unknown whether the batch was written.
+- All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. The error names the 0-based index of a bad record.
+- An empty batch returns at once without sending anything. `ingest_records` and `ingest_record` return an empty `UnaryIngestResult`.
+- Each call waits for the server, so one record per call is slow. For continuous or high-volume ingestion, use a stream and `flush()`.
+- All unary clients of one SDK share one connection, which opens on the first call. It is separate from streams.
+- Errors are `ZerobusException` (retryable, after retries are used up) and `NonRetriableException`.
+
+`auth` is required and is one of `OAuthCredentials(client_id, client_secret)`, `PersonalAccessToken` (Private Preview), `FederatedToken`, or a `HeadersProvider` instance. Any other value raises `ValueError`. A headers provider is called before every call attempt, so it can refresh its token.
+
+`UnaryClientOptions` takes `recovery` (default `True`), `recovery_retries` (4), `recovery_backoff_ms` (2000), `server_lack_of_ack_timeout_ms` (60000, per attempt), `max_ingest_payload_bytes` (10 MiB minus 64 KiB, counting the JSON array brackets and commas) and `record_type`. The timeout and the payload limit must be greater than 0, or creating the client raises `ValueError`. `record_type` is `RecordType.UNSPECIFIED` (the default) or `RecordType.JSON`, which both mean JSON; `PROTO` and `AVRO` raise `ValueError`.
+
+With the default options, one call can take up to about 316 s before it fails: 5 attempts of up to 60 s each, plus 4 waits of up to 4 s each. A server retry hint makes the waits longer.
+
+See [`examples/sync_example_unary.py`](examples/sync_example_unary.py) for a complete example.
 
 ## Authentication
 
@@ -785,6 +826,13 @@ stream = sdk.create_stream(client_id, client_secret, table_properties, options=N
 # Async
 async def create_async_stream(sdk):
     return await sdk.create_stream(client_id, client_secret, table_properties, options=None, headers_provider=None, auth=None)
+```
+
+```python
+# Unary client (sync only)
+client = sdk.create_unary_client(table_name, auth, options=None)  # -> UnaryClient
+client.ingest_records(records)  # -> UnaryIngestResult
+client.ingest_record(record)  # -> UnaryIngestResult
 ```
 
 ### `ZerobusStream`

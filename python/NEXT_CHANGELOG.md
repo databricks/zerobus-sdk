@@ -76,6 +76,20 @@
   ASCII: the SDK does not check it, and the server drops a non-ASCII
   `user-agent`. The default `user-agent` is unchanged.
 
+- Added a unary client to the synchronous SDK: `ZerobusSdk.create_unary_client(table_name,
+  auth, options=None)` returns a `UnaryClient` whose `ingest_records(records)` and
+  `ingest_record(record)` send JSON records in one request, without opening a stream, and
+  return an empty `UnaryIngestResult` once the records are durable. It suits sparse traffic;
+  use a stream for continuous or high-volume ingestion. `auth` is required: an
+  `OAuthCredentials(client_id, client_secret)` (new), a `PersonalAccessToken`, a
+  `FederatedToken`, or a `HeadersProvider` instance, which is called before every attempt.
+  Any other value raises `ValueError`. The new `UnaryClientOptions` takes `recovery`,
+  `recovery_retries`, `recovery_backoff_ms`, `server_lack_of_ack_timeout_ms`,
+  `max_ingest_payload_bytes` and `record_type`, with the Rust defaults. The timeout and the
+  payload limit must be greater than 0 and `record_type` must be `UNSPECIFIED` or `JSON`,
+  else creating the client raises `ValueError`. With recovery on, a retried batch can be
+  written more than once (at-least-once). The async SDK does not have it yet.
+
 ### Bug Fixes
 
 - `flush()` and `wait_for_offset()` no longer raise a retryable timeout error for an

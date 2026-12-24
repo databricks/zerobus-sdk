@@ -7,7 +7,7 @@ documentation and examples.
 """
 
 # Re-export from Rust core with added documentation
-from zerobus._zerobus_core import AckCallback, StreamConfigurationOptions
+from zerobus._zerobus_core import AckCallback, StreamConfigurationOptions, UnaryClientOptions
 
 # Add module-level documentation
 AckCallback.__doc__ = """
@@ -126,4 +126,36 @@ Example:
     ... )
 """
 
-__all__ = ["AckCallback", "StreamConfigurationOptions"]
+UnaryClientOptions.__doc__ = """
+Configuration options for a unary client (``create_unary_client``).
+
+All parameters are optional and use the Rust core's defaults. ``create_unary_client``
+raises ValueError for a value outside the range given here.
+
+Args:
+    recovery: Whether a call that failed with a retryable error is sent again. With
+        recovery off, a batch is never sent twice. Default: True
+    recovery_retries: Maximum number of retries of a failed call, from 0 to
+        4294967295. Default: 4
+    recovery_backoff_ms: Base backoff time in milliseconds between retries, 0 or
+        more. Each wait is this value plus random jitter of up to the same amount.
+        A longer server RetryInfo delay, or a token endpoint's Retry-After after a 408
+        or 429 (honored up to 60 s), takes the place of this value in both.
+        Default: 2000
+    server_lack_of_ack_timeout_ms: Timeout in milliseconds for each call attempt,
+        from getting the headers until the server confirms the batch is durable.
+        Must be greater than 0. Default: 60000
+    max_ingest_payload_bytes: Maximum request body size in bytes per call, counting
+        the brackets and commas of the JSON array of records. A larger batch raises
+        NonRetriableException before anything is sent. Must be greater than 0.
+        Default: 10420224 (10 MiB minus 64 KiB)
+    record_type: RecordType.UNSPECIFIED (default) or RecordType.JSON, which both mean
+        JSON. Unary clients accept only JSON records, so RecordType.PROTO and
+        RecordType.AVRO raise ValueError.
+
+Example:
+    >>> from zerobus.sdk.shared import UnaryClientOptions
+    >>> options = UnaryClientOptions(recovery_retries=2, recovery_backoff_ms=500)
+"""
+
+__all__ = ["AckCallback", "StreamConfigurationOptions", "UnaryClientOptions"]

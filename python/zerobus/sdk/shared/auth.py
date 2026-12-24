@@ -1,11 +1,12 @@
 """
-Alternative authentication methods for Zerobus streams.
+Alternative authentication methods for Zerobus streams and unary clients.
 
 This module defines the opt-in values for the ``auth`` argument of
 ``create_stream``, used instead of a Databricks OAuth client_id/client_secret:
 :class:`FederatedToken` authenticates with an external identity provider (for
 example Entra ID), and :class:`PersonalAccessToken` with a Databricks personal
-access token.
+access token. ``create_unary_client`` takes one of these, or
+:class:`OAuthCredentials`, as its required ``auth`` argument.
 """
 
 import uuid
@@ -106,8 +107,26 @@ class PersonalAccessToken:
         _require_non_empty_token(self.token)
 
 
+@dataclass(frozen=True)
+class OAuthCredentials:
+    """Authenticate a unary client with Databricks OAuth client credentials, passed as
+    the ``auth`` argument to ``create_unary_client``.
+
+    The client secret is left out of ``repr()``, so printing or logging the object
+    does not reveal it.
+
+    Args:
+        client_id: The OAuth client ID of the service principal.
+        client_secret: The OAuth client secret of the service principal.
+    """
+
+    client_id: str
+    client_secret: str = field(repr=False)
+
+
 __all__ = [
     "FederatedToken",
     "IdpTokenSupplier",
+    "OAuthCredentials",
     "PersonalAccessToken",
 ]
