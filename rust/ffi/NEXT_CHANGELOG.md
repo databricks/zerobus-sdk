@@ -389,6 +389,10 @@
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
   additive.
 
+- Added `zerobus_sdk_recreate_arrow_stream_with_copy` and
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async` to replay C Data batches
+  through Arrow IPC into SDK-owned buffers. The `zerobus.h` change is additive.
+
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` for closed Arrow stream recovery; the

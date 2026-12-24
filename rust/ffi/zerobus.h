@@ -1048,7 +1048,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  *
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
- * and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+ * and all retained foreign owners are released. Unacknowledged batches are dropped, after
+ * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` has copied them. Pending
  * async operations fail, except an ingest that already queued its batch: it still reports its
  * offset. Each callback runs once and can run after free returns.
  * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
@@ -2067,10 +2068,12 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  *
  * The source must be closed. An open source fails with non-retryable
  * `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is rejected with
- * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
- * source ingestion or free. The source stays valid and the caller must free it.
- * On success, the re-sent batches are queued, not necessarily durable. The
- * caller owns the new stream and frees it with `zerobus_arrow_stream_free`.
+ * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. To recreate a source that
+ * imported C Data, use `zerobus_sdk_recreate_arrow_stream_with_copy` or its async
+ * form. Do not race this call with source ingestion or free. The source stays
+ * valid and the caller must free it. On success, the re-sent batches are queued,
+ * not necessarily durable. The caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
  * After success, recover from the new stream; recreating from the same source
@@ -2089,7 +2092,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * `ZEROBUS_ERROR_INVALID_ARGUMENT`, even if the source is open. Otherwise an
  * open source fails in the callback with non-retryable
  * `ZEROBUS_ERROR_INVALID_STATE`. If the task finds C Data after the closed
- * snapshot, it reports `ZEROBUS_ERROR_INVALID_ARGUMENT` in the callback.
+ * snapshot, it reports `ZEROBUS_ERROR_INVALID_ARGUMENT` in the callback. To
+ * recreate a source that imported C Data, use
+ * `zerobus_sdk_recreate_arrow_stream_with_copy_async`.
  * Do not ingest into the source until the callback runs. Do not race scheduling
  * with source free. After this call returns, the caller may free the source at
  * any time, including in the callback; the pending recreate keeps its own
@@ -2114,6 +2119,57 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
                                              CreateArrowStreamAsyncCallback callback,
                                              void *user_data,
                                              struct CResult *result);
+
+/**
+ * Recreates an Arrow stream and re-sends its unacknowledged batches.
+ *
+ * The source must be closed. An open source fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data, this function
+ * copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
+ * before it sends the batches. IPC-only sources are replayed without an extra
+ * copy. Do not race this call with source ingestion or free. The source stays
+ * valid and the caller must free it. On success, the re-sent batches are
+ * queued, not necessarily durable. The caller owns the new stream and frees it
+ * with `zerobus_arrow_stream_free`.
+ * The new stream uses the source's table, options, and auth callback with its
+ * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * After success, recover from the new stream; recreating from the same source
+ * again re-sends its batches. A failed recreate may already have re-sent batches;
+ * retrying can send them twice.
+ */
+struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobusSdk *sdk,
+                                                                 struct CArrowStream *stream,
+                                                                 struct CResult *result);
+
+/**
+ * Schedules Arrow stream recreation and re-sends unacknowledged batches.
+ *
+ * The source must be closed. An open source fails in the callback with
+ * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data,
+ * the task copies each unacknowledged batch through Arrow IPC into SDK-owned
+ * buffers before it sends the batches. IPC-only sources are replayed without
+ * an extra copy. Do not ingest into the source until the callback runs. Do not
+ * race scheduling with source free. After this call returns, the caller may
+ * free the source at any time, including in the callback; the pending recreate
+ * keeps its own reference, and free waits until the batches are copied. On
+ * success, the caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
+ * The new stream uses the source's table, options, and auth callback with its
+ * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * After success, recover from the new stream; recreating from the same source
+ * again re-sends its batches. A failed recreate may already have re-sent batches;
+ * retrying can send them twice. The callback runs once on an SDK runtime thread,
+ * possibly before this function returns. Keep the callback and its user data
+ * valid until it runs.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ */
+bool zerobus_sdk_recreate_arrow_stream_with_copy_async(struct CZerobusSdk *sdk,
+                                                       struct CArrowStream *stream,
+                                                       CreateArrowStreamAsyncCallback callback,
+                                                       void *user_data,
+                                                       struct CResult *result);
 
 /**
  * Build a protobuf schema from Unity Catalog table metadata JSON.

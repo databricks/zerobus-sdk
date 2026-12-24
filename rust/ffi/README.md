@@ -202,6 +202,12 @@ twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such as f
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
 
+Use `zerobus_sdk_recreate_arrow_stream_with_copy` and
+`zerobus_sdk_recreate_arrow_stream_with_copy_async` to recreate a closed source that
+imported C Data. These functions copy unacknowledged batches through Arrow IPC into
+SDK-owned buffers before replay. IPC-only sources are replayed without an extra copy.
+The async form reports an open source in its callback, like the existing async recreate.
+
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
 `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and

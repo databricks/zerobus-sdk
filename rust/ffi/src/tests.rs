@@ -23,6 +23,7 @@ use crate::{
     zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
     zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
     zerobus_sdk_free, zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
+    zerobus_sdk_recreate_arrow_stream_with_copy, zerobus_sdk_recreate_arrow_stream_with_copy_async,
     zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
@@ -7911,6 +7912,87 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
         zerobus_free_error_message(result.error_message);
     }
     completions.assert_no_more(&receiver, 0);
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn arrow_recreate_with_copy_rejects_null_arguments() {
+    #[derive(Clone, Copy)]
+    enum BadArgument {
+        SyncNullSdk,
+        SyncNullStream,
+        AsyncNullSdk,
+        AsyncNullStream,
+        AsyncNullCallback,
+    }
+
+    let sdk = build_unreachable_sdk();
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let cases = [
+        (BadArgument::SyncNullSdk, "SDK pointer is null"),
+        (BadArgument::SyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullSdk, "SDK pointer is null"),
+        (BadArgument::AsyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullCallback, "Callback must not be NULL"),
+    ];
+
+    for (case, expected) in cases {
+        let mut result = unwritten_result();
+        match case {
+            BadArgument::SyncNullSdk => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::SyncNullStream => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    sdk,
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::AsyncNullSdk
+            | BadArgument::AsyncNullStream
+            | BadArgument::AsyncNullCallback => {
+                let (sdk_ptr, callback): (
+                    *mut crate::CZerobusSdk,
+                    crate::stream::CreateArrowStreamAsyncCallback,
+                ) = match case {
+                    BadArgument::AsyncNullSdk => (ptr::null_mut(), Some(record_arrow_create)),
+                    BadArgument::AsyncNullStream => (sdk, Some(record_arrow_create)),
+                    BadArgument::AsyncNullCallback => (sdk, None),
+                    _ => unreachable!(),
+                };
+                assert!(!zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                    sdk_ptr,
+                    ptr::null_mut(),
+                    callback,
+                    completions.user_data(),
+                    &mut result,
+                ));
+            }
+        }
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected);
+        zerobus_free_error_message(result.error_message);
+    }
+
+    assert_eq!(
+        completions.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(receiver.try_recv().is_err());
     zerobus_sdk_free(sdk);
 }
 

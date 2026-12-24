@@ -317,6 +317,40 @@ pub(crate) unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<Ze
     Arc::from_raw(stream as *const ZerobusArrowStream)
 }
 
+/// Sources whose async recreate is still copying C Data batches, by stream address.
+static PENDING_C_DATA_COPIES: StdMutex<Vec<usize>> = StdMutex::new(Vec::new());
+
+fn pending_c_data_copies() -> std::sync::MutexGuard<'static, Vec<usize>> {
+    PENDING_C_DATA_COPIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Stops free from dropping a source's unacknowledged batches until the copy ends.
+pub(crate) struct CDataCopyGuard(usize);
+
+impl CDataCopyGuard {
+    pub(crate) fn new(stream: &ZerobusArrowStream) -> Self {
+        let key = stream as *const ZerobusArrowStream as usize;
+        pending_c_data_copies().push(key);
+        Self(key)
+    }
+}
+
+impl Drop for CDataCopyGuard {
+    fn drop(&mut self) {
+        let mut pending = pending_c_data_copies();
+        if let Some(index) = pending.iter().position(|key| *key == self.0) {
+            pending.swap_remove(index);
+        }
+    }
+}
+
+fn c_data_copy_pending(stream: &ZerobusArrowStream) -> bool {
+    let key = stream as *const ZerobusArrowStream as usize;
+    pending_c_data_copies().contains(&key)
+}
+
 // ---- Arrow IPC helpers ----
 
 /// Deserializes an `Arc<ArrowSchema>` from Arrow IPC stream bytes (schema-only stream).
@@ -346,6 +380,15 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
         ZerobusError::InvalidArgument(format!("Failed to finish Arrow IPC stream: {e}"))
     })?;
     Ok(buf)
+}
+
+/// Copies a batch into SDK-owned buffers through Arrow IPC.
+pub(crate) fn copy_record_batch_through_ipc(
+    stream: &ZerobusArrowStream,
+    batch: &RecordBatch,
+) -> ZerobusResult<RecordBatch> {
+    let bytes = record_batch_to_ipc_bytes(batch)?;
+    prepare_arrow_ipc_batch(stream, &bytes)
 }
 
 pub(crate) fn apply_c_arrow_stream_options<'a>(
@@ -677,6 +720,10 @@ fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
             .expect("Arrow stream must remain owned during shutdown");
         RUNTIME.block_on(async {
             let shutdown = async {
+                // The abort drops unacknowledged batches; a pending recreate copy needs them.
+                while c_data_copy_pending(stream_ref) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 abort_arrow_stream_and_wait(stream_ref).await;
                 // Pending operations release their batches before their stream reference.
                 // This wait keeps the release fence while a pending operation still holds
@@ -764,7 +811,8 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 ///
 /// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
 /// until background shutdown completes, every Flight request body reaches EOF or is dropped,
-/// and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+/// and all retained foreign owners are released. Unacknowledged batches are dropped, after
+/// a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` has copied them. Pending
 /// async operations fail, except an ingest that already queued its batch: it still reports its
 /// offset. Each callback runs once and can run after free returns.
 /// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
