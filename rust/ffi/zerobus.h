@@ -1192,8 +1192,8 @@ bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *o
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * the decoded batch while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
- * Calls run concurrently, so offsets can be assigned in a different order than the
- * calls were made. The callback offset means the batch is queued, not durable;
+ * Sequential async calls on this stream are admitted in submission order. Callbacks
+ * may run in a different order. The callback offset means the batch is queued, not durable;
  * see `zerobus_arrow_stream_free` for how to keep the data.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
@@ -1222,8 +1222,8 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * imported C Data while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
- * Calls run concurrently, so offsets can be assigned in a different order than the
- * calls were made. The callback offset means the batch is queued, not durable;
+ * Sequential async calls on this stream are admitted in submission order. Callbacks
+ * may run in a different order. The callback offset means the batch is queued, not durable;
  * see `zerobus_arrow_stream_free` for how to keep the data.
  */
 bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
@@ -1239,6 +1239,8 @@ bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ * Sequential async calls on this stream are admitted in submission order; the
+ * acknowledgment wait does not block later admissions. Callbacks may run out of order.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1255,8 +1257,8 @@ bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
+ * Covers all earlier sequentially submitted async ingests that succeed, even if
+ * their callbacks have not run. Callbacks may run in a different order.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1272,12 +1274,12 @@ bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
- * Call close only after every other call on this handle has returned or called
- * back: a wait or flush still running when close starts fails, so use the close
- * result instead. On failure, unacknowledged batches stay readable with
- * `zerobus_arrow_stream_get_unacked_batches` until free.
+ * Covers all earlier sequentially submitted async ingests that succeed, even if
+ * their callbacks have not run. Callbacks may run in a different order.
+ * A wait or flush still running when close starts can fail; use the close result
+ * instead. Do not race synchronous calls with this close. On failure,
+ * unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
+ * until free.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

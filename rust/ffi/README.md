@@ -211,10 +211,11 @@ returns false without a callback; an invalid result size is not written. The IPC
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
-return, so the caller can then release the IPC bytes. Calls run concurrently, so offsets
-can follow a different order than the calls. A callback offset means the batch is queued,
-not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush,
-close or wait, to another thread. Arrow free is permitted from a completion callback under
+return, so the caller can then release the IPC bytes. Sequential async calls on one
+stream are admitted in submission order. Concurrent calls from different threads have no
+defined relative order. Their callbacks can run in a different order. A callback offset
+means the batch is queued, not durable. Callbacks run on SDK runtime threads; hand
+blocking FFI work, such as flush, close or wait, to another thread. Arrow free is permitted from a completion callback under
 its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
@@ -226,9 +227,10 @@ Free does not flush, and it drops unacknowledged batches. To keep the data, wait
 every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
 `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
-Flush and close cover only ingests that have an offset when they start. Call close only
-after every other call on the handle has returned or called back: a wait or flush still
-running when close starts fails, so use the close result instead.
+An async flush or close covers earlier sequentially submitted async ingests that succeed,
+even if their callbacks have not run. A wait or flush still running when close starts can
+fail; use the close result instead. Synchronous calls are not ordered with async calls.
+Before a synchronous flush or close, wait for all earlier ingest callbacks.
 
 For an IPC-only stream, pending operations still run after free, and the
 stream runs with them, headers-provider and token callbacks included, until the

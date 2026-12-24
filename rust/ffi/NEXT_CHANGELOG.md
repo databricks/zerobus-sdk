@@ -9,6 +9,12 @@
 
 ### New Features and Improvements
 
+- Behavior change: sequential async Arrow calls on one stream now take effect in
+  submission order. Async flush and close cover earlier successful async ingests,
+  including calls whose callbacks are pending. Callbacks can still run out of order.
+  Code that needs a different batch order must arrange it before submission.
+  Synchronous calls remain unordered with async calls.
+
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system

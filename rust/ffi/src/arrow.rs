@@ -12,8 +12,9 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
-    enqueue_validated_arrow_batch, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
+    abort_arrow_stream_and_wait, arrow_admission_ticket, arrow_stream_has_ingested_c_data,
+    close_arrow_stream, close_arrow_stream_ordered, enqueue_validated_arrow_batch,
+    flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
     prepare_arrow_ipc_batch,
 };
 use databricks_zerobus_ingest_sdk::{
@@ -1357,8 +1358,8 @@ pub(crate) fn spawn_arrow_bool(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made. The callback offset means the batch is queued, not durable;
+/// Sequential async calls on this stream are admitted in submission order. Callbacks
+/// may run in a different order. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
@@ -1406,8 +1407,14 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
             }
         };
         write_success_result(result);
+        let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_offset(
-            async move { enqueue_validated_arrow_batch(stream.as_ref(), batch).await },
+            async move {
+                let admission = ticket.wait().await;
+                let outcome = enqueue_validated_arrow_batch(stream.as_ref(), batch).await;
+                drop(admission);
+                outcome
+            },
             callback,
             user_data,
         );
@@ -1430,8 +1437,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made. The callback offset means the batch is queued, not durable;
+/// Sequential async calls on this stream are admitted in submission order. Callbacks
+/// may run in a different order. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
@@ -1487,8 +1494,14 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
             let batch = batch.expect("successful C Data import returns a batch");
             let stream = stream_owner.expect("successful C Data import has a stream owner");
             write_success_result(result);
+            let ticket = arrow_admission_ticket(&stream);
             spawn_arrow_offset(
-                async move { stream.ingest_batch(batch).await },
+                async move {
+                    let admission = ticket.wait().await;
+                    let outcome = stream.ingest_batch(batch).await;
+                    drop(admission);
+                    outcome
+                },
                 callback,
                 user_data,
             );
@@ -1502,6 +1515,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+/// Sequential async calls on this stream are admitted in submission order; the
+/// acknowledgment wait does not block later admissions. Callbacks may run out of order.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1525,8 +1540,13 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
+        let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_bool(
-            async move { stream.wait_for_offset(offset).await },
+            async move {
+                let admission = ticket.wait().await;
+                drop(admission);
+                stream.wait_for_offset(offset).await
+            },
             callback,
             user_data,
         );
@@ -1539,8 +1559,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Calls run concurrently. Covers only ingests that already have an offset when this
-/// operation starts; an earlier ingest call may not be included.
+/// Covers all earlier sequentially submitted async ingests that succeed, even if
+/// their callbacks have not run. Callbacks may run in a different order.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1563,7 +1583,15 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        spawn_arrow_bool(async move { stream.flush().await }, callback, user_data);
+        let ticket = arrow_admission_ticket(&stream);
+        spawn_arrow_bool(
+            async move {
+                let admission = ticket.wait().await;
+                flush_arrow_stream_ordered(&stream, move || drop(admission)).await
+            },
+            callback,
+            user_data,
+        );
         true
     })
 }
@@ -1573,12 +1601,12 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Calls run concurrently. Covers only ingests that already have an offset when this
-/// operation starts; an earlier ingest call may not be included.
-/// Call close only after every other call on this handle has returned or called
-/// back: a wait or flush still running when close starts fails, so use the close
-/// result instead. On failure, unacknowledged batches stay readable with
-/// `zerobus_arrow_stream_get_unacked_batches` until free.
+/// Covers all earlier sequentially submitted async ingests that succeed, even if
+/// their callbacks have not run. Callbacks may run in a different order.
+/// A wait or flush still running when close starts can fail; use the close result
+/// instead. Do not race synchronous calls with this close. On failure,
+/// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
+/// until free.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1601,8 +1629,12 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
+        let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_bool(
-            async move { close_arrow_stream(&stream).await },
+            async move {
+                let admission = ticket.wait().await;
+                close_arrow_stream_ordered(&stream, move || drop(admission)).await
+            },
             callback,
             user_data,
         );

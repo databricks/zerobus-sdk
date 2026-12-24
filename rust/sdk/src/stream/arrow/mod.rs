@@ -217,6 +217,9 @@ pub struct ZerobusArrowStream {
     /// Once true, FFI destruction must wait until all foreign C Data owners are released.
     #[cfg(feature = "internal-arrow-c-data")]
     has_ingested_c_data: AtomicBool,
+    /// Orders admission of asynchronous native calls, not Rust SDK calls.
+    #[cfg(feature = "internal-arrow-c-data")]
+    ffi_admission: Arc<crate::internal::arrow_admission::Queue>,
     /// Tracks every tonic-owned Flight request body until its queued owners are dropped.
     request_bodies: RequestBodyRegistry,
     /// Accepted batches not yet fully acknowledged; retained for replay or retrieval.
@@ -355,6 +358,8 @@ impl ZerobusArrowStream {
             supervisor_task,
             #[cfg(feature = "internal-arrow-c-data")]
             has_ingested_c_data: AtomicBool::new(false),
+            #[cfg(feature = "internal-arrow-c-data")]
+            ffi_admission: Arc::default(),
             request_bodies,
             pending_batches,
             pending_notify,
@@ -787,6 +792,11 @@ impl ZerobusArrowStream {
         Ok(batch)
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_admission_ticket(&self) -> crate::internal::arrow_admission::Ticket {
+        crate::internal::arrow_admission::Ticket::issue(&self.ffi_admission)
+    }
+
     /// Internal method to wait for a specific offset to be acknowledged.
     /// Used by both `flush()` and `wait_for_offset()`.
     async fn wait_for_offset_internal(
@@ -933,6 +943,10 @@ impl ZerobusArrowStream {
     /// ```
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
+        self.flush_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn flush_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
         let target_offset = {
@@ -940,11 +954,15 @@ impl ZerobusArrowStream {
             self.offset_generator.last()
         };
         let target_offset = match target_offset {
-            Some(offset) => offset,
+            Some(offset) => {
+                admitted();
+                offset
+            }
             None => {
                 if self.admission_closed.load(Ordering::Acquire)
                     && matches!(self.close.state(), CloseState::Open)
                 {
+                    admitted();
                     return self.wait_for_terminal_outcome().await;
                 }
                 // Nothing was ingested: report closure if closed, otherwise nothing to do.
@@ -1058,6 +1076,11 @@ impl ZerobusArrowStream {
     }
 
     async fn close_internal(&self) -> ZerobusResult<()> {
+        self.close_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn close_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
+        let mut admitted = Some(admitted);
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
@@ -1106,20 +1129,33 @@ impl ZerobusArrowStream {
                                 deadline,
                             };
                             self.close.publish(request);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                         }
                         CloseState::Open => {
                             // A failed enqueue or terminal finalization owns admission; both
                             // complete by publishing one shared terminal result.
                             drop(guard);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                             if close_rx.changed().await.is_err() {
                                 return Err(Self::close_coordinator_stopped_error());
                             }
                         }
-                        CloseState::Requested(_) => {}
+                        CloseState::Requested(_) => {
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
+                        }
                         CloseState::Finalized(result) => return result,
                     }
                 }
                 CloseState::Requested(_) => {
+                    if let Some(admitted) = admitted.take() {
+                        admitted();
+                    }
                     if close_rx.changed().await.is_err() {
                         return Err(Self::close_coordinator_stopped_error());
                     }
