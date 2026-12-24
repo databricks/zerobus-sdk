@@ -1403,7 +1403,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         return new ZerobusArrowStream(streamPtr);
     }
 
-    /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns)]"/>
+    /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
+    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
     /// <exception cref="ZerobusException">The returned task reports a create failure, including an option the native library rejects, such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
