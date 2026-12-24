@@ -345,7 +345,9 @@ pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
 
 /// Disables TLS. TLS is on by default. The last call between this function
 /// and any TLS setter wins: a later TLS setter turns TLS on again with the
-/// settings of all earlier TLS setters. No-op on null.
+/// settings of all earlier TLS setters. TLS settings apply to an `https://`
+/// endpoint or one with no scheme; an `http://` endpoint is always plaintext
+/// and ignores them. No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
     ffi_guard(ptr::null_mut(), (), move || unsafe {
@@ -355,11 +357,12 @@ pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuild
 
 /// Adds a CA certificate in PEM format for the Zerobus channel. Repeat this
 /// call to add more CAs. `pem` must point to `pem_len` readable bytes; they are
-/// copied before return. The data is checked when a stream connects: PEM data
-/// with no certificate is ignored, and fails with a non-retryable error only
-/// when no trusted CA is left (system CA certificates off). This setter turns
-/// TLS on, and the last call between it and `zerobus_sdk_builder_disable_tls`
-/// wins.
+/// copied before return. The data is checked when a stream connects; invalid
+/// data fails with a non-retryable error, unless the settings also use files
+/// (then the error is retryable). PEM data with no certificate is ignored, and
+/// fails only when no trusted CA is left (system CA certificates off). This
+/// setter turns TLS on, and the last call between it and
+/// `zerobus_sdk_builder_disable_tls` wins.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_pem(
     builder: *mut CZerobusSdkBuilder,
