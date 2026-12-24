@@ -9,6 +9,7 @@ the Rust core tests.
 
 import base64
 import gc
+import threading
 import weakref
 
 import pytest
@@ -342,3 +343,41 @@ def test_headers_provider_is_called_on_every_attempt():
             client.ingest_record({"id": 1})
         assert endpoint.attempts == 3
     assert provider.calls == 3
+
+
+def test_one_client_serves_two_threads_in_parallel():
+    barrier = threading.Barrier(2, timeout=10)
+    broken = []
+
+    class MeetingHeaders(core.HeadersProvider):
+        # Both calls must be inside get_headers() at the same time to pass the
+        # barrier, which proves the calls run in parallel.
+        def get_headers(self):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                broken.append(True)
+                raise
+            return [("authorization", "Bearer token")]
+
+    errors = []
+
+    with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(recovery=False), MeetingHeaders())
+
+        def send():
+            try:
+                client.ingest_record({"id": 1})
+            except Exception as e:  # collected and checked below
+                errors.append(e)
+
+        threads = [threading.Thread(target=send) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert not any(thread.is_alive() for thread in threads)
+        assert broken == []
+        assert len(errors) == 2
+        assert all(isinstance(e, NonRetriableException) for e in errors)
+        assert endpoint.attempts == 2
