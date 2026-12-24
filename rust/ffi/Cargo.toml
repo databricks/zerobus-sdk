@@ -14,8 +14,9 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 [features]
 default = []
 # Personal access token auth (Private Preview; needs server-side enablement).
-# Exports `zerobus_sdk_create_stream_with_pat[_async]`; `zerobus.h` declares
-# them under `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
+# Exports `zerobus_sdk_create_stream_with_pat[_async]` and accepts
+# `CStreamAuthKind_PAT` in `CStreamAuth`; `zerobus.h` declares them under
+# `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
 pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
 # Persistent (Eos) streams (in development; the API can change in a minor
 # release). Exports `CZerobusPersistentStream` and the `zerobus_*persistent_stream*`
@@ -58,12 +59,12 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
+# Mock gRPC server for the FFI and multiplexed panic-path tests.
 zerobus-test-support = { path = "../test-support" }
 tonic.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-stream = { workspace = true, features = ["net"] }
 arrow-array = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["ffi"] }
-
 [build-dependencies]
 cbindgen.workspace = true

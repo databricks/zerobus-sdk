@@ -153,6 +153,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> or <see cref="CreateProtoStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStream or CreateProtoStream with StreamAuth.OAuth(clientId, clientSecret). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
@@ -217,6 +218,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStream(new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public JsonZerobusStream CreateJsonStream(
         string tableName,
@@ -294,6 +296,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     /// <exception cref="ArgumentException">The descriptor is invalid.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateProtoStream(new TableProperties(tableName, descriptorProto), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
@@ -487,6 +490,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use the typed create for JSON or protobuf with <see cref="StreamAuth.Headers"/>.</remarks>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStream or CreateProtoStream with StreamAuth.Headers(provider). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStreamWithHeadersProvider(
         TableProperties tableProperties,
@@ -542,6 +546,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStream(new TableProperties(tableName), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public JsonZerobusStream CreateJsonStreamWithHeadersProvider(
         string tableName,
@@ -608,6 +613,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     /// <exception cref="ArgumentException">The descriptor is invalid.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateProtoStream(new TableProperties(tableName, descriptorProto), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ProtoZerobusStream CreateProtoStreamWithHeadersProvider(
         string tableName,
@@ -800,6 +806,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     ///     token);
     /// </code>
     /// </example>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStreamWithPersonalAccessToken or CreateProtoStreamWithPersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStreamWithPersonalAccessToken(
         TableProperties tableProperties,
@@ -897,6 +904,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     ///     token);
     /// </code>
     /// </example>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public JsonZerobusStream CreateJsonStreamWithPersonalAccessToken(
         TableProperties tableProperties,
         string token,
@@ -995,6 +1003,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     ///     token);
     /// </code>
     /// </example>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public ProtoZerobusStream CreateProtoStreamWithPersonalAccessToken(
         TableProperties tableProperties,
         string token,
@@ -1153,6 +1162,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use CreateJsonStream or CreateProtoStream.</remarks>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     [Obsolete("Use CreateJsonStream or CreateProtoStream. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
@@ -1232,6 +1242,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// A value in <paramref name="options"/> is out of range.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public JsonZerobusStream CreateJsonStream(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1316,6 +1327,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// A value in <paramref name="options"/> is out of range.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public ProtoZerobusStream CreateProtoStream(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1648,6 +1660,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A new <see cref="AvroZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public AvroZerobusStream RecreateStream(AvroZerobusStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -1692,6 +1705,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentOutOfRangeException">An option exceeds its supported range.</exception>
     /// <exception cref="ZerobusException">The schema is malformed or stream creation fails.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
+    /// <exception cref="ZerobusException">Calling from a native callback reports <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. Use the async method there.</exception>
     public AvroZerobusStream CreateAvroStream(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableProperties);

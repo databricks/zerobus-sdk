@@ -15,10 +15,10 @@ cargo build -p zerobus-ffi --release
 # target/release/zerobus_ffi.dll     (Windows dynamic library)
 ```
 
-The personal access token entry points (Private Preview, see
-[Authentication](#authentication)) are compiled only with the `pat-auth`
-feature. It is off by default and can be added to any build command on this
-page:
+The personal access token entry points and multiplexed `CStreamAuthKind_PAT`
+(Private Preview, see [Authentication](#authentication)) are available only
+with the `pat-auth` feature. It is off by default and can be added to any
+build command on this page:
 
 ```bash
 cargo build -p zerobus-ffi --release --features pat-auth
@@ -726,8 +726,9 @@ keeps the earlier id. A `user-agent` value returned by a
 Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each
 call. A `struct_size` below the end of `grpc_code` or above 4096 bytes fails
 without writing. `error_code` uses `ZEROBUS_ERROR_*` in `zerobus.h`; treat
-unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
-blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
+unknown values as `ZEROBUS_ERROR_UNKNOWN`. The concurrent-headers code is reserved.
+`ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` reports a blocking multiplexed
+call or synchronous create from an ack, headers or completion callback. `grpc_code` is -1 when no gRPC status is
 available. Free `error_message` with `zerobus_free_error_message` in a result
 you pass in. In a callback's `CResult`, copy it instead; don't free it.
 An async call with a NULL callback returns false at once with a non-retryable
@@ -744,7 +745,10 @@ validates the request, writes `result`, and queues the work on the Rust
 runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
 callback runs on a runtime thread and can run before the scheduling call
-returns; `result` is already written by then.
+returns; `result` is already written by then. A sync create (ordinary,
+recreate, Arrow, or persistent) called from an ack, headers, or async
+completion callback fails at once with a fixed non-retryable error; use an async create
+where one exists, or another thread.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call; its `struct_size` is the end of the last field the library writes.
@@ -758,6 +762,155 @@ rule above: the FFI calls `free_user_data` after the last auth callback, or at
 once when no callback owns the data. A null `free_user_data` gives no signal
 that the last callback has returned, so `user_data` and the callback must stay
 valid for the life of the process.
+
+### Multiplexed streams (Beta)
+
+When one stream is the throughput bottleneck and global ordering is not
+required, a multiplexed stream opens several sub-streams to the same table and
+routes records round-robin across them. Ordering is preserved only within each
+sub-stream. Ingest calls return an opaque message ID instead of an offset:
+
+```c
+CResult r = { .struct_size = sizeof(CResult) };
+CStreamConfigurationOptions opts = { .struct_size = sizeof(CStreamConfigurationOptions) };
+if (!zerobus_get_default_config(&opts)) return;
+/* max_inflight_requests is split evenly across the sub-streams and must be
+   at least stream_count, or create fails. */
+CStreamAuth auth;
+memset(&auth, 0, sizeof auth);
+auth.struct_size = sizeof(CStreamAuth);
+auth.kind = CStreamAuthKind_OAUTH;
+auth.client_id = client_id;
+auth.client_secret = client_secret;
+CZerobusMultiplexedStream *mux = zerobus_sdk_create_multiplexed_stream(
+    sdk, "catalog.schema.table", descriptor, descriptor_len, &auth,
+    /* stream_count */ 4, &opts,
+    /* ack_on_ack, ack_on_error, ack_user_data, free_ack_user_data */
+    NULL, NULL, NULL, NULL, &r);
+if (mux == NULL) {
+    zerobus_free_error_message(r.error_message);
+    return;
+}
+
+size_t i = 0;
+while (i < n) {
+    /* Returns once queued; do not wait for each record. */
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    zerobus_multiplexed_stream_ingest_proto_record(mux, rec[i], rec_len[i], &r);
+    if (r.success) { i++; continue; }
+    /* rec[i] was not queued. */
+    bool retryable = r.is_retryable;
+    zerobus_free_error_message(r.error_message);
+    if (zerobus_multiplexed_stream_is_closed(mux)) break;
+    if (!retryable) { reject_record(i++); continue; }  /* the record is invalid */
+    backoff();  /* retryable while the mux is open: try rec[i] again */
+}
+
+r = (CResult){ .struct_size = sizeof(CResult) };
+bool ok = zerobus_multiplexed_stream_flush(mux, &r);  /* wait once for every ack */
+if (!ok) zerobus_free_error_message(r.error_message);
+r = (CResult){ .struct_size = sizeof(CResult) };
+ok = zerobus_multiplexed_stream_close(mux, &r) && ok;
+if (!ok) zerobus_free_error_message(r.error_message);
+if (!ok || i < n) {
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    CRecordArray unacked = zerobus_multiplexed_stream_get_unacked_records(mux, &r);
+    /* Re-send unacked.records, then rec[i..n), on a new stream. Each
+       record's data has data_len bytes and no NUL: copy a JSON record
+       (is_json) into a NUL-terminated buffer before a JSON ingest. */
+    zerobus_free_record_array(unacked);
+    zerobus_free_error_message(r.error_message);
+}
+zerobus_multiplexed_stream_free(mux);
+```
+
+- Message IDs are not ordered and may be negative. Check `r.success` rather
+  than the sign of the return value, and pass IDs only to
+  `zerobus_multiplexed_stream_wait_for_message_id` on the same stream. An
+  empty batch returns -2 with `r.success` set; -2 is not a message ID. On a
+  closed mux, or from inside an ack, headers, or async completion callback, it
+  fails with -1.
+- A NULL record pointer or array is valid only with a length or count of 0.
+- A failed ingest call queued nothing, and its records will not come back from
+  `zerobus_multiplexed_stream_get_unacked_records`. Retry it only when
+  `r.is_retryable` is set and the mux is still open. A non-retryable error on
+  an open mux means the record itself is invalid, or that the call was made
+  from inside an ack, headers, or async completion callback; once the mux is
+  closed, re-send it on a new stream.
+- A batch call sends the whole batch to one sub-stream. To use every
+  sub-stream, send at least `stream_count` batches.
+- For JSON, pass options with `record_type = 2` and a NULL descriptor. NULL
+  options select protobuf.
+- Every `zerobus_multiplexed_stream_*` call except `_free` may run
+  concurrently on one handle. `_free` must not overlap any other call.
+- Ack callbacks are create parameters (`ack_on_ack`, `ack_on_error`,
+  `ack_user_data`, `free_ack_user_data`); the `ack_on_*` fields of
+  `CStreamConfigurationOptions` must stay NULL, and its `ack_user_data` is
+  ignored. They receive opaque message IDs (not ordered, may be negative), and
+  callbacks from different sub-streams may run concurrently, so `ack_user_data`
+  must be thread-safe. The FFI owns `ack_user_data` and calls
+  `free_ack_user_data` once, from any thread, after the last callback. That can
+  be after the create returns, even a failed one, and after
+  `zerobus_multiplexed_stream_free` returns. With a NULL `free_ack_user_data`,
+  keep `ack_user_data` valid for the rest of the process. A blocking
+  `zerobus_multiplexed_stream_*` call (ingest, wait, flush, close,
+  `get_unacked_records`) made from inside an ack, headers, or async completion
+  callback (including async-create completion) fails at once with a fixed
+  non-retryable error. Synchronous stream creates fail with the same error.
+  Use an `_async` call where one exists, or another thread. An ack callback
+  must not call `zerobus_multiplexed_stream_free` or a blocking
+  `zerobus_stream_*` call. Free callbacks, IdP token callbacks, and Arrow C
+  Data release callbacks are not covered by this check. A free or Arrow C Data
+  release callback on a runtime thread can still cause a caught runtime panic.
+  Callbacks must not block on a thread that is inside a blocking call.
+- `CStreamAuth` selects the authentication. Zero it with `memset` (padding
+  too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
+  that kind uses. Later versions only append fields and kinds, so a program
+  built against an older `zerobus.h` keeps working. If `auth` is non-NULL,
+  its size is between the end of `cache_identity` and 4096 bytes inclusive,
+  and `free_user_data` is set, the FFI takes ownership of `user_data`.
+  It calls the hook exactly once, even if validation rejects an unknown
+  field. A NULL or out-of-range auth struct leaves `user_data` with the
+  caller. The FFI still owns `ack_user_data` in these cases.
+- For a custom headers provider, set `kind` to
+  `CStreamAuthKind_HEADERS_PROVIDER` and `headers_callback`, `user_data` and
+  `free_user_data`. One headers callback serves every sub-stream. The FFI
+  serializes calls into it, so a slow callback delays every sub-stream's open;
+  keep it fast. It must not call `zerobus_multiplexed_stream_*` functions.
+- For federated authentication, use `CStreamAuthKind_FEDERATED` with the same
+  token supplier and cache identity as for ordinary streams.
+- For PAT authentication (Private Preview, `pat-auth` feature), set `kind` to
+  `CStreamAuthKind_PAT` and `token` to a non-empty personal access token. Set
+  `headers_callback`, `client_id`, `client_secret`, `idp_token_callback` and
+  `cache_identity` to NULL. The token is
+  copied before `user_data` is released; the caller owns the token. A workspace
+  URL is not needed. Define `ZEROBUS_PAT_AUTH` before including `zerobus.h`.
+  The release libraries are built without `pat-auth`, so with them the PAT
+  kind compiles and links, but every create with it fails with the
+  non-retryable unsupported authentication error. See
+  [Authentication](#authentication) for PAT requirements.
+- If a sub-stream fails, the mux stops accepting records once a call observes
+  the failure. Recover anything unacknowledged with
+  `zerobus_multiplexed_stream_get_unacked_records`, and send them, plus any
+  record whose ingest call failed, on a new stream. Every call returns the
+  same records, so re-send them once, from one caller.
+- Every call except `is_closed` and `free` has an `_async` variant that returns
+  at once and reports through a completion callback on a runtime thread
+  (`zerobus_sdk_create_multiplexed_stream_async`,
+  `zerobus_multiplexed_stream_ingest_proto_record_async`, ...). A callback can
+  run before its call returns. Its `result` is valid only during the call: do
+  not free its `error_message` (the FFI frees it), and copy it to keep it. A
+  completion callback may call the `_async` functions, `is_closed` and `free`,
+  but no blocking call. Call `free` from a completion callback only after the
+  `_async` call that started it has returned.
+- Flush and close wait for every `_async` ingest accepted before them to be
+  queued, but not for its completion callback; a failed `_async` ingest is not
+  in `get_unacked_records`, so keep each record until its callback reports
+  success. `_async` ingests have no back-pressure, so limit how many are
+  outstanding: one that waits for capacity longer than 30 seconds fails in
+  its callback. They can be queued in a different order than called. The
+  multiplexed stream has no `_nowait` ingest; use the `_async` calls instead.
+- Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

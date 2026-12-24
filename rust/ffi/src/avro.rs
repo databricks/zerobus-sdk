@@ -62,6 +62,9 @@ pub extern "C" fn zerobus_sdk_create_avro_stream_with_auth(
                 Some(auth) => auth,
                 None => return ptr::null_mut(),
             };
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
