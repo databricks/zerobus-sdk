@@ -1610,7 +1610,9 @@ mod ffi_async_tests {
         arrow_admission_ticket, arrow_admission_ticket_timed, arrow_stream_has_ingested_c_data,
         close_arrow_stream_ordered, flush_arrow_stream_ordered,
     };
-    use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusArrowStream, ZerobusSdk};
+    use databricks_zerobus_ingest_sdk::{
+        ArrowStreamConfigurationOptions, NoTlsConfig, ZerobusArrowStream, ZerobusSdk,
+    };
     use tonic::Status;
     use zerobus_ffi::{
         zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
@@ -2663,39 +2665,51 @@ mod ffi_async_tests {
     const SHARED_BUDGET_MS: u64 = 100;
     const SHARED_BUDGET_RELEASE_MS: u64 = 75;
 
-    /// A stream with one batch whose mock ack is held. The stream is built in real time,
-    /// then time is paused so the test drives every deadline.
+    /// Builds the stream in real time; each test controls when to pause time and ingest.
     async fn shared_budget_stream(
+        responses: Vec<MockFlightResponse>,
+        options: ArrowStreamConfigurationOptions,
     ) -> Result<(MockFlightServer, ZerobusSdk, ZerobusArrowStream), Box<dyn std::error::Error>>
     {
         let (mock_server, server_url) = start_mock_flight_server().await?;
-        mock_server
-            .inject_responses(
-                TABLE_NAME,
-                vec![MockFlightResponse::BatchAck {
-                    ack_up_to_offset: 0,
-                    delay_ms: ORDER_ACK_HOLD_MS,
-                    ack_up_to_records: 1,
-                }],
-            )
-            .await;
+        mock_server.inject_responses(TABLE_NAME, responses).await;
         let sdk = ZerobusSdk::builder()
             .endpoint(server_url)
             .unity_catalog_url("https://mock-uc.com")
             .tls_config(Arc::new(NoTlsConfig))
             .build()?;
-        let schema = create_test_arrow_schema();
         let stream = sdk
             .stream_builder()
             .table(TABLE_NAME)
             .headers_provider(Arc::new(crate::utils::TestHeadersProvider::default()))
-            .arrow(schema.clone())
-            .flush_timeout_ms(SHARED_BUDGET_MS)
+            .arrow(create_test_arrow_schema())
+            .max_inflight_batches(options.max_inflight_batches)
+            .recovery(options.recovery)
+            .recovery_backoff_ms(options.recovery_backoff_ms)
+            .flush_timeout_ms(options.flush_timeout_ms)
             .build_arrow()
             .await?;
+        Ok((mock_server, sdk, stream))
+    }
+
+    /// Holds the ack for one admitted batch while the test drives paused time.
+    async fn held_ack_stream(
+    ) -> Result<(MockFlightServer, ZerobusSdk, ZerobusArrowStream), Box<dyn std::error::Error>>
+    {
+        let mut options = ArrowStreamConfigurationOptions::default();
+        options.flush_timeout_ms = SHARED_BUDGET_MS;
+        let (mock_server, sdk, stream) = shared_budget_stream(
+            vec![MockFlightResponse::BatchAck {
+                ack_up_to_offset: 0,
+                delay_ms: ORDER_ACK_HOLD_MS,
+                ack_up_to_records: 1,
+            }],
+            options,
+        )
+        .await?;
         tokio::time::pause();
         let delayed_ack_armed = mock_server.delayed_ack_armed();
-        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+        let batch = create_test_record_batch(Arc::clone(stream.schema()), vec![1], vec![Some("a")]);
         assert_eq!(stream.ingest_batch(batch).await?, 0);
         delayed_ack_armed.notified().await;
         Ok((mock_server, sdk, stream))
@@ -2705,8 +2719,8 @@ mod ffi_async_tests {
     /// its output. Stepping keeps each timer expiry visible to the runtime.
     async fn advance_until_done<F: std::future::Future>(
         mut op: std::pin::Pin<&mut F>,
+        budget: Duration,
     ) -> F::Output {
-        let budget = Duration::from_millis(SHARED_BUDGET_MS + 10);
         let start = tokio::time::Instant::now();
         loop {
             if let std::task::Poll::Ready(output) = futures::poll!(op.as_mut()) {
@@ -2714,7 +2728,7 @@ mod ffi_async_tests {
             }
             assert!(
                 start.elapsed() < budget,
-                "operation outlived its {SHARED_BUDGET_MS} ms budget"
+                "operation outlived its {budget:?} guard"
             );
             tokio::time::advance(Duration::from_millis(1)).await;
         }
@@ -2725,7 +2739,7 @@ mod ffi_async_tests {
     {
         crate::utils::run_with_paused_time_watchdog_timeout(
             async {
-                let (_server, _sdk, stream) = shared_budget_stream().await?;
+                let (_server, _sdk, stream) = held_ack_stream().await?;
                 let start = tokio::time::Instant::now();
                 let held = arrow_admission_ticket(&stream).wait().await;
                 let later = arrow_admission_ticket_timed(&stream);
@@ -2737,7 +2751,11 @@ mod ffi_async_tests {
                 );
                 tokio::time::advance(Duration::from_millis(SHARED_BUDGET_RELEASE_MS)).await;
                 drop(held);
-                let result = advance_until_done(flush.as_mut()).await;
+                let result = advance_until_done(
+                    flush.as_mut(),
+                    Duration::from_millis(SHARED_BUDGET_MS + 10),
+                )
+                .await;
                 assert!(result.is_err(), "flush must time out while its ack is held");
                 // Timers fire one tick after their deadline, so the budget ends at 101 ms.
                 assert_eq!(
@@ -2745,6 +2763,71 @@ mod ffi_async_tests {
                     Duration::from_millis(SHARED_BUDGET_MS + 1),
                     "admission wait must not restart the flush budget"
                 );
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    /// A recovery error is transient while the stream remains open. An expired flush
+    /// turn reports its own timeout rather than that error.
+    #[tokio::test]
+    async fn ordered_flush_timeout_ignores_transient_recovery_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let mut options = ArrowStreamConfigurationOptions::default();
+                options.max_inflight_batches = 1;
+                options.flush_timeout_ms = SHARED_BUDGET_MS;
+                options.recovery = true;
+                options.recovery_backoff_ms = 60_000;
+                let (server, _sdk, stream) = shared_budget_stream(
+                    vec![MockFlightResponse::Error {
+                        status: Status::unavailable("Transient failure"),
+                        delay_ms: 0,
+                    }],
+                    options,
+                )
+                .await?;
+                tokio::time::pause();
+                let (backoff_started, backoff_elapsed) =
+                    stream.arm_recovery_backoff_notifications().await;
+                let batch = create_test_record_batch(
+                    Arc::clone(stream.schema()), vec![1], vec![Some("a")],
+                );
+                assert_eq!(stream.ingest_batch(batch).await?, 0);
+                backoff_started.notified().await;
+                assert!(!stream.is_closed());
+                assert!(stream.terminal_error().await.is_none());
+                assert_eq!(server.connection_count(), 1);
+
+                let held = arrow_admission_ticket(&stream).wait().await;
+                let later = arrow_admission_ticket_timed(&stream);
+                let flush = flush_arrow_stream_ordered(&stream, later);
+                tokio::pin!(flush);
+                assert!(futures::poll!(flush.as_mut()).is_pending());
+                let err = advance_until_done(
+                    flush.as_mut(), Duration::from_millis(SHARED_BUDGET_MS + 10),
+                )
+                .await
+                .expect_err("flush must time out waiting for its turn");
+                drop(held);
+                let elapsed = backoff_elapsed.notified();
+                tokio::pin!(elapsed);
+                assert!(futures::poll!(elapsed.as_mut()).is_pending());
+                assert!(!stream.is_closed());
+                assert!(stream.terminal_error().await.is_none());
+                assert!(
+                    matches!(
+                        &err,
+                        databricks_zerobus_ingest_sdk::ZerobusError::StreamClosedError(status)
+                            if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::DeadlineExceeded
+                                && status.message() == "Flush timed out"
+                    ),
+                    "expected the flush timeout, got: {err:?}"
+                );
+                assert!(err.is_retryable());
                 Ok(())
             },
             Duration::from_secs(60),
@@ -2761,32 +2844,20 @@ mod ffi_async_tests {
         const FLUSH_BUDGET_MS: u64 = 3000;
         crate::utils::run_with_paused_time_watchdog_timeout(
             async {
-                let (mock_server, server_url) = start_mock_flight_server().await?;
-                let schema = create_test_arrow_schema();
-                mock_server
-                    .inject_responses(
-                        TABLE_NAME,
-                        vec![MockFlightResponse::Error {
-                            status: Status::invalid_argument("Permanent failure"),
-                            delay_ms: 0,
-                        }],
-                    )
-                    .await;
-                let sdk = ZerobusSdk::builder()
-                    .endpoint(server_url)
-                    .unity_catalog_url("https://mock-uc.com")
-                    .tls_config(Arc::new(NoTlsConfig))
-                    .build()?;
-                let stream = sdk
-                    .stream_builder()
-                    .table(TABLE_NAME)
-                    .headers_provider(Arc::new(crate::utils::TestHeadersProvider::default()))
-                    .arrow(schema.clone())
-                    .recovery(false)
-                    .flush_timeout_ms(FLUSH_BUDGET_MS)
-                    .build_arrow()
-                    .await?;
-                let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+                let mut options = ArrowStreamConfigurationOptions::default();
+                options.flush_timeout_ms = FLUSH_BUDGET_MS;
+                options.recovery = false;
+                let (_mock_server, _sdk, stream) = shared_budget_stream(
+                    vec![MockFlightResponse::Error {
+                        status: Status::invalid_argument("Permanent failure"),
+                        delay_ms: 0,
+                    }],
+                    options,
+                )
+                .await?;
+                let batch = create_test_record_batch(
+                    Arc::clone(stream.schema()), vec![1], vec![Some("a")],
+                );
                 let offset = stream.ingest_batch(batch).await?;
                 // Confirm the failure is published before the flush starts.
                 let waited = stream
@@ -2844,7 +2915,7 @@ mod ffi_async_tests {
     {
         crate::utils::run_with_paused_time_watchdog_timeout(
             async {
-                let (_server, _sdk, stream) = shared_budget_stream().await?;
+                let (_server, _sdk, stream) = held_ack_stream().await?;
                 let start = tokio::time::Instant::now();
                 let held = arrow_admission_ticket(&stream).wait().await;
                 let later = arrow_admission_ticket_timed(&stream);
@@ -2856,16 +2927,9 @@ mod ffi_async_tests {
                 );
                 tokio::time::advance(Duration::from_millis(SHARED_BUDGET_RELEASE_MS)).await;
                 drop(held);
-                let result = loop {
-                    if let std::task::Poll::Ready(result) = futures::poll!(close.as_mut()) {
-                        break result;
-                    }
-                    assert!(
-                        start.elapsed() < Duration::from_secs(1),
-                        "close outlived its deadline and drain"
-                    );
-                    tokio::time::advance(Duration::from_millis(1)).await;
-                };
+                let result =
+                    advance_until_done(close.as_mut(), Duration::from_secs(1) - start.elapsed())
+                        .await;
                 assert!(result.is_err(), "close must fail while its ack is held");
                 // The drain starts at the close deadline, so close ends one drain later.
                 // A restarted budget would end about 75 ms later. Timer ticks add a few ms.

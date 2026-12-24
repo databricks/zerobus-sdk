@@ -227,19 +227,21 @@ callbacks and flush every N batches before scheduling more.
 
 Free does not flush, and it drops unacknowledged batches. To keep the data, call
 `zerobus_arrow_stream_close` after every ingest callback has run, or wait for a successful
-`zerobus_arrow_stream_close_async` callback (it covers every async ingest that returned
-before close was called; wait for the callbacks of ingests that may still be starting on
-other threads), then free. If close fails, read
-`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
+`zerobus_arrow_stream_close_async` callback. A successful async close covers every earlier
+async ingest that succeeded. Check each ingest callback: a failed ingest is not kept.
+Wait for callbacks of ingests that may still be starting on other threads. If close fails,
+read `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
+Then free the stream.
 An async flush or close covers earlier sequentially submitted async ingests that succeed,
 even if their callbacks have not run. The wait for earlier calls and the operation share
 one `flush_timeout_ms` budget, counted from the call.
 `zerobus_arrow_stream_wait_for_offset_async` takes no turn: it waits only for the
 acknowledgment, within its own `flush_timeout_ms`, so an acknowledged offset succeeds at
 once. If the budget runs out before a flush gets its turn, the flush covers nothing and
-reports the flush timeout, or the stream's own error if the stream has failed. A close
-publishes anyway, so every earlier async ingest that has not yet queued its batch (still
-waiting for its turn or for capacity) fails with
+reports the flush timeout, or the stream's own error if the stream has failed. If the
+budget runs out before a close gets its turn, close publishes anyway, so every earlier
+async ingest that has not yet queued its batch (still waiting for its turn or for capacity)
+fails with
 `ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds only if the batches it covers are
 already acknowledged. A wait or flush still running when close starts can fail; use the
 close result instead. Synchronous calls are not ordered with async calls. Before a

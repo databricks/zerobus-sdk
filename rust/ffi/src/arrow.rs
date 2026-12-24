@@ -751,11 +751,11 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// unacknowledged batches for both stream kinds.
 ///
 /// To keep the data: call `zerobus_arrow_stream_close` after every ingest callback has
-/// run, or wait for a successful `zerobus_arrow_stream_close_async` callback (it covers
-/// every async ingest that returned before close was called; wait for the callbacks of
-/// ingests that may still be starting on other threads), then free. If close fails, read
-/// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
-/// callback.
+/// run, or wait for a successful `zerobus_arrow_stream_close_async` callback. A successful
+/// async close covers every earlier async ingest that succeeded. Check each ingest callback:
+/// a failed ingest is not kept. Wait for callbacks of ingests that may still be starting on
+/// other threads. If close fails, read `zerobus_arrow_stream_get_unacked_batches` before
+/// free, not from inside a callback. Then free the stream.
 ///
 /// IPC-only streams: free does not block. Pending async operations still run, and the
 /// stream runs with them, headers-provider and token callbacks included, until the last

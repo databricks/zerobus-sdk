@@ -193,7 +193,7 @@ pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admis
     stream.ffi_admission_ticket()
 }
 
-/// Reserve a timed Arrow FFI admission turn for flush, wait, or close.
+/// Reserves a timed Arrow FFI admission turn for flush or close.
 #[doc(hidden)]
 pub fn arrow_admission_ticket_timed(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
     stream.ffi_admission_ticket_timed()

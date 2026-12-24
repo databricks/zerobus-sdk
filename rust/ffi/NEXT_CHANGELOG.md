@@ -47,21 +47,11 @@
   `zerobus_arrow_stream_ingest_c_data_async`,
   `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
   and `zerobus_arrow_stream_close_async` for callback-based Arrow operations.
-  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each ingest decodes
-  IPC bytes or imports C Data before the capacity wait and retains the batch
-  until admission. Bound the scheduling window, for example by waiting for callbacks
-  and flushing every N batches.
-  Sequential async ingest, flush and close calls on one stream take effect in submission
-  order. Async flush and close cover earlier successful async ingests, including calls
-  whose callbacks are pending. Callbacks can run out of order. Synchronous calls are not
-  ordered with async calls. For async flush and close, the wait for earlier calls and
-  the operation share one `flush_timeout_ms` budget, counted from the call.
-  `zerobus_arrow_stream_wait_for_offset_async` takes no turn and waits only for the
-  acknowledgment. If the budget runs out before a flush gets its turn, the flush covers
-  nothing and fails with the flush timeout, or with the stream's own error if the stream
-  has failed. A close publishes anyway, so every earlier
-  async ingest that has not yet queued its batch fails with
-  `ZEROBUS_ERROR_INVALID_STATE`.
+  Sequential async ingest, flush and close calls take effect in submission order.
+  Flush and close cover earlier successful ingests. If the budget runs out before a
+  close gets its turn, close publishes anyway, so earlier ingests that have not queued
+  their batch fail. See [Stream options](README.md#stream-options) for the ordering,
+  timeout and callback details.
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation

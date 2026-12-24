@@ -1027,7 +1027,11 @@ impl ZerobusArrowStream {
             Ok(admission) => admission,
             Err(_expired) => {
                 error!(target: LOG_TARGET, "Flush timed out before its admission turn");
-                let terminal_error = self.server_error_rx.borrow().clone();
+                let terminal_error = if self.is_ingest_admission_closed() {
+                    self.server_error_rx.borrow().clone()
+                } else {
+                    None
+                };
                 return Err(terminal_error.unwrap_or_else(CloseCoordinator::flush_timeout_error));
             }
         };
