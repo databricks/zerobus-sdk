@@ -240,10 +240,9 @@ acknowledgment, within its own `flush_timeout_ms`, so an acknowledged offset suc
 once. If the budget runs out before a flush gets its turn, the flush covers nothing and
 reports the flush timeout, or the stream's own error if the stream has failed. If the
 budget runs out before a close gets its turn, close publishes anyway, so every earlier
-async ingest that has not yet queued its batch (still waiting for its turn or for capacity)
-fails with
-`ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds only if the batches it covers are
-already acknowledged. A wait or flush still running when close starts can fail; use the
+async ingest that has not yet queued its batch (still waiting for its turn or for
+capacity) fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then succeeds only if the
+batches it covers are already acknowledged. A wait or flush still running when close starts can fail; use the
 close result instead. Synchronous calls are not ordered with async calls. Before a
 synchronous flush or close, wait for all earlier ingest callbacks.
 
