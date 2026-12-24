@@ -90,6 +90,22 @@
 - Build protobuf descriptors from Unity Catalog metadata with
   `ProtoSchema.FromUnityCatalogJson` or fetch them with `ProtoSchema.FetchAsync`.
   `EncodeJson` converts rows into protobuf bytes without generated message classes.
+- Added multiplexed streams (Beta). `ZerobusSdk.CreateJsonMultiplexedStream(tableName, auth,
+  streamCount, options)` and `CreateProtoMultiplexedStream(tableName, descriptorProto, auth,
+  streamCount, options)` open a `JsonZerobusMultiplexedStream` or `ProtoZerobusMultiplexedStream`
+  of 1 to 64 sub-streams to one table. Ingest calls go round-robin across the sub-streams and
+  return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
+  options and an `IMultiplexedAckCallback`, which receives message IDs from all sub-streams
+  concurrently. A synchronous stream create or blocking multiplexed call from an ack callback
+  or headers provider fails at once. The proto descriptor is
+  `ReadOnlyMemory<byte>`. `Close()` reports close errors; `Dispose()` logs them
+  and frees the stream.
+- Added async forms of the multiplexed stream methods and creates (Beta):
+  `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
+  of the multiplexed streams, and `DisposeAsync`. Async calls support best-effort cancellation;
+  `Dispose()` and `DisposeAsync()` wait for pending async calls and log close errors.
+
+
 
 - Added cancellation to preferred asynchronous gRPC operations, async SDK disposal,
   and protobuf factories that accept a `ReadOnlyMemory<byte>` descriptor. Canceling

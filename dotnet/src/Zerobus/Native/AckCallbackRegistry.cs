@@ -3,7 +3,6 @@
 // native CStreamConfigurationOptions.
 
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -131,7 +130,7 @@ internal static class AckCallbackRegistry
         catch (Exception ex)
         {
             // Never let an exception unwind across the native boundary.
-            LogCallbackException("OnAck", offset, ex);
+            CallbackDispatch.LogException($"IAckCallback.OnAck(offset {offset})", ex);
         }
         finally { t_inCallback = previous; }
     }
@@ -150,24 +149,9 @@ internal static class AckCallbackRegistry
         catch (Exception ex)
         {
             // Never let an exception unwind across the native boundary.
-            LogCallbackException("OnError", offset, ex);
+            CallbackDispatch.LogException($"IAckCallback.OnError(offset {offset})", ex);
         }
         finally { t_inCallback = previous; }
-    }
-
-    // Reports a swallowed callback exception. Trace is built in and does nothing
-    // unless the application adds a listener.
-    private static void LogCallbackException(string method, long offset, Exception ex)
-    {
-        NativeLogBridge.LogError($"IAckCallback.{method}(offset {offset}) threw", ex);
-        try
-        {
-            Trace.TraceError($"Zerobus: IAckCallback.{method}(offset {offset}) threw: {ex}");
-        }
-        catch
-        {
-            // A failing trace listener must not unwind across the native boundary either.
-        }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -189,10 +173,7 @@ internal static class AckCallbackRegistry
         try
         {
             // errorMessage is valid only during this call, so copy it first.
-            var message = errorMessage == IntPtr.Zero
-                ? string.Empty
-                : Marshal.PtrToStringUTF8(errorMessage) ?? string.Empty;
-            DispatchError((long)userData, offset, message);
+            DispatchError((long)userData, offset, CallbackDispatch.Utf8OrEmpty(errorMessage));
         }
         catch
         {

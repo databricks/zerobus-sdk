@@ -6,6 +6,7 @@
     <Project Path="examples/JsonBatch/JsonBatch.csproj" />
     <Project Path="examples/JsonFederated/JsonFederated.csproj" />
     <Project Path="examples/JsonHeadersProvider/JsonHeadersProvider.csproj" />
+    <Project Path="examples/JsonMultiplexed/JsonMultiplexed.csproj" />
     <Project Path="examples/JsonPat/JsonPat.csproj" />
     <Project Path="examples/JsonSingle/JsonSingle.csproj" />
     <Project Path="examples/ProtoDynamic/ProtoDynamic.csproj" />
