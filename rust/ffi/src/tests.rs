@@ -9777,7 +9777,20 @@ fn schema_fetch_options(timeout_ms: u32) -> crate::CSchemaFetchOptions {
     crate::CSchemaFetchOptions {
         struct_size: std::mem::size_of::<crate::CSchemaFetchOptions>(),
         timeout_ms,
+        reserved0: 0,
     }
+}
+
+#[repr(C)]
+struct LargerSchemaFetchOptions {
+    options: crate::CSchemaFetchOptions,
+    extra: u64,
+}
+
+fn larger_schema_fetch_options(timeout_ms: u32, extra: u64) -> LargerSchemaFetchOptions {
+    let mut options = schema_fetch_options(timeout_ms);
+    options.struct_size = std::mem::size_of::<LargerSchemaFetchOptions>();
+    LargerSchemaFetchOptions { options, extra }
 }
 
 #[test]
@@ -9830,22 +9843,14 @@ fn test_proto_schema_fetch_rejects_inputs() {
             zerobus_free_error_message(result.error_message);
         }
     }
-    // A struct_size below the end of timeout_ms, and a larger struct with a
-    // non-zero unknown byte, are rejected before scheduling.
-    #[repr(C)]
-    struct LargerOptions {
-        options: crate::CSchemaFetchOptions,
-        extra: u64,
-    }
+    // A struct_size below the end of timeout_ms, a non-zero reserved0, and a
+    // larger struct with a non-zero unknown byte, are rejected before
+    // scheduling.
     let mut too_small = schema_fetch_options(0);
     too_small.struct_size = std::mem::size_of::<usize>();
-    let larger = LargerOptions {
-        options: crate::CSchemaFetchOptions {
-            struct_size: std::mem::size_of::<LargerOptions>(),
-            timeout_ms: 0,
-        },
-        extra: 1,
-    };
+    let mut reserved = schema_fetch_options(0);
+    reserved.reserved0 = 7;
+    let larger = larger_schema_fetch_options(0, 1);
     for (options, expected) in [
         (
             &too_small as *const crate::CSchemaFetchOptions,
@@ -9855,6 +9860,10 @@ fn test_proto_schema_fetch_rejects_inputs() {
                 std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms)
                     + std::mem::size_of::<u32>()
             ),
+        ),
+        (
+            &reserved as *const crate::CSchemaFetchOptions,
+            "CSchemaFetchOptions.reserved0 is 7; it must be 0".to_string(),
         ),
         (
             &larger.options as *const crate::CSchemaFetchOptions,
@@ -9971,6 +9980,18 @@ fn schema_fetch_options_map_the_timeout() {
         timeout(Some(schema_fetch_options(u32::MAX))),
         Duration::from_millis(u64::from(u32::MAX))
     );
+    // The smallest struct_size ends after timeout_ms; reserved0 is not read.
+    let mut smallest = schema_fetch_options(100);
+    smallest.struct_size =
+        std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms) + std::mem::size_of::<u32>();
+    smallest.reserved0 = 7;
+    assert_eq!(timeout(Some(smallest)), Duration::from_millis(100));
+    // A larger struct with a zero tail is accepted.
+    let larger = larger_schema_fetch_options(100, 0);
+    match unsafe { crate::proto_schema::schema_fetch_options(&larger.options) } {
+        Ok(options) => assert_eq!(options.timeout, Duration::from_millis(100)),
+        Err(_) => panic!("options rejected"),
+    }
 }
 
 // The core schema fetch tests use a loopback TCP listener for HTTP responses.

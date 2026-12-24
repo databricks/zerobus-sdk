@@ -872,11 +872,11 @@ typedef struct CZerobusProtoSchema {
  * Options for `zerobus_proto_schema_fetch_async`.
  *
  * Zero-initialize the struct (`= {0}`) and set `struct_size` to
- * `sizeof(CSchemaFetchOptions)`. New fields are only appended. A
- * `struct_size` smaller than the end of `timeout_ms`, above 4096 bytes, or a
- * larger struct with non-zero unknown bytes, fails the call with
- * ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get defaults for fields they do
- * not cover.
+ * `sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). New fields are only
+ * appended. A `struct_size` smaller than the end of `timeout_ms` (12 bytes on
+ * 64-bit), above 4096 bytes, or a larger struct with non-zero unknown bytes,
+ * fails the call with ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get
+ * defaults for fields they do not cover.
  */
 typedef struct CSchemaFetchOptions {
   uintptr_t struct_size;
@@ -884,6 +884,12 @@ typedef struct CSchemaFetchOptions {
    * Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.
    */
   uint32_t timeout_ms;
+  /**
+   * Must be 0; another value fails the call with
+   * ZEROBUS_ERROR_INVALID_ARGUMENT. Ends the struct at its last field, with
+   * no tail padding.
+   */
+  uint32_t reserved0;
 } CSchemaFetchOptions;
 
 /**

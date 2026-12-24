@@ -679,8 +679,10 @@ the table. The principal needs `USE CATALOG` and `USE SCHEMA` on the parents and
 for a loopback IP address, for tests.
 
 Pass `NULL` options for the defaults, or a zero-initialized `CSchemaFetchOptions`
-with `struct_size = sizeof(CSchemaFetchOptions)`. `timeout_ms` applies to each
-HTTP request; 0 uses the 30-second default. The fetch sends two requests (token,
+with `struct_size = sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). A
+`struct_size` below 12 bytes (64-bit) or above 4096 bytes, a non-zero
+`reserved0`, or non-zero bytes past the known struct fail the call.
+`timeout_ms` applies to each HTTP request; 0 uses the 30-second default. The fetch sends two requests (token,
 then table), so the callback can come up to 2 x `timeout_ms` after the call
 (60 seconds by default). The fetch cannot be cancelled.
 
@@ -708,6 +710,10 @@ if (!zerobus_proto_schema_fetch_async(workspace_url, table_name, client_id, clie
     return;
 }
 /* wait for on_fetch, then: */
+if (!fetched.schema) {
+    /* fetched.error has the reason */
+    return;
+}
 uintptr_t dlen = 0;
 const uint8_t *desc = zerobus_proto_schema_descriptor_bytes(fetched.schema, &dlen);
 /* ... create the stream with desc and dlen, encode records, then

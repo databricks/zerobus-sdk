@@ -132,22 +132,32 @@ pub type ProtoSchemaFetchAsyncCallback = Option<
 /// Options for `zerobus_proto_schema_fetch_async`.
 ///
 /// Zero-initialize the struct (`= {0}`) and set `struct_size` to
-/// `sizeof(CSchemaFetchOptions)`. New fields are only appended. A
-/// `struct_size` smaller than the end of `timeout_ms`, above 4096 bytes, or a
-/// larger struct with non-zero unknown bytes, fails the call with
-/// ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get defaults for fields they do
-/// not cover.
+/// `sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). New fields are only
+/// appended. A `struct_size` smaller than the end of `timeout_ms` (12 bytes on
+/// 64-bit), above 4096 bytes, or a larger struct with non-zero unknown bytes,
+/// fails the call with ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get
+/// defaults for fields they do not cover.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CSchemaFetchOptions {
     pub struct_size: usize,
     /// Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.
     pub timeout_ms: u32,
+    /// Must be 0; another value fails the call with
+    /// ZEROBUS_ERROR_INVALID_ARGUMENT. Ends the struct at its last field, with
+    /// no tail padding.
+    pub reserved0: u32,
 }
 
-// The first version of CSchemaFetchOptions ends after timeout_ms.
+// The smallest accepted struct_size ends after timeout_ms.
 const C_SCHEMA_FETCH_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CSchemaFetchOptions, timeout_ms) + std::mem::size_of::<u32>();
+
+// No tail padding: a field appended later starts at the current sizeof.
+const _: () = assert!(
+    std::mem::size_of::<CSchemaFetchOptions>()
+        == std::mem::offset_of!(CSchemaFetchOptions, reserved0) + std::mem::size_of::<u32>()
+);
 
 // Pin the layout on 64-bit targets, like the other sized structs.
 #[cfg(target_pointer_width = "64")]
@@ -170,6 +180,7 @@ pub(crate) unsafe fn schema_fetch_options(
     let zeroed = CSchemaFetchOptions {
         struct_size: 0,
         timeout_ms: 0,
+        reserved0: 0,
     };
     let read = read_sized_struct(
         options,
@@ -179,6 +190,16 @@ pub(crate) unsafe fn schema_fetch_options(
         &[],
     )
     .map_err(CResult::error)?;
+    if read.reserved0 != 0 {
+        return Err(CResult::message(
+            &format!(
+                "CSchemaFetchOptions.reserved0 is {}; it must be 0",
+                read.reserved0
+            ),
+            false,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+        ));
+    }
     Ok(if read.timeout_ms == 0 {
         defaults
     } else {
@@ -243,28 +264,23 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
             );
             return false;
         };
-        let mut inputs = Vec::with_capacity(4);
-        for input in [workspace_url, table_name, client_id, client_secret] {
-            match unsafe { required_c_str(input) } {
-                Ok(value) => inputs.push(value),
+        let read_inputs = || -> Result<_, CResult> {
+            Ok((
+                unsafe { required_c_str(workspace_url) }?,
+                unsafe { required_c_str(table_name) }?,
+                unsafe { required_c_str(client_id) }?,
+                unsafe { required_c_str(client_secret) }?,
+                unsafe { schema_fetch_options(options) }?,
+            ))
+        };
+        let (workspace_url, table_name, client_id, client_secret, fetch_options) =
+            match read_inputs() {
+                Ok(inputs) => inputs,
                 Err(error) => {
                     write_result(result, error);
                     return false;
                 }
-            }
-        }
-        let fetch_options = match unsafe { schema_fetch_options(options) } {
-            Ok(options) => options,
-            Err(error) => {
-                write_result(result, error);
-                return false;
-            }
-        };
-        let mut values = inputs.into_iter();
-        let workspace_url = values.next().unwrap();
-        let table_name = values.next().unwrap();
-        let client_id = values.next().unwrap();
-        let client_secret = values.next().unwrap();
+            };
         let user_data = SendPtr::new(user_data);
         // The callback can run before this call returns and release result.
         write_success_result(result);
