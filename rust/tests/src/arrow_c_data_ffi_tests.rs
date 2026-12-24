@@ -2080,7 +2080,7 @@ mod ffi_async_tests {
     async fn ffi_recreate_rejects_c_data_source_and_open_sync_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
         const ERROR_MESSAGE: &str =
-            "Invalid argument: Cannot recreate an Arrow stream that imported C Data; use zerobus_sdk_recreate_arrow_stream_with_copy.";
+            "Invalid argument: Cannot recreate an Arrow stream that imported C Data; use zerobus_sdk_recreate_arrow_stream_with_copy or zerobus_sdk_recreate_arrow_stream_with_copy_async.";
 
         let (server, url) = start_mock_flight_server().await?;
         let schema = create_test_arrow_schema();

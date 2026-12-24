@@ -2106,6 +2106,7 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
+ * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure. Otherwise the callback
  * runs once on an SDK runtime thread, possibly before return. The SDK handle must be
  * valid during this call; free must not race its start. Free does not cancel a
@@ -2130,8 +2131,9 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  * `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data, this function
  * copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
  * before it sends the batches. IPC-only sources are replayed without an extra
- * copy. The copy needs extra memory equal to the unacknowledged data, plus
- * temporary IPC buffers. A copy failure returns
+ * copy. The copy needs memory for the unacknowledged data and temporary IPC
+ * buffers, and more when batches share a dictionary: each copied batch carries
+ * its own copy of it. A copy failure returns
  * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
  * Do not race this call with source ingestion or free. The source stays
  * valid and the caller must free it. On success, the re-sent batches are
@@ -2156,8 +2158,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
  * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data,
  * the task copies each unacknowledged batch through Arrow IPC into SDK-owned
  * buffers before it sends the batches. IPC-only sources are replayed without
- * an extra copy. The copy needs extra memory equal to the unacknowledged data,
- * plus temporary IPC buffers. A copy failure reports
+ * an extra copy. The copy needs memory for the unacknowledged data and temporary
+ * IPC buffers, and more when batches share a dictionary: each copied batch
+ * carries its own copy of it. A copy failure reports
  * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
  * Do not ingest into the source until the callback runs. Do not
  * race scheduling with source free. After this call returns, the caller may
@@ -2171,6 +2174,7 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobus
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
+ * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure, including an invalid
  * SDK or stream pointer. Otherwise the callback runs once on an SDK runtime
  * thread, possibly before return. The SDK handle must be valid during this call;

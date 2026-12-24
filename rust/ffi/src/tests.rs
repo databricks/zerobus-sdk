@@ -7915,6 +7915,168 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
     zerobus_sdk_free(sdk);
 }
 
+// A copy that panics must still release the copy guard. If it did not, free
+// would wait for the copy forever. The source has one acknowledged batch and
+// one unacknowledged batch, so the copy step runs and panics.
+#[test]
+fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+    use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
+    use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
+
+    fn panicking_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        panic!("arrow copy boom");
+    }
+
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
+        }
+    }
+
+    fn ipc_bytes(
+        batch: Option<&arrow_array::RecordBatch>,
+        schema: &arrow_schema::Schema,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, schema).unwrap();
+        if let Some(batch) = batch {
+            writer.write(batch).unwrap();
+        }
+        writer.finish().unwrap();
+        drop(writer);
+        bytes
+    }
+
+    let table = "catalog.schema.table";
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]));
+    let batch = |id: i64| {
+        arrow_array::RecordBatch::try_new(
+            std::sync::Arc::clone(&schema),
+            vec![std::sync::Arc::new(arrow_array::Int64Array::from(vec![id]))],
+        )
+        .unwrap()
+    };
+
+    let (server, url) = crate::common::RUNTIME
+        .block_on(start_mock_flight_server())
+        .unwrap();
+    crate::common::RUNTIME.block_on(server.inject_responses(
+        table,
+        vec![
+            MockFlightResponse::BatchAck {
+                ack_up_to_offset: 0,
+                delay_ms: 0,
+                ack_up_to_records: 1,
+            },
+            MockFlightResponse::Error {
+                status: tonic::Status::invalid_argument("terminal copy panic test failure"),
+                delay_ms: 0,
+            },
+        ],
+    ));
+
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success && !sdk.is_null(), "SDK build should succeed");
+
+    let table_c = CString::new(table).unwrap();
+    let schema_bytes = ipc_bytes(None, &schema);
+    let mut opts = default_arrow_config();
+    opts.recovery = false;
+    let mut result = unwritten_result();
+    let stream = crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk,
+        table_c.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        no_headers,
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(!stream.is_null(), "stream create should succeed");
+
+    // Batch 0 is acknowledged; batch 1 stays unacknowledged after the failed flush.
+    for (id, expect_flush_ok) in [(0, true), (1, false)] {
+        let bytes = ipc_bytes(Some(&batch(id)), &schema);
+        let mut result = unwritten_result();
+        let offset = crate::zerobus_arrow_stream_ingest_batch(
+            stream,
+            bytes.as_ptr(),
+            bytes.len(),
+            &mut result,
+        );
+        assert_eq!(offset, id, "ingest offset");
+        let mut result = unwritten_result();
+        assert_eq!(
+            crate::zerobus_arrow_stream_flush(stream, &mut result),
+            expect_flush_ok
+        );
+    }
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_arrow_stream_close(stream, &mut result));
+    zerobus_free_error_message(result.error_message);
+
+    // Mark the source as C Data so the copy step runs for its one unacknowledged batch.
+    let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+    mark_arrow_stream_c_data_ingested(stream_ref);
+
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let source = unsafe { clone_arrow_stream_arc(stream) };
+    let sdk_arc = unsafe { clone_sdk_arc(sdk) };
+    schedule_arrow_recreate_with_copy_async(
+        sdk_arc,
+        source,
+        record_arrow_create,
+        completions.user_data(),
+        panicking_copy,
+    );
+    // Hang guard only: the callback runs once the panic reaches the task.
+    let (stream_is_null, success, is_retryable, error_code, _grpc_code) = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the copy panic must reach the completion callback");
+    assert!(stream_is_null && !success && !is_retryable);
+    assert_eq!(error_code, ZEROBUS_ERROR_PANIC);
+    assert!(
+        !c_data_copy_pending(stream_ref),
+        "the copy guard must be released after the panic"
+    );
+
+    // Free must return. The hang guard fails the test instead of blocking it.
+    let stream_addr = stream as usize;
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        crate::zerobus_arrow_stream_free(stream_addr as *mut CArrowStream);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("free must return after a panicking copy");
+    zerobus_sdk_free(sdk);
+}
+
 #[test]
 fn arrow_recreate_with_copy_rejects_null_arguments() {
     #[derive(Clone, Copy)]

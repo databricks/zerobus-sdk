@@ -347,7 +347,7 @@ impl Drop for CDataCopyGuard {
     }
 }
 
-fn c_data_copy_pending(stream: &ZerobusArrowStream) -> bool {
+pub(crate) fn c_data_copy_pending(stream: &ZerobusArrowStream) -> bool {
     let key = stream as *const ZerobusArrowStream as usize;
     pending_c_data_copies().contains(&key)
 }
@@ -384,6 +384,9 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
 }
 
 /// Copies a batch into SDK-owned buffers through Arrow IPC.
+///
+/// Each call writes its own IPC stream, so a dictionary used by several batches is
+/// copied once per batch.
 pub(crate) fn copy_record_batch_through_ipc(
     stream: &ZerobusArrowStream,
     batch: &RecordBatch,

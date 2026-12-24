@@ -11,11 +11,11 @@ use crate::federated::{
 };
 use databricks_zerobus_ingest_sdk::internal::{
     arrow_stream_has_ingested_c_data, capture_arrow_recreate_source,
-    recreate_arrow_stream_from_batches, recreate_arrow_stream_from_source,
+    recreate_arrow_stream_from_source,
 };
 use databricks_zerobus_ingest_sdk::{
-    EncodedRecord, HeadersProvider, StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult,
-    ZerobusSdk, ZerobusStream,
+    EncodedRecord, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream, ZerobusError,
+    ZerobusResult, ZerobusSdk, ZerobusStream,
 };
 use prost::Message;
 use std::ffi::CString;
@@ -3057,11 +3057,26 @@ pub(crate) fn spawn_arrow_create(
     );
 }
 
-const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that imported C Data; use zerobus_sdk_recreate_arrow_stream_with_copy";
+const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that imported C Data; use zerobus_sdk_recreate_arrow_stream_with_copy or zerobus_sdk_recreate_arrow_stream_with_copy_async";
 
 enum ArrowRecreateMode {
     Reject,
     Copy,
+}
+
+/// Copies one batch into SDK-owned buffers. Passed in, so a test can inject a failing copy.
+pub(crate) type CopyBatchFn = fn(&ZerobusArrowStream, &RecordBatch) -> ZerobusResult<RecordBatch>;
+
+/// Copies each batch in order and stops at the first copy error.
+fn copy_batches_through_ipc(
+    stream: &ZerobusArrowStream,
+    batches: Vec<RecordBatch>,
+    copy: CopyBatchFn,
+) -> ZerobusResult<Vec<RecordBatch>> {
+    batches
+        .into_iter()
+        .map(|batch| copy(stream, &batch))
+        .collect()
 }
 
 async fn checked_arrow_recreate(
@@ -3080,20 +3095,19 @@ async fn checked_arrow_recreate(
                 ));
             }
             ArrowRecreateMode::Copy => {
-                batches = batches
-                    .into_iter()
-                    .map(|batch| copy_record_batch_through_ipc(stream, &batch))
-                    .collect::<ZerobusResult<Vec<_>>>()?;
+                batches = copy_batches_through_ipc(stream, batches, copy_record_batch_through_ipc)?;
             }
         }
     }
-    recreate_arrow_stream_from_batches(sdk, stream, batches).await
+    let source = capture_arrow_recreate_source(stream);
+    recreate_arrow_stream_from_source(sdk, source, batches).await
 }
 
-async fn checked_arrow_recreate_with_copy_async(
+pub(crate) async fn checked_arrow_recreate_with_copy_async(
     sdk: &ZerobusSdk,
     stream: Arc<ZerobusArrowStream>,
     copy_guard: CDataCopyGuard,
+    copy: CopyBatchFn,
 ) -> ZerobusResult<ZerobusArrowStream> {
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
@@ -3102,10 +3116,7 @@ async fn checked_arrow_recreate_with_copy_async(
         batches = match tokio::task::spawn_blocking(move || {
             // Keep the guard and stream together even if the awaiting task is cancelled.
             let guard = copy_guard;
-            let result = batches
-                .into_iter()
-                .map(|batch| copy_record_batch_through_ipc(&copy_stream, &batch))
-                .collect::<ZerobusResult<Vec<_>>>();
+            let result = copy_batches_through_ipc(&copy_stream, batches, copy);
             drop(guard);
             result
         })
@@ -3125,6 +3136,27 @@ async fn checked_arrow_recreate_with_copy_async(
     let source = capture_arrow_recreate_source(&stream);
     drop(stream);
     recreate_arrow_stream_from_source(sdk, source, batches).await
+}
+
+/// Schedules the copying recreate on the runtime. The pending copy holds a guard
+/// so free waits for it before it drops the source's unacknowledged batches.
+pub(crate) fn schedule_arrow_recreate_with_copy_async(
+    sdk: Arc<ZerobusSdk>,
+    stream: Arc<ZerobusArrowStream>,
+    callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
+    user_data: *mut c_void,
+    copy: CopyBatchFn,
+) {
+    let copy_guard = CDataCopyGuard::new(&stream);
+    spawn_arrow_create(
+        async move {
+            checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, copy)
+                .await
+                .map(Arc::new)
+        },
+        callback,
+        user_data,
+    );
 }
 
 /// Recreates an Arrow stream and re-sends its unacknowledged batches.
@@ -3201,6 +3233,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
+/// To retry after a failure, keep the source until the callback reports success.
 /// Returns false without a callback on validation failure. Otherwise the callback
 /// runs once on an SDK runtime thread, possibly before return. The SDK handle must be
 /// valid during this call; free must not race its start. Free does not cancel a
@@ -3269,8 +3302,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 /// `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data, this function
 /// copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
 /// before it sends the batches. IPC-only sources are replayed without an extra
-/// copy. The copy needs extra memory equal to the unacknowledged data, plus
-/// temporary IPC buffers. A copy failure returns
+/// copy. The copy needs memory for the unacknowledged data and temporary IPC
+/// buffers, and more when batches share a dictionary: each copied batch carries
+/// its own copy of it. A copy failure returns
 /// `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
 /// Do not race this call with source ingestion or free. The source stays
 /// valid and the caller must free it. On success, the re-sent batches are
@@ -3329,8 +3363,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
 /// non-retryable `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data,
 /// the task copies each unacknowledged batch through Arrow IPC into SDK-owned
 /// buffers before it sends the batches. IPC-only sources are replayed without
-/// an extra copy. The copy needs extra memory equal to the unacknowledged data,
-/// plus temporary IPC buffers. A copy failure reports
+/// an extra copy. The copy needs memory for the unacknowledged data and temporary
+/// IPC buffers, and more when batches share a dictionary: each copied batch
+/// carries its own copy of it. A copy failure reports
 /// `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
 /// Do not ingest into the source until the callback runs. Do not
 /// race scheduling with source free. After this call returns, the caller may
@@ -3344,6 +3379,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
+/// To retry after a failure, keep the source until the callback reports success.
 /// Returns false without a callback on validation failure, including an invalid
 /// SDK or stream pointer. Otherwise the callback runs once on an SDK runtime
 /// thread, possibly before return. The SDK handle must be valid during this call;
@@ -3380,17 +3416,13 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy_async(
                 return false;
             }
         };
-        // Free waits for this guard before it drops the source's unacknowledged batches.
-        let copy_guard = CDataCopyGuard::new(&stream);
         write_success_result(result);
-        spawn_arrow_create(
-            async move {
-                checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard)
-                    .await
-                    .map(Arc::new)
-            },
+        schedule_arrow_recreate_with_copy_async(
+            sdk,
+            stream,
             callback,
             user_data,
+            copy_record_batch_through_ipc,
         );
         true
     })
