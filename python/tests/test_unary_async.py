@@ -3,6 +3,8 @@
 import asyncio
 import base64
 import gc
+import os
+import threading
 import weakref
 
 import pytest
@@ -228,6 +230,33 @@ async def test_headers_error_is_not_retried():
             await client.ingest_record({"id": 1})
         assert endpoint.attempts == 0
     assert provider.calls == 1
+
+
+@pytest.mark.skipif((os.cpu_count() or 1) < 2, reason="needs two runtime worker threads")
+async def test_one_client_serves_two_tasks_in_parallel():
+    barrier = threading.Barrier(2, timeout=10)
+    broken = []
+
+    class MeetingHeaders(Headers):
+        # Async calls run get_headers() on the runtime's worker threads. Both
+        # calls must be inside it at the same time to pass the barrier, which
+        # proves the calls run in parallel.
+        def get_headers(self):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                broken.append(True)
+                raise
+            return super().get_headers()
+
+    with RefusingEndpoint(3) as endpoint:
+        client = await make_client(endpoint.port, UnaryClientOptions(recovery=False), MeetingHeaders())
+        results = await asyncio.gather(
+            client.ingest_record({"id": 1}), client.ingest_record({"id": 2}), return_exceptions=True
+        )
+        assert broken == []
+        assert all(isinstance(r, NonRetriableException) for r in results)
+        assert endpoint.attempts == 2
 
 
 @pytest.mark.parametrize("async_supplier", [False, True])

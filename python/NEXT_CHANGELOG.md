@@ -93,7 +93,10 @@
   `record_type` must be `UNSPECIFIED` or `JSON`, else creating the client raises
   `ValueError`. An integer option given a `bool` raises `TypeError`. With recovery on, a
   retried batch can be written more than once (at-least-once). In the async SDK,
-  `create_unary_client`, `ingest_records` and `ingest_record` are awaited.
+  `create_unary_client`, `ingest_records` and `ingest_record` are awaited. After a
+  cancelled async call it is unknown whether the batch was written, so sending it again
+  can write it twice, even with `recovery=False`. Use an async client on the event loop
+  that created it.
 
 ### Bug Fixes
 
