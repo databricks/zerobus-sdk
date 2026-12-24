@@ -77,6 +77,8 @@ public class ProtoSchemaTests
         Assert.That(Assert.Throws<ArgumentException>(() => schema.EncodeJson("{}\0{}"))!.ParamName, Is.EqualTo("recordJson"));
     }
 
+#if DEBUG
+    // Uses the DEBUG-only ProtoSchema test hooks.
     [Test]
     public async Task DisposeWaitsForActiveEncode()
     {
@@ -111,6 +113,7 @@ public class ProtoSchemaTests
             schema.Dispose();
         }
     }
+#endif
 
     [Test]
     public async Task ConcurrentEncodesAndDisposeDoNotFail()
