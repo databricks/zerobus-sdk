@@ -1,12 +1,11 @@
 // Managed wrappers for the Arrow Flight entry points. Follows NativeInterop: native errors
 // become ZerobusException, async callbacks complete a TaskCompletionSource, and the GCHandle
-// that keeps a callback alive is freed when its task completes.
+// that keeps a callback alive is freed when its task completes. Only IPC bytes cross the boundary.
 
 using System.Runtime.InteropServices;
 
 namespace Databricks.Zerobus.Native;
 
-// Safe wrappers around the Arrow Flight P/Invoke layer. Only IPC bytes cross the boundary.
 internal static class NativeArrowInterop
 {
     private static readonly nuint OptionsSize = (nuint)Marshal.SizeOf<CArrowStreamConfigurationOptions>();
@@ -259,13 +258,15 @@ internal static class NativeArrowInterop
         bool scheduled;
         try
         {
-            using var pin = ipc.Pin();
             // The FFI decodes the bytes before it returns, so the pin only needs to last for the call.
-            var ptr = ipc.IsEmpty ? &sentinel : (byte*)pin.Pointer;
+            fixed (byte* ipcPtr = ipc.Span)
+            {
 #if DEBUG
-            BeforeAsyncScheduleForTest?.Invoke();
+                BeforeAsyncScheduleForTest?.Invoke();
 #endif
-            scheduled = NativeMethods.ArrowStreamIngestBatchAsync(stream, ptr, (nuint)ipc.Length, callback, IntPtr.Zero, ref result);
+                scheduled = NativeMethods.ArrowStreamIngestBatchAsync(
+                    stream, ipc.IsEmpty ? &sentinel : ipcPtr, (nuint)ipc.Length, callback, IntPtr.Zero, ref result);
+            }
         }
         catch (Exception e)
         {
@@ -376,8 +377,9 @@ internal static class NativeArrowInterop
         var tcs = new TaskCompletionSource<byte[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
         ArrowBatchArrayAsyncCallback callback = (batches, callResult, _) =>
         {
-            // Copy and free on every path; a failed call passes an empty array.
-            Resolve(tcs, callResult, CopyAndFree(batches));
+            // Copy and free on every path; an exception faults the task, not native code.
+            try { Resolve(tcs, callResult, CopyAndFree(batches)); }
+            catch (Exception e) { tcs.TrySetException(e); }
         };
         var handle = GCHandle.Alloc(callback);
         var result = CResult.Create();

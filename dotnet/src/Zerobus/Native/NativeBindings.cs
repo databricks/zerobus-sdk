@@ -383,6 +383,7 @@ internal static class FfiStructKind
     internal const int StreamAuth = 11;
     internal const int LogRecord = 12;
     internal const int ArrowStreamConfigurationOptions = 7;
+    internal const int ArrowBatchArray = 8;
 }
 
 /// <summary>
