@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBool;
 use pyo3::{PyTraverseError, PyVisit};
 use tokio::runtime::Runtime;
 
@@ -22,19 +23,20 @@ const RECORD_TYPE_JSON: i32 = 2;
 ///
 /// `server_lack_of_ack_timeout_ms` and `max_ingest_payload_bytes` must be greater
 /// than 0 and `record_type` must be `UNSPECIFIED` or `JSON`; creating the client
-/// raises `ValueError` otherwise.
+/// raises `ValueError` otherwise. An integer option given a `bool` raises
+/// `TypeError` at once.
 #[pyclass(from_py_object)]
 #[derive(Clone, Debug)]
 pub struct UnaryClientOptions {
     #[pyo3(get, set)]
     pub recovery: bool,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub recovery_retries: i64,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub recovery_backoff_ms: i64,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub server_lack_of_ack_timeout_ms: i64,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     pub max_ingest_payload_bytes: i64,
     #[pyo3(get, set)]
     pub record_type: RecordType,
@@ -51,6 +53,45 @@ impl Default for UnaryClientOptions {
             record_type: RecordType::default(),
         }
     }
+}
+
+/// Extract an integer option. `bool` is an `int` subclass in Python, so reject it
+/// here: `True` would silently become 1. Range checks happen at create.
+fn int_option(name: &str, value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    let type_error = || {
+        let type_name = value
+            .get_type()
+            .name()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|_| "?".to_string());
+        PyTypeError::new_err(format!("{name} must be an int, not {type_name}"))
+    };
+    if value.is_instance_of::<PyBool>() {
+        return Err(type_error());
+    }
+    value.extract().map_err(|err: PyErr| {
+        if err.is_instance_of::<PyTypeError>(value.py()) {
+            type_error()
+        } else {
+            err
+        }
+    })
+}
+
+fn recovery_retries_arg(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    int_option("recovery_retries", value)
+}
+
+fn recovery_backoff_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    int_option("recovery_backoff_ms", value)
+}
+
+fn server_lack_of_ack_timeout_ms_arg(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    int_option("server_lack_of_ack_timeout_ms", value)
+}
+
+fn max_ingest_payload_bytes_arg(value: &Bound<'_, PyAny>) -> PyResult<i64> {
+    int_option("max_ingest_payload_bytes", value)
 }
 
 impl UnaryClientOptions {
@@ -112,10 +153,11 @@ impl UnaryClientOptions {
     ))]
     fn new(
         recovery: bool,
-        recovery_retries: i64,
-        recovery_backoff_ms: i64,
+        #[pyo3(from_py_with = recovery_retries_arg)] recovery_retries: i64,
+        #[pyo3(from_py_with = recovery_backoff_ms_arg)] recovery_backoff_ms: i64,
+        #[pyo3(from_py_with = server_lack_of_ack_timeout_ms_arg)]
         server_lack_of_ack_timeout_ms: i64,
-        max_ingest_payload_bytes: i64,
+        #[pyo3(from_py_with = max_ingest_payload_bytes_arg)] max_ingest_payload_bytes: i64,
         record_type: RecordType,
     ) -> Self {
         Self {
@@ -126,6 +168,30 @@ impl UnaryClientOptions {
             max_ingest_payload_bytes,
             record_type,
         }
+    }
+
+    #[setter]
+    fn set_recovery_retries(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.recovery_retries = recovery_retries_arg(value)?;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_recovery_backoff_ms(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.recovery_backoff_ms = recovery_backoff_ms_arg(value)?;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_server_lack_of_ack_timeout_ms(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.server_lack_of_ack_timeout_ms = server_lack_of_ack_timeout_ms_arg(value)?;
+        Ok(())
+    }
+
+    #[setter]
+    fn set_max_ingest_payload_bytes(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.max_ingest_payload_bytes = max_ingest_payload_bytes_arg(value)?;
+        Ok(())
     }
 
     fn __repr__(&self) -> String {
