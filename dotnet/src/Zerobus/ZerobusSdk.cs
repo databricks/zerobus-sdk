@@ -293,7 +293,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
-    /// <exception cref="ArgumentException">The descriptor is invalid.</exception>
+    /// <exception cref="ArgumentException">The descriptor is invalid, or the table name contains a NUL character.</exception>
     [Obsolete("Use CreateProtoStream(new TableProperties(tableName, descriptorProto), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
@@ -603,7 +603,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
-    /// <exception cref="ArgumentException">The descriptor is invalid.</exception>
+    /// <exception cref="ArgumentException">The descriptor is invalid, or the table name contains a NUL character.</exception>
     [Obsolete("Use CreateProtoStream(new TableProperties(tableName, descriptorProto), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public ProtoZerobusStream CreateProtoStreamWithHeadersProvider(
         string tableName,
@@ -776,7 +776,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown if <paramref name="tableProperties"/> does not match the stream's
     /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
     /// <see cref="TableProperties.DescriptorProto"/>, or a protobuf stream without one (an empty
-    /// one counts as none).
+    /// one counts as none), or if its table name contains a NUL character.
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
@@ -829,7 +829,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown if <paramref name="tableProperties"/> does not match the stream's
     /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
     /// <see cref="TableProperties.DescriptorProto"/>, or a protobuf stream without one (an empty
-    /// one counts as none).
+    /// one counts as none), or if its table name contains a NUL character.
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ZerobusException">
@@ -877,7 +877,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// </exception>
-    /// <exception cref="ArgumentException">JSON streams reject a table descriptor. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">JSON streams reject a table descriptor or a table name with a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// </exception>
@@ -927,7 +927,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// The returned task reports this error.
     /// </exception>
-    /// <exception cref="ArgumentException">JSON streams reject a table descriptor. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">JSON streams reject a table descriptor or a table name with a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// Thrown at the call.
@@ -971,7 +971,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown if <paramref name="tableProperties"/>, its table name, or <paramref name="token"/> is <c>null</c>.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// The descriptor is missing or empty.
+    /// The descriptor is missing or empty, or the table name contains a NUL character.
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
@@ -1022,7 +1022,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// The descriptor is missing or empty.
+    /// The descriptor is missing or empty, or the table name contains a NUL character.
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ZerobusException">
@@ -1115,7 +1115,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
+    /// A JSON stream has a descriptor, a protobuf stream has no descriptor or an empty one, or
+    /// the table name contains a NUL character.
     /// The default record type is protobuf.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -1174,7 +1175,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
+    /// A JSON stream has a descriptor, a protobuf stream has no descriptor or an empty one, or
+    /// the table name contains a NUL character.
     /// The default record type is protobuf.
     /// Thrown at the call.
     /// </exception>
@@ -1215,7 +1217,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// </exception>
-    /// <exception cref="ArgumentException">JSON streams reject a table descriptor. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">JSON streams reject a table descriptor or a table name with a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// </exception>
@@ -1257,7 +1259,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// Thrown at the call.
     /// </exception>
-    /// <exception cref="ArgumentException">JSON streams reject a table descriptor. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">JSON streams reject a table descriptor or a table name with a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// Thrown at the call.
@@ -1299,7 +1301,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// </exception>
-    /// <exception cref="ArgumentException">The descriptor is missing or empty.</exception>
+    /// <exception cref="ArgumentException">The descriptor is missing or empty, or the table name contains a NUL character.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// </exception>
@@ -1341,7 +1343,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// Thrown at the call.
     /// </exception>
-    /// <exception cref="ArgumentException">The descriptor is missing or empty. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The descriptor is missing or empty, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// A value in <paramref name="options"/> is out of range.
     /// Thrown at the call.
@@ -1621,6 +1623,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
+        if (tableProperties.TableName.Contains('\0'))
+            throw new ArgumentException("TableName must not contain a NUL character.", nameof(tableProperties));
 
         var descriptor = tableProperties.DescriptorProto;
         var effectiveRecordType = options?.RecordType switch
