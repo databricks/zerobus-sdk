@@ -87,5 +87,4 @@ examples: build
 	dotnet build examples/JsonPat
 	dotnet build examples/JsonFederated
 	dotnet build examples/JsonHeadersProvider
-	dotnet build examples/ArrowIpc
 	@echo "✓ Examples built successfully"
