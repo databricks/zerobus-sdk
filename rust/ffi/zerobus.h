@@ -948,15 +948,21 @@ char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
 /**
  * Encode `len` bytes from `data` as standard, padded base64 in a NUL-terminated
  * C string for a headers callback to store in `CHeader.value` for a `-bin` key.
- * Input bytes can contain NUL and non-UTF-8 values.
+ * Input bytes can contain NUL and non-UTF-8 values. The SDK decodes the value
+ * only under a key that ends in `-bin`; under other keys it is sent as base64 text.
  *
  * `data` must point to `len` readable bytes. A null `data` with `len` greater
  * than 0 returns null. A `len` of 0 yields an empty string, even for null `data`.
- * Returns null on allocation failure or if the encoded length overflows.
+ * Returns null on allocation failure or if the encoded length overflows. On null,
+ * do not store it: a null value fails the call with a non-retryable error. Set
+ * `CHeaders.error_message` instead, for example with
+ * `zerobus_alloc_retryable_error_message`, and return.
  *
- * Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. The SDK owns and
- * frees it with `zerobus_free_headers` after the callback. The caller must not
- * free it or use it after ownership transfers to the SDK.
+ * Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. Ownership moves to
+ * the SDK when the callback stores the value in the `CHeaders` it returns; the SDK
+ * frees it with `zerobus_free_headers` after the callback. Do not free it or use it
+ * after that. To drop a value that is never returned, store it in a `CHeaders` the
+ * callback builds and frees with `zerobus_free_headers`.
  * Thread-safe: can be called from any thread.
  */
 char *zerobus_alloc_binary_header_value(const uint8_t *data, uintptr_t len);

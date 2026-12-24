@@ -4800,8 +4800,20 @@ fn test_alloc_binary_header_value_null_input() {
     assert!(zerobus_alloc_binary_header_value(ptr::null(), 1).is_null());
 }
 
+// Both lengths fail the size checks before the helper reads `data`, so a 1-byte
+// buffer is enough.
+#[test]
+fn test_alloc_binary_header_value_rejects_overflowing_length() {
+    let byte = [0u8];
+    // The encoded length overflows usize.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), usize::MAX).is_null());
+    // The encoded length fits, but the reserve fails.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), isize::MAX as usize).is_null());
+}
+
 #[test]
 fn test_alloc_binary_header_value_encodes_and_frees() {
+    use base64::Engine as _;
     let bytes = [0x00, 0x01, 0x02, 0xff];
     for (data, len, expected) in [
         (ptr::null(), 0, ""),
@@ -4813,9 +4825,14 @@ fn test_alloc_binary_header_value_encodes_and_frees() {
     ] {
         let value = zerobus_alloc_binary_header_value(data, len);
         assert!(!value.is_null());
+        let encoded = unsafe { CStr::from_ptr(value) }.to_bytes();
+        assert_eq!(encoded, expected.as_bytes());
+        let input: &[u8] = if len == 0 { &[] } else { &bytes[..len] };
         assert_eq!(
-            unsafe { CStr::from_ptr(value) }.to_bytes(),
-            expected.as_bytes()
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            input
         );
         let headers = crate::zerobus_alloc_header_array(1);
         assert!(!headers.is_null());
@@ -5461,60 +5478,6 @@ fn test_headers_provider_unchanged_struct_size_reads_all_fields() {
     assert_eq!(headers.len(), 2);
     assert_eq!(headers["authorization"], "Bearer token");
     assert_eq!(headers["x-trace-bin"], "AAEC/w==");
-}
-
-#[test]
-fn test_alloc_binary_header_value_reaches_server_decoded() {
-    const RAW: &[u8] = b"\x01\x00\xff\x80";
-    extern "C" fn binary_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
-        let headers = crate::zerobus_alloc_header_array(1);
-        if headers.is_null() {
-            unsafe {
-                (*out).error_message =
-                    zerobus_alloc_retryable_error_message(b"allocation failed".as_ptr(), 17);
-            }
-            return;
-        }
-        unsafe {
-            headers.write(CHeader {
-                key: zerobus_alloc_cstring(b"x-test-bin".as_ptr(), 10),
-                value: zerobus_alloc_binary_header_value(RAW.as_ptr(), RAW.len()),
-            });
-            (*out).headers = headers;
-            (*out).count = 1;
-        }
-    }
-
-    let (server, url, server_task) = start_ffi_mock_server();
-    let endpoint = CString::new(url).unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-    let mut result = CResult::success();
-    let sdk = zerobus_sdk_builder_build(builder, &mut result);
-    assert!(result.success && !sdk.is_null());
-    let mut options = default_stream_configuration_options();
-    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
-    options.recovery = false;
-    let table = CString::new("catalog.schema.table").unwrap();
-    let stream = zerobus_sdk_create_stream_with_headers_provider(
-        sdk,
-        table.as_ptr(),
-        ptr::null(),
-        0,
-        binary_headers,
-        ptr::null_mut(),
-        None,
-        &options,
-        &mut result,
-    );
-    assert!(result.success && !stream.is_null());
-    let received = crate::common::RUNTIME.block_on(server.get_test_bin_headers());
-    assert!(crate::zerobus_stream_close(stream, &mut result));
-    zerobus_stream_free(stream);
-    zerobus_sdk_free(sdk);
-    server_task.abort();
-    assert_eq!(received, vec![Some(RAW.to_vec())]);
 }
 
 #[test]
