@@ -903,6 +903,32 @@ pub(crate) unsafe fn read_stream_auth(
     })
 }
 
+/// Runs an async task to completion, catching a panic inside it.
+///
+/// A panicked task would otherwise die silently and never invoke the caller's
+/// completion callback. A caught panic surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
+/// the completion callback exactly once in the task's failure shape.
+///
+/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
+/// and only the error result is used.
+pub(crate) async fn catch_task_panic<R>(
+    task: impl std::future::Future<Output = R>,
+    on_panic: impl FnOnce(CResult) -> R,
+) -> R {
+    match futures::FutureExt::catch_unwind(AssertUnwindSafe(task)).await {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            tracing::error!(
+                panic = %message,
+                "async task panicked; contained at FFI boundary"
+            );
+            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
+        }
+    }
+}
+
 /// Calls a completion callback that receives an owned handle, contains a panic
 /// in it, and then frees the result's error message. `label` names the
 /// operation in the panic log.

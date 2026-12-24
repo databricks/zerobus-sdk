@@ -6,12 +6,10 @@ use databricks_zerobus_ingest_sdk::schema::{
     descriptor_from_uc_schema, fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions,
     UcTableSchema,
 };
-use futures::FutureExt;
 use prost::Message;
 use prost_reflect::{DescriptorPool, DeserializeOptions, DynamicMessage, MessageDescriptor};
 use std::ffi::c_void;
 use std::os::raw::c_char;
-use std::panic::AssertUnwindSafe;
 use std::ptr;
 use std::time::Duration;
 
@@ -303,16 +301,12 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
                     CResult::message(&message, false, ZEROBUS_ERROR_INVALID_ARGUMENT)
                 })
             };
-            let (schema, callback_result) = match AssertUnwindSafe(fetch).catch_unwind().await {
-                Ok(Ok(schema)) => (
+            let (schema, callback_result) = match catch_task_panic(fetch, Err).await {
+                Ok(schema) => (
                     Box::into_raw(Box::new(schema)) as *mut CZerobusProtoSchema,
                     CResult::success(),
                 ),
-                Ok(Err(error)) => (ptr::null_mut(), error),
-                Err(payload) => (
-                    ptr::null_mut(),
-                    CResult::message(&panic_message(payload.as_ref()), false, ZEROBUS_ERROR_PANIC),
-                ),
+                Err(error) => (ptr::null_mut(), error),
             };
             invoke_owned_async_callback(
                 "proto_schema_fetch",

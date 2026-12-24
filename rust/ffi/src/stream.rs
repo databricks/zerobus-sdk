@@ -24,8 +24,6 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
 
-use futures::FutureExt;
-
 // Builder option application helpers
 
 fn apply_c_stream_options<'a>(
@@ -328,32 +326,6 @@ async fn build_stream_from_parts(
 
     let stream = builder.build().await?;
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
-}
-
-/// Runs an async task to completion, catching a panic inside it.
-///
-/// A panicked task would otherwise die silently and never invoke the caller's
-/// completion callback. A caught panic surfaces as a non-retryable
-/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
-/// the completion callback exactly once in the task's failure shape.
-///
-/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
-/// and only the error result is used.
-async fn catch_task_panic<R>(
-    task: impl std::future::Future<Output = R>,
-    on_panic: impl FnOnce(CResult) -> R,
-) -> R {
-    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
-        Ok(result) => result,
-        Err(payload) => {
-            let message = crate::common::panic_message(payload.as_ref());
-            tracing::error!(
-                panic = %message,
-                "async task panicked; contained at FFI boundary"
-            );
-            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
-        }
-    }
 }
 
 /// Runs an async create to completion, catching a panic inside it. See
