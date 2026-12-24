@@ -114,6 +114,7 @@ jobs:
               - 'dotnet/**'
               - 'conformance/harness/dotnet/**'
               - 'conformance/harness/proto/**'
+              - 'rust/sdk/zerobus_service.proto'
               - '.github/workflows/ci-dotnet.yml'
               - '.github/scripts/retry-lnk1105.sh'
             orchestrator:

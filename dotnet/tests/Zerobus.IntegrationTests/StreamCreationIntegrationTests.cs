@@ -337,58 +337,32 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         Assert.That(ex!.Message, Does.Contain("Proto streams require a non-empty DescriptorProto"));
     }
 
-    [Test]
-    public async Task TimeoutedStreamCreation()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task StreamCreationTimesOutWithoutAResponse(bool asynchronous)
     {
         await using var fixture = await MockServerFixture.StartAsync();
-
+        var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.MockServer.InjectResponses(TestTableName,
         [
-            MockResponses.CreateStreamResponse("test_stream_1", delayMs: 300),
+            new MockResponse { Type = MockResponseType.CreateStream, WaitForSignal = response.Task },
         ]);
-
         using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-
-        var options = StreamConfigurationOptions.Default with
+        var options = CreateDefaultOptions() with { RecoveryTimeout = TimeSpan.FromMilliseconds(100) };
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        try
         {
-            MaxInflightRequests = 100,
-            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
-            Recovery = false,
-        };
-
-        Assert.Throws<ZerobusException>(() =>
+            var create = asynchronous
+                ? sdk.CreateStreamAsync(CreateTableProperties(), auth, options)
+                : Task.Run(() => sdk.CreateStream(CreateTableProperties(), auth, options));
+            var error = Assert.ThrowsAsync<ZerobusException>(async () => await create.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+            Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.DeadlineExceeded));
+        }
+        finally
         {
-            sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
-        });
-
-        await Task.Delay(100);
-    }
-
-    [Test]
-    public async Task TimeoutedStreamCreation_AsyncApi()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("test_stream_timeout_async", delayMs: 300),
-        ]);
-
-        using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-
-        var options = StreamConfigurationOptions.Default with
-        {
-            MaxInflightRequests = 100,
-            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
-            Recovery = false,
-        };
-
-        Assert.ThrowsAsync<ZerobusException>(async () =>
-        {
-            await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
-        });
+            response.TrySetResult();
+        }
     }
 
     [Test]

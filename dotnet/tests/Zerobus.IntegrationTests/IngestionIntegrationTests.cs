@@ -165,7 +165,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         Assert.That(offsetId, Is.EqualTo(0));
 
-        await Task.Delay(100);
+        await fixture.MockServer.WaitForWritesAsync(1);
 
         var writeCount = fixture.MockServer.GetWriteCount();
         var maxOffset = fixture.MockServer.GetMaxOffsetSent();
@@ -291,7 +291,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
             Assert.That(offsetId, Is.EqualTo(i));
         }
 
-        await Task.Delay(100);
+        await fixture.MockServer.WaitForWritesAsync(numRecords);
 
         var writeCount = fixture.MockServer.GetWriteCount();
         var maxOffset = fixture.MockServer.GetMaxOffsetSent();
@@ -481,7 +481,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         Assert.That(offsetId, Is.EqualTo(0));
 
-        await Task.Delay(100);
+        await fixture.MockServer.WaitForWritesAsync((ulong)batch.Length);
 
         var writeCount = fixture.MockServer.GetWriteCount();
         var maxOffset = fixture.MockServer.GetMaxOffsetSent();

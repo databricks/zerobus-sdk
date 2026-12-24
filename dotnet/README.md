@@ -1376,6 +1376,9 @@ dotnet test tests/Zerobus.Tests
 
 ### Integration Tests
 
+The test project generates gRPC server stubs from the shared
+[`rust/sdk/zerobus_service.proto`](../rust/sdk/zerobus_service.proto) schema.
+
 Integration tests spin up a mock gRPC server (per test) and exercise the full SDK through the native FFI layer. They require the Rust toolchain to build the native library:
 
 ```bash
@@ -1449,9 +1452,7 @@ dotnet/
 │       ├── MissingAvroFeatureIntegrationTests.cs # Missing native feature coverage
 │       ├── StreamAuthIntegrationTests.cs      # Stream authentication coverage
 │       ├── MockZerobusServer.cs               # Mock gRPC server
-│       ├── TestHelpers.cs                     # Fixtures, response builders, interceptor
-│       └── Protos/
-│           └── zerobus_service.proto          # Proto definition for gRPC stubs
+│       └── TestHelpers.cs                     # Fixtures, response builders, interceptor
 └── examples/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion

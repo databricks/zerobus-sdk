@@ -260,8 +260,17 @@ internal sealed class HeadersProviderBridge
             }
         }
 
-        var message = AllocUtf8String(ex.Message);
-        return message != IntPtr.Zero ? message : NativeMethods.AllocCString(null, 0);
+        try
+        {
+            var message = AllocUtf8String(ex.Message);
+            if (message != IntPtr.Zero) return message;
+        }
+        catch
+        {
+            // A provider can override Exception.Message with a throwing getter.
+            // Never unwind through the native callback.
+        }
+        return NativeMethods.AllocCString(null, 0);
     }
 
     // Returns NULL if the helper is missing (older native library) or the call throws.
