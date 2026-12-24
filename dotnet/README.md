@@ -1247,7 +1247,8 @@ dotnet/
     ├── ProtoDynamic/                          # Protobuf from table JSON
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
-    └── JsonPat/                               # JSON ingestion with a personal access token
+    ├── JsonPat/                               # JSON ingestion with a personal access token
+    └── JsonTls/                               # JSON ingestion over TLS with optional CA and client certificates
 ```
 
 ## Architecture
