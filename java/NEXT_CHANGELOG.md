@@ -42,6 +42,7 @@
   `getResumeWatermark()`. `resume()` throws `IllegalStateException` when a seed is set, even
   0. A server without seed support ignores a seed above 0, and the stream then fails on its
   first record.
+- Added `getStats()` to the stream classes (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`). It returns an immutable `StreamStats` snapshot with the records in flight, the last acknowledged offset, the number of successful reconnects, and the most recent error. It reads in-memory counters and does not wait for ingest or acknowledgment work. See the Stream Statistics section of the README. The last error also exposes the numeric gRPC status code (`getGrpcStatusCode()`, an `OptionalInt`) and the server's `RetryInfo` delay (`getRetryDelay()`, an `Optional<Duration>`), both empty when the error has none, so callers can handle errors without parsing messages. A server close that ends a stream with recovery off is now recorded as the last error.
 
 ### Bug Fixes
 
@@ -76,6 +77,10 @@
   and rebuild any local macOS dylibs used by the release build.
 - Added the `nativeThrowTerminalCause` JNI export, which reads a failed stream's real cause so
   `ensureOpen()` can surface it.
+- Bumped the native JNI ABI version to 11 for stream statistics. Release a matching `jni/v*`
+  build from this source before the next Java release. The bundled library already matches. If you
+  provide `libzerobus_jni` through `java.library.path`, replace it with the matching JNI build, or
+  remove it so the SDK loads the bundled one.
 
 ### Breaking Changes
 
