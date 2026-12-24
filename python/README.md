@@ -318,16 +318,18 @@ See the [`examples/`](examples/) directory for complete runnable examples.
 For sparse traffic, such as a few batches per minute, a unary client sends a JSON batch in one request without opening a stream. The synchronous SDK has it; the async SDK does not yet.
 
 ```python
+import os
+
 from zerobus.sdk.shared import OAuthCredentials, UnaryClientOptions
 from zerobus.sdk.sync import ZerobusSdk
 
-sdk = ZerobusSdk(server_endpoint, workspace_url)
+sdk = ZerobusSdk(os.environ["ZEROBUS_SERVER_ENDPOINT"], os.environ["DATABRICKS_WORKSPACE_URL"])
 
 # Create the client once per table and reuse it. Nothing is sent until the
 # first call; there is no flush() and no close().
 client = sdk.create_unary_client(
-    "catalog.schema.table",
-    OAuthCredentials(client_id, client_secret),
+    os.environ["ZEROBUS_TABLE_NAME"],
+    OAuthCredentials(os.environ["DATABRICKS_CLIENT_ID"], os.environ["DATABRICKS_CLIENT_SECRET"]),
     UnaryClientOptions(recovery_retries=4),
 )
 
@@ -338,12 +340,12 @@ client.ingest_records([{"device_name": "sensor-001", "temp": 22}, '{"device_name
 **Semantics:**
 - A successful call means the records are durable.
 - With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to never write a batch twice. After an error that follows the send, it is unknown whether the batch was written.
-- All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. The error names the 0-based index of a bad record. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
+- All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. A record that is not one JSON object raises `NonRetriableException`, and the error names its 0-based index. A value that is not JSON-serializable raises `TypeError`. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
 - An empty batch returns at once without sending anything. `ingest_records` and `ingest_record` return an empty `UnaryIngestResult`.
 - Each call waits for the server, so one record per call is slow. For continuous or high-volume ingestion, use a stream and `flush()`.
 - One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. A custom headers provider or token supplier must also be safe for concurrent use.
 - All unary clients of one SDK share one connection, which opens on the first call. It is separate from streams.
-- Errors are `ZerobusException` (retryable, after retries are used up) and `NonRetriableException`.
+- Errors are `ZerobusException` (retryable, after retries are used up), `NonRetriableException`, and `TypeError` for a value that is not JSON-serializable.
 
 `auth` is required and is one of `OAuthCredentials(client_id, client_secret)`, `PersonalAccessToken` (Private Preview), `FederatedToken`, or a `HeadersProvider` instance. Any other value raises `ValueError`. Both OAuth credential values must be non-empty strings, not whitespace-only; invalid values raise `ValueError`. The SDK does not strip valid values. A headers provider is called before every call attempt, so it can refresh its token.
 
@@ -413,12 +415,14 @@ cached IdP token rather than doing a blocking network call on each invocation.
 
 > **Note:** A **synchronous** callback runs inline while it blocks, holding the
 > interpreter (GIL), so a slow blocking one stalls the SDK for the whole IdP
-> round-trip and cannot be interrupted by `recovery_timeout_ms`. This holds on the
+> round-trip and cannot be interrupted by `recovery_timeout_ms` (for a unary client,
+> `server_lack_of_ack_timeout_ms`). This holds on the
 > **async** SDK too: a sync callback is invoked before the await point, so it
 > blocks the event loop / a worker just as it blocks the sync SDK. For IdP calls
 > that may do real network I/O, use the **async** SDK with an `async def` callback
 > (the SDK awaits it without holding the GIL), or keep a sync callback fast by
-> returning an already-cached token.
+> returning an already-cached token. A sync unary client needs such a fast callback
+> that returns a cached token.
 
 See [`examples/sync_example_federated.py`](examples/sync_example_federated.py) for a complete example.
 
