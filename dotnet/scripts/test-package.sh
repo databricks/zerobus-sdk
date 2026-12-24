@@ -20,6 +20,11 @@ if [[ "${1:-}" == "--linux-arm64" ]]; then
         -p:ZerobusVersion="$version" -o "$scratch/arm64"
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_PROCESSOR_COUNT=2 \
         qemu-aarch64 -L /usr/aarch64-linux-gnu "$scratch/arm64/PackageSmoke"
+elif [[ "${1:-}" == "--aot" ]]; then
+    # The publish restore otherwise resolves compiler and runtime packs for both frameworks.
+    dotnet publish "$app" -c Release -f net10.0 -r linux-x64 -p:TargetFrameworks=net10.0 -p:PublishAot=true \
+        -p:ZerobusVersion="$version" -o "$scratch/aot"
+    no_grpc_proxy=localhost "$scratch/aot/PackageSmoke" --callbacks
 else
     for framework in net8.0 net10.0; do
         dotnet run --project "$app" -c Release -f "$framework" --no-restore -p:ZerobusVersion="$version"

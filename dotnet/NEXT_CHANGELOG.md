@@ -73,6 +73,9 @@
   close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- The SDK uses source-generated native imports for Native AOT and trimming.
+  The packaged smoke app exercises callbacks in a Native AOT publish.
+
 - The 1.0.0 NuGet package includes macOS x64 and arm64 native libraries.
   Examples and package smoke tests use .NET 10 while the package supports both
   .NET 8 and .NET 10. Single-target builds stage the native library on a clean checkout.
