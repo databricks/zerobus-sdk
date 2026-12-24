@@ -605,8 +605,30 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     internal T WithNativeOperation<T>(Func<IntPtr, T> call) => WithReadLock(call);
 
     // The token cancels only the wait for a pending close, before the call starts.
-    internal Task<T> WithNativeOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default) =>
-        WithReadLockAsync(call, cancellationToken);
+    internal Task<T> WithNativeOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default)
+    {
+        _lifetimeLock.EnterReadLock();
+        try
+        {
+            var ptr = GetNativePointerForCall();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is not null && !pending.IsCompleted)
+                return RecreateAfterCloseAsync(pending, call, cancellationToken);
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<T>(cancellationToken);
+            // Native recreation retains the source before this call returns.
+            return call(ptr);
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
+    }
+
+    private async Task<T> RecreateAfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        return await WithNativeOperationAsync(call, cancellationToken).ConfigureAwait(false);
+    }
 
     internal void ValidateNotDisposed() => ThrowIfDisposed();
 
@@ -628,7 +650,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </summary>
     internal ZerobusStream Recreate(IntPtr newPtr)
     {
-        ObjectDisposedException.ThrowIf(!BeginDispose(), this);
+        // Disposal owns the original handle once it has begun. Native has already
+        // retained the source and the caller still owns the completed replacement.
+        if (!BeginDispose()) return new ZerobusStream(newPtr);
         var pending = Volatile.Read(ref _pendingClose);
         if (pending is not null)
         {

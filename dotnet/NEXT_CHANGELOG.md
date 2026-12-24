@@ -172,9 +172,9 @@
   window close to the previous one, lower `RecoveryRetries`.
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
   handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods wait synchronously for a `RecreateStream` that has started its native
-  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
-  native work. They are safe to call more than once. After disposal, SDK calls
+  methods defer native handle release until admitted creates have finished and
+  do not wait for a recreation after it schedules native work. They are safe to call
+  more than once. After disposal, SDK calls
   throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
@@ -254,6 +254,10 @@
 
 ### Bug Fixes
 
+- Allow a headers provider to close or dispose the source while synchronous or
+  asynchronous recreation opens a replacement. Synchronous recreation from a
+  native callback reports `BlockingInAckCallback` instead of waiting.
+
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -266,9 +270,8 @@
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
   source's unacknowledged records twice.
-- When the source is disposed during a recreate, the recreate now closes and frees the
-  replacement stream instead of leaking it. This close can write the source's
-  unacknowledged records, so sending them again can duplicate them.
+- After native recreation is scheduled, the caller receives the replacement even
+  if the source is disposed. Use that replacement to avoid replaying records twice.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
@@ -295,9 +298,8 @@
   code that treated a token 408 or 429 as non-retryable.
 - The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
   running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Dispose()` while a task from an async create or recreate is still pending
-  no longer frees memory the create uses.
-  `Dispose()` must still not run concurrently with other `ZerobusSdk` methods.
+  `Dispose()` while an admitted create or recreate is running no longer frees
+  memory the operation uses.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and

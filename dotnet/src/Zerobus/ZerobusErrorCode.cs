@@ -72,7 +72,7 @@ public enum ZerobusErrorCode
     /// <summary>Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.</summary>
     ConcurrentHeadersCallback = 20,
 
-    /// <summary>Reserved for blocking calls in multiplexed acknowledgement callbacks; currently unused.</summary>
+    /// <summary>A native callback attempted synchronous stream recreation.</summary>
     BlockingInAckCallback = 21,
 
     /// <summary>The error kind is unknown.</summary>

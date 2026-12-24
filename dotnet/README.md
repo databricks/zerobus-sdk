@@ -112,12 +112,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
 ```
 
 Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
-frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
-are running. An async create counts as returned when the method returns its task: a create
-still pending at disposal completes as usual. A recreate waiting for its source stream to
-close is still running until its task completes. Both methods wait synchronously for a
-`RecreateStream` that has started its native recreate to finish; they do not wait for
-`RecreateStreamAsync` once it has scheduled its native work. Streams created before
+releases the native handle like `Dispose()`. An admitted create can complete after
+disposal. A recreation waiting for the source to close fails if the SDK is disposed before
+native scheduling. Once scheduled, either recreation can finish after disposal. Streams created before
 disposal keep working. A new stream, or `RecreateStream`, after disposal throws
 `ObjectDisposedException`.
 
@@ -450,9 +447,9 @@ stream. On successful recreation, the input `stream` is disposed and must not be
 again. A later `Dispose()` on that wrapper is a no-op. An async recreate honors
 cancellation only before the native recreate is scheduled, including while it waits
 for the source to close. After that, await the result and use the returned stream or
-handle the exception. If the source is disposed before the handoff, the recreate closes
-the replacement and reports `ObjectDisposedException`. That close may already have
-written the source's unacknowledged records, so sending them again can duplicate them.
+handle the exception. If the source is disposed after scheduling, the caller still owns
+the replacement. A synchronous recreation called from a native callback fails with
+`BlockingInAckCallback`; start asynchronous work and return from the callback before waiting.
 While a recreate of a source stream runs, another recreate of the same source fails
 with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
@@ -786,11 +783,10 @@ SDK errors without native detail also use `Unknown` and `null`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
 returning a task. A call that waits for a pending close reports `ObjectDisposedException`
-through its task if the stream is disposed during that wait. If the source stream is
-disposed before a recreate hands off the replacement, the task reports
-`ObjectDisposedException`. If closing the replacement also fails, the task reports both
-errors in an `AggregateException`. Operational `ZerobusException` errors are reported by
-the returned task (or value task for `DisposeAsync`).
+through its task if the stream is disposed during that wait. If the source or SDK is
+disposed before recreation is scheduled, the call fails with `ObjectDisposedException`.
+After scheduling, await the result even if the source is disposed. The caller owns
+the returned replacement. Operational failures fault the returned task.
 
 ### Cancellation
 

@@ -57,6 +57,8 @@ internal static unsafe class NativeLogBridge
     [ThreadStatic]
     private static bool s_inCallback;
 
+    internal static bool InCallback => s_inCallback;
+
     /// <summary>
     /// One immutable registration: the factory and a logger cache keyed by
     /// native target. A new registration on every set clears the cache.

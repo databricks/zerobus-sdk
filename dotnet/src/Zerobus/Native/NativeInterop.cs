@@ -768,23 +768,6 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Recreates a stream from an existing stream.
-    /// </summary>
-    public static IntPtr SdkRecreateStream(IntPtr sdkPtr, IntPtr streamPtr)
-    {
-        var result = CResult.Create();
-        var ptr = NativeMethods.SdkRecreateStream(sdkPtr, streamPtr, ref result);
-
-        if (ptr == IntPtr.Zero)
-        {
-            var ex = ToException(ref result);
-            throw ex ?? new ZerobusException("Failed to recreate stream", isRetryable: false);
-        }
-
-        return ptr;
-    }
-
-    /// <summary>
     /// Recreates a stream from an existing stream asynchronously.
     /// </summary>
     public static Task<IntPtr> SdkRecreateStreamAsync(
