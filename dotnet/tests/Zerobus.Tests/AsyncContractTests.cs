@@ -90,6 +90,29 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void Create_NegativeCallbackMaxWaitTime_ThrowsAtCall(
+        [Values("oauth", "headers")] string kind,
+        [Values(false, true)] bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var options = StreamConfigurationOptions.Default with
+        {
+            CallbackMaxWaitTime = TimeSpan.FromMilliseconds(-2),
+        };
+        var table = new TableProperties("table", new byte[] { 1 });
+        object Call() => (kind, useAsync) switch
+        {
+            ("oauth", false) => sdk.CreateProtoStream(table, StreamAuth.OAuth("id", "secret"), options),
+            ("oauth", true) => sdk.CreateProtoStreamAsync(table, StreamAuth.OAuth("id", "secret"), options),
+            ("headers", false) => sdk.CreateProtoStream(table, StreamAuth.Headers(new Provider()), options),
+            ("headers", true) => sdk.CreateProtoStreamAsync(table, StreamAuth.Headers(new Provider()), options),
+            _ => throw new InvalidOperationException(),
+        };
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
+        Assert.That(ex!.Message, Does.StartWith("CallbackMaxWaitTime must be non-negative or Timeout.InfiniteTimeSpan."));
+    }
+
+    [Test]
     public void Create_NegativeDuration_AllFactoriesThrowAtCall(
         [Values("auth", "oauth", "headers", "pat")] string kind,
         [Values("untyped", "json", "proto")] string format,

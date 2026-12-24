@@ -53,6 +53,39 @@ batch returns `null`).
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
 
+### Ack callbacks (Beta)
+
+Beta: this API may change in a minor release before it is stable.
+
+Set `StreamConfigurationOptions.AckCallback` to receive acknowledgments and errors
+without waiting. Ingest in a loop, then call `FlushAsync()` once. Do not wait after
+every record.
+
+```csharp
+sealed class AckLogger : IAckCallback
+{
+    public void OnAck(long offset) => Console.WriteLine($"acked {offset}");
+    public void OnError(long offset, string message) => Console.WriteLine($"failed {offset}: {message}");
+}
+
+var options = StreamConfigurationOptions.Default with { AckCallback = new AckLogger() };
+await using var stream = sdk.CreateJsonStream(new TableProperties(tableName), auth, options);
+for (var i = 0; i < records.Count; i++)
+    _ = stream.IngestRecord(records[i]);
+await stream.FlushAsync();
+```
+
+- Callbacks run on an SDK thread, in offset order, one at a time per stream. Keep them short:
+  a slow callback delays the later callbacks of that stream.
+- An exception thrown by a callback is caught, reported through `System.Diagnostics.Trace`,
+  and dropped. Later callbacks still run.
+- The SDK keeps the callback alive until the stream is disposed. A stream recreated with
+  `RecreateStream` shares it.
+- `CallbackMaxWaitTime` limits how long close waits for pending callbacks; later ones are dropped.
+  The default is 5 seconds. `Timeout.InfiniteTimeSpan` removes the limit.
+- Known limit: when a stream closes after a failure, some `OnError` calls can be lost. Check
+  the `FlushAsync()` result as well.
+
 ## Installation
 
 ### NuGet (when published)
@@ -719,6 +752,8 @@ var options = StreamConfigurationOptions.Default with
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
+| `AckCallback` | `null` | Beta. Receives acks and errors; see [Ack callbacks](#ack-callbacks-beta) |
+| `CallbackMaxWaitTime` | 5 seconds | Beta. Limit on how long close waits for pending ack callbacks; `Timeout.InfiniteTimeSpan` for no limit |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative and are truncated to whole milliseconds. A positive value below

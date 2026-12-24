@@ -200,6 +200,28 @@ public sealed record StreamConfigurationOptions
     }
 
     /// <summary>
+    /// Callback for acknowledgments and errors, instead of waiting with
+    /// <see cref="ZerobusStream.WaitForOffset(long)"/> or <see cref="ZerobusStream.Flush()"/>.
+    /// <c>null</c> (the default) sets no callback.
+    /// </summary>
+    /// <remarks>
+    /// Beta: this API may change in a minor release before it is stable. See <see cref="IAckCallback"/>.
+    /// The SDK keeps the callback alive until the stream is disposed.
+    /// </remarks>
+    public IAckCallback? AckCallback { get; init; }
+
+    /// <summary>
+    /// Maximum time a closing stream waits for pending <see cref="IAckCallback"/> calls to finish.
+    /// Calls still pending after it are dropped. <c>null</c> uses the native default of 5 seconds.
+    /// <see cref="Timeout.InfiniteTimeSpan"/> waits without a limit.
+    /// <see cref="TimeSpan.Zero"/> gives the wait no time.
+    /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
+    /// Negative values other than <see cref="Timeout.InfiniteTimeSpan"/> are rejected when creating a stream.
+    /// </summary>
+    /// <remarks>Beta: this API may change in a minor release before it is stable.</remarks>
+    public TimeSpan? CallbackMaxWaitTime { get; init; }
+
+    /// <summary>
     /// Returns the default configuration options.
     /// This is the idiomatic starting point — use C# record <c>with</c> expressions to override.
     /// </summary>

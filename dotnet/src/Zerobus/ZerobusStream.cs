@@ -21,10 +21,31 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
     private int _recreateClaimed;
+    private AckCallbackRegistration? _ack;
 
-    internal ZerobusStream(IntPtr ptr)
+    internal ZerobusStream(IntPtr ptr, AckCallbackRegistration? ack = null)
     {
         _ptr = ptr;
+        _ack = ack;
+    }
+
+    // The ack callback registration this stream holds one reference to, if any.
+    internal AckCallbackRegistration? AckRegistration => _ack;
+
+    // Frees the native stream and then drops this stream's reference to its ack callback,
+    // so the managed callback outlives every native call that can reach it.
+    private void FreeNative(IntPtr ptr)
+    {
+        try
+        {
+            NativeMethods.StreamFree(ptr);
+        }
+        finally
+        {
+            var ack = _ack;
+            _ack = null;
+            ack?.Release();
+        }
     }
 
     /// <summary>
@@ -520,7 +541,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        FreeNative(ptr);
         GC.SuppressFinalize(this);
 
         if (closeError is not null)
@@ -551,7 +572,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        FreeNative(ptr);
 
         if (disposing && closeError is not null)
             ExceptionDispatchInfo.Capture(closeError).Throw();
@@ -626,7 +647,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// used) is owned by the FFI, not the stream, so only the pointer moves.
     /// Internal use only.
     /// </summary>
-    internal ZerobusStream Recreate(IntPtr newPtr)
+    internal ZerobusStream Recreate(IntPtr newPtr, AckCallbackRegistration? newAck)
     {
         ObjectDisposedException.ThrowIf(!BeginDispose(), this);
         var pending = Volatile.Read(ref _pendingClose);
@@ -638,11 +659,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         using var handle = WithWriteLock();
 
         var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        var newStream = new ZerobusStream(newPtr);
+        var newStream = new ZerobusStream(newPtr, newAck);
 
-        // Free the old native stream (don't Close — it's already failed/closed)
+        // Free the old native stream (don't Close — it's already failed/closed).
+        // The old stream drops its own ack reference; the new stream holds the one taken for the recreate.
         if (oldPtr != IntPtr.Zero)
-            NativeMethods.StreamFree(oldPtr);
+            FreeNative(oldPtr);
 
         return newStream;
     }
