@@ -193,7 +193,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// TLS on again, with the settings of all earlier TLS methods. TLS settings apply to
     /// an <c>https://</c> endpoint or one with no scheme. An <c>http://</c> endpoint is
     /// always plaintext: TLS settings do not protect it, but TLS settings the SDK cannot
-    /// read or use still fail stream creation.
+    /// read or use still fail stream creation. With TLS disabled, stream creation works
+    /// only for an <c>http://</c> endpoint. An endpoint with no scheme becomes
+    /// <c>https://</c> at build, so stream creation fails.
     /// </remarks>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
