@@ -133,8 +133,10 @@ All parameters are optional and use the Rust core's defaults. ``create_unary_cli
 raises ValueError for a value outside the range given here.
 
 Args:
-    recovery: Whether a call that failed with a retryable error is sent again. With
-        recovery off, a batch is never sent twice. Default: True
+    recovery: Whether a call that failed with a retryable error is sent again.
+        recovery=False disables automatic retries. After an error that follows
+        the send, it is unknown whether the batch was written, and sending it
+        again can write it twice. Default: True
     recovery_retries: Maximum number of retries of a failed call, from 0 to
         4294967295. Default: 4
     recovery_backoff_ms: Base backoff time in milliseconds between retries, 0 or
