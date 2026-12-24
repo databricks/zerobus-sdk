@@ -179,6 +179,7 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         await WaitUntilAsync(() => !callback.Errors.IsEmpty, "The callback did not report the failed record.");
         var error = callback.Errors.ToArray().First();
         Assert.That(error.Offset, Is.EqualTo(0L));
-        Assert.That(error.Message, Does.Contain("injected server failure"));
+        // The core reports the closed stream with the server status code.
+        Assert.That(error.Message, Does.StartWith("Stream is closed: code: 'Internal error'"));
     }
 }
