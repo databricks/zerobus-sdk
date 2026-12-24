@@ -153,6 +153,9 @@ jobs:
 
   user-experience:
     if: inputs.run_published_artifact_tests
+    # A clean build must find the library even outside rust/target.
+    env:
+      CARGO_TARGET_DIR: ../target-dotnet
     strategy:
       fail-fast: false
       matrix:

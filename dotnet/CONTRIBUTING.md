@@ -144,6 +144,9 @@ When making FFI-related changes:
   ```
 - The script invokes Cargo on every build so that Cargo can detect changes to any
   dependency and apply the correct features. `--force` remains a compatibility alias.
+- The native build explicitly targets `rust/target` by default. Set
+  `CARGO_TARGET_DIR` to use another directory. Relative paths resolve from
+  `rust/ffi`. This choice takes precedence over Cargo's `build.target-dir` setting.
 - Both Avro and the FFI's always-enabled Arrow Flight dependency require Rust 1.88 or newer.
 
 ## NuGet lock files
