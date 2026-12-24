@@ -13,7 +13,7 @@ public class StreamLifetimeTests
     private static readonly IntPtr FakeHandle = new(42);
 
     [Test]
-    public async Task CloseAndDispose_ReportNativeFailureAndFreeOnce(
+    public async Task CloseAndDispose_ReportOrLogFailureAndFreeOnce(
         [Values] bool arrow,
         [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method,
         [Values] bool failure)
@@ -22,8 +22,9 @@ public class StreamLifetimeTests
         var frees = 0;
         var syncCloses = 0;
         var asyncCloses = 0;
+        var nativeCloseCalls = 0;
         ReaderWriterLockSlim? lifetimeLock = null;
-        // Close and free run outside the write lock, so a callback that calls the stream cannot deadlock.
+        // Close and free run outside the write lock, so a callback cannot deadlock.
         void AssertUnlocked() => Assert.That(lifetimeLock?.IsWriteLockHeld ?? false, Is.False);
         CResult Result(IntPtr ptr, bool async)
         {
@@ -31,7 +32,8 @@ public class StreamLifetimeTests
             AssertUnlocked();
             if (async) asyncCloses++; else syncCloses++;
             closed = true;
-            return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
+            nativeCloseCalls++;
+            return new CResult { Success = !failure || nativeCloseCalls > 1, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
         }
         bool IsClosed(IntPtr ptr)
         {
@@ -46,7 +48,6 @@ public class StreamLifetimeTests
         }
 
         InstallHooks(arrow, ptr => Result(ptr, false), ptr => Result(ptr, true), IsClosed, Free);
-
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         lifetimeLock = LockOf(stream);
         async Task Invoke()
@@ -67,7 +68,7 @@ public class StreamLifetimeTests
 
         try
         {
-            if (failure)
+            if (failure && (arrow || !method.StartsWith("Dispose")))
             {
                 var error = Assert.ThrowsAsync<ZerobusException>(async () => await Invoke());
                 Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
@@ -82,7 +83,8 @@ public class StreamLifetimeTests
             await ((IAsyncDisposable)stream).DisposeAsync();
             ((IDisposable)stream).Dispose();
             Assert.That(frees, Is.EqualTo(1));
-            Assert.That(syncCloses + asyncCloses, Is.EqualTo(1));
+            var expectedCloseCalls = failure && !method.StartsWith("Dispose") ? 2 : 1;
+            Assert.That(syncCloses + asyncCloses, Is.EqualTo(expectedCloseCalls));
         }
         finally
         {
@@ -91,25 +93,18 @@ public class StreamLifetimeTests
         }
     }
 
-    private static IEnumerable<TestCaseData> AlreadyClosedCases()
-    {
-        foreach (var method in new[] { "Close", "CloseAsync", "Dispose", "DisposeAsync" })
-        {
-            yield return new TestCaseData(false, method, false);
-            yield return new TestCaseData(true, method, false);
-            yield return new TestCaseData(true, method, true);
-        }
-    }
-
-    [TestCaseSource(nameof(AlreadyClosedCases))]
-    public async Task AlreadyClosed_PreservesStreamSpecificCloseBehavior(bool arrow, string method, bool failure)
+    [Test]
+    public async Task AlreadyClosed_FirstCloseOrDisposeRunsNativeClose(
+        [Values] bool arrow,
+        [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method,
+        [Values] bool failure)
     {
         var closes = 0;
         var frees = 0;
         CResult Close(IntPtr _)
         {
             closes++;
-            return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
+            return new CResult { Success = !failure || closes > 1, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
         }
         InstallHooks(arrow, Close, Close, _ => true, _ => frees++);
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
@@ -128,16 +123,16 @@ public class StreamLifetimeTests
         }
         try
         {
-            if (arrow && failure)
+            if (failure && (arrow || !method.StartsWith("Dispose")))
             {
                 var error = Assert.ThrowsAsync<ZerobusException>(async () => await Invoke());
                 Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
                 Assert.That(error.IsRetryable, Is.False);
             }
             else await Invoke();
-            Assert.That(closes, Is.EqualTo(arrow ? 1 : 0));
+            Assert.That(closes, Is.EqualTo(1));
             await ((IAsyncDisposable)stream).DisposeAsync();
-            Assert.That(closes, Is.EqualTo(arrow ? 1 : 0));
+            Assert.That(closes, Is.EqualTo(failure && !method.StartsWith("Dispose") ? 2 : 1));
             Assert.That(frees, Is.EqualTo(1));
         }
         finally
@@ -145,6 +140,166 @@ public class StreamLifetimeTests
             try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
             ClearHooks();
         }
+    }
+
+    [Test]
+    public async Task ObservedCloseFailure_RetriesNativeCloseEvenWhenClosed([Values] bool arrow, [Values] bool asyncClose)
+    {
+        var closes = 0;
+        CResult Close(IntPtr _) => new() { Success = ++closes > 1, ErrorCode = 8, GrpcCode = 7 };
+        InstallHooks(arrow, Close, Close, _ => true, _ => { });
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
+        async Task CloseStream()
+        {
+            if (stream is ZerobusStream grpc)
+            {
+                if (asyncClose) await grpc.CloseAsync(); else grpc.Close();
+            }
+            else
+            {
+                var flight = (ZerobusArrowStream)stream;
+                if (asyncClose) await flight.CloseAsync(); else flight.Close();
+            }
+        }
+        try
+        {
+            Assert.ThrowsAsync<ZerobusException>(async () => await CloseStream());
+            await CloseStream();
+            Assert.That(closes, Is.EqualTo(2));
+            await ((IAsyncDisposable)stream).DisposeAsync();
+            Assert.That(closes, Is.EqualTo(2));
+        }
+        finally
+        {
+            try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
+            ClearHooks();
+        }
+    }
+
+    [Test]
+    public async Task Dispose_DoesNotReportObservedCloseFailureAgain(
+        [Values] bool arrow, [Values] bool asyncClose, [Values] bool asyncDispose)
+    {
+        var table = $"metrics.unit.observed_close_{Guid.NewGuid():N}";
+        using var listener = new MetricListener(table, "zerobus.client.errors");
+        var closes = 0;
+        var frees = 0;
+        CResult FailedClose(IntPtr ptr)
+        {
+            Assert.That(ptr, Is.EqualTo(FakeHandle));
+            closes++;
+            return new CResult { Success = false, ErrorCode = 8, GrpcCode = 7 };
+        }
+        InstallHooks(arrow, FailedClose, FailedClose, _ => true, _ => frees++);
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
+        LifetimeOf(stream).RegisterMetrics(table, "json", _ => new StreamStats(0, null, 0, null));
+
+        try
+        {
+            var closeError = Assert.ThrowsAsync<ZerobusException>(async () => await CloseStreamAsync(stream, asyncClose));
+            Assert.That(closeError!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+            Assert.That(closeError.GrpcCode, Is.EqualTo(7));
+
+            Assert.DoesNotThrowAsync(async () => await DisposeStreamAsync(stream, asyncDispose));
+            Assert.That(closes, Is.EqualTo(2));
+            Assert.That(frees, Is.EqualTo(1));
+            Assert.That(listener.Snapshot().Sum(measurement => measurement.Value), Is.EqualTo(1));
+        }
+        finally
+        {
+            try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
+            ClearHooks();
+        }
+    }
+
+    [Test]
+    public async Task Dispose_ReportsDifferentFailureAfterObservedCloseFailure(
+        [Values] bool arrow, [Values] bool asyncClose, [Values] bool asyncDispose)
+    {
+        var table = $"metrics.unit.different_close_{Guid.NewGuid():N}";
+        using var listener = new MetricListener(table, "zerobus.client.errors");
+        var closes = 0;
+        var frees = 0;
+        CResult FailedClose(IntPtr ptr)
+        {
+            Assert.That(ptr, Is.EqualTo(FakeHandle));
+            closes++;
+            return new CResult { Success = false, ErrorCode = 8, GrpcCode = closes == 1 ? 7 : 6 };
+        }
+        InstallHooks(arrow, FailedClose, FailedClose, _ => true, _ => frees++);
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
+        LifetimeOf(stream).RegisterMetrics(table, "json", _ => new StreamStats(0, null, 0, null));
+
+        try
+        {
+            var closeError = Assert.ThrowsAsync<ZerobusException>(async () => await CloseStreamAsync(stream, asyncClose));
+            Assert.That(closeError!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+            Assert.That(closeError.GrpcCode, Is.EqualTo(7));
+
+            if (arrow)
+            {
+                var disposeError = Assert.ThrowsAsync<ZerobusException>(
+                    async () => await DisposeStreamAsync(stream, asyncDispose));
+                Assert.That(disposeError!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+                Assert.That(disposeError.GrpcCode, Is.EqualTo(6));
+            }
+            else
+            {
+                Assert.DoesNotThrowAsync(async () => await DisposeStreamAsync(stream, asyncDispose));
+            }
+
+            Assert.That(closes, Is.EqualTo(2));
+            Assert.That(frees, Is.EqualTo(1));
+            Assert.That(listener.Snapshot().Sum(measurement => measurement.Value), Is.EqualTo(2));
+        }
+        finally
+        {
+            try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
+            ClearHooks();
+        }
+    }
+
+    [Test]
+    public async Task PendingClose_RejectWaitAndCancelReleaseLease([Values("reject", "wait", "cancel")] string mode)
+    {
+        var closeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => true, _ => { },
+            _ => closeGate.Task, _ => { }, throwDisposeFailure: false);
+        var lease = new CountingLease();
+        var invoked = 0;
+        using var cts = new CancellationTokenSource();
+        var closing = lifetime.CloseAsync(CancellationToken.None);
+        var ingest = lifetime.RunCancelableAsync(_ =>
+        {
+            invoked++;
+            lease.Dispose();
+            return Task.FromResult(42);
+        }, cts.Token, lease, rejectDuringClose: mode == "reject");
+
+        if (mode == "reject")
+        {
+            var error = Assert.ThrowsAsync<ZerobusException>(async () => await ingest);
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        }
+        else if (mode == "cancel")
+        {
+            cts.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await ingest);
+        }
+        else Assert.That(ingest.IsCompleted, Is.False);
+
+        closeGate.SetResult();
+        await closing;
+        if (mode == "wait") Assert.That(await ingest, Is.EqualTo(42));
+        Assert.That(invoked, Is.EqualTo(mode == "wait" ? 1 : 0));
+        Assert.That(lease.Disposals, Is.EqualTo(1));
+        await lifetime.DisposeAsync();
+    }
+
+    private sealed class CountingLease : IDisposable
+    {
+        internal int Disposals { get; private set; }
+        public void Dispose() => Disposals++;
     }
 
     [Test]
@@ -218,7 +373,7 @@ public class StreamLifetimeTests
             Assert.That(LifetimeOf(emptyStream).DetachForRecreate(() => replacement), Is.SameAs(replacement));
             Assert.That(factories, Is.EqualTo(3));
             Assert.That(frees, Is.EqualTo(2));
-            Assert.That(closes, Is.Zero);
+            Assert.That(closes, Is.EqualTo(1));
         }
         finally
         {
@@ -274,15 +429,34 @@ public class StreamLifetimeTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var frees = 0;
         var lifetime = new StreamLifetime(new object(), FakeHandle, _ => false, _ => { },
-            _ => gate.Task, _ => frees++, closeAlreadyClosed: false);
+            _ => gate.Task, _ => frees++, throwDisposeFailure: false);
 
         var dispose = lifetime.DisposeAsync().AsTask();
         Assert.That(dispose.IsCompleted, Is.False);
         Assert.That(frees, Is.Zero);
 
         gate.SetException(new ZerobusException("close failed", isRetryable: false));
-        Assert.ThrowsAsync<ZerobusException>(async () => await dispose);
+        Assert.DoesNotThrowAsync(async () => await dispose);
         Assert.That(frees, Is.EqualTo(1));
+    }
+
+    private static async Task CloseStreamAsync(object stream, bool asyncClose)
+    {
+        if (stream is ZerobusStream grpc)
+        {
+            if (asyncClose) await grpc.CloseAsync(); else grpc.Close();
+        }
+        else
+        {
+            var arrow = (ZerobusArrowStream)stream;
+            if (asyncClose) await arrow.CloseAsync(); else arrow.Close();
+        }
+    }
+
+    private static async Task DisposeStreamAsync(object stream, bool asyncDispose)
+    {
+        if (asyncDispose) await ((IAsyncDisposable)stream).DisposeAsync();
+        else ((IDisposable)stream).Dispose();
     }
 
     private static ReaderWriterLockSlim LockOf(object stream) => (ReaderWriterLockSlim)typeof(StreamLifetime)
