@@ -147,14 +147,15 @@
   `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
   no longer return a retryable timeout error for an offset that the server acknowledged
   just before the timeout, so a retry does not write the record twice.
+
+- Async close now retains the stream until its completion callback returns. Closing no longer requires exclusive access to the native handle. Overlapping closes report the same flush result.
+
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
-  Freeing the handle while a call is starting, or during close, is still not
-  safe. Other calls on the handle during close are not safe either: start close
-  only after every other call on the handle has returned. A `*_nowait` ingest
-  counts as running until its background task ends, and nothing signals that,
-  so do not close while one may still run.
+  Keep the handle alive while a blocking call starts and until an async scheduling call returns.
+  Before closing, wait for all async ingest callbacks to finish. Close can
+  miss a `*_nowait` write that has yet to enter the queue.
 - Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
   on a failing stream now return the stream's real error instead of a generic retryable
   `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.

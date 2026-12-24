@@ -65,21 +65,23 @@ impl MuxLane for ZerobusStream {
     }
 
     async fn close_after_flush(&mut self) -> Option<ZerobusError> {
-        if let Some(result) = &self.supervisor_shutdown_result {
+        let mut shutdown = self.shutdown.lock().await;
+        if let Some(result) = &shutdown.supervisor_shutdown_result {
             return result.as_ref().err().cloned();
         }
-        let task_error = ZerobusStream::shutdown_supervisor(self).await;
+        let task_error = ZerobusStream::shutdown_supervisor(self, &mut shutdown).await;
         // Only the write-once terminal error survives a clean shutdown.
         let lane_error = self.terminal_error.get().cloned();
         let result = lane_error.or(task_error).map_or(Ok(()), Err);
-        self.supervisor_shutdown_result = Some(result.clone());
+        shutdown.supervisor_shutdown_result = Some(result.clone());
         self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         result.err()
     }
 
     async fn drain_callbacks(&mut self) {
-        ZerobusStream::shutdown_callbacks(self).await;
+        let mut shutdown = self.shutdown.lock().await;
+        ZerobusStream::shutdown_callbacks(self, &mut shutdown).await;
     }
 
     async fn unacked_batches(&self) -> ZerobusResult<Vec<Self::Batch>> {

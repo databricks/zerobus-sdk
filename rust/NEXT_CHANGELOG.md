@@ -58,6 +58,10 @@
   write the record twice. Both re-read the ACK watermark before they report the
   timeout.
 
+- `ZerobusStream::close()` called again after an earlier `close()` was cancelled
+  while teardown ran now resumes that teardown and returns its flush result. It used
+  to flush again or return `Ok(())` at once, even with records still unacknowledged.
+
 ### Documentation
 
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
@@ -69,6 +73,8 @@
   `examples/avro/README.md`.
 
 ### Internal Changes
+
+- Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
 
 - Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal
   cause. It is backed by two internal getters, `ZerobusStream::published_error()` and the

@@ -1707,18 +1707,25 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
 /**
  * Frees a stream instance.
  *
- * If the stream has an ack callback that is running now, free waits until it
- * returns. No ack callback runs after free returns (for a recreated stream:
- * after the last of the streams that share the callback is freed, and every
- * recreate has completed). A free called from inside the ack callback does
- * not wait for that callback.
+ * Recreated streams share the original acknowledgment callback. Once every
+ * pending recreate completes and the last handle sharing the callback is freed,
+ * no new acknowledgment callback can start, even if an async close still holds
+ * the stream. Keep `ack_user_data` alive until then. The final release waits for
+ * callbacks on other threads. If the final release happens inside an acknowledgment
+ * callback for any of the shared handles, keep `ack_user_data` alive until
+ * that callback returns.
  *
- * Free does not wait for a headers-provider callback: one can still be running
- * when free returns, and `free_user_data` runs after it returns.
+ * Never race free with the start of a call. You may free the handle once
+ * an async call, including async close, returns. Keep the completion callback
+ * and its data alive until it returns.
  *
- * Do not free the handle while `zerobus_stream_close` or
- * `zerobus_stream_close_async` is running. Do not race free with the start of
- * any stream operation.
+ * Neither freeing the handle nor receiving the close result means it is safe
+ * to release authentication `user_data`. A reconnect during flush can call the
+ * headers provider or IdP token callback, and a slow callback can outlast the
+ * supervisor shutdown timeout. For owned data, supply `free_user_data` so the
+ * SDK releases it when it drops the last provider or token supplier reference.
+ * Without this hook, keep the data valid until you can independently guarantee
+ * that no authentication callback is running or can start.
  */
 void zerobus_stream_free(struct CZerobusStream *stream);
 
@@ -1841,7 +1848,8 @@ bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
  * The result only reflects argument validation errors; ingestion errors are silently ignored.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * Keep the handle valid until this call returns. The task retains its own
+ * stream reference. Close can miss writes that have yet to enter the queue.
  */
 void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
                                                const uint8_t *data,
@@ -1855,7 +1863,8 @@ void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
  * The result only reflects argument validation errors; ingestion errors are silently ignored.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * Keep the handle valid until this call returns. The task retains its own
+ * stream reference. Close can miss writes that have yet to enter the queue.
  */
 void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
                                               const char *json_data,
@@ -1868,7 +1877,8 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
  * memory is safe to release immediately after this function returns.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * Keep the handle valid until this call returns. The task retains its own
+ * stream reference. Close can miss writes that have yet to enter the queue.
  */
 void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
                                                 const uint8_t *const *records,
@@ -1883,7 +1893,8 @@ void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
  * memory is safe to release immediately after this function returns.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * Keep the handle valid until this call returns. The task retains its own
+ * stream reference. Close can miss writes that have yet to enter the queue.
  */
 void zerobus_stream_ingest_json_records_nowait(struct CZerobusStream *stream,
                                                const char *const *json_records,
@@ -1963,26 +1974,46 @@ void zerobus_free_record_array(struct CRecordArray array);
 /**
  * Close the stream gracefully
  *
- * Call close only after every other call on this handle has returned (an
- * async call: after its callback fires). A `*_nowait` ingest keeps using the
- * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. These rules
- * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
- * Do not call `zerobus_stream_free`, or any other function on this handle,
- * while close is running.
+ * Stop submitting writes and wait for blocking ingests to return and async
+ * ingest callbacks to report their results before closing. Close can miss
+ * `_nowait` writes that have yet to enter the queue. Overlapping closes share
+ * the flush result. A close submitted after teardown succeeds without flushing
+ * again, even if the earlier completion callback is still running.
+ *
+ * When closing an open stream, close attempts to drain acknowledgment callbacks
+ * after supervisor shutdown. It waits up to `callback_max_wait_time_ms`, or
+ * indefinitely when `has_callback_max_wait_time_ms` is false. On timeout it
+ * aborts the callback task without joining it and returns the flush result.
+ * A close on an already-terminal stream skips the callback drain even with an
+ * unlimited wait. A synchronous callback can therefore outlive close on timeout
+ * or terminal failure.
+ *
+ * See `zerobus_stream_free` for the lifetimes of `ack_user_data` and
+ * authentication `user_data`.
+ * To close from an acknowledgment callback, schedule `zerobus_stream_close_async`
+ * and return from the callback before waiting for close to complete, regardless
+ * of the drain timeout.
+ *
+ * Keep the handle valid while this call starts. Wait for close to finish
+ * before reading unacknowledged records or recreating the stream.
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
 
 /**
  * Close the stream gracefully on a background task.
  *
- * Call close only after every other call on this handle has returned (an
- * async call: after its callback fires). A `*_nowait` ingest keeps using the
- * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. These rules
- * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
- * Do not call `zerobus_stream_free`, or any other function on this handle,
- * while close is running. The close is running until its callback fires.
+ * Follow the same write ordering rules as `zerobus_stream_close`. Return
+ * from acknowledgment callbacks before waiting for close to complete. Once
+ * scheduled, the task owns a stream reference, so callers may free the
+ * handle after this call returns. Keep the close completion callback and its
+ * user data valid until that callback returns. Freeing the handle can suppress
+ * pending acknowledgment callbacks. Wait for the close callback before reading
+ * unacknowledged records or recreating the stream.
+ *
+ * A reconnect during flush can invoke the headers provider or IdP token
+ * callback. It can still be running after both handle release and close
+ * completion. Supply `free_user_data` for owned authentication `user_data`
+ * or ensure its lifetime independently as described in `zerobus_stream_free`.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

@@ -83,3 +83,11 @@ pub async fn enqueue_validated_arrow_batch(
 ) -> crate::ZerobusResult<crate::OffsetId> {
     stream.enqueue_validated_batch(batch).await
 }
+
+/// Retains the stream across a blocking or asynchronous close in native bindings.
+#[doc(hidden)]
+pub fn close_stream(
+    stream: std::sync::Arc<crate::ZerobusStream>,
+) -> impl std::future::Future<Output = crate::ZerobusResult<()>> {
+    crate::ZerobusStream::close_shared(stream)
+}

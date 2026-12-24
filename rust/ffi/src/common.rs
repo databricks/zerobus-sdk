@@ -1557,16 +1557,6 @@ pub(crate) fn validate_stream_ptr(stream: *mut CZerobusStream) -> Result<(), &'s
     Ok(())
 }
 
-/// Safe wrapper to validate mutable stream pointer
-pub(crate) fn validate_stream_ptr_mut<'a>(
-    stream: *mut CZerobusStream,
-) -> Result<&'a mut ZerobusStream, &'static str> {
-    if stream.is_null() {
-        return Err("Stream pointer is null");
-    }
-    unsafe { Ok(&mut *(stream as *mut ZerobusStream)) }
-}
-
 /// True when a non-null result can hold the ABI's mandatory fields and its
 /// `struct_size` is at most `MAX_STRUCT_SIZE`, the cap `write_sized_struct` uses.
 pub(crate) fn result_size_valid(result: *mut CResult) -> bool {
