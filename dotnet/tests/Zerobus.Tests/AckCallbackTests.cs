@@ -1,7 +1,6 @@
 #pragma warning disable ZEROBUS0001 // Exercise registration cleanup on deprecated factories.
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -194,32 +193,6 @@ public class AckCallbackTests
         {
             Trace.Listeners.Remove(log);
             AckCallbackRegistry.Release(key);
-        }
-    }
-
-    private sealed class CapturingTraceListener : TraceListener
-    {
-        private readonly StringBuilder _text = new();
-
-        public string Text
-        {
-            get
-            {
-                lock (_text)
-                    return _text.ToString();
-            }
-        }
-
-        public override void Write(string? message)
-        {
-            lock (_text)
-                _text.Append(message);
-        }
-
-        public override void WriteLine(string? message)
-        {
-            lock (_text)
-                _text.AppendLine(message);
         }
     }
 

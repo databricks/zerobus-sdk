@@ -90,4 +90,5 @@ examples: build
 	dotnet build examples/JsonFederated -p:SkipNativeBuild=true
 	dotnet build examples/JsonHeadersProvider -p:SkipNativeBuild=true
 	dotnet build examples/AvroBatch -p:SkipNativeBuild=true
+	dotnet build examples/JsonMultiplexed -p:SkipNativeBuild=true
 	@echo "✓ Examples built successfully"

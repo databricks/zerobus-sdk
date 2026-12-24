@@ -1472,7 +1472,8 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stream);
 
         stream.ValidateNotDisposed();
-        if (NativeCallbackScope.IsActive || NativeLogBridge.InCallback || AckCallbackRegistry.InCallback)
+        if (NativeCallbackScope.IsActive || NativeLogBridge.InCallback ||
+            AckCallbackRegistry.InCallback || MultiplexedAckCallbackRegistry.InCallback)
             throw new ZerobusException("Cannot recreate a stream synchronously from a native callback. Use RecreateStreamAsync instead.",
                 isRetryable: false, ZerobusErrorCode.BlockingInAckCallback, grpcCode: null);
         stream.ClaimRecreate();

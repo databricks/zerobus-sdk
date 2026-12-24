@@ -101,6 +101,84 @@ stream fails, `Close()` can return before pending callbacks run: they may still 
 from `Flush()` and `GetUnackedRecords()` as the source of truth for which records failed. See
 [`examples/JsonAckCallback/`](examples/JsonAckCallback/).
 
+### Multiplexed streams (Beta)
+
+A multiplexed stream opens several sub-streams to one table behind one handle, to raise
+throughput when a single stream is the bottleneck. Create one with
+`CreateJsonMultiplexedStream` or `CreateProtoMultiplexedStream`, with a `StreamAuth` and a
+stream count from 1 to 64. The same authentication options apply as for ordinary JSON and protobuf streams.
+
+```csharp
+var counter = new AckCounter();   // implements IMultiplexedAckCallback
+using var stream = sdk.CreateJsonMultiplexedStream(
+    "catalog.schema.table",
+    StreamAuth.OAuth(clientId, clientSecret),
+    streamCount: 4,
+    new MultiplexedStreamOptions { AckCallback = counter });
+foreach (var batch in batches)
+{
+    stream.IngestRecords(batch);   // each batch goes to one sub-stream
+}
+stream.Flush();
+stream.Close();
+```
+
+- Each ingest call goes to the next sub-stream, round-robin, and returns a message ID (`long`).
+  Records from sync calls keep their order within a sub-stream, not across them. IDs can be
+  negative; compare them for equality only. `IngestRecords` returns `null` for an empty batch.
+  Prefer one `Flush()` over `WaitForMessageId()` per record.
+- `MultiplexedStreamOptions.Options` applies to every sub-stream. `MaxInflightRequests` is a
+  budget for the whole stream: each sub-stream gets `MaxInflightRequests / streamCount`, so it
+  must be at least the stream count.
+- The ack callback is an `IMultiplexedAckCallback`, set on `MultiplexedStreamOptions.AckCallback`:
+  it receives message IDs, and sub-streams call it concurrently on the SDK's shared runtime
+  threads. An ordinary `StreamConfigurationOptions.AckCallback` is rejected with an
+  `ArgumentException`. When `Close()` or `Dispose()` returns, all ack callbacks have run, unless
+  the wait for them took longer than `CallbackMaxWaitTime` (default 5 s;
+  `Timeout.InfiniteTimeSpan`: no limit); after the wait, queued callbacks are dropped and a
+  running one can outlive the close. Call `Dispose()` on every multiplexed stream that has a
+  callback: the SDK holds the callback strongly, so a callback that references its stream keeps
+  it alive, and its finalizer never runs.
+- A blocking multiplexed method or `Dispose()` called from a multiplexed ack callback throws a
+  non-retryable `ZerobusException` at once, without closing the stream; a repeated `Dispose()`
+  does nothing. A synchronous stream create or blocking multiplexed call from an ack callback
+  or headers provider fails with a non-retryable error from the FFI unless the managed ack
+  callback guard rejects it first. Do not call other blocking `ZerobusSdk` or stream methods
+  from a callback.
+- With `StreamAuth.Headers`, one provider serves every sub-stream and is called one at a time.
+  With many sub-streams a slow `GetHeaders` makes late sub-streams time out and fails the create,
+  so keep it fast (for example, return a cached token).
+- Every method is thread-safe. A call made while or after `Dispose()` runs fails with
+  `ObjectDisposedException` at the call. `IsClosed()` is true then and does not
+  throw. `Close()` keeps the native stream, so `GetUnackedRecords()` works after it, also after a
+  failed close. `Dispose()` closes and frees the stream and logs close errors with
+  `Trace.TraceError` and any configured logger. Use `Close()` to observe a close error. A repeated `Dispose()` waits for the
+  first one. `DisposeAsync()` also logs close errors and frees the stream.
+- Every method also has an async form (`IsClosedAsync`, `IngestRecordAsync`,
+  `IngestRecordsAsync`, `WaitForMessageIdAsync`, `FlushAsync`, `CloseAsync`,
+  `GetUnackedRecordsAsync`, `DisposeAsync`), and the creates have `CreateJsonMultiplexedStreamAsync`
+  and `CreateProtoMultiplexedStreamAsync`. Invalid arguments throw at the call. Operational failures fault the returned task. All async
+  methods except `DisposeAsync()` take an optional `CancellationToken` as the last argument. An
+  already-canceled token prevents the native call. Once submitted, create, ingest and close report
+  their actual outcome. For other methods, later cancellation stops waiting while the native
+  operation finishes.
+  `ZerobusSdk.DisposeAsync()` waits for pending creates. Stream `Dispose()` and `DisposeAsync()`
+  wait for pending async calls, including `FlushAsync`, before starting their own close. From an SDK callback, use async stream create and
+  multiplexed methods without waiting on their tasks. Do not call `Dispose()` or `DisposeAsync()`
+  there; the managed guard rejects them from a multiplexed ack callback unless already disposed.
+  The task of an async call can still complete after `Close()` returns.
+- Async ingests have no back-pressure, so limit how many are outstanding; one that waits for
+  capacity longer than 30 seconds fails. They can be queued in a different order than the
+  calls, an ack can arrive before the task completes, and a failed async ingest is not returned
+  by `GetUnackedRecords()`, so keep each record until its task succeeds. The record is copied
+  before the call returns.
+- If a sub-stream fails, the stream stops accepting records once a call observes the failure
+  (`IsClosed()`). `GetUnackedRecords()` closes the stream if it is still open and returns what
+  was not acknowledged; send it on a new stream, plus any batch whose ingest call failed. Every
+  call returns the same records, so send them once.
+
+See [`examples/JsonMultiplexed/`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed).
+
 ## Authentication
 
 Pass a reusable `StreamAuth` to the JSON, protobuf, Avro, or untyped create methods.
@@ -1489,6 +1567,7 @@ dotnet/
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     ├── JsonAckCallback/                       # Ack callback (Beta)
+    ├── JsonMultiplexed/                       # Multiplexed ingestion (Beta)
     ├── JsonPat/                               # JSON ingestion with a personal access token
     └── AvroBatch/                             # Batch Avro datum ingestion
 ```

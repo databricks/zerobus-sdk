@@ -351,8 +351,9 @@ public sealed class MockZerobusServer : Protocol.Zerobus.ZerobusBase
         // Process mock response.
         if (responseIndex < streamResponses.Count)
         {
+            var response = streamResponses[responseIndex];
             var (shouldContinue, indexIncrement) = await HandleMockResponse(
-                responseStream, streamResponses[responseIndex], req.HasOffsetId ? req.OffsetId : null, tableName);
+                responseStream, response, req.HasOffsetId ? req.OffsetId : null, tableName);
             responseIndex += indexIncrement;
 
             lock (_responseIndicesLock)
@@ -362,7 +363,8 @@ public sealed class MockZerobusServer : Protocol.Zerobus.ZerobusBase
 
             if (!shouldContinue)
             {
-                throw new RpcException(new Status(StatusCode.Internal, "mock response indicated stop"));
+                throw new RpcException(new Status(response.GrpcStatusCode ?? StatusCode.Internal,
+                    response.GrpcMessage ?? "Unknown error"));
             }
         }
 
@@ -401,8 +403,9 @@ public sealed class MockZerobusServer : Protocol.Zerobus.ZerobusBase
         // Process mock response.
         if (responseIndex < streamResponses.Count)
         {
+            var response = streamResponses[responseIndex];
             var (shouldContinue, indexIncrement) = await HandleMockResponse(
-                responseStream, streamResponses[responseIndex], req.HasOffsetId ? req.OffsetId : null, tableName);
+                responseStream, response, req.HasOffsetId ? req.OffsetId : null, tableName);
             responseIndex += indexIncrement;
 
             lock (_responseIndicesLock)
@@ -412,7 +415,8 @@ public sealed class MockZerobusServer : Protocol.Zerobus.ZerobusBase
 
             if (!shouldContinue)
             {
-                throw new RpcException(new Status(StatusCode.Internal, "mock response indicated stop"));
+                throw new RpcException(new Status(response.GrpcStatusCode ?? StatusCode.Internal,
+                    response.GrpcMessage ?? "Unknown error"));
             }
         }
 
