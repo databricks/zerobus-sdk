@@ -11,9 +11,9 @@ pub mod arrow_c_data {
     };
 }
 
-/// Submit-order admission for native Arrow calls. This is not a public SDK API.
+/// Submit-order admission for native stream calls. This is not a public SDK API.
 #[doc(hidden)]
-pub mod arrow_admission {
+pub mod ffi_admission {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
@@ -223,7 +223,7 @@ pub mod arrow_admission {
 
 /// Reserve the next FFI admission turn before spawning an asynchronous operation.
 #[doc(hidden)]
-pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
+pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> ffi_admission::Ticket {
     stream.ffi_admission_ticket()
 }
 
@@ -231,7 +231,7 @@ pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admis
 #[doc(hidden)]
 pub fn arrow_admission_ticket_timed(
     stream: &crate::ZerobusArrowStream,
-) -> arrow_admission::TimedTicket {
+) -> ffi_admission::TimedTicket {
     stream.ffi_admission_ticket_timed()
 }
 
@@ -254,7 +254,7 @@ pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::Ze
 #[doc(hidden)]
 pub async fn flush_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::TimedTicket,
+    ticket: ffi_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.flush_ordered(ticket).await
 }
@@ -264,7 +264,7 @@ pub async fn flush_arrow_stream_ordered(
 #[doc(hidden)]
 pub async fn close_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::TimedTicket,
+    ticket: ffi_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.close_for_ffi(Some(ticket)).await
 }
