@@ -6,7 +6,6 @@ import java.nio.channels.Channels;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
@@ -57,9 +56,12 @@ import org.slf4j.LoggerFactory;
  * <p>{@link #getStats()} is safe from any thread, including SDK callbacks, and does not wait for
  * ingest or acknowledgment work. {@link #isClosed()} is safe from a separate monitoring thread, but
  * not from SDK callbacks such as {@link AckCallback#onAck(long)}, where it can throw {@link
- * IllegalStateException}. It can wait while an ingest call is blocked waiting for capacity. Both
- * may overlap a {@code close()} made by the owning thread and may wait briefly while it releases
- * the native handle. Closing the same stream from several threads at once is not supported.
+ * IllegalStateException}. It waits for any ingest, {@code flush}, {@code waitForOffset}, {@code
+ * getUnackedBatches} or {@code close} call in progress on the owning thread, up to {@code
+ * flushTimeoutMs} for a flush, so monitoring code should use {@code getStats()}, which never waits.
+ * Both may overlap a {@code close()} made by the owning thread; {@code getStats()} then waits only
+ * while that close releases the native handle. Closing the same stream from several threads at once
+ * is not supported.
  *
  * <h3>Dependencies</h3>
  *
@@ -81,9 +83,13 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   // Native handle to the Rust Arrow stream object.
   private volatile long nativeHandle;
-  // Read-locked by getStats() and isClosed(), write-locked while the native handle is destroyed.
-  private final ReentrantReadWriteLock handleLock = new ReentrantReadWriteLock();
-  private volatile StreamStats finalStats;
+  private final NativeHandleGuard handleGuard =
+      new NativeHandleGuard(
+          () -> nativeHandle,
+          () -> nativeHandle = 0,
+          this::nativeGetStats,
+          this::nativeIsClosed,
+          ZerobusArrowStream::nativeDestroy);
 
   // Stream properties.
   private final String tableName;
@@ -240,18 +246,13 @@ public class ZerobusArrowStream implements AutoCloseable {
   /**
    * Returns whether the stream is closed. Safe from a separate monitoring thread, but not from an
    * SDK callback such as {@link AckCallback#onAck(long)}, where it can throw {@link
-   * IllegalStateException}.
+   * IllegalStateException}. It waits for a call in progress on the owning thread, such as a {@code
+   * flush()} for up to {@code flushTimeoutMs}; use {@link #getStats()} to monitor without waiting.
    *
    * @return true if the stream is closed
    */
   public boolean isClosed() {
-    handleLock.readLock().lock();
-    try {
-      long handle = nativeHandle;
-      return handle == 0 || nativeIsClosed(handle);
-    } finally {
-      handleLock.readLock().unlock();
-    }
+    return handleGuard.isClosed();
   }
 
   // ==================== Accessors ====================
@@ -348,47 +349,11 @@ public class ZerobusArrowStream implements AutoCloseable {
    * @return a snapshot of the stream's counters
    */
   public StreamStats getStats() {
-    handleLock.readLock().lock();
-    try {
-      long handle = nativeHandle;
-      if (handle == 0) {
-        StreamStats last = finalStats;
-        return last != null ? last : StreamStats.empty();
-      }
-      return nativeGetStats(handle);
-    } finally {
-      handleLock.readLock().unlock();
-    }
+    return handleGuard.stats();
   }
 
-  /**
-   * Captures the final counters and destroys the native handle. Runs under the write lock, so it
-   * waits for in-flight {@code getStats()} and {@code isClosed()} reads. Only this step is
-   * serialized; the rest of {@code close()} assumes a single closing thread.
-   */
   private void releaseNativeHandle(long handle) {
-    handleLock.writeLock().lock();
-    try {
-      if (nativeHandle != handle) {
-        return;
-      }
-      try {
-        finalStats = snapshotOrEmpty(handle);
-      } finally {
-        nativeHandle = 0;
-        nativeDestroy(handle);
-      }
-    } finally {
-      handleLock.writeLock().unlock();
-    }
-  }
-
-  private StreamStats snapshotOrEmpty(long handle) {
-    try {
-      return nativeGetStats(handle);
-    } catch (Exception e) {
-      return StreamStats.empty();
-    }
+    handleGuard.release(handle);
   }
 
   /**

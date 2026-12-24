@@ -91,18 +91,19 @@ class NativeStreamStatsTest {
               }
             });
     try {
-      assertTrue(firstQueued.await(5, TimeUnit.SECONDS), "first ingest did not queue");
+      assertTrue(firstQueued.await(30, TimeUnit.SECONDS), "first ingest did not queue");
       NativeTestHelper.nativeTestArmIngestPending();
       startSecond.countDown();
       // The first ACK is gated and capacity is one, so this pending poll is the capacity wait.
-      assertTrue(NativeTestHelper.nativeTestAwaitIngestPending(5000), "ingest did not wait");
+      assertTrue(NativeTestHelper.nativeTestAwaitIngestPending(30_000), "ingest did not wait");
       assertFalse(ingest.isDone());
-      StreamStats whileBlocked = monitor.submit(stream::getStats).get(3, TimeUnit.SECONDS);
+      // Only a hang watchdog: a getStats() that waited for ingest would block until the gate opens.
+      StreamStats whileBlocked = monitor.submit(stream::getStats).get(30, TimeUnit.SECONDS);
       assertEquals(1, whileBlocked.getRecordsInFlight());
       assertFalse(whileBlocked.getLastAckedOffset().isPresent());
 
       NativeTestHelper.nativeTestReleaseStatsGate();
-      assertEquals(OptionalLong.of(1), ingest.get(10, TimeUnit.SECONDS).getLastAckedOffset());
+      assertEquals(OptionalLong.of(1), ingest.get(30, TimeUnit.SECONDS).getLastAckedOffset());
     } finally {
       startSecond.countDown();
       NativeTestHelper.nativeTestReleaseStatsHooks();
@@ -144,12 +145,14 @@ class NativeStreamStatsTest {
       assertTrue(ownerReady.await(10, TimeUnit.SECONDS), "owner did not flush");
       NativeTestHelper.nativeTestArmStatsRead();
       Future<StreamStats> read = monitor.submit(stream::getStats);
-      assertTrue(NativeTestHelper.nativeTestAwaitStatsRead(5000), "stats read did not park");
-      java.lang.reflect.Field field = BaseZerobusStream.class.getDeclaredField("handleLock");
-      field.setAccessible(true);
-      ReentrantReadWriteLock lock = (ReentrantReadWriteLock) field.get(stream);
+      assertTrue(NativeTestHelper.nativeTestAwaitStatsRead(30_000), "stats read did not park");
+      java.lang.reflect.Field guardField = BaseZerobusStream.class.getDeclaredField("handleGuard");
+      guardField.setAccessible(true);
+      java.lang.reflect.Field lockField = NativeHandleGuard.class.getDeclaredField("lock");
+      lockField.setAccessible(true);
+      ReentrantReadWriteLock lock = (ReentrantReadWriteLock) lockField.get(guardField.get(stream));
       startClose.countDown();
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
       while (!close.isDone()
           && (ownerThread.get() == null || !lock.hasQueuedThread(ownerThread.get()))
           && System.nanoTime() < deadline) {
@@ -159,7 +162,7 @@ class NativeStreamStatsTest {
       assertTrue(lock.hasQueuedThread(ownerThread.get()), "close did not wait for the stats read");
 
       NativeTestHelper.nativeTestReleaseStatsHooks();
-      StreamStats snapshot = read.get(5, TimeUnit.SECONDS);
+      StreamStats snapshot = read.get(30, TimeUnit.SECONDS);
       close.get(10, TimeUnit.SECONDS);
       assertEquals(OptionalLong.of(0), snapshot.getLastAckedOffset());
       assertEquals(snapshot, stream.getStats());

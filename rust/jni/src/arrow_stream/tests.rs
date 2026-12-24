@@ -64,6 +64,65 @@ async fn close_keeps_unacked_batches_available_for_java_recovery(
     Ok(())
 }
 
+#[tokio::test]
+async fn stats_reader_reports_the_ack_before_and_after_close(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
+
+    let (mock_server, server_url) = start_mock_flight_server().await?;
+    mock_server
+        .inject_responses(
+            TABLE_NAME,
+            vec![MockFlightResponse::BatchAck {
+                ack_up_to_offset: 0,
+                delay_ms: 0,
+                ack_up_to_records: 2,
+            }],
+        )
+        .await;
+
+    let sdk = ZerobusSdk::builder()
+        .endpoint(server_url)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()?;
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("message", DataType::Utf8, true),
+    ]));
+    let stream = sdk
+        .stream_builder()
+        .table(TABLE_NAME)
+        .no_auth()
+        .arrow(Arc::clone(&schema))
+        .recovery(false)
+        .build_arrow()
+        .await?;
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2])),
+            Arc::new(StringArray::from(vec![Some("a"), Some("b")])),
+        ],
+    )?;
+    let offset = stream.ingest_batch(batch).await?;
+    stream.wait_for_offset(offset).await?;
+
+    let handle = NativeArrowStreamHandle::new(stream, String::new(), String::new());
+    let open = handle.stats.stats();
+    assert_eq!(open.records_in_flight, 0);
+    assert_eq!(open.last_acked_offset, Some(offset));
+    assert!(open.last_error.is_none(), "{:?}", open.last_error);
+
+    close_native_stream(&handle).await?;
+    let closed = handle.stats.stats();
+    assert_eq!(closed.records_in_flight, 0);
+    assert_eq!(closed.last_acked_offset, Some(offset));
+    assert_eq!(closed.reconnects, 0);
+
+    Ok(())
+}
+
 /// Builds an Arrow stream against the mock server and returns what `terminal_cause` reports.
 /// With `inject`, the stream is failed with that status first; without, it stays open.
 async fn terminal_cause_for(

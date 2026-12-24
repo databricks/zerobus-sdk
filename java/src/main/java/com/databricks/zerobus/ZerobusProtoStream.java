@@ -41,7 +41,9 @@ import java.util.Optional;
  * <p>This stream is not generally thread-safe. {@link #getStats()} is safe from any thread,
  * including SDK callbacks. {@link #isClosed()} is safe from a separate monitoring thread, but not
  * from SDK callbacks such as {@link AckCallback#onAck(long)}, where it can throw {@link
- * IllegalStateException}. Use other stream methods from one thread.
+ * IllegalStateException}, and it waits for a call in progress on the owning thread, such as a
+ * {@code flush()}; monitor with {@code getStats()}, which never waits. Use other stream methods
+ * from one thread.
  *
  * @see ZerobusSdk#streamBuilder()
  */

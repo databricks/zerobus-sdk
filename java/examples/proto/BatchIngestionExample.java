@@ -87,10 +87,13 @@ public class BatchIngestionExample {
 
             StreamStats stats = stream.getStats();
             System.out.println("  Stats: in flight=" + stats.getRecordsInFlight()
-                + ", last acked offset=" + stats.getLastAckedOffset()
                 + ", reconnects=" + stats.getReconnects());
-            stats.getLastError().ifPresent(e -> System.out.println("  Last error: " + e.getMessage()
-                + " (gRPC status code " + e.getGrpcStatusCode() + ", server retry delay " + e.getRetryDelay() + ")"));
+            stats.getLastAckedOffset().ifPresent(o -> System.out.println("  Last acked offset: " + o));
+            stats.getLastError().ifPresent(e -> {
+                System.out.println("  Last error: " + e.getMessage());
+                e.getGrpcStatusCode().ifPresent(code -> System.out.println("  gRPC status code: " + code));
+                e.getRetryDelay().ifPresent(delay -> System.out.println("  Server retry delay: " + delay));
+            });
 
             // === Pre-encoded: List of byte arrays ===
             System.out.println("\nPre-encoded (List<byte[]>):");

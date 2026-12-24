@@ -190,11 +190,13 @@ public final class StreamStats {
      *
      * <p>Use this instead of parsing {@link #getMessage()}. The code is the one on the error the
      * SDK recorded, so the SDK can set it itself without a server status, for example {@code 4}
-     * ({@code DEADLINE_EXCEEDED}) when the server stops acknowledging. A server {@code
-     * INVALID_ARGUMENT} that ends a stream keeps its code.
+     * ({@code DEADLINE_EXCEEDED}) when the server stops acknowledging. On gRPC streams, a server
+     * {@code INVALID_ARGUMENT} that ends a stream keeps its code. Some errors built from a server
+     * status keep no code, for example when the server rejects an Arrow Flight reconnect because of
+     * its schema.
      *
-     * @return the gRPC status code, or an empty value when the error did not come from a gRPC
-     *     status, such as a local validation error
+     * @return the gRPC status code, or an empty value when the recorded error keeps no gRPC status;
+     *     an empty value does not prove the error was local
      */
     public OptionalInt getGrpcStatusCode() {
       return grpcStatusCode < 0 ? OptionalInt.empty() : OptionalInt.of(grpcStatusCode);
