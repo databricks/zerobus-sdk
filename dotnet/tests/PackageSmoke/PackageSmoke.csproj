@@ -10,5 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="Databricks.Zerobus.Ingest.Sdk" VersionOverride="[$(ZerobusVersion)]" />
+    <!-- Analyze every SDK entry point, including paths this smoke test does not use. -->
+    <TrimmerRootAssembly Include="Databricks.Zerobus" Condition="'$(PublishAot)' == 'true'" />
   </ItemGroup>
 </Project>

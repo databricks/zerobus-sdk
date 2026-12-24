@@ -45,6 +45,10 @@ stream.Flush();
 
 ### Acknowledgments and throughput
 
+The .NET SDK does not expose the native `_nowait` operations because they
+discard ingestion errors. Use the offset-returning methods to observe
+submission failures and flush at a batch boundary to confirm delivery.
+
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
 record or batch is queued; the SDK sends it and tracks its acknowledgment in the background.
 Call `Flush()` to wait until everything queued so far is acknowledged—once after a bounded
@@ -1355,6 +1359,12 @@ factories do not require `pat-auth`. An Avro factory used with a library built w
 `avro` throws a non-retryable `ZerobusException` with `ZerobusErrorCode.InvalidArgument`
 naming the missing feature.
 
+### Trimming and Native AOT
+
+The SDK uses source-generated UTF-8 interop and supports trimming. CI publishes
+and runs a .NET 10 Native AOT consumer on Linux x64. Deploy the native
+`zerobus_ffi` shared library with the executable, as emitted by `dotnet publish`.
+
 ### Manual Build
 
 You can also run the script directly:
@@ -1457,7 +1467,7 @@ dotnet/
 │       ├── Properties/
 │       │   └── AssemblyInfo.cs
 │       └── Native/                            # P/Invoke layer (internal)
-│           ├── NativeBindings.cs              # Raw DllImport declarations
+│           ├── NativeBindings.cs              # Source-generated LibraryImport bindings
 │           ├── NativeInterop.cs               # Safe wrappers + marshalling
 │           ├── HeadersProviderBridge.cs       # Managed→native callback bridge
 │           ├── IdpTokenBridge.cs              # Managed→native IdP token bridge

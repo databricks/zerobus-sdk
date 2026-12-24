@@ -161,6 +161,16 @@ It restores the freshly packed version into an isolated NuGet cache and builds
 an SDK without credentials. This consumer stays outside the solution and its
 locked restore. The Linux arm64 smoke test runs the .NET 10 consumer under QEMU.
 
+On Linux x64, run `bash scripts/test-package.sh --aot` after packing. Install
+the [.NET Native AOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
+first. The test roots the complete SDK for analysis, publishes a .NET 10 native
+executable, checks UTF-8 protobuf encoding, and exercises a headers callback
+and async error translation without contacting a live service.
+
+The SDK project pins its implicit ILLink analyzer versions for reproducible
+locked restores. Update them in `Zerobus.csproj` and regenerate the lock file
+when upgrading the analyzer.
+
 ### Preparing macOS artifacts
 
 The protected runners build Linux and Windows binaries. The macOS linker also

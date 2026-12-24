@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -10,8 +11,23 @@ public class NativeMethodsMarshalingTests
 {
     private static readonly MethodInfo[] Imports = typeof(NativeMethods)
         .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
-        .Where(method => method.GetCustomAttribute<DllImportAttribute>() != null)
+        .Where(method => method.GetCustomAttribute<LibraryImportAttribute>() != null)
         .ToArray();
+
+    [Test]
+    public void Imports_UseCdeclAndUtf8Strings()
+    {
+        foreach (var method in Imports)
+        {
+            var conventions = method.GetCustomAttribute<UnmanagedCallConvAttribute>()?.CallConvs;
+            Assert.That(conventions, Does.Contain(typeof(CallConvCdecl)), method.Name);
+            if (method.GetParameters().Any(parameter => parameter.ParameterType == typeof(string)))
+            {
+                var import = method.GetCustomAttribute<LibraryImportAttribute>();
+                Assert.That(import!.StringMarshalling, Is.EqualTo(StringMarshalling.Utf8), method.Name);
+            }
+        }
+    }
 
     [Test]
     public void BoolReturningImports_MarshalResultAsOneByte()

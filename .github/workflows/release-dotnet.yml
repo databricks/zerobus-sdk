@@ -235,13 +235,16 @@ jobs:
       - name: Verify packaged runtimes and all managed entry points
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq llvm qemu-user libstdc++6-arm64-cross
+          sudo apt-get install -y -qq llvm qemu-user libstdc++6-arm64-cross clang zlib1g-dev
           bash scripts/verify-package.sh
 
       - name: Smoke-test NuGet on Linux x64 and arm64
         run: |
           bash scripts/test-package.sh
           bash scripts/test-package.sh --linux-arm64
+
+      - name: Run the Native AOT consumer against the release package
+        run: bash scripts/test-package.sh --aot
 
       - name: Upload NuGet package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
