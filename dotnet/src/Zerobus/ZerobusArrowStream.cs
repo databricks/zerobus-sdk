@@ -409,8 +409,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     private static async Task<T> WaitObservedAsync<T>(Task<T> task, CancellationToken token)
     {
-        await WaitObservedAsync((Task)task, token).ConfigureAwait(false);
-        return await task.ConfigureAwait(false);
+        try { return await task.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { ObserveFault(task); throw; }
     }
 
     // Observes the abandoned task only after a canceled wait, as ZerobusStream does.
