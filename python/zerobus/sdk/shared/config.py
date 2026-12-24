@@ -130,8 +130,9 @@ UnaryClientOptions.__doc__ = """
 Configuration options for a unary client (``create_unary_client``).
 
 All parameters are optional and use the Rust core's defaults. ``create_unary_client``
-raises ValueError for a value outside the range given here. An integer option given a
-``bool`` raises TypeError at once, in the constructor or when it is set.
+raises ValueError for a value outside the range given here. An integer option outside
+the 64-bit range raises ValueError and one given a ``bool`` raises TypeError, both at
+once, in the constructor or when it is set.
 
 Args:
     recovery: Whether a call that failed with a retryable error is sent again.
