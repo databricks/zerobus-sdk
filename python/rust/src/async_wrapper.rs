@@ -618,6 +618,7 @@ impl ZerobusSdk {
 
     /// Create a unary client without opening a stream.
     #[pyo3(signature = (table_name, options = None, *, client_id = None, client_secret = None, headers_provider = None, personal_access_token = None, idp_supplier = None, databricks_client_id = None))]
+    // One keyword argument per auth mode; the Python layer passes exactly one.
     #[allow(clippy::too_many_arguments)]
     fn create_unary_client<'py>(
         &self,

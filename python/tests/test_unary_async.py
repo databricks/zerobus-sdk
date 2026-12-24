@@ -233,9 +233,11 @@ async def test_federated_client_owner_cycle_is_collected():
     sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
     owner.client = await sdk.create_unary_client(TABLE, FederatedToken(owner.get_token))
     del owner
-    # Let the event loop release the completed create future and its result.
-    resumed = asyncio.get_running_loop().create_future()
-    asyncio.get_running_loop().call_soon(resumed.set_result, None)
-    await resumed
-    gc.collect()
+    # The async runtime may drop its reference to the create result off the GIL,
+    # which defers the decref; poll with a bound until the cycle is collectable.
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        gc.collect()
+        if ref() is None:
+            break
     assert ref() is None

@@ -354,6 +354,7 @@ pub struct AsyncUnaryClient {
 
 #[pymethods]
 impl AsyncUnaryClient {
+    /// Let the cyclic GC see the strong reference to the IdP callback holder.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         if let Some(holder) = &self.idp_holder {
             visit.call(holder)?;
@@ -361,6 +362,7 @@ impl AsyncUnaryClient {
         Ok(())
     }
 
+    /// Drop the strong reference when the GC breaks a cycle.
     fn __clear__(&mut self) {
         self.idp_holder = None;
     }
@@ -382,7 +384,7 @@ impl AsyncUnaryClient {
         })
     }
 
-    /// Send one record and return once it is durable. Use for sparse traffic.
+    /// Send one record and resolve once it is durable. Use for sparse traffic.
     fn ingest_record<'py>(
         &self,
         py: Python<'py>,

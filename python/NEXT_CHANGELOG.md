@@ -77,9 +77,9 @@
   `user-agent`. The default `user-agent` is unchanged.
 
 - Added a unary client to the synchronous and async SDKs:
-  `ZerobusSdk.create_unary_client(table_name, auth, options=None)` returns a `UnaryClient` whose `ingest_records(records)` and
-  `ingest_record(record)` send JSON records in one request, without opening a stream, and
-  return an empty `UnaryIngestResult` once the records are durable. It suits sparse traffic;
+  `ZerobusSdk.create_unary_client(table_name, auth, options=None)` returns a `UnaryClient`
+  whose `ingest_records(records)` and `ingest_record(record)` send JSON records in one
+  request, without opening a stream, and return an empty `UnaryIngestResult` once the records are durable. It suits sparse traffic;
   use a stream for continuous or high-volume ingestion. `auth` is required: an
   `OAuthCredentials(client_id, client_secret)` (new), a `PersonalAccessToken`, a
   `FederatedToken`, or a `HeadersProvider` instance, which is called before every attempt.

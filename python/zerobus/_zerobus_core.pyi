@@ -783,7 +783,10 @@ class aio:
     """Asynchronous Zerobus SDK."""
 
     class UnaryClient:
-        """Ingests JSON records into one table without opening a stream (async)."""
+        """Ingests JSON records into one table without opening a stream (async).
+
+        One client can be shared by many tasks; concurrent calls run in parallel.
+        """
 
         async def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:
             """
@@ -791,15 +794,20 @@ class aio:
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once). An empty list sends nothing.
+            The records are converted when the method is called, so a TypeError is
+            raised before the result is awaited.
 
             Args:
                 records: A list of records
 
             Raises:
-                NonRetriableException: A record is not exactly one JSON object, or the
-                    batch is larger than max_ingest_payload_bytes
-                ZerobusException: The server rejected the batch or could not be reached
-                    after retries
+                TypeError: A value is not JSON-serializable, or the batch is a single
+                    string, bytes-like value, or mapping, or is not iterable
+                NonRetriableException: A record is not exactly one JSON object, the
+                    batch is larger than max_ingest_payload_bytes, or the server gives
+                    a terminal rejection, such as INVALID_ARGUMENT, NOT_FOUND, or
+                    PERMISSION_DENIED
+                ZerobusException: A retryable error remains after retries
             """
             ...
 
@@ -809,6 +817,13 @@ class aio:
 
             Args:
                 record: JSON text or a JSON-serializable value
+
+            Raises:
+                TypeError: The value is not JSON-serializable
+                NonRetriableException: The record is not exactly one JSON object, it
+                    exceeds max_ingest_payload_bytes, or the server gives a terminal
+                    rejection
+                ZerobusException: A retryable error remains after retries
             """
             ...
 
