@@ -73,6 +73,14 @@
   close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- Build protobuf descriptors from Unity Catalog metadata with
+  `ProtoSchema.FromUnityCatalogJson` or fetch them with `ProtoSchema.FetchAsync`.
+  `EncodeJson` converts rows into protobuf bytes without generated message classes.
+
+- Added cancellation to preferred asynchronous gRPC operations, async SDK disposal,
+  and protobuf factories that accept a `ReadOnlyMemory<byte>` descriptor. Canceling
+  a wait leaves the native operation running.
+
 - Builder setters for the endpoint, workspace URL, SDK identifier and application name
   now reject embedded NUL characters.
 - Added `IAsyncHeadersProvider` and async credential suppliers via `StreamAuth.HeadersAsync` and
