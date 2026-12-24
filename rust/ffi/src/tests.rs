@@ -4120,7 +4120,79 @@ fn test_async_functions_reject_null_callbacks() {
     rejects_null_callback!(zerobus_arrow_stream_wait_for_offset_async(arrow_stream, 1));
     rejects_null_callback!(zerobus_arrow_stream_flush_async(arrow_stream));
     rejects_null_callback!(zerobus_arrow_stream_close_async(arrow_stream));
+    use crate::{
+        zerobus_arrow_stream_get_unacked_batches_async,
+        zerobus_sdk_create_arrow_stream_with_auth_async,
+    };
+    rejects_null_callback!(zerobus_arrow_stream_get_unacked_batches_async(arrow_stream));
+    // Rejecting the callback still frees the CStreamAuth user data.
+    let schema_bytes = one_field_schema_ipc_bytes();
+    rejects_null_callback!(zerobus_sdk_create_arrow_stream_with_auth_async(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        &stream_auth,
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 3);
     zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn arrow_get_unacked_batches_async_rejects_null_stream_without_callback() {
+    let (completions, receiver) = ArrowBatchArrayCompletions::new();
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_arrow_stream_get_unacked_batches_async(
+        ptr::null_mut(),
+        Some(record_arrow_batch_array),
+        completions.user_data(),
+        &mut result,
+    ));
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+    );
+    assert!(!result.error_message.is_null());
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }.to_bytes(),
+        b"Arrow stream pointer is null"
+    );
+    zerobus_free_error_message(result.error_message);
+    assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(completions.calls.load(Ordering::SeqCst), 0);
+}
+
+struct ArrowBatchArrayCompletions {
+    calls: AtomicUsize,
+    sender: mpsc::Sender<usize>,
+}
+
+impl ArrowBatchArrayCompletions {
+    fn new() -> (&'static Self, mpsc::Receiver<usize>) {
+        let (sender, receiver) = mpsc::channel();
+        // A late callback after a failed assert must not touch freed memory.
+        let completions = Box::leak(Box::new(Self {
+            calls: AtomicUsize::new(0),
+            sender,
+        }));
+        (completions, receiver)
+    }
+
+    fn user_data(&self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
+    }
+}
+
+extern "C" fn record_arrow_batch_array(
+    batches: CArrowBatchArray,
+    _result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let completions = unsafe { &*(user_data as *const ArrowBatchArrayCompletions) };
+    completions.calls.fetch_add(1, Ordering::SeqCst);
+    let _ = completions.sender.send(batches.count);
+    crate::zerobus_arrow_free_batch_array(batches);
 }
 
 #[test]
@@ -8934,6 +9006,171 @@ mod stream_auth {
                 "{what}: the headers callback must not run"
             );
             wait_for_count(&counts.frees, 1, format!("{what}: free_user_data once"));
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[test]
+    fn arrow_create_with_auth_async_checks_inputs_before_scheduling() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth_async;
+
+        #[derive(Debug)]
+        enum Case {
+            NullAuth,
+            #[cfg(feature = "pat-auth")]
+            Pat,
+            NullSdk,
+            NullTable,
+            NullSchema,
+            EmptySchema,
+            BadIpcBytes,
+            ZeroOptions,
+        }
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let mut zero_options = default_arrow_stream_configuration_options();
+        zero_options.struct_size = 0;
+        let rows = [
+            (Case::NullAuth, crate::ZEROBUS_ERROR_INVALID_POINTER, 0),
+            #[cfg(feature = "pat-auth")]
+            (Case::Pat, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::ZeroOptions, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+        ];
+        let (completions, receiver) = ArrowCreateCompletions::new();
+        for (bad, code, expected_frees) in rows {
+            let what = format!("{bad:?}");
+            let (user_data, frees) = counted_user_data();
+            #[cfg(feature = "pat-auth")]
+            let kind = if matches!(bad, Case::Pat) {
+                Kind::PAT
+            } else {
+                Kind::HEADERS_PROVIDER
+            };
+            #[cfg(not(feature = "pat-auth"))]
+            let kind = Kind::HEADERS_PROVIDER;
+            let auth = base_auth(kind, user_data);
+            let auth_ptr: *const CStreamAuth = match bad {
+                Case::NullAuth => ptr::null(),
+                _ => &auth,
+            };
+            let (sdk, table) = match bad {
+                Case::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
+                Case::NullTable => (fixture.sdk, ptr::null()),
+                _ => (fixture.sdk, fixture.table.as_ptr()),
+            };
+            let (schema_ptr, schema_len) = match bad {
+                Case::NullSchema => (ptr::null(), schema_bytes.len()),
+                Case::EmptySchema => (schema_bytes.as_ptr(), 0),
+                Case::BadIpcBytes => (BAD_DESCRIPTOR.as_ptr(), BAD_DESCRIPTOR.len()),
+                _ => (schema_bytes.as_ptr(), schema_bytes.len()),
+            };
+            let options: *const crate::CArrowStreamConfigurationOptions = match bad {
+                Case::ZeroOptions => &zero_options,
+                _ => ptr::null(),
+            };
+            let mut result = presumed_success_result();
+            assert!(
+                !zerobus_sdk_create_arrow_stream_with_auth_async(
+                    sdk,
+                    table,
+                    schema_ptr,
+                    schema_len,
+                    auth_ptr,
+                    options,
+                    Some(record_arrow_create),
+                    completions.user_data(),
+                    &mut result,
+                ),
+                "{what}"
+            );
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            #[cfg(feature = "pat-auth")]
+            if matches!(bad, Case::Pat) {
+                assert_eq!(
+                    message, "CStreamAuthKind_PAT is not supported for Arrow streams",
+                    "{what}"
+                );
+            }
+            let _ = message;
+            if expected_frees == 1 {
+                wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
+            } else {
+                // Not taken: release the counter Arc here.
+                assert_eq!(frees.load(Ordering::SeqCst), 0, "{what}: no free");
+                drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+            }
+        }
+        completions.assert_no_more(&receiver, 0);
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    // Errors found after scheduling, including a panic in the create task,
+    // reach the callback exactly once and free the auth user data once.
+    #[test]
+    fn arrow_create_with_auth_async_reports_task_errors_and_panics_in_callback() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth_async;
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let panic_table = CString::new("panic.test.create").unwrap();
+        let mut bad_compression = default_arrow_stream_configuration_options();
+        bad_compression.ipc_compression = 999;
+        let mut huge_inflight = default_arrow_stream_configuration_options();
+        huge_inflight.max_inflight_batches = u64::MAX;
+        for (what, table, options, code) in [
+            (
+                "bad compression",
+                fixture.table.as_ptr(),
+                &bad_compression,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+            (
+                "max_inflight_batches above the maximum",
+                fixture.table.as_ptr(),
+                &huge_inflight,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+            (
+                "task panic",
+                panic_table.as_ptr(),
+                &default_arrow_stream_configuration_options(),
+                crate::ZEROBUS_ERROR_PANIC,
+            ),
+        ] {
+            let (user_data, frees) = counted_user_data();
+            let auth = base_auth(Kind::HEADERS_PROVIDER, user_data);
+            let (completions, receiver) = ArrowCreateCompletions::new();
+            let mut result = unwritten_result();
+            assert!(
+                zerobus_sdk_create_arrow_stream_with_auth_async(
+                    fixture.sdk,
+                    table,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    &auth,
+                    options,
+                    Some(record_arrow_create),
+                    completions.user_data(),
+                    &mut result,
+                ),
+                "{what}"
+            );
+            assert!(result.success, "{what}: scheduling writes success");
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_NONE, "{what}");
+            let outcome = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{what}: callback should be invoked"));
+            assert_eq!(outcome, (true, false, false, code, -1), "{what}");
+            completions.assert_no_more(&receiver, 1);
+            wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
         }
         zerobus_sdk_free(fixture.sdk);
     }
