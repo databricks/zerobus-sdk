@@ -1028,7 +1028,8 @@ impl AckProcessor {
             }
 
             let mut priority_response = None;
-            if observe_close {
+            // A drain takes up the close itself; `begin_close` can't start one from `Draining`.
+            if observe_close && !matches!(connection, ConnectionState::Draining(_)) {
                 if let Some(close_request) = self.close.request() {
                     observe_close = false;
                     if matches!(connection, ConnectionState::Active)
@@ -2365,6 +2366,94 @@ mod tests {
             "{:?}",
             last.error
         );
+    }
+
+    // A status was ready before the caller's close, so the rotation wait reads it first and moves
+    // to draining with the close already published. The drain takes up the close and records the
+    // status.
+    #[tokio::test(start_paused = true)]
+    async fn close_published_before_the_rotation_reads_a_status_is_taken_up_by_the_drain() {
+        let (processor, request_body) = one_pending_row();
+        let (response_tx, response_rx) = futures::channel::mpsc::unbounded();
+        response_tx
+            .unbounded_send(ack_response(-1, 0, Some(1_000)))
+            .unwrap();
+        let mut response_stream: FlightResponseStream = Box::pin(response_rx);
+        let mut close_rx = processor.close.subscribe();
+        let process =
+            processor.process_active(&mut response_stream, &request_body, &mut close_rx, true);
+        tokio::pin!(process);
+        assert!(futures::poll!(process.as_mut()).is_pending());
+
+        response_tx
+            .unbounded_send(Err(FlightError::Tonic(Box::new(
+                tonic::Status::unavailable("server going away"),
+            ))))
+            .unwrap();
+        processor.close.publish(CloseRequest {
+            target_offset: Some(0),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+
+        assert_interrupted_rotation(process.await);
+        let last = processor
+            .stream_stats
+            .snapshot()
+            .last_error
+            .expect("the status the rotation read must be recorded");
+        assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+    }
+
+    // The server announces its end with a close signal, read either while the caller's close
+    // waits for its target or in the drain after that wait timed out, then ends the stream. An
+    // announced end isn't a failure, so nothing is recorded.
+    #[tokio::test(start_paused = true)]
+    async fn announced_end_after_a_timed_out_close_is_not_recorded() {
+        for signal_before_timeout in [true, false] {
+            let (processor, request_body) = one_pending_row();
+            let (response_tx, response_rx) = futures::channel::mpsc::unbounded();
+            let mut response_stream: FlightResponseStream = Box::pin(response_rx);
+            let mut close_rx = processor.close.subscribe();
+            let process =
+                processor.process_active(&mut response_stream, &request_body, &mut close_rx, true);
+            tokio::pin!(process);
+            assert!(futures::poll!(process.as_mut()).is_pending());
+
+            processor.close.publish(CloseRequest {
+                target_offset: Some(0),
+                deadline: Instant::now() + Duration::from_millis(100),
+            });
+            // The close is seen first, so the signal can't start a rotation.
+            assert!(futures::poll!(process.as_mut()).is_pending());
+            if signal_before_timeout {
+                response_tx
+                    .unbounded_send(ack_response(-1, 0, Some(1_000)))
+                    .unwrap();
+                assert!(futures::poll!(process.as_mut()).is_pending());
+            }
+            tokio::time::advance(Duration::from_millis(200)).await;
+            assert!(futures::poll!(process.as_mut()).is_pending());
+            if !signal_before_timeout {
+                response_tx
+                    .unbounded_send(ack_response(-1, 0, Some(1_000)))
+                    .unwrap();
+                assert!(futures::poll!(process.as_mut()).is_pending());
+            }
+            drop(response_tx);
+
+            let AckProcessOutcome::Close { outcome, .. } = process.await.expect("drain outcome")
+            else {
+                panic!(
+                    "the close must end the drain (signal_before_timeout={signal_before_timeout})"
+                )
+            };
+            let error = outcome.expect_err("the close ends on its own flush timeout");
+            assert!(!AckProcessor::is_rotation_error(&error), "{error:?}");
+            assert!(
+                processor.stream_stats.snapshot().last_error.is_none(),
+                "an announced end must not be recorded (signal_before_timeout={signal_before_timeout})"
+            );
+        }
     }
 
     #[test]
