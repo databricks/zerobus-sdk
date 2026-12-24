@@ -158,7 +158,9 @@ public class ArrowRecreateTests
             Assert.That(recreate.IsCompleted, Is.False);
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.Throws<ZerobusException>(stream.ClaimRecreate);
+            var busy = Assert.Throws<ZerobusException>(stream.ClaimRecreate);
+            Assert.That(busy!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(busy.IsRetryable, Is.False);
             release.Set();
             await holder.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.That(SpinWait.SpinUntil(() => (int)claimed.GetValue(stream)! == 0, TimeSpan.FromSeconds(10)), Is.True);
@@ -167,17 +169,22 @@ public class ArrowRecreateTests
         }
         finally
         {
-            cts.Cancel();
-            release.Set();
-            await holder.WaitAsync(TimeSpan.FromSeconds(10));
-            if (invocation is not null)
+            try
             {
-                try { await (await invocation.WaitAsync(TimeSpan.FromSeconds(10))).WaitAsync(TimeSpan.FromSeconds(10)); }
-                catch (OperationCanceledException) { }
+                cts.Cancel();
+                release.Set();
+                await holder.WaitAsync(TimeSpan.FromSeconds(10));
+                if (invocation is not null)
+                {
+                    try { await (await invocation.WaitAsync(TimeSpan.FromSeconds(10))).WaitAsync(TimeSpan.FromSeconds(10)); }
+                    catch (OperationCanceledException) { }
+                }
             }
-            Assert.That(SpinWait.SpinUntil(() => (int)claimed.GetValue(stream)! == 0, TimeSpan.FromSeconds(10)), Is.True);
-            ptr.SetValue(stream, IntPtr.Zero);
-            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            finally
+            {
+                ptr.SetValue(stream, IntPtr.Zero);
+                await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            }
         }
     }
 
