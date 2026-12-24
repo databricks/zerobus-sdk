@@ -367,6 +367,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var streamPtr = NativeInterop.SdkCreateStream(
             lease.Pointer,
@@ -378,7 +379,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     private async Task<ZerobusStream> CreateStreamCoreAsync(
@@ -391,6 +392,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         using var lease = new CreateLease(this);
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var createTask = NativeInterop.SdkCreateStreamAsync(
                 lease.Pointer,
@@ -403,7 +405,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     /// <summary>
@@ -671,6 +673,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         // Create the callback bridge that the native code will invoke. The bridge
         // holds both delegate instances, so rooting the bridge keeps their native
@@ -709,7 +712,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         }
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     private async Task<ZerobusStream> CreateStreamWithHeadersProviderCoreAsync(
@@ -721,6 +724,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         using var lease = new CreateLease(this);
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var bridge = new HeadersProviderBridge(headersProvider);
 
@@ -744,7 +748,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     /// <summary>
@@ -1066,6 +1070,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var streamPtr = NativeInterop.SdkCreateStreamWithPersonalAccessToken(
             lease.Pointer,
@@ -1076,7 +1081,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
@@ -1088,6 +1093,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         using var lease = new CreateLease(this);
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
                 lease.Pointer,
@@ -1099,7 +1105,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     /// <summary>
@@ -1381,6 +1387,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var streamPtr = NativeInterop.SdkCreateStreamWithAuth(
             lease.Pointer,
@@ -1391,7 +1398,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     private async Task<ZerobusStream> CreateStreamWithAuthCoreAsync(
@@ -1403,6 +1410,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         using var lease = new CreateLease(this);
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOpts);
 
         var createTask = NativeInterop.SdkCreateStreamWithAuthAsync(
             lease.Pointer,
@@ -1414,7 +1422,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return callbacks.Attach(streamPtr);
     }
 
     /// <summary>
@@ -1450,7 +1458,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stream);
 
         stream.ValidateNotDisposed();
-        if (NativeCallbackScope.IsActive || NativeLogBridge.InCallback)
+        if (NativeCallbackScope.IsActive || NativeLogBridge.InCallback || AckCallbackRegistry.InCallback)
             throw new ZerobusException("Cannot recreate a stream synchronously from a native callback. Use RecreateStreamAsync instead.",
                 isRetryable: false, ZerobusErrorCode.BlockingInAckCallback, grpcCode: null);
         stream.ClaimRecreate();
@@ -1472,7 +1480,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         try { return stream.Recreate(ptr); }
         catch (Exception handoffError)
         {
-            try { new ZerobusStream(ptr).Dispose(); }
+            try { new ZerobusStream(ptr, stream.AckKey).Dispose(); }
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
@@ -1525,7 +1533,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         try { return stream.Recreate(ptr); }
         catch (Exception handoffError)
         {
-            try { await new ZerobusStream(ptr).DisposeAsync().ConfigureAwait(false); }
+            try { await new ZerobusStream(ptr, stream.AckKey).DisposeAsync().ConfigureAwait(false); }
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
@@ -1691,11 +1699,12 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateAvroStreamConfiguration(tableProperties);
         ValidateStreamOptions(options);
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOptions);
         var sdkPtr = AcquireCreate();
         try
         {
             var ptr = NativeInterop.SdkCreateAvroStreamWithAuth(sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
-            return new AvroZerobusStream(new ZerobusStream(ptr));
+            return new AvroZerobusStream(callbacks.Attach(ptr));
         }
         finally
         {
@@ -1730,12 +1739,13 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
     {
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
+        using var callbacks = new PendingAckCallback(options?.AckCallback, ref nativeOptions);
         var sdkPtr = AcquireCreate();
         try
         {
             var ptr = await NativeInterop.SdkCreateAvroStreamWithAuthAsync(
                 sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions).ConfigureAwait(false);
-            return new AvroZerobusStream(new ZerobusStream(ptr));
+            return new AvroZerobusStream(callbacks.Attach(ptr));
         }
         finally
         {

@@ -23,6 +23,7 @@ public sealed class MockResponse
     public MockResponseType Type { get; init; }
     public string? StreamId { get; init; }
     public long DelayMs { get; init; }
+    public Task? WaitForSignal { get; init; }
     public long AckUpToOffset { get; init; }
     public long DurationSeconds { get; init; }
     public StatusCode? GrpcStatusCode { get; init; }
@@ -233,6 +234,9 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                     await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
                 }
 
+                if (mockResp.WaitForSignal is not null)
+                    await mockResp.WaitForSignal.WaitAsync(context.CancellationToken);
+
                 var customId = mockResp.StreamId ?? streamId;
 
                 await responseStream.WriteAsync(new EphemeralStreamResponse
@@ -419,6 +423,9 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                     {
                         await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
                     }
+
+                    if (mockResp.WaitForSignal is not null)
+                        await mockResp.WaitForSignal;
 
                     await responseStream.WriteAsync(new EphemeralStreamResponse
                     {
