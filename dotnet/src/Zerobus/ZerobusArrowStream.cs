@@ -1,0 +1,509 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using Databricks.Zerobus.Native;
+
+namespace Databricks.Zerobus;
+
+/// <summary>
+/// An Arrow Flight stream that ingests Arrow IPC record batches.
+/// </summary>
+/// <remarks>
+/// <para>Beta: this API may change in a minor release.</para>
+/// <para>
+/// An offset from an ingest call means the batch is queued, not durable. Ingest in a loop, then
+/// call <see cref="Flush()"/> once. Use <see cref="WaitForOffset(long)"/> only when one batch must
+/// be durable before you go on.
+/// </para>
+/// <para>
+/// Dispose waits for pending operations, closes the stream, and frees it. If close fails, read
+/// <see cref="GetUnackedIpcBatches()"/> before disposing, which frees unacknowledged batches.
+/// </para>
+/// <para>
+/// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
+/// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>). Use
+/// <see cref="StreamAuth.OAuth(string, string)"/> or <see cref="StreamAuth.Headers(IHeadersProvider)"/> instead.
+/// </para>
+/// </remarks>
+public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
+{
+    private IntPtr _ptr;
+    private int _disposed;
+    private readonly ReaderWriterLockSlim _lifetimeLock = new();
+    private int _inflightAsyncOperations;
+    private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
+    private readonly object _drainLock = new();
+    private Task? _pendingClose;
+    private List<Task>? _closeWaits;
+
+    internal ZerobusArrowStream(IntPtr ptr)
+    {
+        _ptr = ptr;
+    }
+
+    /// <summary>
+    /// Returns whether the stream has been closed.
+    /// </summary>
+    /// <remarks>Waits while a close is pending.</remarks>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public bool IsClosed() => WithReadLock(NativeArrowInterop.IsClosed);
+
+    /// <summary>
+    /// Queues one Arrow IPC batch and returns its offset. The bytes are decoded before this call
+    /// returns, so the caller can reuse them afterwards.
+    /// </summary>
+    /// <param name="ipc">An Arrow IPC stream that holds the schema and one record batch.</param>
+    /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
+    /// <exception cref="ZerobusException">The batch is invalid, or the stream is closed or failed.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
+    {
+        using var handle = WithReadLock();
+        return NativeArrowInterop.IngestBatch(GetNativePointerForCall(), ipc);
+    }
+
+    /// <summary>
+    /// Queues one Arrow IPC batch without blocking. The task completes with the batch's offset.
+    /// </summary>
+    /// <param name="ipc">An Arrow IPC stream with the schema and one record batch. Do not change the bytes until the task completes; a pending close can delay decoding.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <returns>A task that completes with the logical offset of the queued batch.</returns>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
+    /// the batch may still be queued, so a retry can send it twice.
+    /// </exception>
+    public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
+        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
+
+    /// <summary>
+    /// Waits until the server acknowledges the batch at <paramref name="offset"/>.
+    /// </summary>
+    /// <param name="offset">An offset returned by an ingest call.</param>
+    /// <exception cref="ZerobusException">The wait failed, or the stream was closed or failed.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public void WaitForOffset(long offset) => WithReadLock(ptr => NativeArrowInterop.WaitForOffset(ptr, offset));
+
+    /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="offset">An offset returned by an ingest call.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default) =>
+        RunAsync(ptr => NativeArrowInterop.WaitForOffsetAsync(ptr, offset), cancellationToken);
+
+    /// <summary>
+    /// Waits until the server acknowledges every batch queued before the call.
+    /// </summary>
+    /// <remarks>Batches queued while the flush runs are not included.</remarks>
+    /// <exception cref="ZerobusException">The flush timed out or a batch failed.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    /// <example>
+    /// <code>
+    /// foreach (var ipc in batches)
+    /// {
+    ///     stream.IngestIpcBatch(ipc);
+    /// }
+    /// stream.Flush();
+    /// </code>
+    /// </example>
+    public void Flush() => WithReadLock(NativeArrowInterop.Flush);
+
+    /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task FlushAsync(CancellationToken cancellationToken = default) =>
+        RunAsync(NativeArrowInterop.FlushAsync, cancellationToken);
+
+    /// <summary>
+    /// Gracefully closes the stream after flushing all pending batches.
+    /// After close, ingest APIs are no longer usable, but the stream remains
+    /// readable for recovery paths (for example <see cref="GetUnackedIpcBatches"/>).
+    /// </summary>
+    /// <remarks>
+    /// This method does not free native resources. Call <see cref="Dispose()"/>
+    /// after you have finished any recovery operations. Later close calls join the same operation.
+    /// Once a caller receives a close failure, later close calls succeed, unless that close failed
+    /// before the native close ran and the stream is still open: then a later close tries again.
+    /// Callers already waiting for that close still receive its failure. Other calls on the stream
+    /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
+    /// calls return. If the stream is disposed during that wait, an async call's task reports
+    /// <see cref="ObjectDisposedException"/>.
+    /// </remarks>
+    /// <exception cref="ZerobusException">
+    /// Thrown if flush or close fails.
+    /// </exception>
+    public void Close()
+    {
+        ThrowIfDisposed();
+        StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
+    }
+
+    /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task CloseAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return StartClose(cancellationToken);
+    }
+
+    private Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
+    {
+        TaskCompletionSource? completion = null;
+        IntPtr ptr = IntPtr.Zero;
+        Task pending;
+        Task wait;
+        _lifetimeLock.EnterWriteLock();
+        try
+        {
+            if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            ptr = GetNativePointerForCall();
+            pending = _pendingClose!;
+            if (pending is { IsCompleted: true } && IsCloseObserved(pending))
+            {
+                // A close that failed before the native close ran left the stream open: try again.
+                if (!pending.IsFaulted || NativeArrowInterop.IsClosed(ptr))
+                    return Task.CompletedTask;
+                pending = null!;
+            }
+            if (pending is null)
+            {
+                // Each attempt carries its own observed flag, so a late waiter marks only the attempt it joined.
+                completion = new(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = completion.Task;
+                Volatile.Write(ref _pendingClose, pending);
+            }
+            if (synchronous && completion is not null)
+                wait = pending;
+            else
+            {
+                wait = ObserveCloseAsync(pending, cancellationToken);
+                _closeWaits ??= [];
+                _closeWaits.RemoveAll(static task => task.IsCompleted);
+                _closeWaits.Add(wait);
+            }
+        }
+        finally { _lifetimeLock.ExitWriteLock(); }
+
+        if (completion is not null)
+        {
+            if (synchronous) RunClose(ptr, completion);
+            else _ = RunCloseAsync(ptr, completion);
+        }
+        return wait;
+    }
+
+    /// <summary>
+    /// Returns the unacknowledged batches of a closed or failed stream, each as a self-contained
+    /// Arrow IPC stream (schema and one batch).
+    /// </summary>
+    /// <returns>The batches. Empty when none are unacknowledged.</returns>
+    /// <exception cref="ZerobusException">The batches could not be read.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public byte[][] GetUnackedIpcBatches() => WithReadLock(NativeArrowInterop.GetUnackedBatches);
+
+    /// <inheritdoc cref="GetUnackedIpcBatches" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task<byte[][]> GetUnackedIpcBatchesAsync(CancellationToken cancellationToken = default) =>
+        RunAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
+
+    private void RunClose(IntPtr ptr, TaskCompletionSource completion)
+    {
+        try
+        {
+            _asyncOperationsDrained.Wait();
+            BeginAsyncOperation();
+            try
+            {
+                if (!NativeArrowInterop.IsClosed(ptr))
+                    NativeArrowInterop.Close(ptr);
+            }
+            finally { EndAsyncOperation(); }
+            MarkCloseObserved(completion.Task);
+            completion.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            MarkCloseObserved(completion.Task);
+            completion.TrySetException(ex);
+        }
+    }
+
+    private async Task RunCloseAsync(IntPtr ptr, TaskCompletionSource completion)
+    {
+        try
+        {
+            await WaitForDrainAsync().ConfigureAwait(false);
+            BeginAsyncOperation();
+            try
+            {
+                if (!NativeArrowInterop.IsClosed(ptr))
+                    await NativeArrowInterop.CloseAsync(ptr).ConfigureAwait(false);
+            }
+            finally { EndAsyncOperation(); }
+            completion.TrySetResult();
+        }
+        catch (Exception ex) { completion.TrySetException(ex); }
+    }
+
+    private async Task ObserveCloseAsync(Task pending, CancellationToken token)
+    {
+        var wait = WithCancellation(pending, token);
+        try { await wait.ConfigureAwait(false); }
+        finally
+        {
+            if (!wait.IsCanceled)
+                MarkCloseObserved(pending);
+        }
+    }
+
+    private static void MarkCloseObserved(Task attempt) => Volatile.Write(ref ((StrongBox<int>)attempt.AsyncState!).Value, 1);
+
+    private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
+
+    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
+    /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
+    /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
+    /// canceled, disposal reports a close failure after freeing the stream.</remarks>
+    public void Dispose()
+    {
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
+    /// <remarks>Waits asynchronously for canceled async native operations. After a canceled
+    /// flush, disposal can wait about twice FlushTimeout (about ten minutes with the default),
+    /// because close flushes again. If every close wait was canceled, disposal reports a close
+    /// failure after freeing the stream.</remarks>
+    /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
+    public async ValueTask DisposeAsync()
+    {
+        if (!BeginDispose()) return;
+        IntPtr ptr = IntPtr.Zero;
+        var shouldClose = false;
+        Exception? closeError = await UnobservedCloseErrorAsync().ConfigureAwait(false);
+        await WaitForDrainAsync().ConfigureAwait(false);
+        using (WithWriteLock())
+        {
+            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (ptr == IntPtr.Zero) return;
+            shouldClose = !NativeArrowInterop.IsClosed(ptr);
+        }
+
+        if (shouldClose)
+        {
+            try { await NativeArrowInterop.CloseAsync(ptr).ConfigureAwait(false); }
+            catch (Exception ex) { closeError ??= ex; }
+        }
+        NativeArrowInterop.FreeStream(ptr);
+        GC.SuppressFinalize(this);
+        if (closeError is not null)
+            ExceptionDispatchInfo.Capture(closeError).Throw();
+    }
+
+    private void Dispose(bool disposing)
+    {
+        if (!BeginDispose()) return;
+        Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
+        using var handle = WithWriteLock();
+        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        if (ptr == IntPtr.Zero) return;
+        if (disposing && !NativeArrowInterop.IsClosed(ptr))
+        {
+            try { NativeArrowInterop.Close(ptr); }
+            catch (Exception ex) { closeError ??= ex; }
+        }
+        NativeArrowInterop.FreeStream(ptr);
+        if (disposing && closeError is not null)
+            ExceptionDispatchInfo.Capture(closeError).Throw();
+    }
+
+    private bool BeginDispose()
+    {
+        _lifetimeLock.EnterWriteLock();
+        try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
+        finally { _lifetimeLock.ExitWriteLock(); }
+    }
+
+    private async Task<Exception?> UnobservedCloseErrorAsync()
+    {
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is null) return null;
+        Exception? error = null;
+        try { await pending.ConfigureAwait(false); }
+        catch (Exception ex) { error = ex; }
+        // Let the close waits registered before dispose update the observed flag first.
+        if (_closeWaits is not null)
+        {
+            try { await Task.WhenAll(_closeWaits).ConfigureAwait(false); } catch { }
+        }
+        return IsCloseObserved(pending) ? null : error;
+    }
+
+    private Task WaitForDrainAsync()
+    {
+        if (_asyncOperationsDrained.IsSet) return Task.CompletedTask;
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
+            static (state, _) => ((TaskCompletionSource)state!).TrySetResult(),
+            completion, Timeout.Infinite, executeOnlyOnce: true);
+        return completion.Task;
+    }
+
+    /// <summary>Frees leaked memory without close, which can block and invoke callbacks on native threads.</summary>
+    ~ZerobusArrowStream()
+    {
+        Dispose(false);
+    }
+
+    private IntPtr GetNativePointerForCall()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var ptr = _ptr;
+        ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
+        return ptr;
+    }
+
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, this);
+
+    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken);
+        return WithReadLockAsync(call, cancellationToken);
+    }
+
+    private Task RunAsync(Func<IntPtr, Task> call, CancellationToken token) =>
+        RunAsync(async ptr => { await call(ptr).ConfigureAwait(false); return true; }, token);
+
+    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken token)
+    {
+        if (!token.CanBeCanceled) return task;
+        ObserveFault(task);
+        return task.WaitAsync(token);
+    }
+
+    private static Task WithCancellation(Task task, CancellationToken token)
+    {
+        if (!token.CanBeCanceled) return task;
+        ObserveFault(task);
+        return task.WaitAsync(token);
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private T WithReadLock<T>(Func<IntPtr, T> call)
+    {
+        using var handle = WithReadLock();
+        return call(GetNativePointerForCall());
+    }
+
+    private void WithReadLock(Action<IntPtr> call)
+    {
+        using var handle = WithReadLock();
+        call(GetNativePointerForCall());
+    }
+
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        _lifetimeLock.EnterReadLock();
+        try
+        {
+            var ptr = GetNativePointerForCall();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is not null && !pending.IsCompleted)
+                return AfterCloseAsync(pending, call, cancellationToken);
+            // Checked under the lock, so a cancel during a close wait starts no native call.
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<T>(cancellationToken);
+            BeginAsyncOperation();
+            Task<T> task;
+            try { task = CompleteAsyncOperation(call(ptr)); }
+            catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
+            catch { EndAsyncOperation(); throw; }
+            return WithCancellation(task, cancellationToken);
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
+    }
+
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
+    }
+
+    private LockHandle WithReadLock()
+    {
+        while (true)
+        {
+            _lifetimeLock.EnterReadLock();
+            var pending = Volatile.Read(ref _pendingClose);
+            if (pending is null || pending.IsCompleted)
+                return new LockHandle(_lifetimeLock, write: false);
+            _lifetimeLock.ExitReadLock();
+            try { pending.GetAwaiter().GetResult(); } catch { /* run against the closed stream */ }
+        }
+    }
+
+    private LockHandle WithWriteLock()
+    {
+        _lifetimeLock.EnterWriteLock();
+        _asyncOperationsDrained.Wait();
+        return new LockHandle(_lifetimeLock, write: true);
+    }
+
+    private void BeginAsyncOperation()
+    {
+        if (Interlocked.Increment(ref _inflightAsyncOperations) == 1)
+        {
+            lock (_drainLock)
+            {
+                if (Volatile.Read(ref _inflightAsyncOperations) > 0)
+                    _asyncOperationsDrained.Reset();
+            }
+        }
+    }
+
+    private void EndAsyncOperation()
+    {
+        if (Interlocked.Decrement(ref _inflightAsyncOperations) == 0)
+        {
+            lock (_drainLock)
+            {
+                if (Volatile.Read(ref _inflightAsyncOperations) == 0)
+                    _asyncOperationsDrained.Set();
+            }
+        }
+    }
+
+    private async Task<T> CompleteAsyncOperation<T>(Task<T> task)
+    {
+        try { return await task.ConfigureAwait(false); }
+        finally { EndAsyncOperation(); }
+    }
+
+    private readonly struct LockHandle(ReaderWriterLockSlim handle, bool write) : IDisposable
+    {
+        public void Dispose() { if (write) handle.ExitWriteLock(); else handle.ExitReadLock(); }
+    }
+}

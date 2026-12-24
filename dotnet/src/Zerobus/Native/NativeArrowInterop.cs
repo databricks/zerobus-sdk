@@ -1,0 +1,383 @@
+// Managed wrappers for the Arrow Flight entry points. Follows NativeInterop: native errors
+// become ZerobusException, async callbacks complete a TaskCompletionSource, and the GCHandle
+// that keeps a callback alive is freed when its task completes.
+
+using System.Runtime.InteropServices;
+
+namespace Databricks.Zerobus.Native;
+
+// Safe wrappers around the Arrow Flight P/Invoke layer. Only IPC bytes cross the boundary.
+internal static class NativeArrowInterop
+{
+    private static readonly nuint OptionsSize = (nuint)Marshal.SizeOf<CArrowStreamConfigurationOptions>();
+
+    // Read once: the native struct size cannot change while the library is loaded.
+    private static readonly Lazy<nuint> NativeOptionsSize =
+        new(() => NativeMethods.FfiStructSize(FfiStructKind.ArrowStreamConfigurationOptions));
+
+    // Reject a missing or smaller native options struct.
+    internal static CArrowStreamConfigurationOptions DefaultConfig()
+    {
+        var nativeSize = NativeOptionsSize.Value;
+        if (nativeSize < OptionsSize)
+        {
+            var found = nativeSize == 0
+                ? "it has no CArrowStreamConfigurationOptions"
+                : $"expected CArrowStreamConfigurationOptions size of at least {OptionsSize}, found {nativeSize}";
+            throw new ZerobusException(
+                $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version.",
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+        }
+
+        var config = new CArrowStreamConfigurationOptions { StructSize = OptionsSize };
+        if (!NativeMethods.ArrowGetDefaultConfig(ref config))
+            throw new ZerobusException(
+                $"zerobus_arrow_get_default_config rejected struct_size {OptionsSize}. Install the native library that matches this SDK version.",
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+        return config;
+    }
+
+    // A null field keeps the native default.
+    internal static CArrowStreamConfigurationOptions ConvertConfig(ArrowStreamConfigurationOptions? options)
+    {
+        var config = DefaultConfig();
+        if (options is null)
+            return config;
+
+        config.MaxInflightBatches = options.MaxInflightBatches ?? config.MaxInflightBatches;
+        config.Recovery = options.Recovery ?? config.Recovery;
+        config.RecoveryTimeoutMs = ToMilliseconds(options.RecoveryTimeout) ?? config.RecoveryTimeoutMs;
+        config.RecoveryBackoffMs = ToMilliseconds(options.RecoveryBackoff) ?? config.RecoveryBackoffMs;
+        config.RecoveryRetries = options.RecoveryRetries ?? config.RecoveryRetries;
+        config.ServerLackOfAckTimeoutMs = ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
+        config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
+        config.ConnectionTimeoutMs = ToMilliseconds(options.ConnectionTimeout) ?? config.ConnectionTimeoutMs;
+        config.IpcCompression = options.IpcCompression is { } compression
+            ? ToNativeCompression(compression)
+            : config.IpcCompression;
+        config.DictionaryHandling = options.DictionaryHandling is { } dictionary
+            ? ToNativeDictionaryHandling(dictionary)
+            : config.DictionaryHandling;
+
+        if (options.StreamPausedMaxWaitTime is { } paused)
+        {
+            config.StreamPausedMaxWaitTimeMs = ToMilliseconds(paused)!.Value;
+            config.HasStreamPausedMaxWaitTimeMs = true;
+        }
+
+        if (options.CreateRetries is { } createRetries)
+        {
+            config.CreateRetries = createRetries;
+            config.HasCreateRetries = true;
+        }
+
+        return config;
+    }
+
+    internal static int ToNativeCompression(ArrowIpcCompression compression) => compression switch
+    {
+        ArrowIpcCompression.None => FfiArrowCompression.None,
+        ArrowIpcCompression.Lz4Frame => FfiArrowCompression.Lz4Frame,
+        ArrowIpcCompression.Zstd => FfiArrowCompression.Zstd,
+        _ => throw new ArgumentOutOfRangeException(nameof(compression), compression, "Unknown IPC compression."),
+    };
+
+    internal static int ToNativeDictionaryHandling(ArrowDictionaryHandling handling) => handling switch
+    {
+        ArrowDictionaryHandling.Hydrate => FfiArrowDictionaryHandling.Hydrate,
+        ArrowDictionaryHandling.Resend => FfiArrowDictionaryHandling.Resend,
+        ArrowDictionaryHandling.Delta => FfiArrowDictionaryHandling.Delta,
+        _ => throw new ArgumentOutOfRangeException(nameof(handling), handling, "Unknown dictionary handling."),
+    };
+
+    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
+        ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
+        : null;
+
+    internal static unsafe IntPtr CreateStreamWithAuth(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> schemaIpc,
+        StreamAuth auth,
+        ref CArrowStreamConfigurationOptions options)
+    {
+        NativeInterop.CheckStreamAuthSize();
+        var result = CResult.Create();
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        IntPtr ptr;
+        try
+        {
+            nativeAuth = NativeInterop.ToNativeStreamAuth(auth);
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* schemaPtr = schemaIpc)
+            {
+                // From here the FFI owns nativeAuth.UserData, also on failure.
+                entered = true;
+                ptr = NativeMethods.SdkCreateArrowStreamWithAuth(
+                    sdkPtr,
+                    tableNamePtr,
+                    schemaPtr,
+                    (nuint)schemaIpc.Length,
+                    ref nativeAuth,
+                    ref options,
+                    ref result);
+            }
+        }
+        catch (Exception e) when (NativeInterop.NotEntered(entered, e))
+        {
+            NativeInterop.FreeUserDataBeforeEntry(in nativeAuth);
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            NativeInterop.FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        if (ptr == IntPtr.Zero)
+        {
+            var ex = NativeInterop.ToException(ref result);
+            throw ex ?? new ZerobusException("Failed to create Arrow stream with auth", isRetryable: false);
+        }
+
+        return ptr;
+    }
+
+    // The caller owns the returned stream handle.
+    internal static unsafe Task<IntPtr> CreateStreamWithAuthAsync(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> schemaIpc,
+        StreamAuth auth,
+        ref CArrowStreamConfigurationOptions options)
+    {
+        NativeInterop.CheckStreamAuthSize();
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        CreateStreamAsyncCallback callback = (created, callResult, _) => Resolve(tcs, callResult, created);
+        var handle = GCHandle.Alloc(callback);
+
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+            nativeAuth = NativeInterop.ToNativeStreamAuth(auth);
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* schemaPtr = schemaIpc)
+            {
+                entered = true;
+                scheduled = NativeMethods.SdkCreateArrowStreamWithAuthAsync(
+                    sdkPtr,
+                    tableNamePtr,
+                    schemaPtr,
+                    (nuint)schemaIpc.Length,
+                    ref nativeAuth,
+                    ref options,
+                    callback,
+                    IntPtr.Zero,
+                    ref result);
+            }
+        }
+        catch (Exception e) when (NativeInterop.NotEntered(entered, e))
+        {
+            NativeInterop.FreeUserDataBeforeEntry(in nativeAuth);
+            handle.Free();
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            NativeInterop.FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async Arrow stream creation with auth");
+    }
+
+    internal static unsafe long IngestBatch(IntPtr stream, ReadOnlySpan<byte> ipc)
+    {
+        var result = CResult.Create();
+        byte sentinel = 0;
+        long offset;
+        fixed (byte* ipcPtr = ipc)
+        {
+            // An empty span has a null pointer; pass a non-null one so the FFI reports the empty input.
+            offset = NativeMethods.ArrowStreamIngestBatch(
+                stream,
+                ipc.IsEmpty ? &sentinel : ipcPtr,
+                (nuint)ipc.Length,
+                ref result);
+        }
+
+        if (offset < 0)
+        {
+            NativeInterop.ThrowIfFailed(ref result);
+            throw new ZerobusException("Ingest failed with unknown error", isRetryable: false);
+        }
+
+        return offset;
+    }
+
+    internal static unsafe Task<long> IngestBatchAsync(IntPtr stream, ReadOnlyMemory<byte> ipc)
+    {
+        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        OffsetAsyncCallback callback = (offset, callResult, _) => Resolve(tcs, callResult, offset);
+        var handle = GCHandle.Alloc(callback);
+
+        byte sentinel = 0;
+        var result = CResult.Create();
+        bool scheduled;
+        using (var pin = ipc.Pin())
+        {
+            // The FFI decodes the bytes before it returns, so the pin only needs to last for the call.
+            var ptr = ipc.IsEmpty ? &sentinel : (byte*)pin.Pointer;
+            scheduled = NativeMethods.ArrowStreamIngestBatchAsync(stream, ptr, (nuint)ipc.Length, callback, IntPtr.Zero, ref result);
+        }
+
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async ingest");
+    }
+
+    internal static void WaitForOffset(IntPtr stream, long offset)
+    {
+        var result = CResult.Create();
+        if (!NativeMethods.ArrowStreamWaitForOffset(stream, offset, ref result))
+            NativeInterop.ThrowIfFailed(ref result);
+    }
+
+    internal static Task WaitForOffsetAsync(IntPtr stream, long offset)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BoolAsyncCallback callback = (value, callResult, _) => Resolve(tcs, callResult, value);
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        var scheduled = NativeMethods.ArrowStreamWaitForOffsetAsync(stream, offset, callback, IntPtr.Zero, ref result);
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async wait_for_offset");
+    }
+
+    internal static void Flush(IntPtr stream)
+    {
+        var result = CResult.Create();
+        if (!NativeMethods.ArrowStreamFlush(stream, ref result))
+            NativeInterop.ThrowIfFailed(ref result);
+    }
+
+    internal static Task FlushAsync(IntPtr stream)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BoolAsyncCallback callback = (value, callResult, _) => Resolve(tcs, callResult, value);
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        var scheduled = NativeMethods.ArrowStreamFlushAsync(stream, callback, IntPtr.Zero, ref result);
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async flush");
+    }
+
+    internal static void Close(IntPtr stream)
+    {
+        var result = CResult.Create();
+        if (!NativeMethods.ArrowStreamClose(stream, ref result))
+            NativeInterop.ThrowIfFailed(ref result);
+    }
+
+    internal static Task CloseAsync(IntPtr stream)
+    {
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        BoolAsyncCallback callback = (value, callResult, _) => Resolve(tcs, callResult, value);
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        var scheduled = NativeMethods.ArrowStreamCloseAsync(stream, callback, IntPtr.Zero, ref result);
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async close");
+    }
+
+    internal static byte[][] GetUnackedBatches(IntPtr stream)
+    {
+        var result = CResult.Create();
+        var batches = CopyAndFree(NativeMethods.ArrowStreamGetUnackedBatches(stream, ref result));
+        NativeInterop.ThrowIfFailed(ref result);
+        return batches;
+    }
+
+    internal static Task<byte[][]> GetUnackedBatchesAsync(IntPtr stream)
+    {
+        var tcs = new TaskCompletionSource<byte[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ArrowBatchArrayAsyncCallback callback = (batches, callResult, _) =>
+        {
+            // Copy and free on every path; a failed call passes an empty array.
+            Resolve(tcs, callResult, CopyAndFree(batches));
+        };
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        var scheduled = NativeMethods.ArrowStreamGetUnackedBatchesAsync(stream, callback, IntPtr.Zero, ref result);
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");
+    }
+
+    internal static bool IsClosed(IntPtr stream) => NativeMethods.ArrowStreamIsClosed(stream);
+
+    internal static void FreeStream(IntPtr stream) => NativeMethods.ArrowStreamFree(stream);
+
+    // Copies each batch into a managed array. Frees the native array on every path.
+    private static byte[][] CopyAndFree(CArrowBatchArray array)
+    {
+        try
+        {
+            if (array.Count == 0 || array.Batches == IntPtr.Zero)
+                return [];
+
+            var count = (int)array.Count;
+            var batches = new byte[count][];
+            for (var i = 0; i < count; i++)
+            {
+                var source = Marshal.ReadIntPtr(array.Batches, i * IntPtr.Size);
+                var length = (int)Marshal.ReadIntPtr(array.Lengths, i * IntPtr.Size);
+                var bytes = new byte[length];
+                Marshal.Copy(source, bytes, 0, length);
+                batches[i] = bytes;
+            }
+
+            return batches;
+        }
+        finally
+        {
+            NativeMethods.ArrowFreeBatchArray(array);
+        }
+    }
+
+    // Completes tcs from a callback. The result pointer is valid only during the callback.
+    private static unsafe void Resolve<T>(TaskCompletionSource<T> tcs, IntPtr result, T value)
+    {
+        var cResult = (CResult*)result;
+        if (cResult->Success)
+            tcs.TrySetResult(value);
+        else
+            tcs.TrySetException(NativeInterop.ToException(cResult));
+    }
+
+    // Fails tcs when scheduling was refused, and frees the callback handle once tcs completes.
+    private static Task<T> Track<T>(
+        TaskCompletionSource<T> tcs,
+        GCHandle handle,
+        bool scheduled,
+        ref CResult scheduleResult,
+        string scheduleFailure)
+    {
+        if (!scheduled)
+            tcs.TrySetException(NativeInterop.ToException(ref scheduleResult)
+                                ?? new ZerobusException(scheduleFailure, isRetryable: false));
+        FreeWhenDone(tcs.Task, handle);
+        return tcs.Task;
+    }
+
+    private static void FreeWhenDone(Task task, GCHandle handle) =>
+        _ = task.ContinueWith(
+            _ =>
+            {
+                if (handle.IsAllocated)
+                    handle.Free();
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+}

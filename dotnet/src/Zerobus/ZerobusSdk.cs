@@ -1368,6 +1368,122 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 cancellationToken));
     }
 
+    /// <summary>
+    /// Creates an Arrow Flight stream that ingests Arrow IPC record batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
+    /// </remarks>
+    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
+    /// <returns>A new <see cref="ZerobusArrowStream"/> ready for IPC ingestion.</returns>
+    /// <exception cref="ZerobusException">The stream cannot be created (auth failure, invalid schema, unreachable server, etc.).</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.</exception>
+    /// <exception cref="ArgumentException">The schema is empty.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public ZerobusArrowStream CreateArrowStream(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateArrowStream(tableProperties, auth, options);
+
+        var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+        var streamPtr = NativeArrowInterop.CreateStreamWithAuth(
+            _ptr,
+            tableProperties.TableName,
+            tableProperties.SchemaIpc.Span,
+            auth,
+            ref nativeOpts);
+        GC.KeepAlive(this);
+
+        return new ZerobusArrowStream(streamPtr);
+    }
+
+    /// <summary>
+    /// Asynchronously creates an Arrow Flight stream that ingests Arrow IPC record batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
+    /// </remarks>
+    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
+    /// <exception cref="ZerobusException">The returned task reports a create failure.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The schema is empty. Thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range. Thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
+    public Task<ZerobusArrowStream> CreateArrowStreamAsync(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateArrowStream(tableProperties, auth, options);
+        return CreateArrowStreamCoreAsync(tableProperties, auth, options, cancellationToken);
+    }
+
+    private async Task<ZerobusArrowStream> CreateArrowStreamCoreAsync(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+
+        var createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
+            _ptr,
+            tableProperties.TableName,
+            tableProperties.SchemaIpc.Span,
+            auth,
+            ref nativeOpts);
+        var streamPtr = await AwaitArrowStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
+        GC.KeepAlive(this);
+
+        return new ZerobusArrowStream(streamPtr);
+    }
+
+    // Like AwaitStreamCreationAsync: after a canceled wait, the continuation frees a stream the
+    // create still delivers, because the caller never receives it.
+    private static async Task<IntPtr> AwaitArrowStreamCreationAsync(
+        Task<IntPtr> createTask,
+        CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.CanBeCanceled)
+            return await createTask.ConfigureAwait(false);
+
+        try
+        {
+            return await createTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = createTask.ContinueWith(
+                static t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                        NativeArrowInterop.FreeStream(t.Result);
+                    else if (t.IsFaulted)
+                        _ = t.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+    }
+
     private ZerobusStream CreateStreamWithAuthCore(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1663,6 +1779,48 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         if (pointerSize == 4 && value > uint.MaxValue)
             throw new ArgumentOutOfRangeException(
                 "options", value, "MaxInflightRequests must not exceed 4294967295 on a 32-bit process.");
+    }
+
+    private static void ValidateArrowStream(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
+        ArgumentNullException.ThrowIfNull(auth);
+
+        if (tableProperties.SchemaIpc.IsEmpty)
+            throw new ArgumentException("Arrow streams require a non-empty SchemaIpc.", nameof(tableProperties));
+
+        if (options is null)
+            return;
+
+        ValidateMaxInflightBatches(options.MaxInflightBatches, IntPtr.Size);
+        ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
+        ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));
+        ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
+        ValidateDuration(options.FlushTimeout, nameof(options.FlushTimeout));
+        ValidateDuration(options.ConnectionTimeout, nameof(options.ConnectionTimeout));
+        ValidateDuration(options.StreamPausedMaxWaitTime, nameof(options.StreamPausedMaxWaitTime));
+
+        if (options.IpcCompression is { } compression && !Enum.IsDefined(compression))
+            throw new ArgumentOutOfRangeException("options", compression, "IpcCompression is not a known value.");
+        if (options.DictionaryHandling is { } handling && !Enum.IsDefined(handling))
+            throw new ArgumentOutOfRangeException("options", handling, "DictionaryHandling is not a known value.");
+    }
+
+    // The core caps batches at its semaphore limit: usize::MAX >> 3 (2^61 - 1 on 64-bit, 2^29 - 1 on 32-bit).
+    internal static void ValidateMaxInflightBatches(ulong? value, int pointerSize)
+    {
+        if (value is null)
+            return;
+        if (value == 0)
+            throw new ArgumentOutOfRangeException("options", value, "MaxInflightBatches must be at least 1.");
+
+        var maximum = pointerSize == 8 ? 2_305_843_009_213_693_951UL : 536_870_911UL;
+        if (value > maximum)
+            throw new ArgumentOutOfRangeException("options", value, $"MaxInflightBatches must not exceed {maximum}.");
     }
 
     private static void ValidateDuration(TimeSpan? value, string propertyName)
