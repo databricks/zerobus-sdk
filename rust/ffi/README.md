@@ -217,6 +217,16 @@ not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such 
 close or wait, to another thread. Arrow free is permitted from a completion callback under
 its documented restrictions.
 
+`zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
+`zerobus_sdk_create_arrow_stream_with_auth`. PAT auth, or a bad table name, schema, or
+options struct, returns false without a callback. Option values that the stream builder
+checks, such as `max_inflight_batches` above its maximum, fail in the
+`CreateArrowStreamAsyncCallback`, which owns the new stream on success.
+`zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
+closed or failed stream without blocking, so it may be called from a callback. Its
+`ArrowBatchArrayAsyncCallback` owns the array and frees it with
+`zerobus_arrow_free_batch_array`. Do not free the stream before that callback runs.
+
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
 imported data until admission. Bound your scheduling window: for example, wait for
@@ -225,7 +235,8 @@ callbacks and flush every N batches before scheduling more.
 Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
 every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
-`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
+`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
+call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
 Flush and close cover only ingests that have an offset when they start. Call close only
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
@@ -315,7 +326,8 @@ when fields are appended.
 | `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
-`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+`zerobus_sdk_create_arrow_stream_with_auth` and
+`zerobus_sdk_create_arrow_stream_with_auth_async` accept headers provider, OAuth,
 and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.

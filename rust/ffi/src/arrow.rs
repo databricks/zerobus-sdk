@@ -297,6 +297,28 @@ pub struct CArrowBatchArray {
     pub count: usize,
 }
 
+/// Callback for `zerobus_arrow_stream_get_unacked_batches_async`.
+///
+/// On success the recipient owns `batches` and frees it with
+/// `zerobus_arrow_free_batch_array`. On failure `batches` is empty. `result` and
+/// its error message are valid only during the callback. The callback runs on an
+/// SDK runtime thread and must not unwind. Blocking FFI calls, such as flush,
+/// close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this
+/// thread; hand that work to another thread.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
+pub type ArrowBatchArrayAsyncCallback = Option<
+    extern "C" fn(batches: CArrowBatchArray, result: *const CResult, user_data: *mut c_void),
+>;
+
+const EMPTY_ARROW_BATCH_ARRAY: CArrowBatchArray = CArrowBatchArray {
+    batches: ptr::null_mut(),
+    lengths: ptr::null_mut(),
+    count: 0,
+};
+
 // ---- Arrow pointer validation helpers ----
 
 pub(crate) fn validate_arrow_stream_ptr<'a>(
@@ -378,6 +400,13 @@ pub(crate) async fn build_arrow_stream_from_parts(
     auth: StreamCreateAuth,
     options: Option<&CArrowStreamConfigurationOptions>,
 ) -> ZerobusResult<ZerobusArrowStream> {
+    // Test-only hook: a create for this table name panics inside the guarded
+    // future, so a test can prove the completion callback still runs.
+    #[cfg(test)]
+    if table_name == "panic.test.create" {
+        panic!("test-injected async create panic");
+    }
+
     let mut builder = auth
         .apply_to_builder(sdk_ref.stream_builder().table(table_name))
         .arrow(schema);
@@ -753,7 +782,8 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// `zerobus_arrow_stream_close` or wait for a successful
 /// `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
 /// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
-/// callback.
+/// callback, or call `zerobus_arrow_stream_get_unacked_batches_async` and free in
+/// its callback.
 ///
 /// IPC-only streams: free does not block. Pending async operations still run, and the
 /// stream runs with them, headers-provider and token callbacks included, until the last
@@ -1134,91 +1164,70 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
     stream: *mut CArrowStream,
     result: *mut CResult,
 ) -> CArrowBatchArray {
-    ffi_guard(
-        result,
-        CArrowBatchArray {
-            batches: ptr::null_mut(),
-            lengths: ptr::null_mut(),
-            count: 0,
-        },
-        move || {
-            let empty = CArrowBatchArray {
-                batches: ptr::null_mut(),
-                lengths: ptr::null_mut(),
-                count: 0,
-            };
-
-            let stream_ref = match validate_arrow_stream_ptr(stream) {
-                Ok(s) => s,
-                Err(msg) => {
-                    write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                    return empty;
-                }
-            };
-
-            let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
-
-            match batches_res {
-                Ok(batches) => {
-                    if batches.is_empty() {
-                        write_success_result(result);
-                        return empty;
-                    }
-
-                    let count = batches.len();
-
-                    // Convert to owning boxes first. If `record_batch_to_ipc_bytes`
-                    // returns an error — or panics and `ffi_guard` unwinds — every
-                    // already-converted batch is freed automatically when `owned`
-                    // drops. (A `Vec<*mut u8>` of raw pointers would not: dropping it
-                    // leaks the slices those pointers own.)
-                    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(count);
-                    for batch in &batches {
-                        match record_batch_to_ipc_bytes(batch) {
-                            Ok(bytes) => owned.push(bytes.into_boxed_slice()),
-                            Err(e) => {
-                                // `owned` drops here, freeing already-converted batches.
-                                write_result(result, CResult::error(e));
-                                return empty;
-                            }
-                        }
-                    }
-
-                    // The fallible/panic-prone work is done. Everything below is
-                    // infallible — pre-sized pushes, `Box::into_raw`, and
-                    // `into_boxed_slice` on len==capacity vecs never panic — so no
-                    // batch can leak between taking raw ownership and returning.
-                    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
-                    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
-                    for bytes in owned {
-                        batch_lens.push(bytes.len());
-                        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
-                    }
-
-                    // into_boxed_slice() shrinks to fit, guaranteeing capacity == len
-                    // so the corresponding Box::from_raw in free_batch_array is sound.
-                    let ptrs_box = batch_ptrs.into_boxed_slice();
-                    let lens_box = batch_lens.into_boxed_slice();
-                    let ptrs_ptr = Box::into_raw(ptrs_box) as *mut *mut u8;
-                    let lens_ptr = Box::into_raw(lens_box) as *mut usize;
-
-                    write_success_result(result);
-                    CArrowBatchArray {
-                        batches: ptrs_ptr,
-                        lengths: lens_ptr,
-                        count,
-                    }
-                }
-                Err(err) => {
-                    write_result(result, CResult::error(err));
-                    empty
-                }
+    ffi_guard(result, EMPTY_ARROW_BATCH_ARRAY, move || {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return EMPTY_ARROW_BATCH_ARRAY;
             }
-        },
-    )
+        };
+
+        let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
+
+        match batches_res.and_then(arrow_batches_to_c_array) {
+            Ok(array) => {
+                write_success_result(result);
+                array
+            }
+            Err(err) => {
+                write_result(result, CResult::error(err));
+                EMPTY_ARROW_BATCH_ARRAY
+            }
+        }
+    })
 }
 
-/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`.
+#[allow(clippy::result_large_err)]
+fn arrow_batches_to_c_array(batches: Vec<RecordBatch>) -> ZerobusResult<CArrowBatchArray> {
+    arrow_batches_to_ipc(batches).map(ipc_batches_to_c_array)
+}
+
+// Encodes each batch as its own IPC stream. On an error or a panic, the batches
+// already encoded drop with `owned`.
+#[allow(clippy::result_large_err)]
+fn arrow_batches_to_ipc(batches: Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>> {
+    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(batches.len());
+    for batch in &batches {
+        owned.push(record_batch_to_ipc_bytes(batch)?.into_boxed_slice());
+    }
+    Ok(owned)
+}
+
+// Infallible: pre-sized pushes, `Box::into_raw`, and `into_boxed_slice` on
+// len == capacity vecs never panic, so no batch can leak between taking raw
+// ownership and returning. `into_boxed_slice` guarantees capacity == len, so the
+// matching `Box::from_raw` in `zerobus_arrow_free_batch_array` is sound.
+fn ipc_batches_to_c_array(owned: Vec<Box<[u8]>>) -> CArrowBatchArray {
+    if owned.is_empty() {
+        return EMPTY_ARROW_BATCH_ARRAY;
+    }
+    let count = owned.len();
+    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
+    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
+    for bytes in owned {
+        batch_lens.push(bytes.len());
+        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
+    }
+    CArrowBatchArray {
+        batches: Box::into_raw(batch_ptrs.into_boxed_slice()) as *mut *mut u8,
+        lengths: Box::into_raw(batch_lens.into_boxed_slice()) as *mut usize,
+        count,
+    }
+}
+
+/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`
+/// or passed to an `ArrowBatchArrayAsyncCallback`.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_free_batch_array(array: CArrowBatchArray) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1608,4 +1617,81 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         );
         true
     })
+}
+
+/// Schedules a read of the unacknowledged batches of a closed or failed stream.
+///
+/// The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
+/// and owns it. Unlike that call, this one does not block, so it may be called
+/// from an SDK callback. Returns false without a callback on validation failure.
+/// Otherwise the callback runs once on an SDK runtime thread, possibly before
+/// return, including when the task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. `user_data` must remain valid until the
+/// callback returns. Do not free the stream before the callback runs: free drops
+/// the unacknowledged batches. The callback may free the stream.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
+    stream: *mut CArrowStream,
+    callback: ArrowBatchArrayAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow(
+            async move {
+                let batches = stream.get_unacked_batches().await?;
+                // IPC encoding is CPU work; keep it off the runtime workers. The
+                // batches drop in the closure, before this task drops `stream`,
+                // as C Data free requires.
+                match tokio::task::spawn_blocking(move || arrow_batches_to_ipc(batches)).await {
+                    Ok(batches) => batches,
+                    Err(error) if error.is_panic() => {
+                        std::panic::resume_unwind(error.into_panic())
+                    }
+                    Err(error) => Err(ZerobusError::InvalidStateError(format!(
+                        "Arrow unacknowledged batch read failed: {error}"
+                    ))),
+                }
+            },
+            callback,
+            user_data,
+            Vec::new(),
+            invoke_batch_array_async_callback,
+        );
+        true
+    })
+}
+
+fn invoke_batch_array_async_callback(
+    callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut c_void),
+    batches: Vec<Box<[u8]>>,
+    result: CResult,
+    user_data: *mut c_void,
+) {
+    let batches = ipc_batches_to_c_array(batches);
+    let callback_result = result;
+    if catch_unwind(AssertUnwindSafe(|| {
+        callback(batches, &callback_result, user_data)
+    }))
+    .is_err()
+    {
+        error!("async Arrow batch array callback panicked; contained at FFI boundary");
+    }
+    if !callback_result.error_message.is_null() {
+        crate::stream::zerobus_free_error_message(callback_result.error_message);
+    }
 }
