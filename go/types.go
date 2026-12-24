@@ -33,8 +33,8 @@ type StreamConfigurationOptions struct {
 	Recovery bool
 
 	// Timeout for each recovery attempt in milliseconds. It also bounds each first-open
-	// attempt, so it applies even with recovery disabled. A synchronous headers
-	// callback can hold the attempt past the timeout until it returns.
+	// attempt, so it applies even with recovery disabled. A headers callback still
+	// running at the timeout keeps running; the next attempt waits for it.
 	// Default: 15000 (15 seconds)
 	RecoveryTimeoutMs uint64
 
@@ -55,10 +55,10 @@ type StreamConfigurationOptions struct {
 	// retries. RecoveryRetries = 0 uses the default of 4, including for the first
 	// open. An explicit CreateRetries of 0 fails fast, including on auth rejection
 	// without credential refresh. Reconnects still use RecoveryRetries when recovery
-	// is enabled. Each first-open attempt is bounded by RecoveryTimeoutMs, except
-	// while a headers callback runs synchronously: a slow callback holds the attempt
-	// until it returns. Each retry waits as RecoveryBackoffMs sets; both apply even
-	// with recovery disabled.
+	// is enabled. Each first-open attempt is bounded by RecoveryTimeoutMs, also
+	// while a headers callback runs: a callback still running at the timeout keeps
+	// running, and the next attempt waits for it. Each retry waits as
+	// RecoveryBackoffMs sets; both apply even with recovery disabled.
 	// To retry the first open without reconnects, start from
 	// DefaultStreamConfigurationOptions() before setting Recovery = false; the
 	// zero-value struct would override it.

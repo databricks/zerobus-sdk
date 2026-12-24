@@ -223,15 +223,17 @@ Flush and close cover only ingests that have an offset when they start. Call clo
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
 
-For an IPC-only stream, pending operations still run after free, and the stream
-runs with them, headers-provider and token callbacks included, until the last one
-completes. Without a `free_user_data` hook, nothing tells the caller when
-`user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
-after the last headers-provider or token callback has returned. For a C Data stream,
-free aborts them: pending operations fail, except an ingest that already queued its
-batch, which still reports its offset. Do not call any function on a handle
-concurrently with free. Already-scheduled work and its completion callbacks may
-continue. The header describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the
+stream runs with them, headers-provider and token callbacks included, until the
+last one completes. Without a `free_user_data` hook, nothing tells the caller
+when `user_data` is safe to free. To free it, pass a `free_user_data` hook: it
+runs only after the last headers-provider or token callback has returned. For a
+C Data stream, free aborts them: pending operations fail, except an ingest that
+already queued its batch, which still reports its offset. A headers-provider or
+token callback can still be running when free returns; `free_user_data` runs
+after it returns. Do not call any function on a handle concurrently with free.
+Already-scheduled work and its completion callbacks may continue. The header
+describes the C Data shutdown requirements.
 
 ## Cross-compilation
 
@@ -395,13 +397,16 @@ federation, streams on the same SDK that write the same table with the same id
 share one exchanged token, and two ids never share one. Workload identity
 federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
-`user_data` and `free_user_data`. If `free_user_data` is set and its
-struct size is at least the minimum and at most 4096, the FFI calls it exactly
-once, even when a tail or field check rejects the struct. A null struct, or one
-with a size below the minimum or above 4096, leaves `user_data` with the caller.
-Without a free hook, the caller keeps `user_data`
-valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
-callback lifetime, and threading rules.
+`user_data` and `free_user_data`. If `free_user_data` is set and its struct
+size is at least the minimum and at most 4096, the FFI calls it exactly once,
+even when a tail or field check rejects the struct. It runs at once if no
+callback owns `user_data`, and otherwise after the last callback returns, which
+can be after a failed create returns. A null struct, or one with a size below
+the minimum or above 4096, leaves `user_data` with the caller. A null
+`free_user_data` gives no signal that the last callback has returned:
+`user_data` and the callback must then stay valid for the life of the process.
+See `CStreamAuth` in the header for sizes, callback lifetime, and threading
+rules.
 The existing per-auth create functions remain available.
 
 ### Authentication
@@ -455,6 +460,13 @@ message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`
 First-open retries use `create_retries` (or `recovery_retries` when unset and
 recovery is enabled); reconnect retries follow recovery and `recovery_retries`.
 A message from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+The SDK runs a headers provider callback on a blocking thread, so a slow
+callback does not block a runtime worker. It holds one blocking-pool thread
+until it returns. A stream runs one callback at a time: a call that starts
+while an earlier one still runs waits for it. The SDK cannot interrupt a
+callback, so one that does not return blocks later header fetches for that
+stream and delays `free_user_data`; put a timeout inside the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
@@ -575,6 +587,8 @@ connection overhead.
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.
+A headers-provider callback can still be running when free returns;
+`free_user_data` runs after it returns.
 Call close only after every other call on this handle has returned (an async
 call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
 background task after it returns, and nothing signals when that task ends: do
@@ -642,8 +656,9 @@ create call; do not free it while a call is starting. Free does not cancel
 pending creates, which may still return a stream. Keep `callback_user_data` valid
 until the completion callback. `CStreamAuth.user_data` follows the ownership
 rule above: the FFI calls `free_user_data` after the last auth callback, or at
-once when no callback owns the data. Without a free hook, keep it valid until
-the last auth callback returns.
+once when no callback owns the data. A null `free_user_data` gives no signal
+that the last callback has returned, so `user_data` and the callback must stay
+valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

@@ -119,7 +119,7 @@ namespace zerobus {
 #define ZEROBUS_ERROR_PANIC 19
 
 /**
- * Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+ * Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
  */
 #define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
 
@@ -378,10 +378,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * First-open retry count when has_create_retries is true: up to this many
    * retries; 0 fails fast, including on auth rejection without credential
    * refresh. Reconnects still use recovery_retries when recovery is enabled.
-   * Each first-open attempt is bounded by recovery_timeout_ms, except while a
-   * headers callback runs synchronously: a slow callback holds the attempt
-   * until it returns. Each retry waits as recovery_backoff_ms sets; both apply
-   * even with recovery disabled.
+   * Each first-open attempt is bounded by recovery_timeout_ms, also while a
+   * headers callback runs: a callback still running at the timeout keeps
+   * running, and the next attempt waits for it. Each retry waits as
+   * recovery_backoff_ms sets; both apply even with recovery disabled.
    */
   uint32_t create_retries;
 } CArrowStreamConfigurationOptions;
@@ -420,6 +420,12 @@ typedef struct CResult {
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
  * limits follow the first-open and reconnect options described by `CHeaders`.
+ * It runs on an internal blocking thread, one call at a time per stream. The
+ * SDK cannot interrupt it, so put a timeout inside it. A call can still be
+ * running after a failed create returns; state it uses must stay valid until
+ * it returns. A call from a failed create can still be running when a later
+ * create passes the same `user_data`, so calls can overlap; make the callback
+ * safe for concurrent calls.
  */
 typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
@@ -651,10 +657,10 @@ typedef struct CStreamConfigurationOptions {
    * Set has_create_retries = true and create_retries = 0 to keep create to
    * one attempt; a resume retry reuses the stream ID and is safe. Reconnects
    * still use recovery_retries when recovery is enabled. Each first-open
-   * attempt is bounded by recovery_timeout_ms, except while a headers
-   * callback runs synchronously: a slow callback holds the attempt until it
-   * returns. Each retry waits as recovery_backoff_ms sets; both apply even
-   * with recovery disabled.
+   * attempt is bounded by recovery_timeout_ms, also while a headers callback
+   * runs: a callback still running at the timeout keeps running, and the next
+   * attempt waits for it. Each retry waits as recovery_backoff_ms sets; both
+   * apply even with recovery disabled.
    */
   uint32_t create_retries;
 } CStreamConfigurationOptions;
@@ -719,8 +725,9 @@ typedef uint32_t CStreamAuthKind;
  * `free_user_data` is set, even if another size or field check rejects the
  * struct. The hook runs exactly once: at once if no callback owner takes
  * `user_data`; otherwise after the last owner drops and its callbacks return,
- * which can be after a failed create returns. Without
- * the hook, the caller must keep `user_data` alive until all callbacks finish.
+ * which can be after a failed create returns. A null hook gives no signal that
+ * the last callback has returned, so `user_data` and the callbacks must then
+ * stay valid for the life of the process.
  * Callbacks and the free hook may run on internal threads, must be thread-safe,
  * and must not unwind across the C boundary.
  * Strings and the struct need only remain valid until the create call returns.
@@ -944,9 +951,11 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  *
  * Ownership of `user_data` / `free_user_data` follows
  * `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
- * `user_data` and invokes `free_user_data` exactly once on every path (on
- * success after any in-flight `get_headers` returns; on failure before
- * returning null). The caller must never free `user_data` itself.
+ * `user_data` and invokes `free_user_data` exactly once on every path, after
+ * the last owner drops and its callbacks return, which can be after a failed
+ * create returns. The caller must never free `user_data` itself. A null hook
+ * gives no signal that the last callback has returned, so `user_data` and the
+ * callback must then stay valid for the life of the process.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -1011,16 +1020,17 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * process rather than returning without that guarantee.
  *
  * Do not call this function from the only thread, event loop, or runtime lock that a C Data
- * release, headers-provider, or token callback needs in order to complete. For example, a
- * caller must not hold the Python GIL if a release callback must reacquire it, or block a
- * single-threaded event loop/runtime used by that callback. Offload this synchronous function
- * to a blocking or OS thread, release any required runtime locks, and continue servicing the
- * event loop until the call completes.
+ * release callback needs in order to complete. For example, a caller must not hold the Python
+ * GIL if a release callback must reacquire it, or block a single-threaded event loop/runtime
+ * used by that callback. Offload this synchronous function to a blocking or OS thread, release
+ * any required runtime locks, and continue servicing the event loop until the call completes.
  *
  * Do not call any function on this handle concurrently with free. Already-scheduled
  * operations and their completion callbacks may run; a completion callback may free its
  * stream. After C Data import, do not call free from a C Data release, headers-provider,
- * or token callback of this stream: shutdown waits for those callbacks.
+ * or token callback of this stream. Shutdown waits for C Data release callbacks, not for
+ * headers-provider or token callbacks: one of those can still be running when free returns,
+ * and `free_user_data` runs after it returns.
  */
 void zerobus_arrow_stream_free(struct CArrowStream *stream);
 
@@ -1516,16 +1526,16 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
  * This allows you to provide custom authentication headers via a Go/C callback function.
  *
  * Ownership: once this function is called, the FFI owns `user_data`. When
- * `free_user_data` is set it is invoked exactly once, on every path:
- * - on success, when the last internal reference to the provider drops — after
- *   any in-flight `get_headers` callback has returned (this is what closes the
- *   recovery-vs-teardown use-after-free);
- * - on failure (this call returns null), before returning.
+ * `free_user_data` is set it is invoked exactly once, on every path, when the
+ * last internal reference to the provider drops: after any running callback
+ * has returned. The callback runs on a blocking thread that the SDK cannot
+ * interrupt, so the free can run after this call returns null or after the
+ * stream is freed, possibly on that thread.
  *
  * The caller must therefore hand ownership across and never free `user_data`
- * itself, not even when create fails. Pass a null `free_user_data` to opt out
- * (the caller then owns `user_data` and must keep it alive for the stream's
- * whole lifetime, including in-flight recovery callbacks).
+ * itself, not even when create fails. A null `free_user_data` gives no signal
+ * that the last callback has returned: `user_data` and the callback must then
+ * stay valid for the life of the process. Prefer setting `free_user_data`.
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
@@ -1552,18 +1562,17 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  *
  * Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
- * is set it is invoked exactly once, on every path:
- * - on a synchronous scheduling failure (this call returns false), before returning;
- * - on an asynchronous creation failure, when the provider drops in the spawned
- *   task before the completion callback fires with the error;
- * - on success, when the last internal reference to the provider drops — after
- *   any in-flight `get_headers` callback has returned (closing the
- *   recovery-vs-teardown use-after-free).
+ * is set it is invoked exactly once, on every path, when the last internal
+ * reference to the provider drops: after any running callback has returned.
+ * On a synchronous scheduling failure (this call returns false) it runs before
+ * returning. Otherwise it can run after the completion callback reports a
+ * failure, or after the stream is freed, possibly on the blocking thread that
+ * ran the last callback.
  *
  * The caller must therefore hand ownership across and never free `user_data`
- * itself, not even when creation fails. Pass a null `free_user_data` to opt out
- * (the caller then owns `user_data` and must keep it alive for the stream's
- * whole lifetime, including in-flight recovery callbacks).
+ * itself, not even when creation fails. A null `free_user_data` gives no signal
+ * that the last callback has returned: `user_data` and the callback must then
+ * stay valid for the life of the process. Prefer setting `free_user_data`.
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
@@ -1654,6 +1663,9 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
  * after the last of the streams that share the callback is freed, and every
  * recreate has completed). A free called from inside the ack callback does
  * not wait for that callback.
+ *
+ * Free does not wait for a headers-provider callback: one can still be running
+ * when free returns, and `free_user_data` runs after it returns.
  *
  * Do not free the handle while `zerobus_stream_close` or
  * `zerobus_stream_close_async` is running. Do not race free with the start of
@@ -2143,8 +2155,8 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  *
  * Ownership of `user_data` follows `zerobus_sdk_create_stream_with_headers_provider`:
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
- * is set it runs exactly once, on every path, including failure. The caller
- * must not free `user_data` itself.
+ * is set it runs exactly once, on every path, including failure, which can be
+ * after this call returns. The caller must not free `user_data` itself.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,
@@ -2273,7 +2285,9 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  * records are flushed. No other call on this handle may still be running.
  * If an ack callback runs now, free waits until it returns; no ack callback
  * runs after free returns. A free called from inside the ack callback does
- * not wait for that callback.
+ * not wait for that callback. Free does not wait for a headers-provider
+ * callback: one can still be running when free returns, and `free_user_data`
+ * runs after it returns.
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif

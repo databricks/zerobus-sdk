@@ -177,8 +177,15 @@
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
-- The error raised on concurrent headers provider callbacks no longer names a
-  specific language in its text.
+- The headers provider callback now runs on a blocking thread, not on a worker
+  of the shared runtime, so a slow callback no longer stalls other streams. A
+  stream still runs one callback at a time: a call that starts while an earlier
+  one still runs (for example after a stream creation timeout) waits for it,
+  instead of failing with a concurrent-callback error. The SDK cannot interrupt
+  a callback, so put a timeout inside it. A call from a failed create can still
+  be running when a later create passes the same `user_data`, so calls can
+  overlap. Migration: make the callback safe for concurrent calls
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at
@@ -249,6 +256,13 @@
   of being accepted. Migration: a raw C callback must store an array from
   `zerobus_alloc_header_array` with every key and value set in `out`, or set
   `count` to 0.
+- The headers provider `free_user_data` hook can now run after a failed stream
+  creation returns, or after the stream is freed, on an internal thread. It runs
+  after the last headers callback returns. Before, a failed creation called it
+  before returning. With a null `free_user_data`, `user_data` and the callback
+  must now stay valid for the life of the process, not only for the life of the
+  stream. Migration: set `free_user_data` and release `user_data` in it
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 
 ### Breaking Changes
 

@@ -13,7 +13,6 @@ use std::mem::offset_of;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Runtime;
 
@@ -98,7 +97,7 @@ pub const ZEROBUS_ERROR_UNARY_INGEST: i32 = 17;
 pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 /// The FFI caught a panic.
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
-/// Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+/// Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
 /// Reserved for blocking calls in multiplexed ack callbacks; unused.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
@@ -367,10 +366,10 @@ pub struct CStreamConfigurationOptions {
     /// Set has_create_retries = true and create_retries = 0 to keep create to
     /// one attempt; a resume retry reuses the stream ID and is safe. Reconnects
     /// still use recovery_retries when recovery is enabled. Each first-open
-    /// attempt is bounded by recovery_timeout_ms, except while a headers
-    /// callback runs synchronously: a slow callback holds the attempt until it
-    /// returns. Each retry waits as recovery_backoff_ms sets; both apply even
-    /// with recovery disabled.
+    /// attempt is bounded by recovery_timeout_ms, also while a headers callback
+    /// runs: a callback still running at the timeout keeps running, and the next
+    /// attempt waits for it. Each retry waits as recovery_backoff_ms sets; both
+    /// apply even with recovery disabled.
     pub create_retries: u32,
 }
 
@@ -754,20 +753,25 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
 /// limits follow the first-open and reconnect options described by `CHeaders`.
+/// It runs on an internal blocking thread, one call at a time per stream. The
+/// SDK cannot interrupt it, so put a timeout inside it. A call can still be
+/// running after a failed create returns; state it uses must stay valid until
+/// it returns. A call from a failed create can still be running when a later
+/// create passes the same `user_data`, so calls can overlap; make the callback
+/// safe for concurrent calls.
 pub type HeadersProviderCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
 ///
-/// The FFI owns `user_data`: this is invoked exactly once, when the last `Arc`
-/// referencing the provider drops. Because the supervisor task holds its own
-/// `Arc` clone across an in-flight `get_headers` call, that drop is guaranteed
-/// to happen only after any synchronous callback has returned — closing the
-/// use-after-free window that a wrapper freeing `user_data` right after
-/// `close()` would otherwise leave open.
+/// The FFI owns `user_data`: this is invoked exactly once, when the last
+/// reference to the provider drops. A running headers callback holds its own
+/// reference, so the free runs only after that callback has returned, even when
+/// the create failed or the stream was freed first.
 ///
-/// May run on an internal SDK thread (a tokio worker, not necessarily the
-/// thread that created the stream), so it must be safe to call from any thread.
+/// May run on an internal SDK thread (a runtime or blocking-pool thread, not
+/// necessarily the thread that created the stream), so it must be safe to call
+/// from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
 /// Authentication kind for `CStreamAuth`. Zero is not a valid kind.
@@ -809,8 +813,9 @@ impl CStreamAuthKind {
 /// `free_user_data` is set, even if another size or field check rejects the
 /// struct. The hook runs exactly once: at once if no callback owner takes
 /// `user_data`; otherwise after the last owner drops and its callbacks return,
-/// which can be after a failed create returns. Without
-/// the hook, the caller must keep `user_data` alive until all callbacks finish.
+/// which can be after a failed create returns. A null hook gives no signal that
+/// the last callback has returned, so `user_data` and the callbacks must then
+/// stay valid for the life of the process.
 /// Callbacks and the free hook may run on internal threads, must be thread-safe,
 /// and must not unwind across the C boundary.
 /// Strings and the struct need only remain valid until the create call returns.
@@ -932,13 +937,26 @@ pub type RecordArrayAsyncCallback =
 
 /// Rust struct that wraps a Go/C callback and implements HeadersProvider.
 ///
-/// Owns `user_data` when `free_user_data` is set: the destroy callback fires
-/// from `Drop`, i.e. once every task that could call `get_headers` is gone.
+/// The callback runs on a blocking thread, so a slow callback does not stall
+/// the runtime's worker threads. The callback lock lets only one call run at a
+/// time: its guard moves into the blocking closure and is released only when
+/// the callback returns, so a call that starts after a timed-out one waits for
+/// the lock instead of running the callback a second time at once.
 pub(crate) struct CallbackHeadersProvider {
+    state: Arc<CallbackHeadersState>,
+    callback_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The callback and its `user_data`, shared with the blocking task that runs
+/// the callback.
+///
+/// Owns `user_data` when `free_user_data` is set: the destroy callback fires
+/// from `Drop`, i.e. once every task that could call the callback is gone,
+/// including a blocking task whose caller has stopped waiting for it.
+struct CallbackHeadersState {
     callback: HeadersProviderCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
-    in_use: AtomicBool, // Track concurrent access to detect thread-safety issues
 }
 
 impl CallbackHeadersProvider {
@@ -948,15 +966,17 @@ impl CallbackHeadersProvider {
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
         Self {
-            callback,
-            user_data,
-            free_user_data,
-            in_use: AtomicBool::new(false),
+            state: Arc::new(CallbackHeadersState {
+                callback,
+                user_data,
+                free_user_data,
+            }),
+            callback_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
 
-impl Drop for CallbackHeadersProvider {
+impl Drop for CallbackHeadersState {
     fn drop(&mut self) {
         if let Some(free) = self.free_user_data {
             let user_data = self.user_data;
@@ -970,30 +990,37 @@ impl Drop for CallbackHeadersProvider {
     }
 }
 
-// Safety: We assume the headers provider callback is thread-safe, but we
-// validate it at runtime.
-unsafe impl Send for CallbackHeadersProvider {}
-unsafe impl Sync for CallbackHeadersProvider {}
+// Safety: the callback must be callable from any thread; the callback lock in
+// CallbackHeadersProvider keeps calls from overlapping.
+unsafe impl Send for CallbackHeadersState {}
+unsafe impl Sync for CallbackHeadersState {}
 
 #[async_trait]
 impl HeadersProvider for CallbackHeadersProvider {
     async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
-        // Check for concurrent access (indicates thread-safety issue)
-        if self.in_use.swap(true, Ordering::SeqCst) {
-            return Err(ZerobusError::InvalidArgument(
-                "Concurrent headers provider callback detected - the callback must be thread-safe"
-                    .to_string(),
-            ));
-        }
+        let guard = Arc::clone(&self.callback_lock).lock_owned().await;
+        let state = Arc::clone(&self.state);
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            state.call()
+        })
+        .await
+        .map_err(|error| {
+            ZerobusError::TokenFetchError(format!(
+                "Headers provider error: callback task failed: {error}"
+            ))
+        })?
+    }
+}
 
-        // Call the callback synchronously with a zeroed, library-owned buffer.
+impl CallbackHeadersState {
+    /// Calls the callback and converts its result. Runs on a blocking thread.
+    fn call(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        // Call the callback with a zeroed, library-owned buffer.
         let buffer_size = std::mem::size_of::<CHeaders>();
         let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
         c_headers.struct_size = buffer_size;
         (self.callback)(self.user_data, &mut c_headers);
-
-        // Release the lock before processing
-        self.in_use.store(false, Ordering::SeqCst);
 
         // Do not use read_sized_struct here: an oversize value must not make
         // us read past the buffer we actually gave to the callback.
@@ -1473,7 +1500,7 @@ impl Drop for CallbackAckCallback {
             self.user_data as *const u8,
             &ACK_DROP_SENTINEL_CREATE_FAIL_TESTS,
         ) {
-            ACK_CALLBACK_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+            ACK_CALLBACK_DROP_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }

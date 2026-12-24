@@ -594,6 +594,13 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+`GetHeaders()` may be called from an internal SDK thread. One call runs at a
+time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
+can still be running after a failed create returns; state it uses must stay
+valid until it returns. A call from a failed create can still be running when a
+later create calls the same provider, so calls can overlap; make the provider
+safe for concurrent calls.
+
 An exception from `GetHeaders()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with
 `isRetryable: true`. First-open retries use `CreateRetries` (or `RecoveryRetries`
@@ -603,15 +610,14 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
-instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK runtime thread.
-It currently passes `CancellationToken.None`, so bound your own wait, for example with
-a timeout on the `HttpClient`.
-A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
+instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK
+blocking-pool thread. It currently passes `CancellationToken.None`, so bound your
+own wait, for example with a timeout on the `HttpClient`. A timeout is a permanent
+failure unless you rethrow it as a retryable `ZerobusException`.
 A provider that implements only `GetHeaders()` needs no change.
-While either method runs, it holds one of the SDK's native worker threads (one per
-CPU core), so a slow fetch can delay other streams. Do not wait on SDK calls, such as
-`ZerobusSdk.GetToken` or a stream method, inside the provider: they need a free worker
-and can deadlock or fail.
+While either method runs, it holds one of the SDK's blocking-pool threads, not a
+native runtime worker, so a slow fetch does not delay other streams. It still delays
+later header fetches for the same stream.
 See [`examples/JsonHeadersProvider`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonHeadersProvider) for a runnable version.
 
 ```csharp

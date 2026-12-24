@@ -99,8 +99,8 @@ When using custom `HeadersProvider` (instead of default OAuth):
   variable can make the runtime throw `invalid pointer found on stack`.
 - The handle is passed to the FFI as `user_data`, and its **ownership is handed to
   the FFI** along with a `free_user_data` destroy callback (`goFreeHeadersProvider`).
-  The FFI invokes it exactly once on every path — on success after any in-flight
-  `get_headers` returns, and on a failed create before returning — and that is where
+  The FFI invokes it exactly once on every path, after the last `get_headers`
+  returns, which can be after a failed create returns — and that is where
   `handle.Delete()` runs. The Go side must therefore **never** call `handle.Delete()`
   itself, not even when create fails; doing so would double-delete the `cgo.Handle`
   (panic).
