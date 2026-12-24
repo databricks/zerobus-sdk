@@ -158,6 +158,8 @@ internal sealed class HeadersProviderBridge
             {
                 foreach (var header in source)
                 {
+                    NativeString.Validate(header.Key);
+                    NativeString.Validate(header.Value);
                     headers.Add(header);
                 }
             }
@@ -166,6 +168,7 @@ internal sealed class HeadersProviderBridge
             {
                 foreach (var (key, value) in binary)
                 {
+                    NativeString.Validate(key);
                     if (!key.EndsWith("-bin", StringComparison.Ordinal) || key.Any(char.IsUpper))
                         throw new ArgumentException("Binary header keys must be lowercase and end in -bin.");
                     if (headers.Any(h => string.Equals(h.Key, key, StringComparison.OrdinalIgnoreCase)))

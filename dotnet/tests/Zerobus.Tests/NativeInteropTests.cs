@@ -82,6 +82,35 @@ public class NativeInteropTests
             Assert.That(Marshal.OffsetOf<CStreamConfigurationOptions>(name).ToInt32(), Is.EqualTo(offset), name);
     }
 
+    private sealed class CountingScheduler : TaskScheduler
+    {
+        public int Queued { get; private set; }
+        protected override IEnumerable<Task>? GetScheduledTasks() => null;
+
+        protected override void QueueTask(Task task)
+        {
+            Queued++;
+            TryExecuteTask(task);
+        }
+
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+    }
+
+    [Test]
+    public void NativeCallbackCleanup_IsIndependentOfCallerScheduler()
+    {
+        // Native rejection completes the task before the cleanup continuation is registered.
+        var scheduler = new CountingScheduler();
+        var create = Task.Factory.StartNew(() =>
+        {
+            var options = NativeInterop.ConvertConfig(null);
+            return NativeInterop.SdkCreateAvroStreamWithAuthAsync(IntPtr.Zero, "catalog.schema.table",
+                """{"type":"record","name":"Row","fields":[]}""", StreamAuth.OAuth("client", "example"), ref options);
+        }, CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
+        Assert.ThrowsAsync<ZerobusException>(async () => await create);
+        Assert.That(scheduler.Queued, Is.EqualTo(1));
+    }
+
     [Test]
     public void ConvertConfig_CustomOptions_AppliesValues()
     {

@@ -373,6 +373,10 @@
   `ObjectDisposedException`. Empty batches return `null`.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Async operations release native callback handles even if scheduling throws
+  or a custom task scheduler stops accepting work.
+- Report embedded NUL characters in header names and text values as invalid input.
+  Raw binary values may contain zero bytes.
 - Reject embedded NUL characters in JSON records, table names, Avro schemas
   and `GetToken` inputs before passing them to the native library. A headers
   provider whose exception cannot be formatted now reports a callback failure.

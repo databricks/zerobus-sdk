@@ -19,6 +19,13 @@ internal static partial class NativeInterop
 
     private static readonly ulong MaxUnixTimeMs = (ulong)DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
+    // A caller's scheduler can stop accepting work before a native operation completes.
+    private static void ReleaseCallbackAfterCompletion(Task completion, GCHandle handle)
+    {
+        _ = completion.ContinueWith(_ => handle.Free(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private static unsafe void ApplyResult(TaskCompletionSource tcs, CResult* result)
     {
         if (result->Success)
@@ -204,37 +211,36 @@ internal static partial class NativeInterop
 
         var handle = GCHandle.Alloc(callbackDelegate);
 
-        fixed (byte* descPtr = descriptorProto)
+        try
         {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    clientId,
-                    clientSecret,
-                    ref options,
-                    callbackDelegate,
-                    IntPtr.Zero,
-                    ref result))
+            fixed (byte* descPtr = descriptorProto)
             {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
-                tcs.TrySetException(ex);
+                var result = CResult.Create();
+                if (!NativeMethods.SdkCreateStreamAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        clientId,
+                        clientSecret,
+                        ref options,
+                        callbackDelegate,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
             }
         }
+        catch
+        {
+            handle.Free();
+            throw;
+        }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -291,7 +297,7 @@ internal static partial class NativeInterop
             callbackHandle.Free();
             throw;
         }
-        _ = tcs.Task.ContinueWith(_ => callbackHandle.Free(), TaskContinuationOptions.ExecuteSynchronously);
+        ReleaseCallbackAfterCompletion(tcs.Task, callbackHandle);
         return tcs.Task;
     }
 
@@ -400,15 +406,7 @@ internal static partial class NativeInterop
             throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
 
         return tcs.Task;
     }
@@ -472,37 +470,37 @@ internal static partial class NativeInterop
 
         var callbackHandle = GCHandle.Alloc(completionCallback);
 
-        fixed (byte* descPtr = descriptorProto)
+        try
         {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    headersCallback,
-                    userData,
-                    freeUserData,
-                    ref options,
-                    completionCallback,
-                    IntPtr.Zero,
-                    ref result))
+            fixed (byte* descPtr = descriptorProto)
             {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
-                tcs.TrySetException(ex);
+                var result = CResult.Create();
+                if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        headersCallback,
+                        userData,
+                        freeUserData,
+                        ref options,
+                        completionCallback,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
             }
         }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
+        }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (callbackHandle.IsAllocated)
-                    callbackHandle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
+        ReleaseCallbackAfterCompletion(tcs.Task, callbackHandle);
 
         return tcs.Task;
     }
@@ -839,29 +837,28 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callbackDelegate);
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.SdkRecreateStreamAsync(
-                sdkPtr,
-                streamPtr,
-                callbackDelegate,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async stream recreation", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.SdkRecreateStreamAsync(
+                    sdkPtr,
+                    streamPtr,
+                    callbackDelegate,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async stream recreation", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -910,41 +907,39 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        unsafe
+        try
         {
-            // An empty record is valid; `fixed` yields a null pointer for it, which the FFI
-            // rejects, so pass a non-null pointer with length 0 for the empty case (see the
-            // sync StreamIngestProtoRecord). The FFI copies the bytes before it returns.
-            byte sentinel = 0;
-            fixed (byte* dataPtr = data)
+            unsafe
             {
-                var scheduleResult = CResult.Create();
-                if (!NativeMethods.StreamIngestProtoRecordAsync(
-                        streamPtr,
-                        data.Length == 0 ? &sentinel : dataPtr,
-                        (nuint)data.Length,
-                        callback,
-                        IntPtr.Zero,
-                        ref scheduleResult))
+                // An empty record is valid; `fixed` yields a null pointer for it, which the FFI
+                // rejects, so pass a non-null pointer with length 0 for the empty case (see the
+                // sync StreamIngestProtoRecord). The FFI copies the bytes before it returns.
+                byte sentinel = 0;
+                fixed (byte* dataPtr = data)
                 {
-                    var ex = ToException(ref scheduleResult)
-                             ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
-                    tcs.TrySetException(ex);
+                    var scheduleResult = CResult.Create();
+                    if (!NativeMethods.StreamIngestProtoRecordAsync(
+                            streamPtr,
+                            data.Length == 0 ? &sentinel : dataPtr,
+                            (nuint)data.Length,
+                            callback,
+                            IntPtr.Zero,
+                            ref scheduleResult))
+                    {
+                        var ex = ToException(ref scheduleResult)
+                                 ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
+                        tcs.TrySetException(ex);
+                    }
                 }
             }
         }
+        catch
+        {
+            handle.Free();
+            throw;
+        }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -980,30 +975,28 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamIngestJsonRecordAsync(
-                streamPtr,
-                jsonData,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.StreamIngestJsonRecordAsync(
+                    streamPtr,
+                    jsonData,
+                    callback,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -1129,6 +1122,12 @@ internal static partial class NativeInterop
                 }
             }
         }
+        catch
+        {
+            if (callbackHandle.IsAllocated)
+                callbackHandle.Free();
+            throw;
+        }
         finally
         {
             for (var i = 0; i < handles.Length; i++)
@@ -1138,16 +1137,7 @@ internal static partial class NativeInterop
             }
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (callbackHandle.IsAllocated)
-                    callbackHandle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, callbackHandle);
         return tcs.Task;
     }
 
@@ -1269,6 +1259,12 @@ internal static partial class NativeInterop
                 }
             }
         }
+        catch
+        {
+            if (callbackHandle.IsAllocated)
+                callbackHandle.Free();
+            throw;
+        }
         finally
         {
             for (var i = 0; i < handles.Length; i++)
@@ -1278,16 +1274,7 @@ internal static partial class NativeInterop
             }
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (callbackHandle.IsAllocated)
-                    callbackHandle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, callbackHandle);
         return tcs.Task;
     }
 
@@ -1577,30 +1564,28 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamWaitForOffsetAsync(
-                streamPtr,
-                offset,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async wait_for_offset", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.StreamWaitForOffsetAsync(
+                    streamPtr,
+                    offset,
+                    callback,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async wait_for_offset", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -1629,29 +1614,27 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamFlushAsync(
-                streamPtr,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async flush", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.StreamFlushAsync(
+                    streamPtr,
+                    callback,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async flush", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -1711,43 +1694,49 @@ internal static partial class NativeInterop
 
         RecordArrayAsyncCallback callback = (records, result, _) =>
         {
-            unsafe
+            try
             {
-                var cResult = (CResult*)result;
-                if (!cResult->Success)
+                unsafe
                 {
-                    tcs.TrySetException(ToException(cResult));
-                    return;
+                    var cResult = (CResult*)result;
+                    if (!cResult->Success)
+                    {
+                        tcs.TrySetException(ToException(cResult));
+                        return;
+                    }
                 }
-            }
 
-            tcs.TrySetResult(ConvertRecordArrayAndFree(records));
+                tcs.TrySetResult(ConvertRecordArrayAndFree(records));
+            }
+            catch (Exception ex)
+            {
+                // Managed conversion failures must not escape the native callback.
+                tcs.TrySetException(ex);
+            }
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamGetUnackedRecordsAsync(
-                streamPtr,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async get_unacked_records", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.StreamGetUnackedRecordsAsync(
+                    streamPtr,
+                    callback,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async get_unacked_records", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
@@ -1776,29 +1765,27 @@ internal static partial class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callback);
-
-        var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamCloseAsync(
-                streamPtr,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        try
         {
-            var ex = ToException(ref scheduleResult)
-                     ?? new ZerobusException("Failed to schedule async close", isRetryable: false);
-            tcs.TrySetException(ex);
+            var scheduleResult = CResult.Create();
+            if (!NativeMethods.StreamCloseAsync(
+                    streamPtr,
+                    callback,
+                    IntPtr.Zero,
+                    ref scheduleResult))
+            {
+                var ex = ToException(ref scheduleResult)
+                         ?? new ZerobusException("Failed to schedule async close", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+        }
+        catch
+        {
+            handle.Free();
+            throw;
         }
 
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 
