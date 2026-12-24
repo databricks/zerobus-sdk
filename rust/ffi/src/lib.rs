@@ -12,7 +12,7 @@ extern crate libc;
 // shared header helpers from `common` (`zerobus_alloc_header_array`,
 // `zerobus_alloc_cstring`, `zerobus_free_headers`) → arrow fns → builder fns →
 // sdk fns → stream fns ending with `zerobus_sdk_create_arrow_stream_with_auth`
-// and `zerobus_sdk_recreate_arrow_stream_async` → proto fns → token fns.
+// and `zerobus_sdk_recreate_arrow_stream_with_copy_async` → proto fns → token fns.
 // `common` also declares
 // the shared types and the header helpers listed above.
 //

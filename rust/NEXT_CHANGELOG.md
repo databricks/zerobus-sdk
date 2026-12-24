@@ -61,6 +61,9 @@
 - `ZerobusStream::close()` called again after an earlier `close()` was cancelled
   while teardown ran now resumes that teardown and returns its flush result. It used
   to flush again or return `Ok(())` at once, even with records still unacknowledged.
+- Arrow streams return `InvalidArgument` when the per-stream batch limit
+  exceeds `tokio::sync::Semaphore::MAX_PERMITS`. This prevents a panic during
+  channel creation.
 
 ### Documentation
 

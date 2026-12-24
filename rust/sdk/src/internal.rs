@@ -25,6 +25,26 @@ pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::Ze
     stream.close_for_ffi().await
 }
 
+/// Flushes after notifying a binding when its target snapshot is captured.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn flush_arrow_stream_ordered<F: FnOnce()>(
+    stream: &crate::ZerobusArrowStream,
+    admitted: F,
+) -> crate::ZerobusResult<()> {
+    stream.flush_with_admission(admitted).await
+}
+
+/// Closes after notifying a binding when close has been requested.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn close_arrow_stream_ordered<F: FnOnce()>(
+    stream: &crate::ZerobusArrowStream,
+    admitted: F,
+) -> crate::ZerobusResult<()> {
+    stream.close_with_admission(admitted).await
+}
+
 /// Marks that an Arrow stream may retain foreign Arrow C Data owners.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
@@ -49,6 +69,13 @@ pub async fn recreate_arrow_stream_from_batches(
 ) -> crate::ZerobusResult<crate::ZerobusArrowStream> {
     sdk.recreate_arrow_stream_from_batches(stream, batches)
         .await
+}
+
+/// Whether synchronous IPC ingest should report the stream error before decoding.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub fn arrow_stream_ingest_admission_closed(stream: &crate::ZerobusArrowStream) -> bool {
+    stream.is_ingest_admission_closed()
 }
 
 /// Validates and decodes an IPC batch; the decoded batch owns its buffers.

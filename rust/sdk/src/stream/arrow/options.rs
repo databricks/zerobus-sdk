@@ -59,6 +59,7 @@ pub struct ArrowStreamConfigurationOptions {
     ///
     /// This limit controls memory usage and backpressure. When this limit is reached,
     /// `ingest_batch()` calls will block until acknowledgments free up space.
+    /// A single stream supports 1 through [`tokio::sync::Semaphore::MAX_PERMITS`] batches.
     ///
     /// Default: 1,000
     pub max_inflight_batches: usize,

@@ -3596,6 +3596,47 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn test_empty_flush_precedes_close_at_admission(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+
+            mock_server.inject_responses(TABLE_NAME, vec![]).await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .build_arrow()
+                .await?;
+
+            // Run the next ticket to completion as soon as the FFI releases it.
+            // The earlier flush has already observed that this stream is empty and open.
+            let mut close = None;
+            databricks_zerobus_ingest_sdk::internal::flush_arrow_stream_ordered(&stream, || {
+                close = Some(tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(
+                        databricks_zerobus_ingest_sdk::internal::close_arrow_stream_ordered(
+                            &stream,
+                            || {},
+                        ),
+                    )
+                }));
+            })
+            .await?;
+            close.expect("flush should release admission")?;
+            assert!(stream.is_closed());
+            Ok(())
+        }
     }
 
     mod concurrency_tests {

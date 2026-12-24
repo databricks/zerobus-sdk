@@ -464,7 +464,7 @@ impl<'a> StreamBuilder<'a> {
 
     /// Set the maximum number of in-flight Arrow batches (Arrow streams only).
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
-    /// unused. The budget must be at least the lane count.
+    /// unused. Each lane must receive between 1 and [`tokio::sync::Semaphore::MAX_PERMITS`] slots.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;

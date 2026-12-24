@@ -421,7 +421,7 @@ fn async_recreate_carries_the_schema_over() {
     let started = zerobus_sdk_recreate_stream_async(
         env.sdk,
         stream,
-        recreate_completed,
+        Some(recreate_completed),
         user_data,
         &mut result,
     );
@@ -764,7 +764,7 @@ fn async_headers_create_ingest_and_flush() {
             schema.as_ptr(),
             &headers_auth(),
             &options(),
-            recreate_completed,
+            Some(recreate_completed),
             user_data,
             &mut result
         ),

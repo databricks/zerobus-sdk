@@ -204,7 +204,21 @@ twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such as f
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
 
+For streams that imported C Data, use
+`zerobus_sdk_recreate_arrow_stream_with_copy` or
+`zerobus_sdk_recreate_arrow_stream_with_copy_async`. These functions copy
+unacknowledged buffers during recovery so the replacement can outlive the
+source and its foreign buffers. They also work on IPC-only streams without
+copying the batches. Only one call to these two functions can succeed per
+source. Do not mix them with the original IPC-only recreation functions on
+the same source. The original functions can independently resend the same
+batches. A failed attempt leaves the snapshot available for retry. Flush the
+replacement before assuming delivery. A retry may duplicate rows that the
+server already accepted.
+
 Arrow stream operations also have callback-based asynchronous forms:
+`zerobus_sdk_create_arrow_stream_with_auth_async`,
+`zerobus_arrow_stream_get_unacked_batches_async`,
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
 `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
 `zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
@@ -213,11 +227,11 @@ returns false without a callback; an invalid result size is not written. The IPC
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
-return, so the caller can then release the IPC bytes. Calls run concurrently, so offsets
-can follow a different order than the calls. A callback offset means the batch is queued,
-not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush,
-close or wait, to another thread. Arrow free is permitted from a completion callback under
-its documented restrictions.
+return, so the caller can then release the IPC bytes. Sequential submissions receive offsets
+in call order; callbacks may run in a different order. A callback offset means the batch is
+queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as
+flush, close or wait, to another thread. Arrow free is permitted from a completion callback
+under its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
@@ -228,21 +242,21 @@ Free does not flush, and it drops unacknowledged batches. To keep the data, wait
 every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
 `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
-Flush and close cover only ingests that have an offset when they start. Call close only
-after every other call on the handle has returned or called back: a wait or flush still
-running when close starts fails, so use the close result instead.
+Flush and close cover earlier successful ingests across both synchronous and
+asynchronous calls, even if their callbacks have yet to run. Finish pending waits
+and flushes before closing. A close can interrupt them.
 
-For an IPC-only stream, pending operations still run after free, and the
-stream runs with them, headers-provider and token callbacks included, until the
-last one completes. Without a `free_user_data` hook, nothing tells the caller
-when `user_data` is safe to free. To free it, pass a `free_user_data` hook: it
-runs only after the last headers-provider or token callback has returned. For a
-C Data stream, free aborts them: pending operations fail, except an ingest that
-already queued its batch, which still reports its offset. A headers-provider or
-token callback can still be running when free returns; `free_user_data` runs
-after it returns. Do not call any function on a handle concurrently with free.
-Already-scheduled work and its completion callbacks may continue. The header
-describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the stream
+runs with them, headers-provider and token callbacks included, until the last one
+completes. Without a `free_user_data` hook, nothing tells the caller when
+`user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
+after the last headers-provider or token callback has returned. For a C Data stream,
+free lets scheduled snapshots and with-copy recreations capture unacknowledged
+batches before discarding them. Other pending operations can fail on abort. An ingest
+that already queued its batch still reports its offset. A headers-provider or token
+callback can still be running when free returns; `free_user_data` runs after it returns.
+Do not call any function on a handle concurrently with free. Already-scheduled work and
+its completion callbacks may continue. The header describes the C Data shutdown requirements.
 
 ## Cross-compilation
 

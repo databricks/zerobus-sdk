@@ -401,6 +401,12 @@ impl ZerobusSdk {
                         // surfaces the real (possibly terminal) cause instead.
                         return Err(new_stream.terminal_error().await.unwrap_or(enqueue_error));
                     }
+                    #[cfg(feature = "test-hooks")]
+                    if stream.take_replay_failure_for_test() {
+                        return Err(crate::ZerobusError::InvalidStateError(
+                            "injected partial replay failure".into(),
+                        ));
+                    }
                 }
 
                 Ok(new_stream)
