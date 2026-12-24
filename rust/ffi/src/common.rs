@@ -896,44 +896,63 @@ pub(crate) unsafe fn read_stream_auth(
 
 /// Function pointer type for async stream creation completion.
 ///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
+///
 /// `stream` is non-null on success and null on failure. `result` points to a
 /// `CResult` valid only for the duration of the call; copy any error text during
 /// the callback if you need to retain it.
 ///
 /// Invoked from a background task, so it must be thread-safe and must not
 /// unwind across the FFI boundary.
-pub type CreateStreamAsyncCallback = extern "C" fn(
-    stream: *mut CZerobusStream,
-    result: *const CResult,
-    user_data: *mut std::ffi::c_void,
-);
+pub type CreateStreamAsyncCallback = Option<
+    extern "C" fn(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut std::ffi::c_void,
+    ),
+>;
 
 /// Function pointer type for async offset-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
 pub type OffsetAsyncCallback =
-    extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async bool-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
 pub type BoolAsyncCallback =
-    extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async `CRecordArray`-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
 ///
 /// On success, ownership of `records` transfers to the callback recipient, who
 /// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
 /// valid only for the duration of the call; copy any error text during the
 /// callback if you need to retain it.
-pub type RecordArrayAsyncCallback =
-    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void);
+pub type RecordArrayAsyncCallback = Option<
+    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void),
+>;
 
 /// Rust struct that wraps a Go/C callback and implements HeadersProvider.
 ///
@@ -1597,6 +1616,16 @@ pub(crate) fn input_error_code(is_null: bool) -> i32 {
     } else {
         ZEROBUS_ERROR_INVALID_ARGUMENT
     }
+}
+
+/// Write the non-retryable invalid-pointer error for a NULL async callback.
+pub(crate) fn write_null_callback(result: *mut CResult) {
+    write_error_code(
+        result,
+        "Callback must not be NULL",
+        false,
+        ZEROBUS_ERROR_INVALID_POINTER,
+    );
 }
 
 /// Write an invalid-argument error.

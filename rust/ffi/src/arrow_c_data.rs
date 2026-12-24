@@ -98,6 +98,41 @@ mod tests {
     }
 
     #[test]
+    fn ffi_async_null_callback_consumes_inputs() {
+        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
+        let releases = Arc::new(AtomicUsize::new(0));
+        let (mut array, mut schema_ffi) = export_batch(
+            &schema,
+            vec![Arc::new(Int32Array::from(vec![1]))],
+            Arc::clone(&releases),
+        );
+        let mut result = CResult::success();
+
+        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
+            std::ptr::null_mut(),
+            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
+            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
+            None,
+            std::ptr::null_mut(),
+            &mut result,
+        );
+
+        assert!(!scheduled);
+        assert!(!result.success);
+        assert!(!result.is_retryable);
+        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+        assert!(!result.error_message.is_null());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(result.error_message) }.to_bytes(),
+            b"Callback must not be NULL"
+        );
+        assert!(array.release().is_none());
+        assert!(schema_ffi.release().is_none());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        crate::zerobus_free_error_message(result.error_message);
+    }
+
+    #[test]
     fn ffi_bad_result_size_still_consumes_inputs() {
         let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
         let releases = Arc::new(AtomicUsize::new(0));
@@ -341,7 +376,7 @@ mod tests {
                 std::ptr::null_mut(),
                 array_ptr,
                 schema_ptr,
-                unused_offset_callback,
+                Some(unused_offset_callback),
                 std::ptr::null_mut(),
                 &mut result,
             );
