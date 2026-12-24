@@ -196,7 +196,8 @@ public sealed class MockServerFixture : IAsyncDisposable
 }
 
 /// <summary>
-/// Answers every <c>POST /oidc/v1/token</c> with a fixed response.
+/// Answers every <c>POST /oidc/v1/token</c> with a fixed response, and, when
+/// given table JSON, every <c>GET /api/2.1/unity-catalog/tables/{table}</c> with it.
 /// </summary>
 public sealed class TokenEndpointFixture : IAsyncDisposable
 {
@@ -211,17 +212,25 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
     /// <summary>Parsed form of the most recent token request.</summary>
     public IReadOnlyDictionary<string, string>? LastForm => Volatile.Read(ref _lastForm);
 
+    /// <summary>Table name of the most recent table request.</summary>
+    public string? LastTableName => Volatile.Read(ref _lastTableName);
+
+    /// <summary>Authorization header of the most recent table request.</summary>
+    public string? LastTableAuthorization => Volatile.Read(ref _lastTableAuthorization);
+
     private readonly WebApplication _app;
     private IReadOnlyDictionary<string, string>? _lastForm;
     private int _requestCount;
     private string? _lastAuthorization;
+    private string? _lastTableName;
+    private string? _lastTableAuthorization;
 
     private TokenEndpointFixture(WebApplication app)
     {
         _app = app;
     }
 
-    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body)
+    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body, string? tableJson = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -245,6 +254,16 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync(body);
         });
+        if (tableJson is not null)
+        {
+            app.MapGet("/api/2.1/unity-catalog/tables/{table}", async (HttpContext context, string table) =>
+            {
+                Volatile.Write(ref fixture._lastTableName, table);
+                Volatile.Write(ref fixture._lastTableAuthorization, context.Request.Headers.Authorization.ToString());
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsync(tableJson);
+            });
+        }
 
         await app.StartAsync();
 
