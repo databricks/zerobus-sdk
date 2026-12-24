@@ -4,6 +4,11 @@
 
 ### Breaking Changes
 
+- Version 1.0.0 is the first generally available .NET release. Use the .NET 10 SDK
+  for development and examples. The package retains a `net8.0` assembly for
+  compatibility. Building the native library from source requires Rust 1.88
+  or newer and the MSVC toolchain on Windows.
+
 - `TableProperties.DescriptorProto` is now `ReadOnlyMemory<byte>?`, not `byte[]?`.
   Migration: a `byte[]` converts when passed to the constructor. Code that reads
   an array must use `DescriptorProto.Value.ToArray()` or use `.Value.Span` without
@@ -56,9 +61,39 @@
 
 ### New Features and Improvements
 
-- Avro operations accept the same optional cancellation token as JSON and protobuf operations.
+- The SDK requires Apache.Arrow 23.0.0, including for gRPC-only applications.
+  Align direct references to that version when upgrading.
+- Open Arrow Flight streams with `CreateArrowStream` or `CreateArrowStreamAsync`.
+  Supply IPC bytes or use `ArrowExtensions` with Apache Arrow schemas and record
+  batches. Supported layouts use the C Data interface. Column types that differ
+  from the declared schema fail before submission. Configure compression,
+  dictionary handling, timeouts and in-flight batches. Each failed Arrow source
+  can produce one successful replacement. When the source imported C Data,
+  recovery copies its unacknowledged batches for replay. Dispose the source
+  and replacement in either order.
+- Send pre-encoded Avro datums with `CreateAvroStream` and `AvroZerobusStream`
+  (Beta). Set `TableProperties.AvroSchema` to the JSON writer schema.
+- Build dynamic protobuf descriptors using `ProtoSchema.FromUnityCatalogJson`
+  or `ProtoSchema.FetchAsync`. Encode JSON rows with `EncodeJson`.
+- `StreamAuth.HeadersAsync` and `FederatedAsync` accept asynchronous credential
+  providers. Configure token caching and refresh on the builder. PAT authentication
+  remains Private Preview and is unavailable for Arrow.
+- Configure mutual TLS, trusted CAs, file-based certificates, server names and
+  binary gRPC metadata. See `JsonSingle` for private CAs and `JsonFederated` for token exchange.
+- Set `MaxIngestPayloadBytes` to limit the total encoded bytes per gRPC ingest
+  call. The native default is 10,420,224 bytes.
+- Register `IAckCallback` on an ordinary gRPC stream for ordered acknowledgments
+  (Beta). `CallbackMaxWaitTime` controls callback draining. The default is five
+  seconds. Exceptions go to Trace and the configured logger.
+- Distribute JSON and protobuf across 1–64 substreams with
+  `CreateJsonMultiplexedStream` or `CreateProtoMultiplexedStream` (Beta).
+  Use message IDs for waits and `IMultiplexedAckCallback` for concurrent
+  acknowledgments. Empty multiplexed batches return `null`. A single flush
+  timeout covers queueing and acknowledgment.
+- Collect metrics with the `Databricks.Zerobus` meter and use `GetStats()`
+  on ordinary and Arrow streams.
 
-- Every async method except `DisposeAsync` now takes an optional trailing
+- The ordinary-stream async methods except `DisposeAsync` take an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both
   stream types `IngestRecordAsync`, `IngestRecordsAsync`,
@@ -71,63 +106,8 @@
   waits for the source to close; after that it returns a stream or an exception.
   Disposal waits for canceled native operations and logs any unobserved
   close failure. Except for `CloseAsync`, passing no token adds
-  no extra cancellation task or registration. See the README "Cancellation"
-  section.
-- The SDK uses source-generated native imports for Native AOT and trimming.
-  The packaged smoke app exercises callbacks in a Native AOT publish.
-
-- The 1.0.0 NuGet package includes macOS x64 and arm64 native libraries.
-  Examples and package smoke tests use .NET 10 while the package supports both
-  .NET 8 and .NET 10. Single-target builds stage the native library on a clean checkout.
-- Windows source and package builds use the MSVC target. Unix native artifacts,
-  Windows x64 and the symbols package are verified before publication.
-
-- Set `StreamConfigurationOptions.MaxIngestPayloadBytes` to limit the total
-  encoded record bytes per ingest call on JSON, protobuf and Avro streams,
-  including multiplexed JSON and protobuf streams. The native default is
-  10,420,224 bytes. Oversized calls fail before any records are queued.
-
-- Avro factories accept a table name and JSON writer schema at stream creation.
-
-- Added custom trust roots, mutual TLS, server name overrides and raw binary
-  metadata on synchronous and asynchronous headers providers.
-
-- Build protobuf descriptors from Unity Catalog metadata with
-  `ProtoSchema.FromUnityCatalogJson` or fetch them with `ProtoSchema.FetchAsync`.
-  `EncodeJson` converts rows into protobuf bytes without generated message classes.
-- Added multiplexed streams (Beta). `ZerobusSdk.CreateJsonMultiplexedStream(tableName, auth,
-  streamCount, options)` and `CreateProtoMultiplexedStream(tableName, descriptorProto, auth,
-  streamCount, options)` open a `JsonZerobusMultiplexedStream` or `ProtoZerobusMultiplexedStream`
-  of 1 to 64 sub-streams to one table. Ingest calls go round-robin across the sub-streams and
-  return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
-  options and an `IMultiplexedAckCallback`, which receives message IDs from all sub-streams
-  concurrently. A synchronous stream create or blocking multiplexed call from an ack callback
-  or headers provider fails at once. The proto descriptor is
-  `ReadOnlyMemory<byte>`. `Close()` reports close errors; `Dispose()` logs them
-  and frees the stream.
-- Added async forms of the multiplexed stream methods and creates (Beta):
-  `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
-  of the multiplexed streams, and `DisposeAsync`. Async calls support best-effort cancellation;
-  `Dispose()` and `DisposeAsync()` wait for pending async calls and log close errors.
-  Each multiplexed flush uses one `FlushTimeout` for pending async ingests and
-  acknowledgments on all sub-streams.
-
-
-
-- Added cancellation to preferred asynchronous gRPC operations, async SDK disposal,
-  and protobuf factories that accept a `ReadOnlyMemory<byte>` descriptor. Canceling
-  a wait leaves the native operation running.
-
-- Added per-stream `GetStats()` snapshots and the `Databricks.Zerobus` meter
-  for delivery counters and in-flight records. The existing process-wide
-  logger also receives acknowledgment callback and stream disposal errors.
-
-- Builder setters for the endpoint, workspace URL, SDK identifier and application name
-  now reject embedded NUL characters.
-- Added `IAsyncHeadersProvider` and async credential suppliers via `StreamAuth.HeadersAsync` and
-  `StreamAuth.FederatedAsync`. The SDK builder can disable token caching or
-  set the proactive refresh window with `TokenCacheEnabled` and `TokenRefreshBuffer`.
-
+  no extra cancellation task or registration for ordinary streams. See the README
+  recovery section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
@@ -228,12 +208,12 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
-- `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
-  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods defer native handle release until admitted creates have finished and
-  do not wait for a recreation after it schedules native work. They are safe to call
-  more than once. After disposal, SDK calls
-  throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
+- `ZerobusSdk` implements `IAsyncDisposable`. Its `DisposeAsync()` releases the
+  native handle like `Dispose()` and returns a completed `ValueTask`. Admitted
+  creates retain the handle until they no longer need it. Once a sync or async
+  recreation schedules native work, the replacement can complete after disposal.
+  Both methods are safe to call more than once. After disposal, new SDK calls throw
+  `ObjectDisposedException`. Use `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
@@ -241,35 +221,6 @@
   SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
-- Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
-  `IAckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
-  call for each pending record if the stream fails. An exception thrown by a callback is caught
-  and logged with `Trace.TraceError`. `StreamConfigurationOptions.CallbackMaxWaitTime` sets how
-  long `Close()` and `Dispose()` wait for pending callbacks: `null` keeps the SDK default of
-  5,000 ms, and `Timeout.InfiniteTimeSpan` waits without a limit.
-  `RecreateStream` keeps the callback; offsets restart on the new stream. After a stream
-  failure, callbacks can still run after `Close()` returns, until `Dispose()`, and some
-  `OnError` calls may not arrive.
-
-- Added Avro streams (Beta) with `CreateAvroStream` / `CreateAvroStreamAsync`
-  using `StreamAuth`. Set `TableProperties.AvroSchema` to the JSON writer schema;
-  `AvroZerobusStream` ingests pre-encoded datums. Generic creates reject Avro.
-  The native build enables `avro` and requires Rust 1.88 or newer. A library
-  without the feature raises a non-retryable `ZerobusException`. See
-  `examples/AvroBatch`.
-
-- The SDK now requires Apache.Arrow 23.0.0, including for applications that
-  only use gRPC. The NuGet dependency is pinned to this exact version.
-  Align direct Apache.Arrow references before upgrading.
-- Added Arrow Flight streams with IPC schema and batch support, cancellation,
-  `TimeSpan` options, flush, close, and unacknowledged batch snapshots.
-
-- Added `ArrowExtensions` for Apache Arrow schemas and `RecordBatch` values.
-  Supported column layouts use the Arrow C Data interface. Record batches whose
-  column types differ from the declared schema fail before submission.
-
-- Added synchronous and asynchronous Arrow stream recreation with replay of
-  unacknowledged batches. A source can produce one successful replacement.
 
 ### Deprecations
 
@@ -341,12 +292,6 @@
 
 ### Bug Fixes
 
-- Closing a failed stream now reports a flush failure when it still has unacknowledged records.
-
-- Allow a headers provider to close or dispose the source while synchronous or
-  asynchronous recreation opens a replacement. Synchronous recreation from a
-  native callback reports `BlockingInAckCallback` instead of waiting.
-
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -359,8 +304,10 @@
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
   source's unacknowledged records twice.
-- After native recreation is scheduled, the caller receives the replacement even
-  if the source is disposed. Use that replacement to avoid replaying records twice.
+- Once native recreation is scheduled, disposing the source no longer prevents
+  the caller from receiving the replacement. A synchronous recreation from a native
+  callback fails with `BlockingInAckCallback` instead of blocking that callback.
+  A recreate waiting to schedule can still fail if the source or SDK is disposed.
 - `CloseAsync` waits for running async native calls before closing. After a
   canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
@@ -380,18 +327,6 @@
   `ObjectDisposedException`. Empty batches return `null`.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
-- Async operations release native callback handles even if scheduling throws
-  or a custom task scheduler stops accepting work.
-- Report embedded NUL characters in header names and text values as invalid input.
-  Raw binary values may contain zero bytes.
-- Reject embedded NUL characters in JSON records, table names, Avro schemas
-  and `GetToken` inputs before passing them to the native library. A headers
-  provider whose exception cannot be formatted now reports a callback failure.
-
-- Starting close makes `IsClosed()` true, stops ingestion and drains admitted operations.
-  Reads, waits, flushes and recreation fail while close is pending. Recovery and diagnostic
-  reads resume when close completes. Async disposal drains pending work without blocking.
-
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
@@ -399,8 +334,8 @@
   code that treated a token 408 or 429 as non-retryable.
 - The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
   running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Dispose()` while an admitted create or recreate is running no longer frees
-  memory the operation uses.
+  `Dispose()` defers native handle release while an admitted create still uses
+  the handle. A scheduled recreate retains its own native references.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
@@ -468,8 +403,6 @@
 
 ### Internal Changes
 
-- Updated the native Arrow options mirror for the optional stats exporter ID
-  and registered the two statistics struct kinds for ABI size checks.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or
@@ -481,10 +414,9 @@
   `zerobus_get_default_config`.
 - Made the .NET release workflow build-only. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
-- The bundled native libraries enable `pat-auth` and `avro` for personal access token authentication and Avro ingestion.
+- The bundled native libraries are built with the FFI's `pat-auth` and `avro`
+  features, which export the personal access token and Avro entry points.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
-
-- Added internal Arrow Flight native bindings, including async, C Data, and recreation calls.
 
 ### API Changes
 
@@ -494,13 +426,6 @@
   `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
   `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
   `TypedZerobusStream`.
-- Added `ZerobusSdk.CreateArrowStream` and `RecreateArrowStream` with
-  synchronous and asynchronous overloads, `ZerobusArrowStream`,
-  `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`,
-  `ArrowDictionaryHandling` and `ArrowExtensions`. The extensions accept
-  Apache Arrow `Schema` and `RecordBatch` values.
-- Added `StreamStats` and `GetStats()` on typed, untyped and Arrow streams.
-
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
@@ -534,9 +459,3 @@
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
 - `ZerobusSdk` now implements `IAsyncDisposable` and adds `DisposeAsync()`.
   `IHeadersProvider` adds a default `GetHeadersAsync(CancellationToken)` member.
-
-- Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
-  `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
-  `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
-- Added the `IAckCallback` interface, the `StreamConfigurationOptions.AckCallback` and
-  `StreamConfigurationOptions.CallbackMaxWaitTime` properties (Beta).

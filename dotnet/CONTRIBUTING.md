@@ -10,8 +10,8 @@ This document covers .NET-specific development setup and workflow.
 
 - Git
 - .NET 10 SDK for development and examples. The SDK and tests also target
-  `net8.0` for compatibility. Install the .NET 8 SDK alongside .NET 10 to run
-  the full test suite, or select `-f net10.0` on a test project.
+  `net8.0` for compatibility. Install the .NET 8 runtime alongside the .NET 10
+  SDK to run both test targets, or select `-f net10.0` on a test project.
 - [Rust](https://rustup.rs/) 1.88 or newer with Cargo
 - Bash for `build_native.sh` and Make for the commands below
 - On Windows x64, install Git Bash, Visual Studio C++ Build Tools with the
@@ -93,7 +93,24 @@ This runs:
   dotnet test tests/Zerobus.IntegrationTests
   ```
 
-Integration tests use a mock gRPC server and exercise the SDK through the native FFI layer.
+The test projects use NUnit and target both frameworks.
+
+| Location under `tests/` | Coverage |
+| --- | --- |
+| `Zerobus.Tests/` | Options, authentication, native ABI layout and callback lifetime |
+| `Zerobus.IntegrationTests/MockZerobusServer.cs` | Scripted gRPC responses using the shared `rust/sdk/zerobus_service.proto` |
+| `Zerobus.IntegrationTests/MockFlightServer.cs` | Arrow Flight submissions and acknowledgments |
+| `Zerobus.IntegrationTests/LifecycleRecoveryIntegrationTests.cs` | Close, errors and replay |
+| `Zerobus.IntegrationTests/RecreateCallbackIntegrationTests.cs` | Callback reentry and SDK/source disposal during recreation |
+| `Zerobus.IntegrationTests/ConcurrentLifetimeIntegrationTests.cs` | Ingestion, disposal and recreation races |
+| `Zerobus.IntegrationTests/TlsIntegrationTests.cs` | Mutual TLS and binary metadata |
+| `Zerobus.IntegrationTests/ProxyIntegrationTests.cs` | Proxy selection and bypass via `proxy.runsettings` |
+| `PackageSmoke/` | .NET 8 and .NET 10 consumers of the packed NuGet artifact, including a Native AOT publish |
+
+The integration tests start loopback servers and call the native library.
+They require no Databricks credentials. Run `make examples` to compile every
+sample. The conformance harness in `../conformance/harness/dotnet` currently
+exercises JSON and protobuf. Use the integration suite for Avro and Arrow.
 
 ## Working with the Native FFI Layer
 
@@ -102,7 +119,7 @@ The .NET SDK relies on the Rust FFI library in `../rust/ffi`.
 When making FFI-related changes:
 
 1. Update Rust code in `../rust/ffi/src/`
-2. Update exported C API in `../rust/ffi/zerobus.h` if needed
+2. Regenerate `../rust/ffi/zerobus.h` with `cargo build --manifest-path ../rust/Cargo.toml -p zerobus-ffi`. Review the generated diff.
 3. Update .NET interop bindings in `src/Zerobus/Native/`
 4. Rebuild native artifacts:
 	```bash
