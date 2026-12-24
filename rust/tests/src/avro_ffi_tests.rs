@@ -28,7 +28,8 @@ use zerobus_ffi::{
     zerobus_stream_ingest_avro_records, zerobus_stream_ingest_json_record,
     zerobus_stream_ingest_proto_record, zerobus_stream_wait_for_offset, CHeaders, CRecordArray,
     CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusSdk,
-    CZerobusStream, ZEROBUS_FEATURE_AVRO,
+    CZerobusStream, OffsetAsyncCallback, ZEROBUS_FEATURE_AVRO, ZEROBUS_RECORD_TYPE_JSON,
+    ZEROBUS_RECORD_TYPE_PROTO,
 };
 use zerobus_test_support::databricks::zerobus::ingest_record_request::Record as IngestRequestRecord;
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
@@ -168,16 +169,16 @@ impl Env {
         stream
     }
 
-    fn create_json_stream(&self) -> *mut CZerobusStream {
+    fn create_stream(&self, record_type: i32, descriptor: Option<&[u8]>) -> *mut CZerobusStream {
         let table = CString::new(TABLE_NAME).unwrap();
         let mut opts = options();
-        opts.record_type = 2; // CRecordType::Json
+        opts.record_type = record_type;
         let mut result = new_result();
         let stream = zerobus_sdk_create_stream_with_headers_provider(
             self.sdk,
             table.as_ptr(),
-            ptr::null(),
-            0,
+            descriptor.map_or(ptr::null(), <[u8]>::as_ptr),
+            descriptor.map_or(0, <[u8]>::len),
             empty_headers,
             ptr::null_mut(),
             None,
@@ -186,7 +187,7 @@ impl Env {
         );
         assert!(
             !stream.is_null(),
-            "json create failed: {:?}",
+            "stream create failed: {:?}",
             take_error(&mut result)
         );
         stream
@@ -209,6 +210,84 @@ impl Drop for Env {
     fn drop(&mut self) {
         zerobus_sdk_free(self.sdk);
     }
+}
+
+fn check_empty_batch(
+    stream: *mut CZerobusStream,
+    ingest: impl FnOnce(&mut CResult) -> i64,
+    schedule: impl FnOnce(OffsetAsyncCallback, *mut std::ffi::c_void, &mut CResult) -> bool,
+) {
+    extern "C" fn completed(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void) {
+        // SAFETY: this one-shot callback owns the boxed sender. The result is borrowed.
+        let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(i64, bool)>>()) };
+        let _ = sender.send((offset, unsafe { (*result).success }));
+    }
+    let mut result = CResult {
+        success: false,
+        ..new_result()
+    };
+    assert_eq!(ingest(&mut result), -2);
+    assert!(result.success);
+
+    let (tx, rx) = mpsc::channel::<(i64, bool)>();
+    result.success = false;
+    let sender = Box::into_raw(Box::new(tx)).cast();
+    assert!(schedule(completed, sender, &mut result));
+    assert!(result.success);
+    assert_eq!(rx.recv_timeout(RECV_TIMEOUT).unwrap(), (-2, true));
+    assert!(zerobus_stream_close(stream, &mut result));
+    zerobus_stream_free(stream);
+}
+
+#[test]
+fn empty_batches_on_live_streams_return_minus_two() {
+    use prost::Message;
+    use zerobus_ffi::{
+        zerobus_stream_ingest_avro_records_async, zerobus_stream_ingest_json_records,
+        zerobus_stream_ingest_json_records_async, zerobus_stream_ingest_proto_records,
+        zerobus_stream_ingest_proto_records_async,
+    };
+
+    let env = Env::new(
+        ["empty-avro", "empty-json", "empty-proto"]
+            .map(|id| MockResponse::CreateStream {
+                stream_id: id.to_string(),
+                delay_ms: 0,
+            })
+            .into(),
+    );
+    let avro = env.create_avro_stream();
+    check_empty_batch(
+        avro,
+        |result| zerobus_stream_ingest_avro_records(avro, &ptr::null(), &0, 0, result),
+        |cb, data, result| {
+            zerobus_stream_ingest_avro_records_async(avro, &ptr::null(), &0, 0, cb, data, result)
+        },
+    );
+
+    let json = env.create_stream(ZEROBUS_RECORD_TYPE_JSON, None);
+    check_empty_batch(
+        json,
+        |result| zerobus_stream_ingest_json_records(json, &ptr::null(), 0, result),
+        |cb, data, result| {
+            zerobus_stream_ingest_json_records_async(json, &ptr::null(), 0, cb, data, result)
+        },
+    );
+
+    let descriptor = prost_types::DescriptorProto {
+        name: Some("Message".to_string()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let proto = env.create_stream(ZEROBUS_RECORD_TYPE_PROTO, Some(&descriptor));
+    check_empty_batch(
+        proto,
+        |result| zerobus_stream_ingest_proto_records(proto, &ptr::null(), &0, 0, result),
+        |cb, data, result| {
+            zerobus_stream_ingest_proto_records_async(proto, &ptr::null(), &0, 0, cb, data, result)
+        },
+    );
+    assert!(env.ingest_record_requests().is_empty());
 }
 
 #[test]
@@ -540,7 +619,7 @@ fn avro_datum_into_a_json_stream_is_rejected() {
         delay_ms: 0,
     }]);
 
-    let stream = env.create_json_stream();
+    let stream = env.create_stream(ZEROBUS_RECORD_TYPE_JSON, None);
     let d = datum(1);
     let mut result = new_result();
 

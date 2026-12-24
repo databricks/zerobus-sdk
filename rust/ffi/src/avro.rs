@@ -344,7 +344,7 @@ pub extern "C" fn zerobus_stream_ingest_avro_record_async(
 /// Ingest a batch of pre-encoded Avro datums (Beta).
 /// Returns the logical offset of the batch submission, or -1 on error.
 /// The core assigns one offset to the entire batch, not one per record.
-/// Returns -2 if batch is empty
+/// An empty batch returns -2 and still requires a valid stream and non-null array pointers.
 ///
 /// Each record is one binary datum encoded against the stream's writer schema;
 /// they are copied before this function returns. A NULL entry pointer with a
@@ -380,18 +380,18 @@ pub extern "C" fn zerobus_stream_ingest_avro_records(
             return -1;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return -1;
+        }
+
         if num_records == 0 {
             write_success_result(result);
             return -2; // Empty batch
         }
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(()) => unsafe { clone_stream_arc(stream) },
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return -1;
-            }
-        };
+        // SAFETY: the caller keeps this validated handle live through the call.
+        let stream_ref = unsafe { clone_stream_arc(stream) };
 
         let records_vec = match unsafe { copy_records(records, record_lens, num_records) } {
             Some(records) => records,
@@ -432,6 +432,8 @@ pub extern "C" fn zerobus_stream_ingest_avro_records(
 
 /// Ingest a batch of pre-encoded Avro datums on a background task and report
 /// the batch submission offset via callback (Beta).
+/// A valid empty batch reports offset -2. A null stream or array pointer returns
+/// false with `ZEROBUS_ERROR_INVALID_POINTER` and does not invoke the callback.
 ///
 /// Exported only when the library is built with the `avro` Cargo feature;
 /// define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
@@ -470,6 +472,11 @@ pub extern "C" fn zerobus_stream_ingest_avro_records_async(
             return false;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+
         let callback_user_data = SendPtr::new(user_data);
         if num_records == 0 {
             write_success_result(result);
@@ -482,11 +489,6 @@ pub extern "C" fn zerobus_stream_ingest_avro_records_async(
                 );
             });
             return true;
-        }
-
-        if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
         }
 
         let records_vec = match unsafe { copy_records(records, record_lens, num_records) } {

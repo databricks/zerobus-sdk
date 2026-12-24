@@ -2065,7 +2065,7 @@ bool zerobus_stream_ingest_json_record_async(struct CZerobusStream *stream,
  * Ingest a batch of protobuf records
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
- * Returns -2 if batch is empty
+ * An empty batch returns -2 and still requires a valid stream and non-null array pointers.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
@@ -2083,6 +2083,8 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ * A valid empty batch reports offset -2. A null stream or array pointer returns
+ * false with `ZEROBUS_ERROR_INVALID_POINTER` and does not invoke the callback.
  */
 bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
                                                const uint8_t *const *records,
@@ -2096,7 +2098,7 @@ bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
  * Ingest a batch of JSON records
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
- * Returns -2 if batch is empty
+ * An empty batch returns -2 and still requires a valid stream and non-null array pointers.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
@@ -2113,6 +2115,8 @@ int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ * A valid empty batch reports offset -2. A null stream or array pointer returns
+ * false with `ZEROBUS_ERROR_INVALID_POINTER` and does not invoke the callback.
  */
 bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
                                               const char *const *json_records,
@@ -3119,6 +3123,7 @@ int64_t zerobus_persistent_stream_ingest_json_record(struct CZerobusPersistentSt
 /**
  * Ingest a batch of protobuf records. The core assigns one offset to the whole
  * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ * An empty batch still requires a valid stream and non-null array pointers.
  */
 int64_t zerobus_persistent_stream_ingest_proto_records(struct CZerobusPersistentStream *stream,
                                                        const uint8_t *const *records,
@@ -3131,6 +3136,7 @@ int64_t zerobus_persistent_stream_ingest_proto_records(struct CZerobusPersistent
 /**
  * Ingest a batch of JSON records. The core assigns one offset to the whole
  * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ * An empty batch still requires a valid stream and non-null array pointers.
  */
 int64_t zerobus_persistent_stream_ingest_json_records(struct CZerobusPersistentStream *stream,
                                                       const char *const *json_records,
@@ -3394,7 +3400,7 @@ bool zerobus_stream_ingest_avro_record_async(struct CZerobusStream *stream,
  * Ingest a batch of pre-encoded Avro datums (Beta).
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
- * Returns -2 if batch is empty
+ * An empty batch returns -2 and still requires a valid stream and non-null array pointers.
  *
  * Each record is one binary datum encoded against the stream's writer schema;
  * they are copied before this function returns. A NULL entry pointer with a
@@ -3423,6 +3429,8 @@ int64_t zerobus_stream_ingest_avro_records(struct CZerobusStream *stream,
 /**
  * Ingest a batch of pre-encoded Avro datums on a background task and report
  * the batch submission offset via callback (Beta).
+ * A valid empty batch reports offset -2. A null stream or array pointer returns
+ * false with `ZEROBUS_ERROR_INVALID_POINTER` and does not invoke the callback.
  *
  * Exported only when the library is built with the `avro` Cargo feature;
  * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.

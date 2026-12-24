@@ -308,7 +308,8 @@ FFI release libraries do not include them.
 
 Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
-one. Only JSON and compiled protobuf records are supported.
+one. Only JSON and compiled protobuf records are supported. Empty batches
+return `-2` and still require a valid stream and non-null array pointers.
 
 `offset_id_seed` sets the offset of the first record of a new stream. Offsets advance per ingest call, not per record: a batch from `zerobus_persistent_stream_ingest_*_records` takes one offset for all its records. To replay by your source's numbers, send one record per `zerobus_persistent_stream_ingest_*_record` call, or keep your own map from batch offsets to source positions. When
 `has_offset_id_seed` is false, the first record gets offset 0. When it is true,
@@ -642,7 +643,10 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
-### JSON/protobuf stream handle lifetime
+### JSON, protobuf and Avro stream handle lifetime
+
+Pass a valid stream and non-null array pointers even for an empty batch.
+An empty batch returns offset `-2` without enqueueing a record.
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, close, unacked-record read, or recreate call has taken its stream reference,
@@ -692,6 +696,7 @@ even if you set a finite drain timeout.
 Wait for close to return or its callback to run before reading unacknowledged
 records or recreating the stream. Acknowledgments can still arrive during close.
 
+The stream handle lifetime rules above apply only to `CZerobusStream`.
 These rules do not apply to Arrow or persistent stream handles. For Arrow, call
 close only after every other call on the handle has returned, including async
 callbacks. Do not close while a nowait operation may still be using the stream.
