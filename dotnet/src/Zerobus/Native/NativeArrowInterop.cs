@@ -267,6 +267,9 @@ internal static class NativeArrowInterop
                 scheduled = NativeMethods.ArrowStreamIngestBatchAsync(
                     stream, ipc.IsEmpty ? &sentinel : ipcPtr, (nuint)ipc.Length, callback, IntPtr.Zero, ref result);
             }
+            // The pin does not root a MemoryManager, which may free its bytes when collected.
+            MemoryMarshal.TryGetMemoryManager(ipc, out System.Buffers.MemoryManager<byte>? manager);
+            GC.KeepAlive(manager);
         }
         catch (Exception e)
         {

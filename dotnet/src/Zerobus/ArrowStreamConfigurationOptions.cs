@@ -31,7 +31,7 @@ public sealed record ArrowStreamConfigurationOptions
     /// An out-of-range value fails stream creation with a non-retryable
     /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>).
     /// It bounds admitted batches, not pending <see cref="ZerobusArrowStream.IngestIpcBatchAsync"/>
-    /// calls; bound those yourself by awaiting the tasks, or flushing, every N batches.
+    /// calls; bound those yourself: await each group of N ingest tasks, then flush.
     /// </summary>
     public ulong? MaxInflightBatches { get; init; }
 

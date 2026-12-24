@@ -70,7 +70,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/> bounds admitted batches, not
     /// pending calls, and each pending call keeps its decoded batch in memory. Bound your own window:
-    /// await the tasks, or flush, every N batches. Offsets can be assigned in a different order
+    /// await each group of N ingest tasks, then flush. Offsets can be assigned in a different order
     /// than the calls. A flush may not include a pending task, so await the tasks before you flush.
     /// </remarks>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
