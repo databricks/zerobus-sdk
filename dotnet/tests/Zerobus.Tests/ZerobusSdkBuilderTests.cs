@@ -279,7 +279,7 @@ public class ZerobusSdkBuilderTests
     // TLS settings
     // -------------------------------------------------------------------------
 
-    private static readonly byte[] Pem = "-----BEGIN CERTIFICATE-----\n"u8.ToArray();
+    private const string Pem = "-----BEGIN CERTIFICATE-----\n";
 
     private static IEnumerable<TestCaseData> TlsSetters()
     {
@@ -326,8 +326,11 @@ public class ZerobusSdkBuilderTests
         {
             ("path", v => builder.TlsCaCertificateFile(v)),
             ("certificatePath", v => builder.TlsClientIdentityFiles(v, "/k.pem")),
-            ("keyPath", v => builder.TlsClientIdentityFiles("/c.pem", v)),
+            ("privateKeyPath", v => builder.TlsClientIdentityFiles("/c.pem", v)),
             ("domainName", v => builder.TlsDomainName(v)),
+            ("pem", v => builder.TlsCaCertificatePem(v)),
+            ("certificate", v => builder.TlsClientIdentityPem(v, Pem)),
+            ("privateKey", v => builder.TlsClientIdentityPem(Pem, v)),
         };
         foreach (var (param, set) in cases)
         {
@@ -335,12 +338,6 @@ public class ZerobusSdkBuilderTests
             Assert.That(Assert.Throws<ArgumentException>(() => set(""))!.ParamName, Is.EqualTo(param));
             Assert.That(Assert.Throws<ArgumentException>(() => set("a\0b"))!.ParamName, Is.EqualTo(param));
         }
-        Assert.That(Assert.Throws<ArgumentException>(() => builder.TlsCaCertificatePem([]))!.ParamName,
-            Is.EqualTo("pem"));
-        Assert.That(Assert.Throws<ArgumentException>(() => builder.TlsClientIdentityPem([], Pem))!.ParamName,
-            Is.EqualTo("certificatePem"));
-        Assert.That(Assert.Throws<ArgumentException>(() => builder.TlsClientIdentityPem(Pem, []))!.ParamName,
-            Is.EqualTo("keyPem"));
     }
 
     [Test]

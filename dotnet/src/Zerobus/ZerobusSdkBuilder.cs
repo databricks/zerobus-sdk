@@ -203,7 +203,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
 
     /// <summary>
     /// Adds a CA certificate in PEM format for the Zerobus channel. Call it again to add
-    /// more CAs. The SDK copies the bytes before it returns.
+    /// more CAs. The SDK copies the value before it returns.
     /// </summary>
     /// <remarks>
     /// The SDK checks the data when a stream connects. PEM data with no certificate is
@@ -211,14 +211,15 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// (see <see cref="TlsWithoutNativeRoots"/>). This method turns TLS on, and the last
     /// call between it and <see cref="DisableTls"/> wins.
     /// </remarks>
-    /// <param name="pem">The CA certificate PEM bytes.</param>
+    /// <param name="pem">The CA certificate PEM text.</param>
     /// <returns>This builder, for chaining.</returns>
-    /// <exception cref="ArgumentException">Thrown if <paramref name="pem"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="pem"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="pem"/> is empty or contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
-    public ZerobusSdkBuilder TlsCaCertificatePem(ReadOnlySpan<byte> pem)
+    public ZerobusSdkBuilder TlsCaCertificatePem(string pem)
     {
         ThrowIfConsumed();
-        var bytes = RequireBytes(pem, nameof(pem));
+        var bytes = RequirePem(pem, nameof(pem));
         _tlsSteps.Add((IntPtr builder, ref CResult result) =>
             NativeMethods.SdkBuilderTlsCaCertificatePem(builder, bytes, (nuint)bytes.Length, ref result));
         return this;
@@ -257,7 +258,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
 
     /// <summary>
     /// Sets the client certificate chain and private key for mutual TLS, in PEM format.
-    /// This replaces any earlier client identity. The SDK copies the bytes before it returns.
+    /// This replaces any earlier client identity. The SDK copies the values before it returns.
     /// </summary>
     /// <remarks>
     /// The SDK checks the data when a stream connects. Invalid data fails with a
@@ -265,16 +266,17 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// retryable). This method turns TLS on, and the last call between it and
     /// <see cref="DisableTls"/> wins.
     /// </remarks>
-    /// <param name="certificatePem">The certificate chain PEM bytes.</param>
-    /// <param name="keyPem">The private key PEM bytes.</param>
+    /// <param name="certificate">The certificate chain PEM text.</param>
+    /// <param name="privateKey">The private key PEM text.</param>
     /// <returns>This builder, for chaining.</returns>
-    /// <exception cref="ArgumentException">Thrown if <paramref name="certificatePem"/> or <paramref name="keyPem"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="certificate"/> or <paramref name="privateKey"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="certificate"/> or <paramref name="privateKey"/> is empty or contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
-    public ZerobusSdkBuilder TlsClientIdentityPem(ReadOnlySpan<byte> certificatePem, ReadOnlySpan<byte> keyPem)
+    public ZerobusSdkBuilder TlsClientIdentityPem(string certificate, string privateKey)
     {
         ThrowIfConsumed();
-        var cert = RequireBytes(certificatePem, nameof(certificatePem));
-        var key = RequireBytes(keyPem, nameof(keyPem));
+        var cert = RequirePem(certificate, nameof(certificate));
+        var key = RequirePem(privateKey, nameof(privateKey));
         _tlsSteps.Add((IntPtr builder, ref CResult result) =>
             NativeMethods.SdkBuilderTlsClientIdentityPem(
                 builder, cert, (nuint)cert.Length, key, (nuint)key.Length, ref result));
@@ -299,18 +301,18 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// the last call between it and <see cref="DisableTls"/> wins.
     /// </remarks>
     /// <param name="certificatePath">The path of the certificate chain PEM file.</param>
-    /// <param name="keyPath">The path of the private key PEM file.</param>
+    /// <param name="privateKeyPath">The path of the private key PEM file.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if a path is null.</exception>
     /// <exception cref="ArgumentException">Thrown if a path is empty or contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
-    public ZerobusSdkBuilder TlsClientIdentityFiles(string certificatePath, string keyPath)
+    public ZerobusSdkBuilder TlsClientIdentityFiles(string certificatePath, string privateKeyPath)
     {
         ThrowIfConsumed();
         RequireText(certificatePath, nameof(certificatePath));
-        RequireText(keyPath, nameof(keyPath));
+        RequireText(privateKeyPath, nameof(privateKeyPath));
         _tlsSteps.Add((IntPtr builder, ref CResult result) =>
-            NativeMethods.SdkBuilderTlsClientIdentityFiles(builder, certificatePath, keyPath, ref result));
+            NativeMethods.SdkBuilderTlsClientIdentityFiles(builder, certificatePath, privateKeyPath, ref result));
         return this;
     }
 
@@ -426,11 +428,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 ?? new ZerobusException("Failed to apply a TLS setting", isRetryable: false);
     }
 
-    private static byte[] RequireBytes(ReadOnlySpan<byte> value, string parameter)
+    private static byte[] RequirePem(string value, string parameter)
     {
-        if (value.IsEmpty)
-            throw new ArgumentException("Value must not be empty.", parameter);
-        return value.ToArray();
+        RequireText(value, parameter);
+        return System.Text.Encoding.UTF8.GetBytes(value);
     }
 
     private static void RequireText(string value, string parameter)

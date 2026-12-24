@@ -241,9 +241,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
 
 - `TlsCaCertificatePem(pem)` and `TlsCaCertificateFile(path)` add CA certificates.
   Call them again to add more.
-- `TlsClientIdentityPem(certificatePem, keyPem)` and
-  `TlsClientIdentityFiles(certificatePath, keyPath)` set the client identity for
-  mutual TLS. A later call replaces it.
+- `TlsClientIdentityPem(certificate, privateKey)` and
+  `TlsClientIdentityFiles(certificatePath, privateKeyPath)` set the client
+  identity for mutual TLS. A later call replaces it.
 - `TlsDomainName(name)` sets the name the server certificate is checked against:
   a DNS name or an IP address, with no scheme or port. A later call replaces it.
   It checks the value at once: a value such as `https://host:443` throws a
@@ -253,9 +253,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
   non-retryable `InvalidArgument` error. No method turns them on again. It does
   not change the OAuth token request to the workspace URL.
 
-The methods copy the bytes before they return. A null value throws
-`ArgumentNullException`; an empty value, or a NUL character in a path or name,
-throws `ArgumentException`.
+The PEM methods take the PEM text as a string. The methods copy their values
+before they return. A null value throws `ArgumentNullException`; an empty value
+or a NUL character throws `ArgumentException`.
 
 The SDK checks PEM data and files when a stream connects:
 

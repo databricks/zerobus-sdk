@@ -62,8 +62,8 @@
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
   client identity for mutual TLS, override the checked server name, or stop
-  trusting the system CA certificates. The last call between `DisableTls()` and
-  a TLS method wins.
+  trusting the system CA certificates. The PEM methods take the PEM text as a
+  string. The last call between `DisableTls()` and a TLS method wins.
 
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
