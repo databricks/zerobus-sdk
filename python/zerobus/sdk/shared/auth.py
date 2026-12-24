@@ -40,7 +40,8 @@ class FederatedToken:
             a fresh token must be minted, not on every request. Keep a *synchronous*
             callback fast: it runs inline and holds the interpreter (GIL) while it
             blocks, so a slow blocking one stalls the SDK for the whole IdP
-            round-trip and is not interrupted by ``recovery_timeout_ms``. This is
+            round-trip and is not interrupted by ``recovery_timeout_ms`` (for a unary client,
+            ``server_lack_of_ack_timeout_ms``). This is
             true on the async SDK too — a sync callback is invoked before the
             await point, so it blocks the event loop / a worker just as it blocks
             the sync SDK. For real network I/O, use the async SDK with an
@@ -120,10 +121,20 @@ class OAuthCredentials:
     Args:
         client_id: The OAuth client ID of the service principal.
         client_secret: The OAuth client secret of the service principal.
+
+    Raises:
+        ValueError: If either value is not a string, or is empty or whitespace-only.
+            The SDK does not strip valid values.
     """
 
     client_id: str
     client_secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.client_id, str) or not self.client_id.strip():
+            raise ValueError("client_id must be a non-empty string")
+        if not isinstance(self.client_secret, str) or not self.client_secret.strip():
+            raise ValueError("client_secret must be a non-empty string")
 
 
 __all__ = [

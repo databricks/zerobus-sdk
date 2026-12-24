@@ -803,6 +803,7 @@ impl ZerobusSdk {
         idp_supplier = None,
         databricks_client_id = None
     ))]
+    // One keyword argument per auth mode; the Python layer passes exactly one.
     #[allow(clippy::too_many_arguments)]
     fn create_unary_client(
         &self,

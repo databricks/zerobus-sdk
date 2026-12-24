@@ -83,7 +83,9 @@
   use a stream for continuous or high-volume ingestion. `auth` is required: an
   `OAuthCredentials(client_id, client_secret)` (new), a `PersonalAccessToken`, a
   `FederatedToken`, or a `HeadersProvider` instance, which is called before every attempt.
-  Any other value raises `ValueError`. The new `UnaryClientOptions` takes `recovery`,
+  OAuth credentials reject non-string, empty, or whitespace-only values with `ValueError`.
+  Any other auth type also raises `ValueError`. A sync unary client can be shared across
+  threads; calls can run in parallel. The new `UnaryClientOptions` takes `recovery`,
   `recovery_retries`, `recovery_backoff_ms`, `server_lack_of_ack_timeout_ms`,
   `max_ingest_payload_bytes` and `record_type`, with the Rust defaults. The timeout and the
   payload limit must be greater than 0 and `record_type` must be `UNSPECIFIED` or `JSON`,

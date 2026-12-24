@@ -81,6 +81,9 @@ class TestNativeBindingSignatures(unittest.TestCase):
             record_type=core.RecordType.JSON,
         )
         self.assertEqual(options.max_ingest_payload_bytes, 4)
+        # Keyword-only, so a new option can be added in any position.
+        with self.assertRaises(TypeError):
+            core.UnaryClientOptions(False)
 
     def test_async_create_stream_pat_options_optional(self):
         self._assert_optional(core.aio.ZerobusSdk.create_stream_pat, "options")
