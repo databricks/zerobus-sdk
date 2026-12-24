@@ -38,7 +38,7 @@
   it, and the server drops a non-ASCII `user-agent`. The default `user-agent`
   is unchanged.
 - Added `PersistentStreamBuilder::offset_id_seed`, which sets the offset of the
-  first record of a new persistent stream (in development, `eos` feature).
+  first record of a new persistent stream (Beta, `eos` feature).
   Without it the stream starts at 0, as before. The value must be from 0 to
   2^62; `build()` with another value and `resume()` with any value fail with
   `ZerobusError::InvalidArgument` before connecting. A stream created with a
@@ -71,6 +71,8 @@
   `validate()`, before any lane opens.
 
 ### Documentation
+
+- Persistent streams are now in Beta. The API can still change in a minor release.
 
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
   docs: a `user-agent` value returned by a headers provider is sent before the

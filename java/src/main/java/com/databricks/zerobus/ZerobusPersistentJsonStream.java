@@ -8,7 +8,7 @@ import java.util.Optional;
 /**
  * Persistent (Eos) stream for ingesting JSON records into a table.
  *
- * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+ * <p><b>Beta:</b> the persistent stream API in the Rust core can change in a minor
  * release.
  *
  * <p>The server records the identity and the committed offset of a persistent stream, so you can

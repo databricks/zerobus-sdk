@@ -49,8 +49,8 @@ const MAX_OFFSET_ID_SEED: OffsetId = 1 << 62;
 
 /// A fluent builder for creating or resuming persistent (Eos) streams.
 ///
-/// In development: this API can change. It is available behind the `eos`
-/// feature.
+/// Beta: this API can change in a minor release. It is available behind the
+/// `eos` feature.
 ///
 /// The setters for the table, authentication, the JSON and compiled protobuf
 /// formats, recovery, timeouts, backpressure, and callbacks delegate to

@@ -143,8 +143,8 @@ impl ZerobusSdk {
 
     /// Creates a new builder for a persistent (Eos) ingestion stream.
     ///
-    /// In development: this API can change. It is available behind the `eos`
-    /// feature.
+    /// Beta: this API can change in a minor release. It is available behind the
+    /// `eos` feature.
     ///
     /// Persistent streams are durable and recoverable: the server records the
     /// stream identity and its committed offset, so a client can reconnect after

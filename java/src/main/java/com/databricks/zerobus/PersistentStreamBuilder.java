@@ -7,7 +7,7 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Fluent builder for creating or resuming persistent (Eos) streams.
  *
- * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+ * <p><b>Beta:</b> the persistent stream API in the Rust core can change in a minor
  * release.
  *
  * <p>A persistent stream records its identity and committed offset on the server. After a restart,

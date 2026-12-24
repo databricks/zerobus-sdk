@@ -15,8 +15,8 @@ use crate::{EncodedRecord, OffsetId, ZerobusResult, ZerobusStream};
 
 /// A durable, recoverable ingestion stream (Eos).
 ///
-/// In development: this API and its server support can change or be removed. It
-/// is available behind the `eos` feature.
+/// Beta: this API can change in a minor release. It is available behind the
+/// `eos` feature.
 ///
 /// Unlike an ephemeral [`ZerobusStream`], a persistent stream's identity and
 /// committed offset are recorded on the server. Save

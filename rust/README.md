@@ -54,7 +54,7 @@ The Zerobus Rust SDK provides a robust, async-first interface for ingesting larg
 - **Arrow Flight Ingestion** (opt-in) — Stream Apache Arrow `RecordBatch` data directly to Zerobus using Arrow Flight's gRPC transport. Enable with `features = ["arrow-flight"]`; see [`examples/arrow/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/arrow). Note: the `arrow-flight` feature requires Rust 1.88 (via Arrow 60); default builds are unaffected.
 - **Avro Ingestion** *(Beta, opt-in)* — Ingest Avro records on ephemeral streams. Enable with `features = ["avro"]`, select via `.avro(schema_json)`. Build records as `AvroValue` and let the stream encode them against the writer schema (`AvroRecord`), or ingest pre-encoded datums via `AvroBytes`. See [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro). Note: the `avro` feature requires Rust 1.88 (via `apache-avro`); default builds are unaffected. Feature in development.
 - **Personal Access Token Authentication** *(Private Preview, opt-in)* — Authenticate with a Databricks personal access token via `.personal_access_token(token)`. Enable with `features = ["pat-auth"]`; see [Personal access token](#personal-access-token-private-preview-opt-in). Requires server-side enablement; not available for Arrow Flight streams yet; default builds are unaffected.
-- **Persistent Streams** *(opt-in, in development)* — Create a durable stream, save its `stream_id()`, and resume it later from the server's committed offset, even from a new process. Enable with `features = ["eos"]`; see [Persistent Stream](#persistent-stream-in-development-opt-in) and [`examples/json/persistent.rs`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/json/persistent.rs). JSON and compiled Protocol Buffers only. Default builds are unaffected.
+- **Persistent Streams** *(Beta, opt-in)* — Create a durable stream, save its `stream_id()`, and resume it later from the server's committed offset, even from a new process. Enable with `features = ["eos"]`; see [Persistent Stream](#persistent-stream-beta-opt-in) and [`examples/json/persistent.rs`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/json/persistent.rs). JSON and compiled Protocol Buffers only. Default builds are unaffected.
 - **Unary Ingestion** — For sparse traffic, send a batch in one request and get back once it is durable, without opening a stream. Create a client with `unary_client_builder()`; see [Unary Ingestion](#unary-ingestion-sparse-traffic).
 - **Zeroparser** *(opt-in)* — Zero-copy, single-pass protobuf parser for runtime-known schemas. Enable with `features = ["zeroparser"]`; see [`sdk/src/zeroparser/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/rust/sdk/src/zeroparser/README.md).
 
@@ -1034,9 +1034,9 @@ Avro can also be multiplexed by calling `.multiplexed(n)` after `.avro(schema)`;
 all managed sub-streams use the same writer schema. See the
 [`avro_multiplexed`](examples/avro/multiplexed.rs) example.
 
-#### Persistent Stream (in development, opt-in)
+#### Persistent Stream (Beta, opt-in)
 
-*(Requires `features = ["eos"]`. The API is in development and can change. JSON and compiled Protocol Buffers only.)*
+*(Requires `features = ["eos"]`. Beta: the API can change in a minor release. JSON and compiled Protocol Buffers only.)*
 
 A persistent stream has a durable identity on the server. Create one with `persistent_stream_builder()`
 and save its `stream_id()`:
@@ -1775,7 +1775,7 @@ Returns a fluent builder for creating ingestion streams. All setters can be call
 ```rust
 pub fn persistent_stream_builder(&self) -> PersistentStreamBuilder<'_>
 ```
-Returns a fluent builder for persistent streams. Requires `features = ["eos"]`; the API is in development. See [Persistent Stream](#persistent-stream-in-development-opt-in) for usage.
+Returns a fluent builder for persistent streams. Requires `features = ["eos"]`; the API is Beta. See [Persistent Stream](#persistent-stream-beta-opt-in) for usage.
 
 ```rust
 pub fn unary_client_builder(&self) -> UnaryClientBuilder<'_>
@@ -1866,7 +1866,7 @@ Configure ordinary gRPC streams with `ack_callback`; configure gRPC mux streams 
 
 ### `PersistentStreamBuilder`
 
-*(Requires `features = ["eos"]`; in development.)*
+*(Requires `features = ["eos"]`; Beta.)*
 
 Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. It also has a setter of its own:
 
@@ -1889,9 +1889,9 @@ Reconnects to an existing persistent stream. The table and record format must ma
 
 ### `PersistentStream`
 
-*(Requires `features = ["eos"]`; in development.)*
+*(Requires `features = ["eos"]`; Beta.)*
 
-An open persistent stream. See [Persistent Stream](#persistent-stream-in-development-opt-in) for usage.
+An open persistent stream. See [Persistent Stream](#persistent-stream-beta-opt-in) for usage.
 
 **Methods:**
 ```rust

@@ -52,7 +52,7 @@
   `resume()` on that builder a single attempt, so use a builder without it for `resume()`.
 
 - Added `PersistentStreamBuilder.offset_id_seed(seed)`, which sets the offset of the first
-  record of a new persistent stream (in development, like the rest of persistent streams).
+  record of a new persistent stream (Beta, like the rest of persistent streams).
   Without it the stream starts at 0, as before. A seed must be from 0 to 2^62; another value
   raises `ValueError`. A stream created with a seed above 0 reports `seed - 1` as its
   `resume_watermark`. It needs a server with seed support: a server without it ignores a
@@ -132,6 +132,8 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
+
+- Persistent streams are now in Beta. The API can still change in a minor release.
 
 - Corrected the `HeadersProvider` docs: the SDK uses the returned headers,
   subject to its metadata validation and encoding, and does not require an

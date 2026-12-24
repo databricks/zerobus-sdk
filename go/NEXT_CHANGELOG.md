@@ -45,7 +45,7 @@
   does not check it, and the server drops a non-ASCII `user-agent`. A blank id means no
   producer id, and the last `WithProducerID` wins.
 - Configure up to n first-open retries independently of reconnect retries for
-  gRPC and Arrow streams, and persistent streams (in development). Unset preserves
+  gRPC and Arrow streams, and persistent streams (Beta). Unset preserves
   existing behavior; zero fails fast. Before this option, the only way to stop
   first-open retries was to disable recovery, which also stops reconnects.
   (`RecoveryRetries = 0` means the default of 4 in Go, so it never limited them.)
@@ -88,6 +88,8 @@
 
 ### Documentation
 
+- Persistent streams are now in Beta. The API can still change in a minor release.
+
 - Clarified the custom `HeadersProvider` docs: the SDK uses the returned headers,
   subject to its metadata validation and encoding, and does not require an
   `authorization` header. On gRPC streams (JSON and Protobuf) the SDK does not add
@@ -124,7 +126,7 @@
 - Added `StreamConfigurationOptions.OffsetIDSeed` (`*int64`, nil by default) to set the
   offset of the first record of a new persistent stream, from 0 to 2^62. It is honored
   only by `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider`
-  (in development). A seed above 0 makes `ResumeWatermark()` return the seed minus
+  (Beta). A seed above 0 makes `ResumeWatermark()` return the seed minus
   one. Other calls return an error when it is set. The native ABI is unchanged.
 - Added `CreateRetries *uint32` to `StreamConfigurationOptions` and
   `ArrowStreamConfigurationOptions`. The FFI fields are appended to growable
