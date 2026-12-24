@@ -13,11 +13,15 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
     ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
 
 // Create SDK instance.
-await using var sdk = ZerobusSdk.CreateBuilder()
+using var builder = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
-    .ProducerId("orders-writer")
-    .Build();
+    .ProducerId("orders-writer");
+if (Environment.GetEnvironmentVariable("ZEROBUS_CA_FILE") is { Length: > 0 } caFile)
+{
+    builder.TlsCaCertificateFile(caFile);
+}
+await using var sdk = builder.Build();
 
 // Configure stream options (optional).
 var options = StreamConfigurationOptions.Default with

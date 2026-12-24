@@ -10,4 +10,8 @@ public interface IAsyncHeadersProvider
 {
     /// <summary>Returns fresh headers, observing the authentication lifetime token.</summary>
     Task<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken);
+
+    /// <summary>Returns optional raw binary metadata under lowercase keys ending in <c>-bin</c>.</summary>
+    Task<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?> GetBinaryHeadersAsync(CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyDictionary<string, ReadOnlyMemory<byte>>?>(null);
 }

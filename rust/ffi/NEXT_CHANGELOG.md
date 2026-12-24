@@ -25,6 +25,9 @@
   stream type exposes them, the unacknowledged records are available through
   the retrieval calls, so nothing is silently re-sent.
 
+- Added gRPC TLS settings for custom trust roots, mutual TLS and server name
+  overrides. Use `zerobus_alloc_binary_header_value` for raw binary metadata.
+
 - Added `zerobus_enable_stream_metrics` and `zerobus_stream_metric` for polling
   aggregate record, byte, reconnect and error counters.
 - Added `CStreamStats` snapshots through `zerobus_stream_stats`,
