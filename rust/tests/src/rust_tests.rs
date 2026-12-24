@@ -10238,6 +10238,60 @@ mod ffi_submission_order_tests {
         Ok(())
     }
 
+    /// A flush whose turn times out on a failed stream reports the stream's own error,
+    /// not the retryable flush timeout.
+    #[tokio::test]
+    async fn test_ffi_async_flush_turn_timeout_keeps_the_stream_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_async_flush_turn_error".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::invalid_argument("Permanent failure"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 100, 200).await;
+
+        let mut ingest = schedule_json_record(stream, r#"{"id":0}"#);
+        assert!(next_outcome(&mut ingest).await.success, "ingest failed");
+        // The stream fails on the server error before the flush starts.
+        let mut wait = schedule_wait(stream, 0);
+        let waited = next_outcome(&mut wait).await;
+        assert!(!waited.success, "wait must report the stream failure");
+        assert!(
+            !waited.is_retryable,
+            "the server error must be terminal: {waited:?}"
+        );
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut flush = schedule_flush(stream);
+        let flushed = next_outcome(&mut flush).await;
+        drop(held);
+
+        assert!(!flushed.success, "flush on a failed stream must fail");
+        assert_eq!(flushed.error_code, waited.error_code);
+        assert_eq!(
+            flushed.error_code,
+            zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+        );
+        assert!(
+            !flushed.is_retryable,
+            "a flush turn timeout must not hide the terminal error: {flushed:?}"
+        );
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
     /// A wait takes no turn: an acknowledged offset succeeds while a turn is held.
     #[tokio::test]
     async fn test_ffi_async_wait_takes_no_turn() -> Result<(), Box<dyn std::error::Error>> {

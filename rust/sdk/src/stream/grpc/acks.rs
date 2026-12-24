@@ -244,7 +244,8 @@ impl ZerobusStream {
     /// Ordered async flush for the FFI. Waits for its turn, snapshots the target offset
     /// after every earlier admitted ingest, then waits for acknowledgments. The turn wait
     /// and the acknowledgment wait share one `flush_timeout_ms` budget counted from the
-    /// ticket's submission. If the turn does not come in time, the flush covers nothing.
+    /// ticket's submission. If the turn does not come in time, the flush covers nothing and
+    /// fails with the flush timeout, or with the stream's own error if the stream failed.
     #[cfg(feature = "internal-arrow-c-data")]
     pub(crate) async fn flush_ordered(
         &self,
@@ -260,6 +261,12 @@ impl ZerobusStream {
                         error!(stream_id = %stream_id, table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
                     } else {
                         error!(table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
+                    }
+                    // Keep the failed stream's real cause over the retryable timeout.
+                    if self.is_closed.load(Ordering::Relaxed) {
+                        if let Some(cause) = self.stored_or_published_cause() {
+                            return Err(cause);
+                        }
                     }
                     return Err(ZerobusError::StreamClosedError(
                         GrpcStatus::deadline_exceeded("Flush timed out"),
