@@ -39,7 +39,7 @@ public enum ZerobusErrorCode
     /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>
     InvalidArgument = 9,
 
-    /// <summary>The Avro writer schema is invalid or unsupported.</summary>
+    /// <summary>The Avro writer schema or Arrow Flight schema is invalid or unsupported.</summary>
     InvalidSchema = 10,
 
     /// <summary>The server response was unexpected.</summary>

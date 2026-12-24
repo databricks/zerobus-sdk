@@ -53,6 +53,83 @@ batch returns `null`).
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
 
+## Arrow Flight ingestion
+
+Arrow Flight streams accept Apache Arrow `RecordBatch` values. The schema
+must match the target table and each batch. The default is Zstandard IPC
+compression. Batch ingestion queues work. Call
+`Flush()` after a loop to wait for acknowledgments. The `Async` variants use the
+native async interface.
+
+```csharp
+using Apache.Arrow;
+using Apache.Arrow.Types;
+using Databricks.Zerobus;
+
+var schema = new Schema.Builder()
+    .Field(f => f.Name("id").DataType(Int64Type.Default).Nullable(false)).Build();
+using var stream = sdk.CreateArrowStream(
+    "catalog.schema.table", schema, auth);
+for (int i = 0; i < 10; i++)
+{
+    using var batch = new RecordBatch(schema, [new Int64Array.Builder().Append(i).Build()], 1);
+    stream.IngestBatch(batch);
+}
+stream.Flush();
+```
+
+`Close()` flushes and closes the stream but leaves it available for
+`GetUnackedBatches()` on a failed or closed stream. Dispose every returned
+`RecordBatch` and dispose the stream when finished. Disposal logs close errors.
+Call `Close()` explicitly to observe them.
+
+The SDK depends on Apache.Arrow 23.0.0. Applications that reference Apache.Arrow
+directly should use the same version. `ArrowExtensions` accepts its schemas and batches.
+`IngestBatch` transfers Arrow-owned column buffers through the C Data interface
+for supported layouts. It falls back to IPC for custom memory or unsupported
+layouts. You can dispose a submitted batch immediately. Keep the underlying
+buffers immutable until acknowledgment. If you already have IPC bytes, pass
+a schema-only stream to `CreateArrowStream`, use `IngestIpcBatch` with one
+complete batch per stream, and read snapshots with `GetUnackedIpcBatches`.
+
+Use `ArrowStreamConfigurationOptions` to configure compression, recovery,
+in-flight limits and timeouts. Durations are nonnegative `TimeSpan` values
+in whole milliseconds. Cancellation stops a read or wait. Create, recreate,
+ingest and close honor cancellation before submission and then report the
+native result. See [ArrowBatch](examples/ArrowBatch) for a runnable example.
+
+### Recovering an Arrow stream
+
+After a stream fails and closes, `RecreateArrowStream` opens a replacement and
+replays its unacknowledged batches. It does not consume the old stream. Dispose
+the old stream after recreating it, then flush the replacement. If an ingest
+fails before the loop finishes, handle that batch and any remaining input
+separately. Replay covers only batches the stream accepted. Use the replacement for further
+recovery. A concurrent recreation or another recreation of the source after success
+raises a `ZerobusException`. A failed recreation can be retried from the source
+snapshot. If batches reached the server before an acknowledgment was lost or a
+replay failed, retrying can write those rows again.
+
+```csharp
+foreach (var batch in batches)
+    stream.IngestBatch(batch);
+
+try
+{
+    stream.Flush();
+}
+catch (ZerobusException) when (stream.IsClosed())
+{
+    using var replacement = sdk.RecreateArrowStream(stream);
+    stream.Dispose();
+    replacement.Flush();
+}
+```
+
+When the source imported C Data, recreation copies its unacknowledged batches.
+The replacement retains no foreign buffers from the source, so you can dispose
+the streams in either order. `RecreateArrowStreamAsync` behaves the same way.
+
 ## Installation
 
 ### NuGet (when published)

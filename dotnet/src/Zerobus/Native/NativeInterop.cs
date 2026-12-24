@@ -11,7 +11,7 @@ namespace Databricks.Zerobus.Native;
 /// Provides safe, managed wrappers around the raw P/Invoke layer.
 /// All methods convert <see cref="CResult"/> errors into <see cref="ZerobusException"/>.
 /// </summary>
-internal static class NativeInterop
+internal static partial class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
     private const string MissingPatFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";

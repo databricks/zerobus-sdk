@@ -41,7 +41,7 @@ namespace Databricks.Zerobus;
 ///     StreamAuth.OAuth(clientId, clientSecret));
 /// </code>
 /// </example>
-public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
+public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;

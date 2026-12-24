@@ -198,6 +198,19 @@
   without the feature raises a non-retryable `ZerobusException`. See
   `examples/AvroBatch`.
 
+- The SDK now requires Apache.Arrow 23.0.0, including for applications that
+  only use gRPC. The NuGet dependency is pinned to this exact version.
+  Align direct Apache.Arrow references before upgrading.
+- Added Arrow Flight streams with IPC schema and batch support, cancellation,
+  `TimeSpan` options, flush, close, and unacknowledged batch snapshots.
+
+- Added `ArrowExtensions` for Apache Arrow schemas and `RecordBatch` values.
+  Supported column layouts use the Arrow C Data interface. Record batches whose
+  column types differ from the declared schema fail before submission.
+
+- Added synchronous and asynchronous Arrow stream recreation with replay of
+  unacknowledged batches. A source can produce one successful replacement.
+
 ### Deprecations
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
@@ -397,6 +410,8 @@
 - The bundled native libraries enable `pat-auth` and `avro` for personal access token authentication and Avro ingestion.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
+- Added internal Arrow Flight native bindings, including async, C Data, and recreation calls.
+
 ### API Changes
 
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
@@ -405,6 +420,12 @@
   `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
   `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
   `TypedZerobusStream`.
+- Added `ZerobusSdk.CreateArrowStream` and `RecreateArrowStream` with
+  synchronous and asynchronous overloads, `ZerobusArrowStream`,
+  `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`,
+  `ArrowDictionaryHandling` and `ArrowExtensions`. The extensions accept
+  Apache Arrow `Schema` and `RecordBatch` values.
+
 - Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
   `ZerobusException.GrpcCode` (`int?`).
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
