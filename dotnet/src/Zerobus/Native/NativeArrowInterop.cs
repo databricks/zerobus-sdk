@@ -258,7 +258,7 @@ internal static class NativeArrowInterop
         bool scheduled;
         try
         {
-            // The FFI decodes the bytes before it returns, so the pin only needs to last for the call.
+            // The FFI decodes before it returns. A pin does not root a MemoryManager, so keep it alive.
             fixed (byte* ipcPtr = ipc.Span)
             {
 #if DEBUG
@@ -267,7 +267,6 @@ internal static class NativeArrowInterop
                 scheduled = NativeMethods.ArrowStreamIngestBatchAsync(
                     stream, ipc.IsEmpty ? &sentinel : ipcPtr, (nuint)ipc.Length, callback, IntPtr.Zero, ref result);
             }
-            // The pin does not root a MemoryManager, which may free its bytes when collected.
             MemoryMarshal.TryGetMemoryManager(ipc, out System.Buffers.MemoryManager<byte>? manager);
             GC.KeepAlive(manager);
         }
