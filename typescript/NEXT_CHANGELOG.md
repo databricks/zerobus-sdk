@@ -51,6 +51,13 @@
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
 
+- A `maxInflightRequests` value whose memory cannot be reserved now makes stream creation
+  reject with a non-retryable error. On 32-bit targets, so do `maxInflightRequests` above
+  268,435,455 and `maxInflightBatches` above 536,870,911. Before, a value whose memory could
+  not be reserved crashed the process. On 32-bit targets, a `maxInflightRequests` value above
+  536,870,911, and any `maxInflightBatches` value above its maximum, made stream creation
+  reject with a generic panic error.
+
 ### Documentation
 
 - Corrected the Avro value conventions in the README and `examples/avro/README.md`: a plain

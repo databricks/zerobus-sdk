@@ -39,7 +39,8 @@ const (
 // ArrowStreamConfigurationOptions contains configuration options for creating an Arrow Flight stream.
 type ArrowStreamConfigurationOptions struct {
 	// Maximum number of batches in-flight (pending acknowledgment) at once.
-	// Default: 1,000
+	// Default: 1,000. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on
+	// 32-bit targets (a larger value fails stream creation with a non-retryable error).
 	MaxInflightBatches uint64
 
 	// Enable automatic reconnects on retryable failures. When CreateRetries is nil,

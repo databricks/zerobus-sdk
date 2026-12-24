@@ -4,12 +4,26 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
+use crate::{ZerobusError, ZerobusResult};
+
 pub(crate) struct CapacityReservation(OwnedSemaphorePermit);
 
 #[derive(Debug, Error)]
 pub enum LandingZoneError {
     #[error("Attempted to remove non-observed element")]
     RemovingNonObservedElement,
+}
+
+/// Returns an empty deque with room for `capacity` items, or an error when the
+/// memory cannot be reserved.
+fn reserve_deque<T>(capacity: usize) -> ZerobusResult<VecDeque<T>> {
+    let mut deque = VecDeque::new();
+    deque.try_reserve_exact(capacity).map_err(|error| {
+        ZerobusError::InvalidArgument(format!(
+            "max_inflight_requests {capacity}: cannot reserve the landing zone: {error}"
+        ))
+    })?;
+    Ok(deque)
 }
 
 /// Internal state for the landing zone.
@@ -55,16 +69,28 @@ impl<T: Clone> LandingZone<T> {
     /// * `max_inflight_requests` - Maximum number of requests that can be in the landing zone
     ///   (both observed and unobserved) at any time. When this limit is reached, `add()`
     ///   calls will block until items are removed.
-    pub fn new(max_inflight_requests: usize) -> Self {
-        Self {
+    ///
+    /// Fails with a non-retryable `InvalidArgument` when the memory for the queues cannot be
+    /// reserved, instead of aborting the process. The caller keeps the value at or below
+    /// `Semaphore::MAX_PERMITS`, which `Semaphore::new` requires.
+    pub fn try_new(max_inflight_requests: usize) -> ZerobusResult<Self> {
+        let queue = reserve_deque(max_inflight_requests)?;
+        let observed_items = reserve_deque(max_inflight_requests)?;
+        let permits = reserve_deque(max_inflight_requests)?;
+        Ok(Self {
             state: Arc::new(std::sync::Mutex::new(LandingZoneState {
-                queue: VecDeque::with_capacity(max_inflight_requests),
-                observed_items: VecDeque::with_capacity(max_inflight_requests),
+                queue,
+                observed_items,
             })),
             new_item_notify: Arc::new(Notify::new()),
             semaphore: Arc::new(Semaphore::new(max_inflight_requests)),
-            permits: std::sync::Mutex::new(VecDeque::with_capacity(max_inflight_requests)),
-        }
+            permits: std::sync::Mutex::new(permits),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn new(max_inflight_requests: usize) -> Self {
+        Self::try_new(max_inflight_requests).expect("landing zone reservation")
     }
 
     /// Removes all items from the landing zone, both observed and unobserved.

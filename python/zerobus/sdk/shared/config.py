@@ -57,7 +57,11 @@ Args:
         A value other than RecordType.UNSPECIFIED must match that inferred format, else
         stream creation raises ValueError. Default: RecordType.UNSPECIFIED
     max_inflight_records: Maximum number of records that can be sent to the
-        server before waiting for acknowledgment. Default: 1000000
+        server before waiting for acknowledgment. Default: 1000000. On 32-bit
+        targets, a value above 268,435,455 makes stream creation raise a
+        non-retryable error. On any target, so does a value whose memory
+        cannot be reserved. On Linux, the OS can still kill the process
+        later if it overcommits memory.
     recovery: Whether to enable automatic recovery of the stream in case of
         failure (reconnects after an established stream is lost). With recovery off
         and create_retries unset, a refused first open is not retried. Default: True

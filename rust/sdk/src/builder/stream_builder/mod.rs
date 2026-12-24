@@ -394,6 +394,13 @@ impl<'a> StreamBuilder<'a> {
     /// For a multiplexed stream, this is a mux-wide budget. Each sub-stream
     /// receives `n / stream_count` capacity; any remainder is unused. The
     /// budget must be at least the number of sub-streams.
+    ///
+    /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
+    /// 32-bit targets. A larger value fails with a non-retryable error when
+    /// the stream is built, and so does a value below the maximum whose memory
+    /// cannot be reserved: the landing zone reserves about 32 bytes per
+    /// in-flight request. On Linux, the OS can still kill the process later if
+    /// it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -465,6 +472,12 @@ impl<'a> StreamBuilder<'a> {
     /// Set the maximum number of in-flight Arrow batches (Arrow streams only).
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
     /// unused. The budget must be at least the lane count.
+    ///
+    /// The maximum is 2,305,843,009,213,693,951 on 64-bit targets and lower on
+    /// 32-bit targets. A larger value fails with a non-retryable error when
+    /// the stream is built. For a mux, the maximum applies to each lane's
+    /// share. In-flight batches allocate nothing up front, so a huge value
+    /// below the maximum does not reserve memory.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;
@@ -598,6 +611,21 @@ impl<'a> StreamBuilder<'a> {
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),
             ));
         }
+        // gRPC streams reserve the landing zone from `max_inflight_requests`
+        // at build; reject a value above the maximum in validate(), before any
+        // setup work. Arrow streams use `max_inflight_batches` instead:
+        // `validate_arrow` rejects 0, and `build_arrow` and each stream check the
+        // maximum (a mux checks each lane's share in its `validate`).
+        #[cfg(not(feature = "arrow-flight"))]
+        crate::stream_options::check_max_inflight_requests(
+            self.settings.max_inflight_requests as u64,
+        )?;
+        #[cfg(feature = "arrow-flight")]
+        if !matches!(self.core.format, Some(FormatConfig::Arrow(_))) {
+            crate::stream_options::check_max_inflight_requests(
+                self.settings.max_inflight_requests as u64,
+            )?;
+        }
         #[cfg(feature = "arrow-flight")]
         if self.stats_exporter.is_some()
             && !matches!(self.core.format, Some(FormatConfig::Arrow(_)))
@@ -671,6 +699,10 @@ impl<'a> StreamBuilder<'a> {
     pub async fn build_arrow(self) -> ZerobusResult<ZerobusArrowStream> {
         self.validate_common()?;
         let schema = self.validate_arrow()?;
+        // A huge bound panics the bounded channel and the semaphore.
+        crate::stream_options::check_max_inflight_batches(
+            self.settings.max_inflight_batches as u64,
+        )?;
         self.warn_arrow_ignored_options();
 
         let headers_provider = self.resolve_headers_provider()?;
@@ -725,8 +757,11 @@ impl<'a> StreamBuilder<'a> {
             ));
         }
 
-        // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in the
-        // shared validate() since it's irrelevant to JSON/proto build().
+        // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in
+        // the shared validate() since it is irrelevant to JSON/proto build().
+        // The upper bound is checked per stream: a multiplexed stream divides
+        // this budget across its lanes and checks each lane's share before any
+        // lane opens.
         if self.settings.max_inflight_batches == 0 {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".into(),

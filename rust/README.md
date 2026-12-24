@@ -983,7 +983,8 @@ accepts one batch encoded as Arrow IPC via `ingest_ipc_batch()`. Both return a
 `MessageId` containing the lane and its local batch offset. There is no global
 ordering. A selected lane waits up to 30 seconds for capacity; a capacity timeout
 leaves the mux usable. `max_inflight_batches / stream_count` bounds pending
-batches on each lane, with any remainder unused. The budget must cover all lanes.
+batches on each lane, with any remainder unused. The budget must cover all lanes. The
+`max_inflight_batches` maximum applies to each lane's share.
 
 Retryable failures recover within the affected lane. An observed terminal lane
 failure poisons new ingestion, while `wait_for_message_id()` remains lane-specific
@@ -1369,7 +1370,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
+| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built, and so does a value below the maximum whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory. |
 | `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1386,7 +1387,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
+| `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built. In-flight batches allocate nothing up front. |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |

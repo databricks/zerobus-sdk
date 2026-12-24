@@ -285,6 +285,14 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of requests that can be sending or pending
+    /// acknowledgement at any given time. Default 1,000,000.
+    ///
+    /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
+    /// targets: a larger value fails with a non-retryable error before any
+    /// connection is opened, and so does a value below the maximum whose
+    /// memory cannot be reserved. On Linux, the OS can still kill the process
+    /// later if it overcommits memory.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -484,15 +492,16 @@ impl CStreamConfigurationOptions {
         self.has_offset_id_seed.then_some(self.offset_id_seed)
     }
 
-    /// Returns `max_inflight_requests` as the core's `usize`.
+    /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
+    /// core maximum: no landing zone deque holds more than `isize::MAX` bytes,
+    /// and a huge value panics `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
-        usize::try_from(self.max_inflight_requests).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                self.max_inflight_requests,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
+            self.max_inflight_requests,
+        )?;
+        // The cast is safe after the check: on 32-bit targets the maximum is
+        // below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
+        Ok(self.max_inflight_requests as usize)
     }
 
     /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or

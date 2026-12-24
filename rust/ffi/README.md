@@ -158,6 +158,13 @@ larger ingest call fails with a non-retryable error before any send; the
 false, the core default of 10,420,224 bytes applies. A value above the default
 passes this check, but the server rejects a request above 10 MiB.
 
+`max_inflight_requests` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
+32-bit targets) fails stream creation with a non-retryable
+`ZEROBUS_ERROR_INVALID_ARGUMENT`, and so does a value below the maximum whose memory cannot
+be reserved; on Linux, the OS can still kill the process later if it overcommits memory.
+`CArrowStreamConfigurationOptions.max_inflight_batches` above 2,305,843,009,213,693,951 on
+64-bit targets (536,870,911 on 32-bit targets) fails the same way.
+
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 `zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
 same size and `bool` rules; its minimum `struct_size` is the end of

@@ -709,7 +709,7 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; at most 4,294,967,295 on a 32-bit process |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |

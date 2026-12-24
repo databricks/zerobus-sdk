@@ -298,6 +298,10 @@ impl ZerobusArrowStream {
                 "max_inflight_batches must be greater than 0".to_string(),
             ));
         }
+        // A huge bound panics the bounded channel and the semaphore, which
+        // reject a capacity above `Semaphore::MAX_PERMITS`. The check caps the
+        // maximum at it, which matters on 32-bit targets (536,870,911 there).
+        crate::stream_options::check_max_inflight_batches(options.max_inflight_batches as u64)?;
 
         let validation_started_at = Instant::now();
         configured_deadline(

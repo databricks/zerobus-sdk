@@ -8738,6 +8738,133 @@ mod stream_builder_tests {
         assert_eq!(mock_server.get_connection_count().await, 0);
         assert!(mock_server.get_auth_headers().await.is_empty());
     }
+
+    /// A `max_inflight_requests` above the core maximum must be rejected before
+    /// any connection: the landing zone reserves 32 bytes per slot, and a huge
+    /// value panics `Semaphore::new`.
+    #[tokio::test]
+    async fn test_max_inflight_requests_above_limit_rejected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let limit: usize = databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        for value in [limit + 1, usize::MAX] {
+            // Rejected before any connection attempt.
+            let error = match sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(value)
+                .build()
+                .await
+            {
+                Ok(_) => panic!("a value above the maximum must be rejected"),
+                Err(error) => error,
+            };
+
+            assert!(!error.is_retryable(), "{error:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                if message == &format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    value
+                )),
+                "{error:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// A value below the maximum whose landing zone memory cannot be reserved
+    /// fails stream creation with a non-retryable error before any connection,
+    /// instead of aborting the process. 2^55 slots need 2^60 bytes, more than
+    /// any 64-bit address space.
+    #[cfg(target_pointer_width = "64")]
+    #[tokio::test]
+    async fn test_max_inflight_requests_unreservable_value_fails_create(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let value: usize = 1 << 55;
+        assert!(value <= databricks_zerobus_ingest_sdk::internal::MAX_INFLIGHT_REQUESTS_LIMIT);
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(value)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("an unreservable value must fail stream creation"),
+            Err(error) => error,
+        };
+
+        assert!(!error.is_retryable(), "{error:?}");
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(message)
+            if message.starts_with(&format!(
+                "max_inflight_requests {value}: cannot reserve the landing zone"
+            ))),
+            "{error:?}"
+        );
+
+        Ok(())
+    }
+
+    /// A large value below the core crash bound is accepted end to end. The
+    /// landing zone reserves about 320 MiB once, then the open fails to
+    /// reach the unreachable endpoint; the failure must be that endpoint's
+    /// connection error, not the limit's InvalidArgument.
+    #[tokio::test]
+    async fn test_max_inflight_requests_large_value_accepted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let limit: usize = 10_000_000;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(limit)
+            .recovery(false)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("the unreachable endpoint must fail the open"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::Unavailable),
+            "the large value must pass the guard; expected the closed endpoint's \
+             connection error, got {error:?}"
+        );
+
+        Ok(())
+    }
 }
 
 /// `create_retries` bounds only the first open of a gRPC stream, `recreate_stream`

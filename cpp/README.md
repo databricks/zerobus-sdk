@@ -508,7 +508,7 @@ the FFI defaults.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
+| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails stream creation with a non-retryable error, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | `bool` | `true` | Enable reconnects; when `create_retries` is unset, disabling recovery also disables retries on the first open. An explicit `create_retries` still applies when recovery is disabled |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -525,7 +525,7 @@ the FFI defaults.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
+| `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight. Maximum 2,305,843,009,213,693,951 on 64-bit targets and lower on 32-bit targets: a larger value fails stream creation with a non-retryable error |
 | `recovery` | `bool` | `true` | Enable reconnects; when `create_retries` is unset, disabling recovery also disables retries on the first open. An explicit `create_retries` still applies when recovery is disabled |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |

@@ -308,3 +308,20 @@ async fn mux_build_applies_shared_settings() {
     assert!(result.is_err(), "a failed setup must not be retried");
     assert_eq!(server.connection_count(), 1);
 }
+
+#[tokio::test]
+async fn mux_wide_max_inflight_batches_is_checked_per_lane() {
+    let (server, endpoint) = start_mock_flight_server().await.unwrap();
+    let sdk = sdk(endpoint);
+    // usize::MAX / 8 is exactly the per-stream maximum, so every lane opens.
+    let mut mux = builder(&sdk)
+        .max_inflight_batches(usize::MAX)
+        .multiplexed(8)
+        .build_arrow()
+        .await
+        .unwrap();
+    mux.ingest_batch(batch(&[1])).await.unwrap();
+    mux.flush().await.unwrap();
+    mux.close().await.unwrap();
+    assert_eq!(server.connection_count(), 8);
+}

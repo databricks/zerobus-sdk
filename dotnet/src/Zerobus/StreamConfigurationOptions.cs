@@ -18,8 +18,12 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
     /// <c>null</c> uses the SDK default.
-    /// Default: 1,000,000. On a 32-bit process, values above 4,294,967,295 are rejected
-    /// when creating a stream.
+    /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455
+    /// on a 32-bit process (a larger value fails stream creation with a non-retryable
+    /// <see cref="ZerobusException"/>, and so does a value below the maximum whose memory
+    /// cannot be reserved; on Linux, the OS can still kill the process later if it overcommits
+    /// memory). On a 32-bit process, a value above 4,294,967,295 makes stream creation
+    /// throw <see cref="System.ArgumentOutOfRangeException"/> instead.
     /// </summary>
     public ulong? MaxInflightRequests { get; init; }
 

@@ -147,6 +147,25 @@
   `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
   no longer return a retryable timeout error for an offset that the server acknowledged
   just before the timeout, so a retry does not write the record twice.
+- `CStreamConfigurationOptions.max_inflight_requests` above 576,460,752,303,423,487 on
+  64-bit targets and `CArrowStreamConfigurationOptions.max_inflight_batches` above
+  2,305,843,009,213,693,951 on 64-bit targets (both lower on 32-bit targets: 268,435,455
+  and 536,870,911) now fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not
+  retryable). Before, a `max_inflight_requests` value up to 1,152,921,504,606,846,975 on
+  64-bit targets (536,870,911 on 32-bit targets) aborted the process with no `CResult`
+  written; a larger one, and any `max_inflight_batches` value above its maximum,
+  panicked the core, which the sync creates reported as `ZEROBUS_ERROR_PANIC`. A value
+  below the maximum whose memory cannot be reserved also fails stream creation with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`; on Linux, the OS can still kill the process later
+  if it overcommits memory. In-flight batches allocate nothing up front.
+- The async entry points whose completion callback must run exactly once — the
+  stream-create entry points (OAuth, `CStreamAuth`, personal access token,
+  headers provider), recreate, ingest (single record and batch, protobuf and
+  JSON), `wait_for_offset_async`, `flush_async`, `get_unacked_records_async`,
+  and `close_async` — now catch a panic in their background task and report it
+  once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
+  callback always runs exactly once instead of leaving the caller waiting
+  forever.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
