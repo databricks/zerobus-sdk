@@ -57,22 +57,14 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             // PROTO: the record arrives pre-encoded in record_bytes; the stream needs the record
             // message's DescriptorProto. JSON: the SDK ingests the record string directly, no
             // descriptor. Only these two are wired (see EnsureSupported).
-            var recordType = request.Format == RecordFormat.Proto ? RecordType.Proto : RecordType.Json;
-            ReadOnlyMemory<byte>? descriptor = request.Format == RecordFormat.Proto
-                ? new ReadOnlyMemory<byte>(ExtractRecordDescriptor(request.FileDescriptorProtoBytes))
-                : null;
-#pragma warning disable ZEROBUS0001 // The harness exercises the untyped stream for both formats.
-            var options = StreamConfigurationOptions.Default with { RecordType = recordType };
-#pragma warning restore ZEROBUS0001
-            var tableProperties = new TableProperties(request.TablePath, descriptor);
-
-#pragma warning disable ZEROBUS0001 // The harness exercises the untyped stream for both formats.
-            var stream = await sdk.CreateStreamAsync(
-                tableProperties, StreamAuth.Headers(NoAuthHeadersProvider.Instance), options);
-#pragma warning restore ZEROBUS0001
+            var auth = StreamAuth.Headers(NoAuthHeadersProvider.Instance);
+            TypedZerobusStream stream = request.Format == RecordFormat.Proto
+                ? await sdk.CreateProtoStreamAsync(new TableProperties(request.TablePath,
+                    ExtractRecordDescriptor(request.FileDescriptorProtoBytes)), auth)
+                : await sdk.CreateJsonStreamAsync(new TableProperties(request.TablePath), auth);
 
             var streamId = $"stream-{Interlocked.Increment(ref _nextStreamId) - 1}";
-            _streams[streamId] = new StreamEntry(sdk, stream, request.Format);
+            _streams[streamId] = new StreamEntry(sdk, stream);
             return new CreateStreamResponse { StreamId = streamId };
         }
         catch (ZerobusException e)
@@ -93,9 +85,12 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             // PROTO: forward the orchestrator's pre-encoded bytes. JSON: the SDK encodes the string itself.
             async entry => new IngestRecordResponse
             {
-                Offset = entry.Format == RecordFormat.Proto
-                    ? await entry.Stream.IngestRecordAsync(request.RecordBytes.ToByteArray())
-                    : await entry.Stream.IngestRecordAsync(request.RecordJson),
+                Offset = entry.Stream switch
+                {
+                    ProtoZerobusStream proto => await proto.IngestRecordAsync(request.RecordBytes.ToByteArray()),
+                    JsonZerobusStream json => await json.IngestRecordAsync(request.RecordJson),
+                    _ => throw new InvalidOperationException("Unexpected stream type"),
+                },
             },
             error => new IngestRecordResponse { Error = error });
 
@@ -107,7 +102,7 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                 // One call to the SDK's batch ingest; it returns the single offset for the batch.
                 // PROTO forwards the pre-encoded bytes (byte[][] overload); JSON goes to string[].
                 long offset;
-                if (entry.Format == RecordFormat.Proto)
+                if (entry.Stream is ProtoZerobusStream proto)
                 {
                     if (request.RecordBytes.Count == 0)
                     {
@@ -115,12 +110,12 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                             "record_bytes must contain at least one record"));
                     }
 
-                    offset = (await entry.Stream.IngestRecordsAsync(
+                    offset = (await proto.IngestRecordsAsync(
                         request.RecordBytes.Select(b => b.ToByteArray()).ToArray()))
                         ?? throw new RpcException(new Status(StatusCode.Internal,
                             "batch ingest returned no offset"));
                 }
-                else
+                else if (entry.Stream is JsonZerobusStream json)
                 {
                     if (request.RecordJson.Count == 0)
                     {
@@ -128,9 +123,13 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                             "record_json must contain at least one record"));
                     }
 
-                    offset = (await entry.Stream.IngestRecordsAsync(request.RecordJson.ToArray()))
+                    offset = (await json.IngestRecordsAsync(request.RecordJson.ToArray()))
                         ?? throw new RpcException(new Status(StatusCode.Internal,
                             "batch ingest returned no offset"));
+                }
+                else
+                {
+                    throw new InvalidOperationException("Unexpected stream type");
                 }
 
                 return new IngestRecordsResponse { Offset = offset };
@@ -266,7 +265,7 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                     "TODO(conformance): GRPC + ARROW is not a valid pairing; ARROW rides ARROW_FLIGHT"));
             case (Protocol.ArrowFlight, _):
                 throw new RpcException(new Status(StatusCode.Unimplemented,
-                    "TODO(conformance): ARROW_FLIGHT protocol not implemented in the .NET harness yet (the .NET wrapper does not expose Arrow Flight)"));
+                    "TODO(conformance): ARROW_FLIGHT protocol not implemented in the .NET harness yet"));
             default:
                 throw new RpcException(new Status(StatusCode.InvalidArgument,
                     "protocol and format must be specified"));
@@ -303,18 +302,13 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         _ => new RpcException(new Status(StatusCode.Internal, e.Message)),
     };
 
-    #pragma warning disable ZEROBUS0001 // The entry stores the untyped stream.
-    private sealed class StreamEntry(ZerobusSdk sdk, ZerobusStream stream, RecordFormat format)
+    private sealed class StreamEntry(ZerobusSdk sdk, TypedZerobusStream stream)
     {
         /// <summary>The SDK is kept alive for as long as the stream it created.</summary>
         public ZerobusSdk Sdk { get; } = sdk;
-        public ZerobusStream Stream { get; } = stream;
-
-        /// <summary>The record format the stream was created with; selects the ingest field (PROTO -> bytes, JSON -> string).</summary>
-        public RecordFormat Format { get; } = format;
+        public TypedZerobusStream Stream { get; } = stream;
 
         /// <summary>Set once the stream and its SDK have been disposed.</summary>
         public bool Disposed { get; set; }
     }
-    #pragma warning restore ZEROBUS0001
 }

@@ -32,7 +32,7 @@ class Capability:
 
 
 # What each SDK ships (gate 2), independent of what the conformance harness wires (see WIRED).
-# Avro ships on rust/python/typescript/java/dotnet; Arrow Flight ships on rust/python/go/cpp/typescript/java.
+# Avro ships on rust/python/typescript/java/dotnet. Arrow Flight also ships on go/cpp.
 # purec is unreleased and has no harness, so it is intentionally absent.
 CAPABILITIES = {
     "rust": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
@@ -41,7 +41,7 @@ CAPABILITIES = {
     "typescript": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "java": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "cpp": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "arrow"})),
-    "dotnet": Capability(frozenset({"grpc"}), frozenset({"proto", "json", "avro"})),
+    "dotnet": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "purego": Capability(frozenset({"grpc"}), frozenset({"proto", "json"})),
 }
 
@@ -57,9 +57,9 @@ WIRED = frozenset(
     | {("dotnet", "grpc", "proto"), ("dotnet", "grpc", "json")}
     # json wired for the pure-Go harness (the SDK takes the record string unchanged)
     | {("purego", "grpc", "json")}
-    # avro wired only where supported (rust, python)
+    # Avro is wired only for rust and python.
     | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
-    # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)
+    # Arrow Flight is wired for rust/python/java/typescript.
     | {(sdk, "arrow_flight", "arrow") for sdk in ("rust", "python", "java", "typescript")}
     # json wired for typescript (the harness hands record_json to the SDK unchanged)
     | {("typescript", "grpc", "json")}
