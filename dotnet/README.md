@@ -696,10 +696,14 @@ for (int i = 0; i < 5; i++)
 stream.Flush();
 ```
 
-See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
-Run it with `dotnet run -- async` to use an async token supplier.
+See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated)
+for a runnable version with an async token supplier.
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+
+To supply the identity-provider token asynchronously, pass an async supplier to
+`StreamAuth.Federated` with a cancellation token; see [`StreamAuth`](#streamauth).
+For custom request headers, pass the token to `StreamAuth.Headers(provider, cancellationToken)`.
 
 #### Avro streams (Beta)
 
@@ -982,10 +986,13 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
 instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK
-blocking-pool thread. It currently passes `CancellationToken.None`, so bound your
-own wait, for example with a timeout on the `HttpClient`. A timeout is a permanent
-failure unless you rethrow it as a retryable `ZerobusException`.
-A provider that implements only `GetHeaders()` needs no change.
+blocking-pool thread. It passes the token given to `StreamAuth.Headers(provider, cancellationToken)`,
+or `CancellationToken.None` with `StreamAuth.Headers(provider)`. Bound your own wait as well,
+for example with a timeout on the `HttpClient`. A timeout is a permanent
+failure unless you rethrow it as a retryable `ZerobusException`. Cancel the token only once the
+streams that use this value are closed. After cancellation, a reconnect that needs another header
+fetch, even during a final `Flush()` or `Close()`, fails instead of calling the provider again. A
+provider that implements only `GetHeaders()` needs no change.
 While either method runs, it holds one of the SDK's blocking-pool threads, not a
 native runtime worker, so a slow fetch does not delay other streams. It still delays
 later header fetches for the same stream.
@@ -1035,7 +1042,11 @@ var custom = StreamAuth.Headers(new CustomHeadersProvider());
 var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
 var account = StreamAuth.Federated(() => GetIdpToken());
 var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
-var accountAsync = StreamAuth.Federated(cancellationToken => GetIdpTokenAsync(cancellationToken));
+
+// Asynchronous forms, with a cancellation token shared by every stream that reuses the value.
+var customAsync = StreamAuth.Headers(new CustomHeadersProvider(), cancellationToken);
+var accountAsync = StreamAuth.Federated(ct => GetIdpTokenAsync(ct), cancellationToken);
+var workloadAsync = StreamAuth.Federated(ct => GetIdpTokenAsync(ct), clientId, cancellationToken);
 ```
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
@@ -1057,12 +1068,22 @@ create or recovery, which may retry it. An exception is retryable unless it is a
 with `IsRetryable` false.
 
 The supplier can also be a `Func<CancellationToken, Task<string>>`, as in `accountAsync` above.
-A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, matches no
-overload and does not compile. The SDK starts the task with no
-synchronization context and blocks a native thread until it ends. It currently passes
-`CancellationToken.None`, so set a timeout on the IdP request.
-A faulted or canceled task follows the same rules as an exception, and a null task is a
-non-retryable error.
+A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, does not match an
+overload. The SDK starts the task without a synchronization context, passes the optional token,
+and blocks a native thread until it ends. A null task is a non-retryable error; a faulted or
+canceled task follows the exception rules above, except when the supplied token is canceled.
+
+The SDK does not interrupt the supplier, so it must observe the token and bound its own waits.
+Once the token is canceled, the SDK does not call the supplier again, and later creates and
+recoveries needing new credentials fail with a non-retryable error. A recovery on a stream whose
+earlier call is still running waits for that call first, so an attempt can time out and be retried
+before it fails. If an already-running call throws `OperationCanceledException` after cancellation,
+it gets the same error. Other exceptions keep their usual classification. A cached federated
+token can still serve creates and recoveries until it expires, or longer with workload identity
+while another value with the same client ID refreshes it. With `TokenCacheEnabled(false)`, every
+create and recovery that starts after the cancel fails. Cancel only once the streams that use this
+value are closed. A reconnect that needs a new token, even during a final `Flush()` or `Close()`,
+fails instead of fetching one.
 
 While a recreate opens a replacement for the stream a headers provider or token supplier
 authenticates, the provider or supplier may close or dispose that source stream, but keep

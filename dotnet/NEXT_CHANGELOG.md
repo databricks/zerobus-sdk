@@ -262,12 +262,11 @@
   authentication (account federation, and workload identity with a client ID).
   The supplier returns an identity-provider token and must be thread-safe.
   See `examples/JsonFederated`.
-- Added `StreamAuth.Federated(Func<CancellationToken, Task<string>>)` and
-  `StreamAuth.Federated(Func<CancellationToken, Task<string>>, clientId)` for an
-  asynchronous identity-provider token supplier. The SDK starts the task with no
-  synchronization context and blocks a native thread until it ends. It currently
-  passes `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
-  the sync supplier's rules; a null task is a non-retryable error.
+- Added `StreamAuth.Federated` overloads for an asynchronous identity-provider token
+  supplier. The supplier receives the optional `CancellationToken` passed to
+  `Federated`. The SDK starts the task without a synchronization context and blocks a
+  native thread until it ends. Errors follow the sync supplier's rules; a null task is
+  a non-retryable error.
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
@@ -324,7 +323,8 @@
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
   synchronous, so an SDK blocking-pool thread waits for the returned value either way. The
-  SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
+  SDK passes the token given to `StreamAuth.Headers(provider, cancellationToken)`, or
+  `CancellationToken.None` with `StreamAuth.Headers(provider)`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
@@ -371,6 +371,13 @@
   without the feature raises a non-retryable `ZerobusException`. Avro streams report
   the gauges and errors counter with stream kind `avro`. See
   `examples/AvroBatch`.
+- Added optional cancellation tokens to asynchronous `StreamAuth.Federated` and
+  `StreamAuth.Headers`; headers pass the token to `IHeadersProvider.GetHeadersAsync`.
+  Cancellation stops new supplier calls; requests needing new credentials fail
+  non-retryably. A still-valid cached federated token can serve creates and recoveries
+  until it expires, or longer while another value with the same workload identity
+  client ID refreshes it. With `TokenCacheEnabled(false)`, creates and recoveries
+  that start after a federated supplier is canceled fail.
 
 ### Deprecations
 
@@ -603,8 +610,8 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`. Both `Federated`
-  overloads take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
-  supplier.
+  forms take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
+  supplier; the async forms accept an optional cancellation token.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
@@ -658,3 +665,4 @@
 - Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
   `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
   `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
+- Added an optional cancellation token to `StreamAuth.Headers`.
