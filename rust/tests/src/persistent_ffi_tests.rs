@@ -789,6 +789,46 @@ fn proto_batch_accepts_a_null_pointer_for_an_empty_record() {
 }
 
 #[test]
+fn empty_batches_reject_a_null_stream() {
+    let json = CString::new("{}").unwrap();
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_persistent_stream_ingest_json_records(
+            ptr::null_mut(),
+            [json.as_ptr()].as_ptr(),
+            0,
+            &mut result,
+        ),
+        -1
+    );
+    assert!(!result.success && !result.is_retryable);
+    assert_eq!(
+        result.error_code,
+        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+    );
+    assert!(take_error(&mut result).is_some());
+
+    let bytes = [0u8];
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_persistent_stream_ingest_proto_records(
+            ptr::null_mut(),
+            [bytes.as_ptr()].as_ptr(),
+            [bytes.len()].as_ptr(),
+            0,
+            &mut result,
+        ),
+        -1
+    );
+    assert!(!result.success && !result.is_retryable);
+    assert_eq!(
+        result.error_code,
+        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+    );
+    assert!(take_error(&mut result).is_some());
+}
+
+#[test]
 fn empty_batch_returns_minus_two() {
     let env = Env::new();
     let opts = options(RECORD_TYPE_JSON);

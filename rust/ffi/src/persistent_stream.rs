@@ -641,6 +641,7 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_record(
 
 /// Ingest a batch of protobuf records. The core assigns one offset to the whole
 /// batch. Returns that offset, -2 for an empty batch, or -1 on error.
+/// An empty batch still requires a valid stream and non-null array pointers.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
     stream: *mut CZerobusPersistentStream,
@@ -659,10 +660,6 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
             );
             return -1;
         }
-        if num_records == 0 {
-            write_success_result(result);
-            return -2; // Empty batch
-        }
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
@@ -670,6 +667,10 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
                 return -1;
             }
         };
+        if num_records == 0 {
+            write_success_result(result);
+            return -2; // Empty batch
+        }
 
         let payloads: Vec<EncodedRecord> = unsafe {
             let records_slice = std::slice::from_raw_parts(records, num_records);
@@ -686,6 +687,7 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
 
 /// Ingest a batch of JSON records. The core assigns one offset to the whole
 /// batch. Returns that offset, -2 for an empty batch, or -1 on error.
+/// An empty batch still requires a valid stream and non-null array pointers.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_ingest_json_records(
     stream: *mut CZerobusPersistentStream,
@@ -703,10 +705,6 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_records(
             );
             return -1;
         }
-        if num_records == 0 {
-            write_success_result(result);
-            return -2; // Empty batch
-        }
         let stream_ref = match validate_persistent_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
@@ -714,6 +712,10 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_records(
                 return -1;
             }
         };
+        if num_records == 0 {
+            write_success_result(result);
+            return -2; // Empty batch
+        }
 
         let json_vec: Result<Vec<EncodedRecord>, (&'static str, bool)> = unsafe {
             let json_slice = std::slice::from_raw_parts(json_records, num_records);

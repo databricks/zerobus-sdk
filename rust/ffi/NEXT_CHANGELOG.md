@@ -209,6 +209,12 @@
   just before the timeout, so a retry does not write the record twice.
 
 - Async close now retains the stream until its completion callback returns. Closing no longer requires exclusive access to the native handle. Overlapping closes report the same flush result.
+- Behavior change (no API change): JSON, protobuf and Avro batch ingestion now
+  reject a null stream even for an empty batch. This includes JSON and protobuf
+  batches on persistent streams. Skip the call when the batch is empty, or
+  pass a valid stream. A null stream now yields `ZEROBUS_ERROR_INVALID_POINTER`
+  on the calling thread. An async call returns false without invoking its callback.
+- Async gRPC and schema calls write the scheduling result before a completion callback can run.
 
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
