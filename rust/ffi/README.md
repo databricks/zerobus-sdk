@@ -212,11 +212,11 @@ also returns false for null, empty or malformed IPC, a schema mismatch, or an em
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
 return, so the caller can then release the IPC bytes. Sequential async calls on one
-stream are admitted in submission order. Concurrent calls from different threads have no
-defined relative order. Their callbacks can run in a different order. A callback offset
-means the batch is queued, not durable. Callbacks run on SDK runtime threads; hand
-blocking FFI work, such as flush, close or wait, to another thread. Arrow free is permitted from a completion callback under
-its documented restrictions.
+stream are admitted in submission order. Concurrent calls from different threads have
+no defined relative order. Their callbacks can run in a different order. A callback
+offset means the batch is queued, not durable. Callbacks run on SDK runtime threads;
+hand blocking FFI work, such as flush, close or wait, to another thread. Arrow free is
+permitted from a completion callback under its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
@@ -228,7 +228,11 @@ every ingest callback has run, then call `zerobus_arrow_stream_close` or wait fo
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
 `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
 An async flush or close covers earlier sequentially submitted async ingests that succeed,
-even if their callbacks have not run. A wait or flush still running when close starts can
+even if their callbacks have not run. The wait for earlier calls and the flush or close
+share one `flush_timeout_ms` budget, counted from the call. When the budget runs out, a
+flush reports the flush timeout. A close publishes anyway, so an ingest still blocked
+on capacity fails with a closed error. The close then succeeds only if the batches it
+covers are already acknowledged. A wait or flush still running when close starts can
 fail; use the close result instead. Synchronous calls are not ordered with async calls.
 Before a synchronous flush or close, wait for all earlier ingest callbacks.
 

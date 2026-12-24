@@ -797,14 +797,28 @@ impl ZerobusArrowStream {
         crate::internal::arrow_admission::Ticket::issue(&self.ffi_admission)
     }
 
+    /// The deadline of an async call: `flush_timeout_ms` after it was submitted. Its
+    /// admission wait and its own operation share this one budget.
+    #[cfg(feature = "internal-arrow-c-data")]
+    fn admission_deadline(&self, submitted_at: Instant) -> ZerobusResult<Instant> {
+        configured_deadline(
+            submitted_at,
+            Duration::from_millis(self.options.flush_timeout_ms),
+            "flush_timeout_ms",
+        )
+    }
+
     /// Internal method to wait for a specific offset to be acknowledged.
-    /// Used by both `flush()` and `wait_for_offset()`.
+    /// Used by `flush()`, `wait_for_offset()` and the ordered async waits. The wait
+    /// ends `flush_timeout_ms` after `started_at`.
     async fn wait_for_offset_internal(
         &self,
         offset_to_wait: OffsetId,
         operation_name: &str,
+        started_at: Instant,
     ) -> ZerobusResult<()> {
-        let flush_timeout = Duration::from_millis(self.options.flush_timeout_ms);
+        let remaining = Duration::from_millis(self.options.flush_timeout_ms)
+            .saturating_sub(started_at.elapsed());
         let mut offset_rx = self.last_ack_tx.subscribe();
         let mut error_rx = self.server_error_rx.clone();
 
@@ -866,7 +880,7 @@ impl ZerobusArrowStream {
             }
         };
 
-        match timeout(flush_timeout, wait_future).await {
+        match timeout(remaining, wait_future).await {
             Ok(result) => result,
             Err(_) => {
                 #[cfg(feature = "test-hooks")]
@@ -941,12 +955,18 @@ impl ZerobusArrowStream {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
-        self.flush_with_admission(|| {}).await
+        self.flush_with_admission(None, || {}).await
     }
 
-    pub(crate) async fn flush_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
+    /// Flush body shared by sync and ordered async calls. `submitted_at` starts the
+    /// acknowledgment wait's budget for ordered calls; sync calls start it here.
+    #[instrument(name = "flush", level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    pub(crate) async fn flush_with_admission<F: FnOnce()>(
+        &self,
+        submitted_at: Option<Instant>,
+        admitted: F,
+    ) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
         let target_offset = {
@@ -980,7 +1000,29 @@ impl ZerobusArrowStream {
         // Defer to the waiter (no early is_closed check): it applies ack-vs-closure
         // precedence, so a target acknowledged just before closure resolves as Ok(())
         // instead of a generic "stream is closed" error.
-        self.wait_for_offset_internal(target_offset, "Flush").await
+        self.wait_for_offset_internal(
+            target_offset,
+            "Flush",
+            submitted_at.unwrap_or_else(Instant::now),
+        )
+        .await
+    }
+
+    /// Ordered async flush: waits for its turn, then flushes. If the turn takes the whole
+    /// budget, flush fails with the flush timeout error and never snapshots a target.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn flush_ordered(
+        &self,
+        ticket: crate::internal::arrow_admission::Ticket,
+    ) -> ZerobusResult<()> {
+        let submitted_at = ticket.issued_at();
+        let deadline = self.admission_deadline(submitted_at)?;
+        let Some(admission) = ticket.wait_until(deadline).await else {
+            error!(target: LOG_TARGET, "Flush timed out before its admission turn");
+            return Err(CloseCoordinator::flush_timeout_error());
+        };
+        self.flush_with_admission(Some(submitted_at), move || drop(admission))
+            .await
     }
 
     /// Waits asynchronously for the cumulative acknowledgment watermark to reach an offset.
@@ -1020,7 +1062,23 @@ impl ZerobusArrowStream {
     /// # }
     /// ```
     pub async fn wait_for_offset(&self, offset: OffsetId) -> ZerobusResult<()> {
-        self.wait_for_offset_internal(offset, "Waiting for acknowledgement")
+        self.wait_for_offset_internal(offset, "Waiting for acknowledgement", Instant::now())
+            .await
+    }
+
+    /// Ordered async wait: the admission wait and the acknowledgment wait share one
+    /// budget counted from submission. If admission uses it all, the wait still returns
+    /// success when the offset is already acknowledged, and otherwise times out.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn wait_for_offset_ordered(
+        &self,
+        ticket: crate::internal::arrow_admission::Ticket,
+        offset: OffsetId,
+    ) -> ZerobusResult<()> {
+        let submitted_at = ticket.issued_at();
+        let deadline = self.admission_deadline(submitted_at)?;
+        drop(ticket.wait_until(deadline).await);
+        self.wait_for_offset_internal(offset, "Waiting for acknowledgement", submitted_at)
             .await
     }
 
@@ -1068,45 +1126,66 @@ impl ZerobusArrowStream {
         self.close_internal().await
     }
 
-    /// Closes the stream through a shared reference for `internal::close_arrow_stream`.
+    /// Closes the stream through a shared reference for the FFI close calls. With a
+    /// ticket, the close waits for its turn within the close deadline; on expiry it
+    /// publishes without the turn so blocked earlier ingests are woken.
     #[cfg(feature = "internal-arrow-c-data")]
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
-    pub(crate) async fn close_for_ffi(&self) -> ZerobusResult<()> {
-        self.close_internal().await
+    pub(crate) async fn close_for_ffi(
+        &self,
+        ticket: Option<crate::internal::arrow_admission::Ticket>,
+    ) -> ZerobusResult<()> {
+        let Some(ticket) = ticket else {
+            return self.close_internal().await;
+        };
+        let submitted_at = ticket.issued_at();
+        let deadline = self.admission_deadline(submitted_at)?;
+        let admission = ticket.wait_until(deadline).await;
+        self.close_with_admission(Some(submitted_at), move || drop(admission))
+            .await
     }
 
     async fn close_internal(&self) -> ZerobusResult<()> {
-        self.close_with_admission(|| {}).await
+        self.close_with_admission(None, || {}).await
     }
 
-    pub(crate) async fn close_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
+    /// Close body shared by sync and ordered async calls. `submitted_at` anchors the
+    /// deadline for ordered calls; sync calls anchor it at publication.
+    pub(crate) async fn close_with_admission<F: FnOnce()>(
+        &self,
+        submitted_at: Option<Instant>,
+        admitted: F,
+    ) -> ZerobusResult<()> {
         let mut admitted = Some(admitted);
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
         );
         let timeout = Duration::from_millis(self.options.flush_timeout_ms);
-        let initial_deadline =
-            match configured_deadline(Instant::now(), timeout, "flush_timeout_ms") {
-                Ok(deadline) => deadline,
-                Err(error) => {
-                    #[cfg(feature = "test-hooks")]
-                    {
-                        let barrier = self.test_hooks.close_validation.lock().await.take();
-                        if let Some(barrier) = barrier {
-                            barrier.reached.notify_one();
-                            barrier.proceed.notified().await;
-                        }
+        let initial_deadline = match configured_deadline(
+            submitted_at.unwrap_or_else(Instant::now),
+            timeout,
+            "flush_timeout_ms",
+        ) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                #[cfg(feature = "test-hooks")]
+                {
+                    let barrier = self.test_hooks.close_validation.lock().await.take();
+                    if let Some(barrier) = barrier {
+                        barrier.reached.notify_one();
+                        barrier.proceed.notified().await;
                     }
-                    if matches!(self.close.state(), CloseState::Open)
-                        && !self.admission_closed.load(Ordering::Acquire)
-                    {
-                        return Err(error);
-                    }
-                    // Terminal admission never reopens; its outcome takes precedence.
-                    Instant::now()
                 }
-            };
+                if matches!(self.close.state(), CloseState::Open)
+                    && !self.admission_closed.load(Ordering::Acquire)
+                {
+                    return Err(error);
+                }
+                // Terminal admission never reopens; its outcome takes precedence.
+                Instant::now()
+            }
+        };
         self.user_closed.store(true, Ordering::Release);
         let mut close_rx = self.close.subscribe();
 
@@ -1121,7 +1200,8 @@ impl ZerobusArrowStream {
                         CloseState::Open if !self.admission_closed.load(Ordering::Acquire) => {
                             // If the clock advances past its range while waiting, retain
                             // the already-validated deadline rather than undoing close.
-                            let deadline = Instant::now()
+                            let deadline = submitted_at
+                                .unwrap_or_else(Instant::now)
                                 .checked_add(timeout)
                                 .unwrap_or(initial_deadline);
                             let request = CloseRequest {

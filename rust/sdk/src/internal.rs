@@ -19,20 +19,34 @@ pub mod arrow_admission {
     use std::sync::Arc;
     use std::task::{Context, Poll};
     use tokio::sync::{Mutex, OwnedMutexGuard};
+    use tokio::time::Instant;
 
     pub(crate) type Queue = Mutex<()>;
     type Waiter = Pin<Box<dyn Future<Output = OwnedMutexGuard<()>> + Send>>;
 
     /// A place in the fair admission queue, reserved before the task is spawned.
-    pub enum Ticket {
+    pub struct Ticket {
+        issued_at: Instant,
+        turn: Turn,
+    }
+
+    enum Turn {
         Ready(OwnedMutexGuard<()>),
         Waiting(Waiter),
     }
 
     impl Ticket {
         pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
+            let issued_at = Instant::now();
+            Self {
+                issued_at,
+                turn: Self::reserve(queue),
+            }
+        }
+
+        fn reserve(queue: &Arc<Queue>) -> Turn {
             if let Ok(guard) = Arc::clone(queue).try_lock_owned() {
-                return Self::Ready(guard);
+                return Turn::Ready(guard);
             }
             // Cooperative-budget exhaustion must not stop the first poll before
             // Tokio registers this waiter. Callbacks can run on Tokio workers.
@@ -42,17 +56,28 @@ pub mod arrow_admission {
             // caller thread so task scheduling cannot change submission order.
             let mut context = Context::from_waker(futures::task::noop_waker_ref());
             match waiter.as_mut().poll(&mut context) {
-                Poll::Ready(guard) => Self::Ready(guard),
-                Poll::Pending => Self::Waiting(waiter),
+                Poll::Ready(guard) => Turn::Ready(guard),
+                Poll::Pending => Turn::Waiting(waiter),
             }
+        }
+
+        /// When the call was submitted. Async deadlines count from here.
+        pub(crate) fn issued_at(&self) -> Instant {
+            self.issued_at
         }
 
         /// Wait until all earlier admissions have finished.
         pub async fn wait(self) -> OwnedMutexGuard<()> {
-            match self {
-                Self::Ready(guard) => guard,
-                Self::Waiting(waiter) => waiter.await,
+            match self.turn {
+                Turn::Ready(guard) => guard,
+                Turn::Waiting(waiter) => waiter.await,
             }
+        }
+
+        /// Waits for the turn until `deadline`. On expiry the waiter is dropped, which
+        /// leaves the queue without blocking later tickets.
+        pub(crate) async fn wait_until(self, deadline: Instant) -> Option<OwnedMutexGuard<()>> {
+            tokio::time::timeout_at(deadline, self.wait()).await.ok()
         }
     }
 
@@ -119,25 +144,38 @@ pub async fn abort_arrow_stream_and_wait(stream: &crate::ZerobusArrowStream) {
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::ZerobusResult<()> {
-    stream.close_for_ffi().await
+    stream.close_for_ffi(None).await
 }
 
-/// Flush, releasing native admission after capturing the target.
+/// Flush in submission order. The wait and the admission share one `flush_timeout_ms`
+/// budget counted from `ticket`'s submission.
 #[doc(hidden)]
-pub async fn flush_arrow_stream_ordered<F: FnOnce()>(
+pub async fn flush_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    admitted: F,
+    ticket: arrow_admission::Ticket,
 ) -> crate::ZerobusResult<()> {
-    stream.flush_with_admission(admitted).await
+    stream.flush_ordered(ticket).await
 }
 
-/// Close, releasing native admission after publishing the close request.
+/// Close in submission order. The admission shares the close deadline counted from
+/// `ticket`'s submission.
 #[doc(hidden)]
-pub async fn close_arrow_stream_ordered<F: FnOnce()>(
+pub async fn close_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    admitted: F,
+    ticket: arrow_admission::Ticket,
 ) -> crate::ZerobusResult<()> {
-    stream.close_with_admission(admitted).await
+    stream.close_for_ffi(Some(ticket)).await
+}
+
+/// Wait for an offset in submission order. Shares the `flush_timeout_ms` budget that
+/// `ticket`'s submission starts.
+#[doc(hidden)]
+pub async fn wait_arrow_stream_for_offset_ordered(
+    stream: &crate::ZerobusArrowStream,
+    ticket: arrow_admission::Ticket,
+    offset: crate::offset_generator::OffsetId,
+) -> crate::ZerobusResult<()> {
+    stream.wait_for_offset_ordered(ticket, offset).await
 }
 
 /// Marks that an Arrow stream may retain foreign Arrow C Data owners.

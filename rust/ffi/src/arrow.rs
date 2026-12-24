@@ -15,7 +15,7 @@ use databricks_zerobus_ingest_sdk::internal::{
     abort_arrow_stream_and_wait, arrow_admission_ticket, arrow_stream_has_ingested_c_data,
     close_arrow_stream, close_arrow_stream_ordered, enqueue_validated_arrow_batch,
     flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
-    prepare_arrow_ipc_batch,
+    prepare_arrow_ipc_batch, wait_arrow_stream_for_offset_ordered,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
@@ -1517,6 +1517,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Sequential async calls on this stream are admitted in submission order; the
 /// acknowledgment wait does not block later admissions. Callbacks may run out of order.
+/// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
+/// counted from this call. If the budget runs out before the offset is acknowledged, the
+/// callback reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1542,11 +1545,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
         write_success_result(result);
         let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_bool(
-            async move {
-                let admission = ticket.wait().await;
-                drop(admission);
-                stream.wait_for_offset(offset).await
-            },
+            async move { wait_arrow_stream_for_offset_ordered(&stream, ticket, offset).await },
             callback,
             user_data,
         );
@@ -1561,6 +1560,10 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Covers all earlier sequentially submitted async ingests that succeed, even if
 /// their callbacks have not run. Callbacks may run in a different order.
+/// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
+/// counted from this call. When it runs out, the callback reports the flush timeout
+/// (`ZEROBUS_ERROR_STREAM_CLOSED`, the same error as a flush that misses its
+/// acknowledgments) and no batch is snapshotted.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1585,10 +1588,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
         write_success_result(result);
         let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_bool(
-            async move {
-                let admission = ticket.wait().await;
-                flush_arrow_stream_ordered(&stream, move || drop(admission)).await
-            },
+            async move { flush_arrow_stream_ordered(&stream, ticket).await },
             callback,
             user_data,
         );
@@ -1603,6 +1603,11 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Covers all earlier sequentially submitted async ingests that succeed, even if
 /// their callbacks have not run. Callbacks may run in a different order.
+/// The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
+/// this call. If that wait runs out, close publishes anyway, so an ingest still blocked
+/// on capacity fails with a closed error. The close then has no time left: it succeeds
+/// only if the batches it covers are already acknowledged, and otherwise reports the
+/// flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 /// A wait or flush still running when close starts can fail; use the close result
 /// instead. Do not race synchronous calls with this close. On failure,
 /// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
@@ -1631,10 +1636,7 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         write_success_result(result);
         let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_bool(
-            async move {
-                let admission = ticket.wait().await;
-                close_arrow_stream_ordered(&stream, move || drop(admission)).await
-            },
+            async move { close_arrow_stream_ordered(&stream, ticket).await },
             callback,
             user_data,
         );

@@ -13,7 +13,10 @@
   submission order. Async flush and close cover earlier successful async ingests,
   including calls whose callbacks are pending. Callbacks can still run out of order.
   Code that needs a different batch order must arrange it before submission.
-  Synchronous calls remain unordered with async calls.
+  Synchronous calls remain unordered with async calls. The wait for earlier calls and
+  the flush or close itself share `flush_timeout_ms`, counted from the call. When that
+  runs out, a close publishes anyway, so an ingest blocked on capacity fails with a
+  closed error.
 
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
