@@ -139,18 +139,24 @@ export function protoMessageFromJson(type: protobuf.Type, recordJson: string): p
   return type.fromObject(normalized);
 }
 
-// protobufjs silently drops unknown nested fields; validate recursively before fromObject.
+// record_json uses the proto field names (snake_case); protobufjs camelCases them from a descriptor
+// (int_col -> intCol), so map each incoming key to the protobufjs name.
+function snakeToCamel(name: string): string {
+  return name.replace(/_([a-zA-Z0-9])/g, (_match, c: string) => c.toUpperCase());
+}
+
+// protobufjs silently drops unknown nested fields; validate recursively before fromObject, and key
+// the result by the protobufjs field name so verify/fromObject accept it.
 function normalizeProtoObject(type: protobuf.Type, obj: Record<string, unknown>): Record<string, unknown> {
-  const fields = new Map(type.fieldsArray.map((field) => [field.name, field]));
+  const byName = new Map(type.fieldsArray.map((field) => [field.name, field]));
+  const normalized: Record<string, unknown> = {};
   for (const key of Object.keys(obj)) {
-    if (!fields.has(key)) {
+    const field = byName.get(key) ?? byName.get(snakeToCamel(key));
+    if (!field) {
       throw new RecordError(`record_json does not match the schema: unknown field '${key}'`);
     }
-  }
-  const normalized: Record<string, unknown> = { ...obj };
-  for (const field of type.fieldsArray) {
-    const value = obj[field.name];
-    if (value == null) continue;
+    const value = obj[key];
+    if (value == null) continue; // null reads as unset
     const convert = (v: unknown): unknown => {
       const bits = PROTO_INT_BITS[field.type];
       if (bits !== undefined) {
