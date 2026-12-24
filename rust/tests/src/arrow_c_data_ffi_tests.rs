@@ -2413,6 +2413,178 @@ mod ffi_async_tests {
         Ok(())
     }
 
+    // These ordering tests use one outer watchdog rather than a deadline for
+    // each callback. Loaded runners may pause between any two operations.
+    async fn expect_ordered(recorder: &mut Recorder, value: ArrowAsyncValue, code: i32) {
+        let outcome = recorder
+            .receiver
+            .recv()
+            .await
+            .expect("callback channel closed");
+        assert_eq!(outcome.value, value);
+        assert_eq!(outcome.success, code == ZEROBUS_ERROR_NONE);
+        assert_eq!(outcome.error_code, code);
+    }
+
+    #[tokio::test]
+    async fn ffi_async_submissions_keep_order_and_flush() -> Result<(), Box<dyn std::error::Error>>
+    {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (server, sdk, stream, schema) = async_ipc_stream().await?;
+                let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+                let (reached, proceed) = stream_ref.arm_ingest_admission_barrier().await;
+                let mut admission_gate = TestBarrierGuard(Some(proceed));
+                let (body_reached, body_proceed) = stream_ref
+                    .arm_request_body_before_batch_poll_barrier()
+                    .await;
+                let mut body_gate = TestBarrierGuard(Some(body_proceed));
+                let mut pending = Vec::new();
+                for i in 0..64 {
+                    let text = format!("{i:03}");
+                    let ipc = batch_ipc_bytes(&create_test_record_batch(
+                        Arc::clone(&schema),
+                        vec![i],
+                        vec![Some(&text)],
+                    ));
+                    pending.push(schedule_ingest_ipc_recorded(stream, &ipc));
+                    if i == 0 {
+                        reached.notified().await;
+                    }
+                }
+                let mut flush = schedule_flush_recorded(stream);
+                // This rejected C Data call is admitted after the flush, but sends
+                // nothing. Its callback proves that flush captured its target.
+                let empty = create_test_record_batch(Arc::clone(&schema), vec![], vec![]);
+                let mut empty = CountedBatch::new(
+                    empty,
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                );
+                let mut probe = schedule_ingest_c_data_recorded(stream, &mut empty);
+                admission_gate.release();
+                for (i, recorder) in pending.iter_mut().enumerate() {
+                    expect_ordered(
+                        recorder,
+                        ArrowAsyncValue::Offset(i as i64),
+                        ZEROBUS_ERROR_NONE,
+                    )
+                    .await;
+                }
+                expect_ordered(
+                    &mut probe,
+                    ArrowAsyncValue::Offset(-1),
+                    ZEROBUS_ERROR_INVALID_ARGUMENT,
+                )
+                .await;
+                body_reached.notified().await;
+                assert!(flush.receiver.try_recv().is_err());
+                body_gate.release();
+                expect_ordered(&mut flush, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                assert_eq!(server.get_batch_count().await, 64);
+                let received = server.get_decoded_utf8_columns().await;
+                let expected: Vec<_> = (0..64).map(|i| vec![Some(format!("{i:03}"))]).collect();
+                assert_eq!(received, expected);
+                let mut close = schedule_close_recorded(stream);
+                expect_ordered(&mut close, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                assert!(stream_ref.get_unacked_batches().await?.is_empty());
+                free_ffi_handles(sdk, stream).await;
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn ffi_async_close_covers_prior_ingests_and_rejected_call(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (server, sdk, stream, schema) = async_ipc_stream().await?;
+                let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+                let (reached, proceed) = stream_ref.arm_ingest_admission_barrier().await;
+                let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+                let ipc = batch_ipc_bytes(&batch);
+                let mut c_data = CountedBatch::new(
+                    batch,
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                );
+                let mut first = schedule_ingest_c_data_recorded(stream, &mut c_data);
+                reached.notified().await;
+                let mut result = async_scheduling_result();
+                assert!(!zerobus_arrow_stream_ingest_batch_async(
+                    stream as *mut _,
+                    ipc.as_ptr(),
+                    ipc.len(),
+                    None,
+                    ptr::null_mut(),
+                    &mut result,
+                ));
+                assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+                zerobus_free_error_message(result.error_message);
+                let mut pending: Vec<_> = (0..7)
+                    .map(|_| schedule_ingest_ipc_recorded(stream, &ipc))
+                    .collect();
+                let mut close = schedule_close_recorded(stream);
+                proceed.notify_one();
+                expect_ordered(&mut first, ArrowAsyncValue::Offset(0), ZEROBUS_ERROR_NONE).await;
+                for (index, recorder) in pending.iter_mut().enumerate() {
+                    expect_ordered(
+                        recorder,
+                        ArrowAsyncValue::Offset(index as i64 + 1),
+                        ZEROBUS_ERROR_NONE,
+                    )
+                    .await;
+                }
+                expect_ordered(&mut close, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                assert_eq!(server.get_batch_count().await, 8);
+                assert!(stream_ref.get_unacked_batches().await?.is_empty());
+                free_ffi_handles(sdk, stream).await;
+                c_data.assert_releases(1, 1);
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn ffi_async_flush_does_not_block_later_admission(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (_server, sdk, stream, schema) = async_ipc_stream().await?;
+                let ipc =
+                    batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+                let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+                let (reached, proceed) = stream_ref
+                    .arm_request_body_before_batch_poll_barrier()
+                    .await;
+                let mut gate = TestBarrierGuard(Some(proceed));
+                let mut first = schedule_ingest_ipc_recorded(stream, &ipc);
+                expect_ordered(&mut first, ArrowAsyncValue::Offset(0), ZEROBUS_ERROR_NONE).await;
+                reached.notified().await;
+                let mut wait = schedule_wait_recorded(stream, 0);
+                let mut flush = schedule_flush_recorded(stream);
+                let mut later = schedule_ingest_ipc_recorded(stream, &ipc);
+                expect_ordered(&mut later, ArrowAsyncValue::Offset(1), ZEROBUS_ERROR_NONE).await;
+                assert!(wait.receiver.try_recv().is_err());
+                assert!(flush.receiver.try_recv().is_err());
+                gate.release();
+                expect_ordered(&mut wait, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                expect_ordered(&mut flush, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                let mut close = schedule_close_recorded(stream);
+                expect_ordered(&mut close, ArrowAsyncValue::Bool(true), ZEROBUS_ERROR_NONE).await;
+                free_ffi_handles(sdk, stream).await;
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn ffi_async_ingest_batch_reports_each_offset() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -2529,7 +2701,11 @@ mod ffi_async_tests {
         let mut gate = ingest_and_hold(stream, ipc.clone()).await?;
 
         let mut close = schedule_close_recorded(stream);
-        assert_callback_count(&close.calls, 0, "close").await;
+        // The close must publish before this admission, but must not hold the
+        // turn while waiting for the held batch to be acknowledged.
+        let mut after_close = schedule_ingest_ipc_recorded(stream, &ipc);
+        expect_offset_err(&mut after_close.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
+        assert!(close.receiver.try_recv().is_err());
 
         gate.release();
         expect_bool_ok(&mut close.receiver, true).await;
@@ -2938,6 +3114,7 @@ mod ffi_async_tests {
         let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel::<()>(0);
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let batch = create_test_record_batch(schema, vec![2], vec![Some("b")]);
+        let ipc = batch_ipc_bytes(&batch);
         let mut second = CountedBatch::with_gated_array_release(
             batch,
             Arc::new(AtomicUsize::new(0)),
@@ -2946,6 +3123,7 @@ mod ffi_async_tests {
             entered_tx,
         );
         let mut second_ingest = schedule_ingest_c_data_recorded(stream, &mut second);
+        let mut queued_ingest = schedule_ingest_ipc_recorded(stream, &ipc);
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 0);
         second.assert_releases(0, 1);
 
@@ -2998,6 +3176,9 @@ mod ffi_async_tests {
         );
         assert_eq!(flush.calls.load(Ordering::SeqCst), 1);
         expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
+        let queued = next_outcome(&mut queued_ingest.receiver).await;
+        assert_eq!(queued.value, ArrowAsyncValue::Offset(-1));
+        assert!(!queued.success);
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 1);
 
         free_sdk(sdk).await;
