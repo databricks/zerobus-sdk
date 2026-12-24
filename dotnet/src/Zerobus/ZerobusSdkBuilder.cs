@@ -50,6 +50,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private readonly List<TlsStep> _tlsSteps = [];
 
     private delegate bool TlsStep(IntPtr builder, ref CResult result);
+
+    /// <summary>The FFI version that added the TLS builder setters.</summary>
+    private const string TlsRequiredFfiVersion = "2.0.0";
+
     private int _consumed;  // 0 = live, 1 = consumed/disposed
 
     internal ZerobusSdkBuilder() { }
@@ -432,10 +436,28 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private static void ApplyTlsStep(IntPtr builder, TlsStep step)
     {
         var result = CResult.Create();
-        if (!step(builder, ref result))
+        bool ok;
+        try
+        {
+            ok = step(builder, ref result);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            // The TLS setters are additive, so a native library from before them passes
+            // the ABI check but does not export them.
+            throw TlsRequiresNewerFfi(ex);
+        }
+        if (!ok)
             throw NativeInterop.ToException(ref result)
                 ?? new ZerobusException("Failed to apply a TLS setting", isRetryable: false);
     }
+
+    private static ZerobusException TlsRequiresNewerFfi(EntryPointNotFoundException exception) =>
+        new(
+            $"The loaded zerobus_ffi native library does not export a TLS builder setter: {exception.Message}. The TLS settings need zerobus-ffi {TlsRequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false,
+            ZerobusErrorCode.InvalidArgument,
+            null);
 
     private static byte[] RequirePem(string value, string parameter)
     {
