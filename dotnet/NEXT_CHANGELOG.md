@@ -73,6 +73,9 @@
   close failure. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- Added custom trust roots, mutual TLS, server name overrides and raw binary
+  metadata on synchronous and asynchronous headers providers.
+
 - Build protobuf descriptors from Unity Catalog metadata with
   `ProtoSchema.FromUnityCatalogJson` or fetch them with `ProtoSchema.FetchAsync`.
   `EncodeJson` converts rows into protobuf bytes without generated message classes.

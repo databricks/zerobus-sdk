@@ -38,7 +38,7 @@ namespace Databricks.Zerobus;
 ///     .Build();
 /// </code>
 /// </example>
-public sealed class ZerobusSdkBuilder : IDisposable
+public sealed partial class ZerobusSdkBuilder : IDisposable
 {
     private string? _endpoint;
     private string? _unityCatalogUrl;
@@ -226,6 +226,18 @@ public sealed class ZerobusSdkBuilder : IDisposable
         if (Interlocked.CompareExchange(ref _consumed, 1, 0) != 0)
             throw new ObjectDisposedException(nameof(ZerobusSdkBuilder));
 
+        try
+        {
+            return BuildNative();
+        }
+        finally
+        {
+            _tlsSettings = null;
+        }
+    }
+
+    private ZerobusSdk BuildNative()
+    {
         var builderPtr = NativeInterop.SdkBuilderNew();
 
         try
@@ -249,6 +261,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
             if (_tokenRefreshBufferMs.HasValue)
                 NativeMethods.SdkBuilderTokenRefreshBufferMs(builderPtr, _tokenRefreshBufferMs.Value);
+            ApplyTlsSettings(builderPtr);
             if (_disableTls)
                 NativeMethods.SdkBuilderDisableTls(builderPtr);
         }
@@ -271,6 +284,6 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
-        Interlocked.Exchange(ref _consumed, 1);
+        if (Interlocked.Exchange(ref _consumed, 1) == 0) _tlsSettings = null;
     }
 }

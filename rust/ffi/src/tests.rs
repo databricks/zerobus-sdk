@@ -10149,3 +10149,36 @@ fn test_create_stream_with_avro_record_type_directs_to_the_avro_create() {
     );
     zerobus_sdk_free(sdk);
 }
+
+#[test]
+fn binary_header_value_accepts_embedded_nul() {
+    let bytes = [0, 128, 255, 0];
+    let value = crate::zerobus_alloc_binary_header_value(bytes.as_ptr(), bytes.len());
+    assert!(!value.is_null());
+    // SAFETY: the allocator returned an owned, NUL-terminated CString.
+    let encoded = unsafe { CString::from_raw(value) };
+    assert_eq!(encoded.to_bytes(), b"AID/AA==");
+    assert!(crate::zerobus_alloc_binary_header_value(ptr::null(), 1).is_null());
+}
+
+#[test]
+fn tls_builder_rejects_invalid_arguments() {
+    let mut result = presumed_success_result();
+    assert!(!crate::zerobus_sdk_builder_tls_without_native_roots(
+        ptr::null_mut(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    zerobus_free_error_message(result.error_message);
+    let builder = zerobus_sdk_builder_new();
+    result = presumed_success_result();
+    assert!(!crate::zerobus_sdk_builder_tls_client_identity_files(
+        builder,
+        c"client.pem".as_ptr(),
+        ptr::null(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    zerobus_free_error_message(result.error_message);
+    zerobus_sdk_builder_free(builder);
+}

@@ -152,7 +152,7 @@ public sealed class MockServerFixture : IAsyncDisposable
     /// <summary>
     /// Starts a new mock gRPC server on a random available port.
     /// </summary>
-    public static async Task<MockServerFixture> StartAsync()
+    public static async Task<MockServerFixture> StartAsync(Action<ListenOptions>? configure = null)
     {
         var mockServer = new MockZerobusServer();
 
@@ -169,6 +169,7 @@ public sealed class MockServerFixture : IAsyncDisposable
             options.Listen(IPAddress.Loopback, 0, listenOptions =>
             {
                 listenOptions.Protocols = HttpProtocols.Http2;
+                configure?.Invoke(listenOptions);
             });
         });
 

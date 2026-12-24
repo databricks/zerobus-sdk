@@ -294,9 +294,9 @@ namespace zerobus {
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
- * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+ * Allocate text with `zerobus_alloc_cstring`. The SDK frees both strings.
  * Values for keys ending in `-bin` must be standard base64 text, padded or
- * unpadded. The SDK decodes them; raw binary values are not supported.
+ * unpadded. Use `zerobus_alloc_binary_header_value` for raw bytes.
  */
 typedef struct CHeader {
   char *key;
@@ -1046,6 +1046,13 @@ struct CHeader *zerobus_alloc_header_array(uintptr_t count);
 char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
 
 /**
+ * Copies arbitrary bytes into a base64 value for a `-bin` header. Assign the
+ * result to CHeader.value and release via zerobus_free_headers. Zero length
+ * permits NULL. Otherwise data must point to len readable bytes.
+ */
+char *zerobus_alloc_binary_header_value(const uint8_t *data, uintptr_t len);
+
+/**
  * Build a retryable error message for a headers callback to store in
  * `CHeaders.error_message`, reporting a temporary failure. Retry limits follow
  * the first-open and reconnect options described by `CHeaders` (a message from
@@ -1491,6 +1498,60 @@ struct CZerobusSdk *zerobus_sdk_builder_build(struct CZerobusSdkBuilder *builder
  * Drops an unconsumed builder. No-op on null.
  */
 void zerobus_sdk_builder_free(struct CZerobusSdkBuilder *builder);
+
+/**
+ * Trust an additional CA certificate in PEM format. May be called repeatedly.
+ * Strings must be NUL-terminated UTF-8 and are copied during the call.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_ca_certificate_pem(struct CZerobusSdkBuilder *builder,
+                                                const char *pem,
+                                                struct CResult *result);
+
+/**
+ * Trust a PEM CA file. The core checks the file again before connecting or reusing a channel.
+ * Strings must be NUL-terminated UTF-8 and are copied during the call.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_ca_certificate_file(struct CZerobusSdkBuilder *builder,
+                                                 const char *path,
+                                                 struct CResult *result);
+
+/**
+ * Set the client certificate chain and matching private key as PEM for mutual TLS.
+ * Strings must be NUL-terminated UTF-8 and are copied during the call.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_client_identity_pem(struct CZerobusSdkBuilder *builder,
+                                                 const char *certificate,
+                                                 const char *private_key,
+                                                 struct CResult *result);
+
+/**
+ * Set PEM file paths for mutual TLS. The core checks the files again on reconnect.
+ * Strings must be NUL-terminated UTF-8 and are copied during the call.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_client_identity_files(struct CZerobusSdkBuilder *builder,
+                                                   const char *certificate_path,
+                                                   const char *private_key_path,
+                                                   struct CResult *result);
+
+/**
+ * Override the TLS server name used for certificate verification and SNI.
+ * Strings must be NUL-terminated UTF-8 and are copied during the call.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_domain_name(struct CZerobusSdkBuilder *builder,
+                                         const char *domain_name,
+                                         struct CResult *result);
+
+/**
+ * Trust only explicitly supplied CAs, excluding operating system roots.
+ * Incompatible with disabling TLS. Returns false on invalid input.
+ */
+bool zerobus_sdk_builder_tls_without_native_roots(struct CZerobusSdkBuilder *builder,
+                                                  struct CResult *result);
 
 /**
  * Creates a new ZerobusSdk with default user-agent and TLS settings.
