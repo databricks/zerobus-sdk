@@ -102,6 +102,8 @@ sealed class FileTokenHeadersProvider(string tokenFile, string tableName) : IHea
         {
             ["authorization"] = "Bearer " + token,
             ["x-databricks-zerobus-table-name"] = tableName,
+            // A "-bin" key sends binary metadata: put the bytes in base64.
+            ["x-example-context-bin"] = Convert.ToBase64String(new byte[] { 0x00, 0xff }),
         };
     }
 }
