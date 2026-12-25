@@ -97,8 +97,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
-    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
-    /// the batch may still be queued, so a retry can send it twice.
+    /// If the token is canceled before the native call starts, no native work starts. After that,
+    /// cancellation stops the wait only; the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
     {
@@ -142,8 +142,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/> error describes the stream, not the batch; keep the batch.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
-    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
-    /// the batch may still be queued, so a retry can send it twice.
+    /// If the token is canceled before the native call starts, no native work starts. After that,
+    /// cancellation stops the wait only; the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
         RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
