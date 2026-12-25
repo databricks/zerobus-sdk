@@ -1393,7 +1393,6 @@ internal static class NativeInterop
         return ToStreamStats(ref native);
     }
 
-
     // Frees LastErrorMessage and clears it, so the struct holds no native memory after the call.
     internal static StreamStats ToStreamStats(ref CStreamStats native)
     {

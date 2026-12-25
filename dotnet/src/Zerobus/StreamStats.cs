@@ -24,9 +24,8 @@ public sealed class StreamStats
 
     /// <summary>
     /// Offset of the most recently acknowledged batch; <c>null</c> before the first
-    /// acknowledgment. Never decreases. Uses the same offsets that
-    /// <see cref="ZerobusStream.IngestRecord(string)"/>, <see cref="ZerobusStream.IngestRecords(string[])"/>
-    /// and their byte-array overloads return and that <see cref="ZerobusStream.WaitForOffset(long)"/> takes.
+    /// acknowledgment. Never decreases. Uses the offsets the ingest methods return and
+    /// <see cref="TypedZerobusStream.WaitForOffset(long)"/> takes.
     /// </summary>
     public long? LastAckedOffset { get; }
 
@@ -60,8 +59,10 @@ public sealed class LastStreamError
     }
 
     /// <summary>
-    /// The error message. It is the same text as <see cref="ZerobusException.RawMessage"/>.
-    /// Use <see cref="ErrorCode"/> to tell errors apart; do not parse this text.
+    /// The stored error's message, in the same raw form as
+    /// <see cref="ZerobusException.RawMessage"/> (no retryable prefix). It can differ from
+    /// the message the failing call threw; see <see cref="ErrorCode"/>. Use
+    /// <see cref="ErrorCode"/> to tell errors apart; do not parse this text.
     /// </summary>
     public string Message { get; }
 
@@ -74,7 +75,7 @@ public sealed class LastStreamError
     /// <summary>
     /// The kind of error, as in <see cref="ZerobusException.ErrorCode"/>. This is the
     /// stored error. It can differ from the code the failing call threw. For example,
-    /// when a server InvalidArgument status ends the stream, <see cref="ZerobusStream.Flush"/>
+    /// when a server InvalidArgument status ends the stream, <see cref="TypedZerobusStream.Flush"/>
     /// throws with <see cref="ZerobusErrorCode.InvalidArgument"/> and no gRPC code, while
     /// this property is <see cref="ZerobusErrorCode.StreamClosed"/> and <see cref="GrpcCode"/>
     /// is 3.
