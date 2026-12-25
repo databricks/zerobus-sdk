@@ -770,8 +770,10 @@ order, as for Arrow streams above: a call is ordered after every such call on th
 stream that returned before it started, on any thread. Calls that overlap have no defined
 order, and callbacks can run in a different order. An async flush covers earlier
 async ingests that succeeded, even if their callbacks have not run. Its `flush_timeout_ms`
-budget also covers its wait for that turn. `zerobus_stream_wait_for_offset_async` takes no
-turn. Close takes no turn either, so wait for the callbacks of earlier async calls before
+budget also covers its wait for that turn. If the budget runs out before the flush gets
+its turn, the flush covers nothing and fails with the flush timeout, or with the stream's
+own error if the stream has failed. `zerobus_stream_wait_for_offset_async` takes no turn.
+Close takes no turn either, so wait for the callbacks of earlier async calls before
 close. Synchronous calls, including the `*_nowait` ingests, are not ordered with async
 calls, and an async flush does not cover a `*_nowait` ingest that started after it.
 

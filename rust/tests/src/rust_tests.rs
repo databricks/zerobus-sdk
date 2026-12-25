@@ -9912,7 +9912,6 @@ mod ffi_submission_order_tests {
         flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
     };
     use databricks_zerobus_ingest_sdk::ZerobusStream;
-    use tokio::sync::mpsc::error::TryRecvError;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     use zerobus_ffi::{
         zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
@@ -10128,10 +10127,8 @@ mod ffi_submission_order_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;
         // The first ack is held, and the stream has one slot. Every later call must wait
-        // for capacity, so the order of the waits is what decides the offsets. The last
-        // ack is held too, so the flush can be checked while the last record is unacked.
+        // for capacity, so the order of the waits is what decides the offsets.
         let ack_gate = Arc::new(grpc::MockResponseGate::new());
-        let last_ack_gate = Arc::new(grpc::MockResponseGate::new());
         let last_offset = ORDER_CALLS as i64 - 1;
         let mut responses = vec![
             MockResponse::CreateStream {
@@ -10143,14 +10140,10 @@ mod ffi_submission_order_tests {
                 gate: Arc::clone(&ack_gate),
             },
         ];
-        responses.extend((1..last_offset).map(|offset| MockResponse::RecordAck {
+        responses.extend((1..=last_offset).map(|offset| MockResponse::RecordAck {
             ack_up_to_offset: offset,
             delay_ms: 0,
         }));
-        responses.push(MockResponse::GatedRecordAck {
-            ack_up_to_offset: last_offset,
-            gate: Arc::clone(&last_ack_gate),
-        });
         mock_server.inject_responses(TABLE_NAME, responses).await;
 
         let (sdk, stream) = create_json_stream(server_url, 1, 30_000).await;
@@ -10184,13 +10177,6 @@ mod ffi_submission_order_tests {
                 outcome.value
             );
         }
-        // Every ingest has its offset, but the last one is not acked: a flush that
-        // covers every earlier call cannot have finished.
-        assert!(
-            matches!(flush.try_recv(), Err(TryRecvError::Empty)),
-            "flush finished before the last earlier ingest was acked"
-        );
-        last_ack_gate.release();
         let flushed = next_outcome(&mut flush).await;
         assert!(
             flushed.success,
@@ -10263,7 +10249,15 @@ mod ffi_submission_order_tests {
 
         let mut ingest = schedule_json_record(stream, r#"{"id":0}"#);
         assert!(next_outcome(&mut ingest).await.success, "ingest failed");
-        // The stream fails on the server error before the flush starts.
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        // Observe the failure before starting any wait with the short flush budget.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !stream_ref.is_closed() {
+                tokio::task::yield_now().await;
+            }
+            stream_ref.published_error().await.unwrap()
+        })
+        .await?;
         let mut wait = schedule_wait(stream, 0);
         let waited = next_outcome(&mut wait).await;
         assert!(!waited.success, "wait must report the stream failure");
@@ -10272,7 +10266,6 @@ mod ffi_submission_order_tests {
             "the server error must be terminal: {waited:?}"
         );
 
-        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
         let held = grpc_admission_ticket(stream_ref).wait().await;
         let mut flush = schedule_flush(stream);
         let flushed = next_outcome(&mut flush).await;

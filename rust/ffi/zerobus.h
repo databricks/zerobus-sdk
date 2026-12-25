@@ -2222,10 +2222,10 @@ bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result)
  * `zerobus_stream_ingest_proto_record_async`). The flush covers every earlier async
  * ingest that succeeded, even if its callback has not run. The wait for those ingests
  * and the acknowledgment wait share one `flush_timeout_ms` budget, counted from this
- * call. If the budget runs out before the flush gets its turn, the flush covers nothing.
- * When the budget runs out, the callback reports the flush timeout
- * (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable). Synchronous calls are not ordered with
- * async calls.
+ * call. If the budget runs out before the flush gets its turn, the flush covers nothing
+ * and fails with the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable), or with
+ * the stream's own error if the stream has failed. Synchronous calls are not ordered
+ * with async calls.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.

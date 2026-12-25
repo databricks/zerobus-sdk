@@ -584,6 +584,33 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn flush_ordered_covers_ingest_admitted_before_its_turn() {
+        let (stream, _error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let held = stream.ffi_admission_ticket().wait().await;
+        let flush = stream.flush_ordered(stream.ffi_admission_ticket_timed());
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        let offset = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(offset, 0);
+        drop(held);
+        assert!(
+            futures::poll!(&mut flush).is_pending(),
+            "flush must snapshot its target after taking its turn"
+        );
+
+        stream
+            .logical_last_received_offset_id_tx
+            .send(Some(offset))
+            .unwrap();
+        flush.await.unwrap();
+    }
+
     // A user close sets `is_closed` with no stored cause, and the error channel can hold
     // a transient recovery error. An expired flush turn reports its own timeout.
     #[cfg(feature = "internal-arrow-c-data")]
