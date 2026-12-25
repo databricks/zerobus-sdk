@@ -950,8 +950,13 @@ callback still registers at Error. Two consequences:
 
 ### Rules
 
-- Log calls come from one native thread (`zerobus-ffi-log`) through a bounded
-  queue (4096). SDK IO threads never block on logging.
+- Native log calls come from one native thread (`zerobus-ffi-log`) through a
+  bounded queue (4096). SDK IO threads never block on native logging.
+- An exception from an ack callback logs on category `Databricks.Zerobus`. It logs
+  inline on the SDK thread that ran the callback, not through that queue, so a slow
+  provider delays that thread. `SetLoggerFactory` also waits for these logs when
+  they use the old factory. They use the factory set in the load context that
+  created the stream.
 - A slow provider fills the queue. Events then drop, with one warning at most
   once per second. The warning arrives only when Warning is enabled on
   `Databricks.Zerobus.Native`.

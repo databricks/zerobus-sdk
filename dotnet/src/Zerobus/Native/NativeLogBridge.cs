@@ -44,10 +44,6 @@ internal static unsafe class NativeLogBridge
     // Written with a volatile write before UnsetOnUnload starts the unset
     // thread; the setter reads it under s_lock.
     private static bool s_unloading;
-    // Managed callback-failure logs that may still read s_registration. A log
-    // increments this before it reads the registration. The setter waits for
-    // zero after its swap, so no log reaches the old factory after it returns.
-    private static int s_managedLogsInFlight;
 
     [ThreadStatic]
     private static bool s_inProbe;
@@ -72,6 +68,11 @@ internal static unsafe class NativeLogBridge
         public ILoggerFactory Factory { get; }
 
         public ConcurrentDictionary<string, ILogger> Loggers { get; } = new();
+
+        // Managed callback-failure logs that use this registration. The setter
+        // drains it after the registration is retired, so no log reaches this
+        // factory after the setter returns.
+        public int ManagedLogsInFlight;
     }
 
     /// <summary>
@@ -139,40 +140,55 @@ internal static unsafe class NativeLogBridge
             }
             catch (EntryPointNotFoundException ex)
             {
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 throw LogCallbackRequiresNewerFfi(ex);
             }
             catch
             {
                 // For example a TypeInitializationException when the native
                 // library is missing or has a different ABI.
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 throw;
             }
 
             if (!result.Success)
             {
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 var ex = NativeInterop.ToException(ref result)
                          ?? new ZerobusException("zerobus_set_log_callback failed", isRetryable: false);
                 throw ex;
             }
 
             UpdateKeepAlive();
-            WaitForManagedLogsToDrain();
+            DrainManagedLogs(old);
         }
     }
 
     /// <summary>
-    /// Waits until no managed callback-failure log is inside a factory. Called under
-    /// s_lock after the swap. Those logs never take s_lock, so this cannot deadlock.
-    /// A log that blocks in its provider blocks this call, as a running native log
-    /// blocks the native set.
+    /// Restores <paramref name="old"/> after a failed native set, then drains the
+    /// rejected registration: a managed log may have read it during the set.
+    /// Called under s_lock.
     /// </summary>
-    private static void WaitForManagedLogsToDrain()
+    private static void RollBack(Registration? old)
     {
+        var rejected = Volatile.Read(ref s_registration);
+        Volatile.Write(ref s_registration, old);
+        DrainManagedLogs(rejected);
+    }
+
+    /// <summary>
+    /// Waits until no managed callback-failure log uses <paramref name="retired"/>,
+    /// which is no longer s_registration. Called under s_lock. Those logs never take
+    /// s_lock, so this cannot deadlock. A new log backs out of a retired registration,
+    /// so only logs already inside its factory are waited for. A log that blocks in its
+    /// provider blocks this call, as a running native log blocks the native set.
+    /// </summary>
+    private static void DrainManagedLogs(Registration? retired)
+    {
+        if (retired is null)
+            return;
         Thread.MemoryBarrier();
-        while (Volatile.Read(ref s_managedLogsInFlight) != 0)
+        while (Volatile.Read(ref retired.ManagedLogsInFlight) != 0)
             Thread.Sleep(1);
     }
 
@@ -180,38 +196,42 @@ internal static unsafe class NativeLogBridge
     /// <returns><c>true</c> when a configured logger handled the failure.</returns>
     internal static bool TryLogManagedCallbackFailure(string message, Exception exception)
     {
-        // Count the log before reading the registration, so SetLoggerFactory
-        // either sees this log or this log sees the new registration.
-        Interlocked.Increment(ref s_managedLogsInFlight);
+        // Count the log on its registration, then check that it is still current, so
+        // SetLoggerFactory either drains this log or this log sees the swap and retries.
+        Registration? registration;
+        while (true)
+        {
+            registration = Volatile.Read(ref s_registration);
+            if (registration is null)
+                return false;
+            Interlocked.Increment(ref registration.ManagedLogsInFlight);
+            if (ReferenceEquals(Volatile.Read(ref s_registration), registration))
+                break;
+            Interlocked.Decrement(ref registration.ManagedLogsInFlight);
+        }
+
         // Same re-entry rule as a native log call: a setter from a provider throws.
         var previousInCallback = s_inCallback;
         s_inCallback = true;
         try
         {
-            var registration = Volatile.Read(ref s_registration);
-            if (registration is null)
-                return false;
-
-            try
-            {
-                const string category = "Databricks.Zerobus";
-                var logger = registration.Loggers.GetOrAdd(
-                    category,
-                    static (name, factory) => factory.CreateLogger(name),
-                    registration.Factory);
-                if (logger.IsEnabled(LogLevel.Error))
-                    logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
+            const string category = "Databricks.Zerobus";
+            var logger = registration.Loggers.GetOrAdd(
+                category,
+                static (name, factory) => factory.CreateLogger(name),
+                registration.Factory);
+            if (logger.IsEnabled(LogLevel.Error))
+                logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
         finally
         {
             s_inCallback = previousInCallback;
-            Interlocked.Decrement(ref s_managedLogsInFlight);
+            Interlocked.Decrement(ref registration.ManagedLogsInFlight);
         }
     }
 
