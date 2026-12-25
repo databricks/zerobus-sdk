@@ -862,6 +862,11 @@ foreach (var batch in newBatches)
 replacement.Flush();
 ```
 
+Then resume at the `IngestIpcBatch` call that threw: that batch was never queued, so
+`RecreateStream` does not replay it. After a failed `Flush()`, every batch is already
+queued, so resend none. Batches that reached the server before the failure can be
+written twice by the replay.
+
 `RecreateStreamAsync` also recreates a closed Arrow stream. A failed recreate may
 already have re-sent batches, so a retry can send them twice. Use either recreation or
 manual replay with `GetUnackedIpcBatches`, not both. While the source is claimed,
