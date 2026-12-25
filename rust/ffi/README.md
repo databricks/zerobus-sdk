@@ -589,6 +589,80 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### TLS settings
+
+TLS is on by default and trusts the system CA certificates. Configure TLS on
+the builder before `zerobus_sdk_builder_build`. These settings apply to the
+Zerobus channel (gRPC and Arrow Flight). They do not apply to the OAuth token
+request to the workspace URL.
+
+- `zerobus_sdk_builder_tls_ca_certificate_pem` and
+  `zerobus_sdk_builder_tls_ca_certificate_file` add CA certificates. Call them
+  more than once to trust more certificates.
+- `zerobus_sdk_builder_tls_client_identity_pem` and
+  `zerobus_sdk_builder_tls_client_identity_files` set the client certificate
+  chain and private key for mutual TLS. A new identity replaces the earlier one.
+- `zerobus_sdk_builder_tls_domain_name` sets the name the server certificate is
+  checked against: a DNS name or an IP address, with no scheme or port. Any
+  other value, such as `https://host:443`, fails at once.
+- `zerobus_sdk_builder_tls_without_native_roots` stops the Zerobus channel from
+  trusting the system CA certificates. Add a CA certificate when you use it.
+  No call turns the system CA certificates on again.
+
+```c
+CResult result = { .struct_size = sizeof(CResult) };
+CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+zerobus_sdk_builder_endpoint(builder, "<zerobus-endpoint>");
+zerobus_sdk_builder_unity_catalog_url(builder, "<workspace-url>");
+if (!zerobus_sdk_builder_tls_ca_certificate_pem(builder, ca_pem, ca_pem_len, &result) ||
+    !zerobus_sdk_builder_tls_without_native_roots(builder, &result)) {
+    fprintf(stderr, "TLS setup failed: %s\n", result.error_message);
+    zerobus_free_error_message(result.error_message);
+    zerobus_sdk_builder_free(builder);
+    return;
+}
+```
+
+Each TLS setter returns `bool` and writes a `CResult`. It copies the bytes and
+strings before it returns, so you can free them after the call. A PEM pointer
+must point to its length in readable bytes. A setter rejects a null pointer,
+empty PEM data, an empty string, a non-UTF-8 file path or name, and an invalid
+domain name with a non-retryable error. The builder keeps its earlier settings
+if a setter fails.
+
+The SDK checks PEM data and files when a stream connects:
+
+- Invalid PEM data fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+  CA PEM data with no certificate in it is ignored. It fails only when no
+  trusted CA is left, that is, when the system CA certificates are off and no
+  other CA certificate is usable. System CA certificates off with no CA
+  certificate added also fails this way.
+- A file that is missing, unreadable, not a regular file, or larger than 1 MiB
+  fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+- File content the SDK cannot use, such as a certificate that does not match
+  its key, fails with a retryable `ZEROBUS_ERROR_CHANNEL_CREATION`, because a
+  rotation may be in progress. A CA file with no certificate is ignored like CA
+  PEM data with no certificate; when it leaves no trusted CA, it fails with this
+  retryable error. When the settings mix files and PEM data and the SDK cannot
+  tell which input it cannot use, the error is also retryable.
+
+The SDK reads the files again on each connect. A changed file is used on the
+next connect or reconnect. If the SDK cannot read or use the files when it
+reuses a gRPC channel, it keeps that channel and logs a warning. Replace a
+client certificate and its key together: write both into a new directory, then
+switch a symbolic link to that directory. Use absolute paths, because the SDK
+resolves a relative path when it opens the channel.
+
+The last call between `zerobus_sdk_builder_disable_tls` and any TLS setter wins.
+A TLS setter after `disable_tls` turns TLS on again and uses the settings of
+all earlier TLS setters. `disable_tls` after a TLS setter selects a plaintext
+channel.
+TLS settings apply to an `https://` endpoint or one with no scheme. An
+`http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
+settings the SDK cannot read or use still fail stream creation.
+With TLS disabled, stream creation works only for an `http://` endpoint. An
+endpoint with no scheme becomes `https://` at build, so stream creation fails.
+
 ### JSON/protobuf stream handle lifetime
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
