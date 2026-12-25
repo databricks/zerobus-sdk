@@ -262,11 +262,11 @@ impl ZerobusStream {
                     } else {
                         error!(table_name = %self.table_properties.table_name, "Flush timed out before its admission turn");
                     }
-                    // Keep the failed stream's real cause over the retryable timeout.
-                    if self.is_closed.load(Ordering::Relaxed) {
-                        if let Some(cause) = self.stored_or_published_cause() {
-                            return Err(cause);
-                        }
+                    // Keep the failed stream's real cause over the retryable timeout. Only
+                    // the stored cause counts: a user close also sets `is_closed`, and the
+                    // error channel can hold a transient recovery error.
+                    if let Some(cause) = self.terminal_error.get() {
+                        return Err(Self::normalize_wait_error(cause.clone()));
                     }
                     return Err(ZerobusError::StreamClosedError(
                         GrpcStatus::deadline_exceeded("Flush timed out"),
