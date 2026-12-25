@@ -72,6 +72,8 @@ public interface IHeadersProvider
     /// <see cref="Convert.ToBase64String(byte[])"/>; padding is optional. The SDK sends
     /// the decoded bytes. A value that is not valid base64 fails with a non-retryable
     /// <see cref="ZerobusException"/> with <see cref="ZerobusErrorCode.InvalidArgument"/>.
+    /// Write a <c>-bin</c> key in lowercase; a key that ends in <c>-Bin</c> or <c>-BIN</c>
+    /// also fails with <see cref="ZerobusErrorCode.InvalidArgument"/>.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// With <see cref="ZerobusException.IsRetryable"/> true, a temporary failure that may be retried.

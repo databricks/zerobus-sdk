@@ -59,7 +59,7 @@
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
   with `Convert.ToBase64String`. The SDK sends the decoded bytes. A value that is
   not valid base64 fails with a non-retryable `ZerobusException`
-  (`InvalidArgument`).
+  (`InvalidArgument`). A key that ends in `-Bin` or `-BIN` fails the same way.
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both

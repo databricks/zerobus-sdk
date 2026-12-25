@@ -599,7 +599,9 @@ public class CustomHeadersProvider : IHeadersProvider
 A key that ends in lowercase `-bin` carries binary gRPC metadata. Put the bytes in
 standard base64, for example with `Convert.ToBase64String`; padding is optional.
 The SDK decodes the value and sends the raw bytes. A value that is not valid
-base64 fails with a non-retryable `ZerobusException` (`InvalidArgument`).
+base64 fails with a non-retryable `ZerobusException` (`InvalidArgument`). Write a
+`-bin` key in lowercase; a key that ends in `-Bin` or `-BIN` also fails with
+`InvalidArgument`.
 
 `GetHeaders()` may be called from an internal SDK thread. One call runs at a
 time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call
