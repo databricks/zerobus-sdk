@@ -1979,6 +1979,91 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
     })
 }
 
+/// Schedules a read of the unacknowledged batches of a closed or failed stream.
+///
+/// The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
+/// and owns it. Unlike that call, this one does not block, so it may be called
+/// from an SDK callback. Returns false without a callback on validation failure.
+/// An open stream fails in the callback with non-retryable
+/// `ZEROBUS_ERROR_INVALID_STATE` and an empty array. Otherwise the callback runs
+/// once on an SDK runtime thread, possibly before return, including when the task
+/// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+/// `user_data` must remain valid until the callback returns. Do not free the stream
+/// before the callback runs: free drops the unacknowledged batches. The callback
+/// may free the stream.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
+    stream: *mut CArrowStream,
+    callback: ArrowBatchArrayAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow(
+            async move {
+                let batches = stream.get_unacked_batches().await?;
+                // The batches drop in the encoder, before this task drops
+                // `stream`, as C Data free requires.
+                encode_off_runtime(batches, arrow_batches_to_ipc).await
+            },
+            callback,
+            user_data,
+            Vec::new(),
+            invoke_batch_array_async_callback,
+        );
+        true
+    })
+}
+
+// IPC encoding is CPU work, so `encode` runs off the runtime workers and drops
+// `batches` there. A panic in `encode` resumes on the calling task, so
+// `spawn_arrow` reports it as `ZEROBUS_ERROR_PANIC`.
+pub(crate) async fn encode_off_runtime(
+    batches: Vec<RecordBatch>,
+    encode: fn(Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>>,
+) -> ZerobusResult<Vec<Box<[u8]>>> {
+    match tokio::task::spawn_blocking(move || encode(batches)).await {
+        Ok(batches) => batches,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => unreachable!("the static FFI runtime is never dropped"),
+    }
+}
+
+pub(crate) fn invoke_batch_array_async_callback(
+    callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut c_void),
+    batches: Vec<Box<[u8]>>,
+    result: CResult,
+    user_data: *mut c_void,
+) {
+    let batches = std::mem::ManuallyDrop::new(ipc_batches_to_c_array(batches));
+    let callback_result = result;
+    let panicked = catch_unwind(AssertUnwindSafe(|| unsafe {
+        callback(std::ptr::read(&*batches), &callback_result, user_data)
+    }))
+    .is_err();
+    if panicked {
+        error!("async Arrow batch array callback panicked; contained at FFI boundary");
+        zerobus_arrow_free_batch_array(std::mem::ManuallyDrop::into_inner(batches));
+    }
+    if !callback_result.error_message.is_null() {
+        crate::stream::zerobus_free_error_message(callback_result.error_message);
+    }
+}
+
 #[cfg(test)]
 mod stats_gate_tests {
     use super::*;
@@ -2111,90 +2196,5 @@ mod stats_gate_tests {
         free.join().unwrap();
         exporter.record(StreamStat::BatchAcked { offset: 2 });
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
-    }
-}
-
-/// Schedules a read of the unacknowledged batches of a closed or failed stream.
-///
-/// The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
-/// and owns it. Unlike that call, this one does not block, so it may be called
-/// from an SDK callback. Returns false without a callback on validation failure.
-/// An open stream fails in the callback with non-retryable
-/// `ZEROBUS_ERROR_INVALID_STATE` and an empty array. Otherwise the callback runs
-/// once on an SDK runtime thread, possibly before return, including when the task
-/// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
-/// `user_data` must remain valid until the callback returns. Do not free the stream
-/// before the callback runs: free drops the unacknowledged batches. The callback
-/// may free the stream.
-///
-/// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
-#[no_mangle]
-pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
-    stream: *mut CArrowStream,
-    callback: ArrowBatchArrayAsyncCallback,
-    user_data: *mut c_void,
-    result: *mut CResult,
-) -> bool {
-    ffi_guard(result, false, move || {
-        let Some(callback) = callback else {
-            write_null_callback(result);
-            return false;
-        };
-
-        if let Err(message) = validate_arrow_stream_ptr(stream) {
-            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
-        }
-        let stream = unsafe { clone_arrow_stream_arc(stream) };
-        write_success_result(result);
-        spawn_arrow(
-            async move {
-                let batches = stream.get_unacked_batches().await?;
-                // The batches drop in the encoder, before this task drops
-                // `stream`, as C Data free requires.
-                encode_off_runtime(batches, arrow_batches_to_ipc).await
-            },
-            callback,
-            user_data,
-            Vec::new(),
-            invoke_batch_array_async_callback,
-        );
-        true
-    })
-}
-
-// IPC encoding is CPU work, so `encode` runs off the runtime workers and drops
-// `batches` there. A panic in `encode` resumes on the calling task, so
-// `spawn_arrow` reports it as `ZEROBUS_ERROR_PANIC`.
-pub(crate) async fn encode_off_runtime(
-    batches: Vec<RecordBatch>,
-    encode: fn(Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>>,
-) -> ZerobusResult<Vec<Box<[u8]>>> {
-    match tokio::task::spawn_blocking(move || encode(batches)).await {
-        Ok(batches) => batches,
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        Err(_) => unreachable!("the static FFI runtime is never dropped"),
-    }
-}
-
-pub(crate) fn invoke_batch_array_async_callback(
-    callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut c_void),
-    batches: Vec<Box<[u8]>>,
-    result: CResult,
-    user_data: *mut c_void,
-) {
-    let batches = std::mem::ManuallyDrop::new(ipc_batches_to_c_array(batches));
-    let callback_result = result;
-    let panicked = catch_unwind(AssertUnwindSafe(|| unsafe {
-        callback(std::ptr::read(&*batches), &callback_result, user_data)
-    }))
-    .is_err();
-    if panicked {
-        error!("async Arrow batch array callback panicked; contained at FFI boundary");
-        zerobus_arrow_free_batch_array(std::mem::ManuallyDrop::into_inner(batches));
-    }
-    if !callback_result.error_message.is_null() {
-        crate::stream::zerobus_free_error_message(callback_result.error_message);
     }
 }

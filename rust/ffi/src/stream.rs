@@ -3091,12 +3091,12 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
 ) -> ZerobusResult<ArrowStreamHandle> {
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
-    if arrow_stream_has_ingested_c_data(&*stream) {
+    if arrow_stream_has_ingested_c_data(&stream) {
         let copy_stream = Arc::clone(&stream);
         batches = match tokio::task::spawn_blocking(move || {
             // Keep the guard and stream together even if the awaiting task is cancelled.
             let guard = copy_guard;
-            let result = copy_batches_through_ipc(&*copy_stream, batches, copy);
+            let result = copy_batches_through_ipc(&copy_stream, batches, copy);
             drop(guard);
             result
         })
@@ -3113,7 +3113,7 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     } else {
         drop(copy_guard);
     }
-    let source = capture_arrow_recreate_source(&*stream);
+    let source = capture_arrow_recreate_source(&stream);
     drop(stream);
     let recreated = recreate_arrow_stream_from_source(sdk, source, batches).await?;
     Ok(ArrowStreamHandle::new(recreated, pending))
@@ -3129,7 +3129,7 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
     user_data: *mut c_void,
     copy: CopyBatchFn,
 ) {
-    let copy_guard = CDataCopyGuard::new(&*stream);
+    let copy_guard = CDataCopyGuard::new(&stream);
     spawn_arrow_create(
         async move {
             checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, pending, copy).await
@@ -3276,7 +3276,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
         spawn_arrow_create(
             async move {
                 let recreated =
-                    checked_arrow_recreate(&sdk, &*stream, ArrowRecreateMode::Reject).await?;
+                    checked_arrow_recreate(&sdk, &stream, ArrowRecreateMode::Reject).await?;
                 Ok(ArrowStreamHandle::new(recreated, pending))
             },
             callback,
@@ -3333,7 +3333,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
         // No copy guard here: the caller must not race this call with source free.
         let outcome = RUNTIME.block_on(checked_arrow_recreate(
             &sdk,
-            &*stream,
+            &stream,
             ArrowRecreateMode::Copy,
         ));
         match outcome {
