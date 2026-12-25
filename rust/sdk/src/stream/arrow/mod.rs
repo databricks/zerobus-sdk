@@ -798,8 +798,10 @@ impl ZerobusArrowStream {
     }
 
     #[cfg(feature = "internal-arrow-c-data")]
-    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::arrow_admission::Ticket {
-        crate::internal::arrow_admission::Ticket::issue_timed(&self.ffi_admission)
+    pub(crate) fn ffi_admission_ticket_timed(
+        &self,
+    ) -> crate::internal::arrow_admission::TimedTicket {
+        crate::internal::arrow_admission::TimedTicket::issue(&self.ffi_admission)
     }
 
     /// The deadline of an async call: `flush_timeout_ms` after it was submitted. Its
@@ -961,16 +963,16 @@ impl ZerobusArrowStream {
     /// # }
     /// ```
     pub async fn flush(&self) -> ZerobusResult<()> {
-        self.flush_with_admission(None, || {}).await
+        self.flush_with_admission(None, None::<()>).await
     }
 
     /// Flush body shared by sync and ordered async calls. `submitted_at` starts the
     /// acknowledgment wait's budget for ordered calls; sync calls start it here.
     #[instrument(name = "flush", level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
-    pub(crate) async fn flush_with_admission<F: FnOnce()>(
+    pub(crate) async fn flush_with_admission<A>(
         &self,
         submitted_at: Option<Instant>,
-        admitted: F,
+        mut admission: Option<A>,
     ) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
@@ -980,14 +982,14 @@ impl ZerobusArrowStream {
         };
         let target_offset = match target_offset {
             Some(offset) => {
-                admitted();
+                drop(admission.take());
                 offset
             }
             None => {
                 if self.admission_closed.load(Ordering::Acquire)
                     && matches!(self.close.state(), CloseState::Open)
                 {
-                    admitted();
+                    drop(admission.take());
                     return self.wait_for_terminal_outcome().await;
                 }
                 // Nothing was ingested: report closure if closed, otherwise nothing to do.
@@ -1019,7 +1021,7 @@ impl ZerobusArrowStream {
     #[cfg(feature = "internal-arrow-c-data")]
     pub(crate) async fn flush_ordered(
         &self,
-        ticket: crate::internal::arrow_admission::Ticket,
+        ticket: crate::internal::arrow_admission::TimedTicket,
     ) -> ZerobusResult<()> {
         let submitted_at = ticket.issued_at();
         let deadline = self.admission_deadline(submitted_at)?;
@@ -1035,7 +1037,7 @@ impl ZerobusArrowStream {
                 return Err(CloseCoordinator::flush_timeout_error());
             }
         };
-        self.flush_with_admission(Some(submitted_at), move || drop(admission))
+        self.flush_with_admission(Some(submitted_at), Some(admission))
             .await
     }
 
@@ -1131,30 +1133,30 @@ impl ZerobusArrowStream {
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub(crate) async fn close_for_ffi(
         &self,
-        ticket: Option<crate::internal::arrow_admission::Ticket>,
+        ticket: Option<crate::internal::arrow_admission::TimedTicket>,
     ) -> ZerobusResult<()> {
         let Some(ticket) = ticket else {
             return self.close_internal().await;
         };
         let submitted_at = ticket.issued_at();
         let deadline = self.admission_deadline(submitted_at)?;
+        // Keep an expired ticket queued until close is published, just like a held turn.
         let admission = ticket.wait_until(deadline).await;
-        self.close_with_admission(Some(submitted_at), move || drop(admission))
+        self.close_with_admission(Some(submitted_at), Some(admission))
             .await
     }
 
     async fn close_internal(&self) -> ZerobusResult<()> {
-        self.close_with_admission(None, || {}).await
+        self.close_with_admission(None, None::<()>).await
     }
 
     /// Close body shared by sync and ordered async calls. `submitted_at` anchors the
     /// deadline for ordered calls; sync calls anchor it at publication.
-    pub(crate) async fn close_with_admission<F: FnOnce()>(
+    pub(crate) async fn close_with_admission<A>(
         &self,
         submitted_at: Option<Instant>,
-        admitted: F,
+        mut admission: Option<A>,
     ) -> ZerobusResult<()> {
-        let mut admitted = Some(admitted);
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
@@ -1207,48 +1209,28 @@ impl ZerobusArrowStream {
                                 deadline,
                             };
                             self.close.publish(request);
-                            if let Some(admitted) = admitted.take() {
-                                admitted();
-                            }
+                            drop(admission.take());
                         }
                         CloseState::Open => {
                             // A failed enqueue or terminal finalization owns admission; both
                             // complete by publishing one shared terminal result.
                             drop(guard);
-                            if let Some(admitted) = admitted.take() {
-                                admitted();
-                            }
+                            drop(admission.take());
                             if close_rx.changed().await.is_err() {
                                 return Err(Self::close_coordinator_stopped_error());
                             }
                         }
-                        CloseState::Requested(_) => {
-                            if let Some(admitted) = admitted.take() {
-                                admitted();
-                            }
-                        }
-                        CloseState::Finalized(result) => {
-                            if let Some(admitted) = admitted.take() {
-                                admitted();
-                            }
-                            return result;
-                        }
+                        CloseState::Requested(_) => {}
+                        CloseState::Finalized(result) => return result,
                     }
                 }
                 CloseState::Requested(_) => {
-                    if let Some(admitted) = admitted.take() {
-                        admitted();
-                    }
+                    drop(admission.take());
                     if close_rx.changed().await.is_err() {
                         return Err(Self::close_coordinator_stopped_error());
                     }
                 }
-                CloseState::Finalized(result) => {
-                    if let Some(admitted) = admitted.take() {
-                        admitted();
-                    }
-                    return result;
-                }
+                CloseState::Finalized(result) => return result,
             }
         }
     }

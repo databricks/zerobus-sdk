@@ -26,8 +26,13 @@ pub mod arrow_admission {
 
     /// A place in the fair admission queue, reserved before the task is spawned.
     pub struct Ticket {
-        issued_at: Option<Instant>,
         turn: Turn,
+    }
+
+    /// A place in the admission queue with a submission time for deadline accounting.
+    pub struct TimedTicket {
+        issued_at: Instant,
+        ticket: Ticket,
     }
 
     enum Turn {
@@ -38,16 +43,7 @@ pub mod arrow_admission {
 
     impl Ticket {
         pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
-            Self::issue_with_time(queue, None)
-        }
-
-        pub(crate) fn issue_timed(queue: &Arc<Queue>) -> Self {
-            Self::issue_with_time(queue, Some(Instant::now()))
-        }
-
-        fn issue_with_time(queue: &Arc<Queue>, issued_at: Option<Instant>) -> Self {
             Self {
-                issued_at,
                 turn: Self::reserve(queue),
             }
         }
@@ -67,12 +63,6 @@ pub mod arrow_admission {
                 Poll::Ready(guard) => Turn::Ready(guard),
                 Poll::Pending => Turn::Waiting(waiter),
             }
-        }
-
-        /// When the call was submitted. Async deadlines count from here.
-        pub(crate) fn issued_at(&self) -> Instant {
-            self.issued_at
-                .expect("only timed admission tickets have an issue time")
         }
 
         /// Wait until all earlier admissions have finished.
@@ -116,6 +106,36 @@ pub mod arrow_admission {
         }
     }
 
+    impl TimedTicket {
+        pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
+            let issued_at = Instant::now();
+            Self {
+                issued_at,
+                ticket: Ticket::issue(queue),
+            }
+        }
+
+        /// When the call was submitted. Async deadlines count from here.
+        pub(crate) fn issued_at(&self) -> Instant {
+            self.issued_at
+        }
+
+        /// Waits for the turn until `deadline`. On expiry, return the ticket with its
+        /// waiter still queued so a state-changing caller can release it after publishing.
+        pub(crate) async fn wait_until(
+            self,
+            deadline: Instant,
+        ) -> Result<OwnedMutexGuard<()>, Self> {
+            match self.ticket.wait_until(deadline).await {
+                Ok(guard) => Ok(guard),
+                Err(ticket) => Err(Self {
+                    issued_at: self.issued_at,
+                    ticket,
+                }),
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -139,11 +159,24 @@ pub mod arrow_admission {
             drop(first_guard);
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
+        async fn timed_ticket_records_submission_before_waiting() {
+            let queue = Arc::new(Queue::default());
+            let head = Ticket::issue(&queue);
+            let submitted_at = Instant::now();
+            let timed = TimedTicket::issue(&queue);
+            tokio::time::advance(std::time::Duration::from_secs(5)).await;
+            assert_eq!(timed.issued_at(), submitted_at);
+            drop(head);
+            drop(timed.wait_until(Instant::now()).await.ok().unwrap());
+        }
+
+        #[tokio::test(start_paused = true)]
         async fn expired_turn_stays_queued_until_dropped() {
             let queue = Arc::new(Queue::default());
             let head = Ticket::issue(&queue);
-            let expired = Ticket::issue(&queue);
+            let expired = TimedTicket::issue(&queue);
+            let issued_at = expired.issued_at();
             let later = Ticket::issue(&queue);
             let expired = match expired.wait_until(Instant::now()).await {
                 Err(ticket) => ticket,
@@ -151,7 +184,8 @@ pub mod arrow_admission {
             };
 
             drop(head);
-            let expired_wait = expired.wait();
+            assert_eq!(expired.issued_at(), issued_at);
+            let expired_wait = expired.ticket.wait();
             let later_wait = later.wait();
             tokio::pin!(expired_wait);
             tokio::pin!(later_wait);
@@ -195,7 +229,9 @@ pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admis
 
 /// Reserves a timed Arrow FFI admission turn for flush or close.
 #[doc(hidden)]
-pub fn arrow_admission_ticket_timed(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
+pub fn arrow_admission_ticket_timed(
+    stream: &crate::ZerobusArrowStream,
+) -> arrow_admission::TimedTicket {
     stream.ffi_admission_ticket_timed()
 }
 
@@ -218,7 +254,7 @@ pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::Ze
 #[doc(hidden)]
 pub async fn flush_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::Ticket,
+    ticket: arrow_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.flush_ordered(ticket).await
 }
@@ -228,7 +264,7 @@ pub async fn flush_arrow_stream_ordered(
 #[doc(hidden)]
 pub async fn close_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::Ticket,
+    ticket: arrow_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.close_for_ffi(Some(ticket)).await
 }
