@@ -25,8 +25,6 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
 
-use futures::FutureExt;
-
 // Builder option application helpers
 
 fn apply_c_stream_options<'a>(
@@ -331,32 +329,6 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-/// Runs an async task to completion, catching a panic inside it.
-///
-/// A panicked task would otherwise die silently and never invoke the caller's
-/// completion callback. A caught panic surfaces as a non-retryable
-/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
-/// the completion callback exactly once in the task's failure shape.
-///
-/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
-/// and only the error result is used.
-async fn catch_task_panic<R>(
-    task: impl std::future::Future<Output = R>,
-    on_panic: impl FnOnce(CResult) -> R,
-) -> R {
-    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
-        Ok(result) => result,
-        Err(payload) => {
-            let message = crate::common::panic_message(payload.as_ref());
-            tracing::error!(
-                panic = %message,
-                "async task panicked; contained at FFI boundary"
-            );
-            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
-        }
-    }
-}
-
 /// Runs an async create to completion, catching a panic inside it. See
 /// [`catch_task_panic`].
 async fn catch_create_panic<T>(
@@ -371,22 +343,7 @@ fn invoke_create_stream_async_callback<T>(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
-    let callback_result = result;
-    let callback_result_ptr = &callback_result as *const CResult;
-
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        callback(stream, callback_result_ptr, user_data)
-    }))
-    .is_err()
-    {
-        tracing::error!("async create_stream callback panicked; contained at FFI boundary");
-    }
-
-    if !callback_result.error_message.is_null() {
-        unsafe {
-            let _ = CString::from_raw(callback_result.error_message);
-        }
-    }
+    invoke_owned_async_callback("create_stream", callback, stream, result, user_data);
 }
 
 pub(crate) fn invoke_offset_async_callback(
@@ -2928,6 +2885,55 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
     }
 }
 
+fn reject_arrow_auth(auth: &CStreamAuth) -> Option<&'static str> {
+    #[cfg(feature = "pat-auth")]
+    if auth.kind == CStreamAuthKind::PAT {
+        return Some("CStreamAuthKind_PAT is not supported for Arrow streams");
+    }
+    let _ = auth;
+    None
+}
+
+/// Reads and checks the inputs both Arrow creates share, before any task is scheduled.
+///
+/// # Safety
+/// Non-null pointers must be valid for the documented create inputs during this call.
+unsafe fn read_arrow_create_inputs(
+    options: *const CArrowStreamConfigurationOptions,
+    table_name: *const c_char,
+    schema_ipc_bytes: *const u8,
+    schema_ipc_len: usize,
+) -> Result<
+    (
+        Option<CArrowStreamConfigurationOptions>,
+        String,
+        Arc<databricks_zerobus_ingest_sdk::ArrowSchema>,
+    ),
+    CResult,
+> {
+    let arrow_options =
+        unsafe { read_arrow_stream_configuration_options(options) }.map_err(CResult::error)?;
+    let table_name = unsafe {
+        c_str_to_string(table_name)
+            .map_err(|e| CResult::message(e, false, input_error_code(table_name.is_null())))?
+    };
+    if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+        return Err(CResult::message(
+            "Schema IPC bytes are required for Arrow stream",
+            false,
+            input_error_code(schema_ipc_bytes.is_null()),
+        ));
+    }
+    let schema_bytes = unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+    let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
+    if table_name.is_empty() {
+        return Err(CResult::error(ZerobusError::InvalidArgument(
+            "table name is required: call .table()".to_string(),
+        )));
+    }
+    Ok((arrow_options, table_name, schema))
+}
+
 // Keep this after the gRPC creates to preserve cbindgen type declaration order.
 /// Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
 /// an IPC stream with only a schema. PAT is not supported for Arrow streams.
@@ -2951,16 +2957,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
-        let Some((auth_owner, auth)) = (unsafe {
-            begin_stream_auth(auth, auth_is_null, result, |auth| {
-                #[cfg(feature = "pat-auth")]
-                if auth.kind == CStreamAuthKind::PAT {
-                    return Some("CStreamAuthKind_PAT is not supported for Arrow streams");
-                }
-                let _ = auth;
-                None
-            })
-        }) else {
+        let Some((auth_owner, auth)) =
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth) })
+        else {
             return ptr::null_mut();
         };
         let sdk_ref = match validate_sdk_ptr(sdk) {
@@ -2971,23 +2970,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
             }
         };
         let res = RUNTIME.block_on(async {
-            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
-                .map_err(CResult::error)?;
-            let table_name = unsafe {
-                c_str_to_string(table_name).map_err(|e| {
-                    CResult::message(e, false, input_error_code(table_name.is_null()))
-                })?
-            };
-            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(CResult::message(
-                    "Schema IPC bytes are required for Arrow stream",
-                    false,
-                    input_error_code(schema_ipc_bytes.is_null()),
-                ));
-            }
-            let schema_bytes =
-                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
+            let (arrow_options, table_name, schema) = unsafe {
+                read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
+            }?;
             drop(auth_owner);
             let stream = build_arrow_stream_from_parts(
                 &sdk_ref,
@@ -3013,10 +2998,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     })
 }
 
-/// Callback for asynchronous Arrow stream recreation.
+/// Callback for asynchronous Arrow stream creation and recreation.
 ///
-/// `stream` is null on failure. On success, re-sent batches are queued, not
-/// necessarily durable. The caller owns the new stream and frees it with
+/// `stream` is null on failure. After a recreate, re-sent batches are queued, not
+/// necessarily durable. On success the caller owns the new stream and frees it with
 /// `zerobus_arrow_stream_free`. `result` and its error message are valid only
 /// during the callback. The callback runs on an SDK runtime thread and must not
 /// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
@@ -3423,6 +3408,96 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy_async(
             callback,
             user_data,
             copy_record_batch_through_ipc,
+        );
+        true
+    })
+}
+
+/// Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
+/// `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
+/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also
+/// return false without a callback: a NULL, non-UTF-8 or empty table name; missing
+/// or unparseable schema bytes; and an options struct with a bad `struct_size`,
+/// nonzero bytes past the fields this library knows, a bool field that is not 0 or
+/// 1, or a nonzero `reserved0`. These fail in the callback with the same error as
+/// the synchronous create: a table name that is not a valid header value, a schema
+/// that the create rejects, an unknown `ipc_compression` or `dictionary_handling`,
+/// and option values that the stream builder checks, such as `max_inflight_batches`
+/// above its maximum.
+/// Returns true once the create is scheduled; then calls `callback`
+/// exactly once on an SDK runtime thread, possibly before return, including when
+/// the create task panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC`
+/// failure. See `CreateArrowStreamAsyncCallback` for the callback rules. On
+/// success the caller owns the new stream and frees it with
+/// `zerobus_arrow_stream_free`.
+///
+/// The SDK handle must be valid during this call; free must not race its start.
+/// Free does not cancel pending creates, which may still return a stream.
+/// Non-null input pointers must be valid until this call returns. The callback
+/// and its user data must remain valid until the callback runs. See `CStreamAuth`
+/// for ownership.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth_async(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    schema_ipc_bytes: *const u8,
+    schema_ipc_len: usize,
+    auth: *const CStreamAuth,
+    options: *const CArrowStreamConfigurationOptions,
+    callback: CreateArrowStreamAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { StreamAuthOwner::read(auth) };
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
+        let Some((auth_owner, auth)) =
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth) })
+        else {
+            return false;
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let (arrow_options, table_name, schema) = match unsafe {
+            read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
+        } {
+            Ok(inputs) => inputs,
+            Err(err) => {
+                write_result(result, err);
+                return false;
+            }
+        };
+        drop(auth_owner);
+        // Written before the spawn: the callback can run on a runtime thread
+        // before this function returns, and the caller may release `result` in it.
+        write_success_result(result);
+        spawn_arrow_create(
+            async move {
+                build_arrow_stream_from_parts(
+                    &sdk_ref,
+                    table_name,
+                    schema,
+                    auth,
+                    arrow_options.as_ref(),
+                )
+                .await
+                .map(Arc::new)
+            },
+            callback,
+            user_data,
         );
         true
     })

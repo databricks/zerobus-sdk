@@ -42,11 +42,17 @@ Example:
     >>> asyncio.run(main())
 """
 
-from typing import Any, Optional
+from typing import Any, List, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
-from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.auth import (
+    FederatedToken,
+    OAuthCredentials,
+    PersonalAccessToken,
+    _require_non_empty_token,
+)
+from zerobus.sdk.shared.config import UnaryClientOptions
 from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
@@ -268,6 +274,46 @@ class ZerobusArrowStream:
 
         ipc_list = await self._inner.get_unacked_batches()
         return [_deserialize_batch(ipc_bytes) for ipc_bytes in ipc_list]
+
+
+class UnaryClient:
+    """Ingest JSON records into one table without opening a stream.
+
+    Use the client on the event loop that created it. It can be shared by many
+    tasks. Its methods are coroutines, so ``asyncio.create_task`` works. Record
+    conversion and the request start when the coroutine runs, not when it is created.
+    """
+
+    def __init__(self, rust_client: _core.aio.UnaryClient):
+        self._inner = rust_client
+
+    async def ingest_records(self, records: Union[List[str], List[Any]]) -> "UnaryIngestResult":
+        """Send a batch of JSON records and wait until they are durable.
+
+        Each record is JSON text or a JSON-serializable value. An empty batch
+        sends nothing. A retry can write the batch more than once. If the call is
+        cancelled, it is unknown whether the batch was written; sending it again
+        can write it twice, even with ``recovery=False``. Don't change the batch
+        until the call finishes.
+
+        Raises:
+            ValueError: A record has a circular reference (from ``json.dumps``).
+            TypeError: A record cannot be serialized, or the batch is not iterable
+                or is a string, bytes-like value, or mapping.
+            NonRetriableException: A record is not exactly one JSON object, the
+                batch is too large, or the server gives a terminal rejection.
+            ZerobusException: A retryable error remains after retries.
+        """
+        return await self._inner.ingest_records(records)
+
+    async def ingest_record(self, record: Union[str, Any]) -> "UnaryIngestResult":
+        """Send one JSON record and wait until it is durable.
+
+        Each call waits for the server. If the call is cancelled, it is unknown
+        whether the record was written; sending it again can write it twice, even
+        with ``recovery=False``. See ``ingest_records`` for errors and retry behavior.
+        """
+        return await self._inner.ingest_record(record)
 
 
 class PersistentStream:
@@ -533,6 +579,65 @@ class ZerobusSdk:
             rust_stream = await self._inner.create_stream(client_id, client_secret, table_properties, options)
         return ZerobusStream(rust_stream, avro_encoder=avro_encoder)
 
+    async def create_unary_client(
+        self,
+        table_name: str,
+        auth: Union[OAuthCredentials, PersonalAccessToken, FederatedToken, _core.HeadersProvider],
+        options: Optional[UnaryClientOptions] = None,
+    ) -> "UnaryClient":
+        """
+        Create a unary client that ingests JSON records into one table without
+        opening a stream.
+
+        Each ``ingest_records`` call sends its batch in one request and returns once
+        the server confirms the records are durable. Creating the client sends
+        nothing; the connection opens on the first call. Use the client on the
+        event loop that created it. If a call is cancelled, it is unknown whether
+        its batch was written. Sending it again can write it twice, even with
+        ``recovery=False``.
+
+        Args:
+            table_name: Fully qualified table name (catalog.schema.table).
+            auth: How the client authenticates; required. One of
+                :class:`OAuthCredentials`, :class:`PersonalAccessToken` (Private
+                Preview), :class:`FederatedToken`, or a :class:`HeadersProvider`
+                instance, whose ``get_headers()`` is called before every call attempt.
+                An exception raised by ``get_headers()`` is not retried; the call
+                raises ``NonRetriableException``.
+            options: Optional :class:`UnaryClientOptions`.
+
+        Returns:
+            A :class:`UnaryClient`.
+
+        Raises:
+            ValueError: ``table_name`` is not a string or is empty or whitespace-only,
+                ``auth`` is not one of the types above, or an option is out of range
+                (see :class:`UnaryClientOptions`).
+            NonRetriableException: The endpoint cannot be parsed. Credentials are
+                first used on the first call.
+        """
+        _require_non_empty_token(table_name, name="table_name")
+        if isinstance(auth, OAuthCredentials):
+            rust_client = await self._inner.create_unary_client(
+                table_name, options, client_id=auth.client_id, client_secret=auth.client_secret
+            )
+        elif isinstance(auth, PersonalAccessToken):
+            rust_client = await self._inner.create_unary_client(table_name, options, personal_access_token=auth.token)
+        elif isinstance(auth, FederatedToken):
+            # A fresh native supplier per client, as in create_stream; the client keeps
+            # the strong reference to its callback holder.
+            native_supplier = _core.IdpSupplier(auth.idp_token_supplier, True, auth._cache_identity)
+            rust_client = await self._inner.create_unary_client(
+                table_name, options, idp_supplier=native_supplier, databricks_client_id=auth.databricks_client_id
+            )
+        elif isinstance(auth, _core.HeadersProvider):
+            rust_client = await self._inner.create_unary_client(table_name, options, headers_provider=auth)
+        else:
+            raise ValueError(
+                "auth must be an OAuthCredentials, PersonalAccessToken, FederatedToken or HeadersProvider instance"
+            )
+        return UnaryClient(rust_client)
+
     def persistent_stream_builder(self) -> PersistentStreamBuilder:
         """
         Start building a persistent (Eos) stream.
@@ -569,6 +674,9 @@ async def get_token(
     return _from_native(raw)
 
 
+# Direct re-exports
+UnaryIngestResult = _core.UnaryIngestResult
+
 # Re-export common types for convenience
 HeadersProvider = _core.HeadersProvider
 RecordType = _core.RecordType
@@ -586,6 +694,9 @@ __all__ = [
     "ZerobusArrowStream",
     "TableProperties",
     "StreamConfigurationOptions",
+    "UnaryClient",
+    "UnaryClientOptions",
+    "UnaryIngestResult",
     "RecordType",
     "AckCallback",
     "HeadersProvider",

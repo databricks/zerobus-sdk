@@ -174,15 +174,7 @@ impl ZerobusStream {
                         "Avro schema required but not provided in stream configuration".to_string(),
                     )
                 })?;
-                let datum = value
-                    .resolve(&schema.parsed)
-                    .and_then(|resolved| {
-                        apache_avro::writer::datum::GenericDatumWriter::builder(&schema.parsed)
-                            .build()?
-                            .write_value_to_vec(resolved)
-                    })
-                    .map_err(|e| ZerobusError::AvroEncodingError(e.to_string()))?;
-                Ok(EncodedRecord::Avro(datum))
+                Ok(EncodedRecord::Avro(schema.encode(value)?))
             }
         }
     }
@@ -304,6 +296,12 @@ impl ZerobusStream {
             "Ingesting record(s)"
         );
         let hook_result = on_offset(offset_id).await?;
+        let record_count = encoded_batch.get_record_count() as u64;
+        // Count before the sender can see the batch: the receiver may apply its ack before
+        // this thread resumes, and the in-flight count must never go below zero.
+        self.stream_stats.record_admitted(record_count);
+        #[cfg(feature = "test-hooks")]
+        super::sender::TeardownPauses::park(&self.teardown_hooks.pre_enqueue).await;
         self.landing_zone.enqueue_reserved(
             Box::new(IngestRequest {
                 payload: encoded_batch,
