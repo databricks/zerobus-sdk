@@ -48,7 +48,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 
 ### Source Build Requirements
 
-- **Rust toolchain**: 1.70 or higher (1.88 or higher for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
+- **Rust toolchain**: 1.70 or higher (1.89 or higher for the Avro feature, 1.88 or higher for VARIANT) - [Install Rust](https://rustup.rs/)
 - **Cargo**: Included with Rust
 - Platform C/C++ build tools
 

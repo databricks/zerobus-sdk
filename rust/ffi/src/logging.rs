@@ -131,6 +131,9 @@ use test_stderr::writer as stderr_writer;
 
 /// Writes to stderr and keeps a copy that tests read.
 #[cfg(test)]
+// This test helper sits beside the cfg(not(test))/cfg(test) stderr-writer selection above it, so
+// production items follow it on purpose.
+#[allow(clippy::items_after_test_module)]
 pub(crate) mod test_stderr {
     use std::io::{self, Write};
     use std::sync::Mutex;

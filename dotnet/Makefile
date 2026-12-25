@@ -84,6 +84,7 @@ examples: build
 	dotnet build examples/JsonSingle
 	dotnet build examples/JsonBatch
 	dotnet build examples/ProtoSingle
+	dotnet build examples/ProtoDynamic
 	dotnet build examples/JsonPat
 	dotnet build examples/JsonFederated
 	dotnet build examples/JsonHeadersProvider

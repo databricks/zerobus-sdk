@@ -220,12 +220,14 @@ its documented restrictions.
 
 `zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
 `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
-and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL, non-UTF-8 or
-empty table name, missing or unparseable schema bytes, or an options struct that fails its
-size or field checks also returns false without a callback. A table name that is not a valid
-header value, a schema that the create rejects, and option values that the stream builder
-checks, such as `max_inflight_batches` above its maximum, fail in the
-`CreateArrowStreamAsyncCallback`. On success the caller owns the new stream.
+and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also return
+false without a callback: a NULL, non-UTF-8 or empty table name; missing or unparseable
+schema bytes; and an options struct with a bad `struct_size`, nonzero bytes past the fields
+this library knows, a bool field that is not 0 or 1, or a nonzero `reserved0`. These fail
+in the `CreateArrowStreamAsyncCallback`: a table name that is not a valid header value, a
+schema that the create rejects, an unknown `ipc_compression` or `dictionary_handling`, and
+option values that the stream builder checks, such as `max_inflight_batches` above its
+maximum. On success the caller owns the new stream.
 `zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
 closed or failed stream without blocking, so it may be called from a callback. An open
 stream fails in the callback with non-retryable `ZEROBUS_ERROR_INVALID_STATE` and an empty
@@ -606,6 +608,80 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### TLS settings
+
+TLS is on by default and trusts the system CA certificates. Configure TLS on
+the builder before `zerobus_sdk_builder_build`. These settings apply to the
+Zerobus channel (gRPC and Arrow Flight). They do not apply to the OAuth token
+request to the workspace URL.
+
+- `zerobus_sdk_builder_tls_ca_certificate_pem` and
+  `zerobus_sdk_builder_tls_ca_certificate_file` add CA certificates. Call them
+  more than once to trust more certificates.
+- `zerobus_sdk_builder_tls_client_identity_pem` and
+  `zerobus_sdk_builder_tls_client_identity_files` set the client certificate
+  chain and private key for mutual TLS. A new identity replaces the earlier one.
+- `zerobus_sdk_builder_tls_domain_name` sets the name the server certificate is
+  checked against: a DNS name or an IP address, with no scheme or port. Any
+  other value, such as `https://host:443`, fails at once.
+- `zerobus_sdk_builder_tls_without_native_roots` stops the Zerobus channel from
+  trusting the system CA certificates. Add a CA certificate when you use it.
+  No call turns the system CA certificates on again.
+
+```c
+CResult result = { .struct_size = sizeof(CResult) };
+CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+zerobus_sdk_builder_endpoint(builder, "<zerobus-endpoint>");
+zerobus_sdk_builder_unity_catalog_url(builder, "<workspace-url>");
+if (!zerobus_sdk_builder_tls_ca_certificate_pem(builder, ca_pem, ca_pem_len, &result) ||
+    !zerobus_sdk_builder_tls_without_native_roots(builder, &result)) {
+    fprintf(stderr, "TLS setup failed: %s\n", result.error_message);
+    zerobus_free_error_message(result.error_message);
+    zerobus_sdk_builder_free(builder);
+    return;
+}
+```
+
+Each TLS setter returns `bool` and writes a `CResult`. It copies the bytes and
+strings before it returns, so you can free them after the call. A PEM pointer
+must point to its length in readable bytes. A setter rejects a null pointer,
+empty PEM data, an empty string, a non-UTF-8 file path or name, and an invalid
+domain name with a non-retryable error. The builder keeps its earlier settings
+if a setter fails.
+
+The SDK checks PEM data and files when a stream connects:
+
+- Invalid PEM data fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+  CA PEM data with no certificate in it is ignored. It fails only when no
+  trusted CA is left, that is, when the system CA certificates are off and no
+  other CA certificate is usable. System CA certificates off with no CA
+  certificate added also fails this way.
+- A file that is missing, unreadable, not a regular file, or larger than 1 MiB
+  fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+- File content the SDK cannot use, such as a certificate that does not match
+  its key, fails with a retryable `ZEROBUS_ERROR_CHANNEL_CREATION`, because a
+  rotation may be in progress. A CA file with no certificate is ignored like CA
+  PEM data with no certificate; when it leaves no trusted CA, it fails with this
+  retryable error. When the settings mix files and PEM data and the SDK cannot
+  tell which input it cannot use, the error is also retryable.
+
+The SDK reads the files again on each connect. A changed file is used on the
+next connect or reconnect. If the SDK cannot read or use the files when it
+reuses a gRPC channel, it keeps that channel and logs a warning. Replace a
+client certificate and its key together: write both into a new directory, then
+switch a symbolic link to that directory. Use absolute paths, because the SDK
+resolves a relative path when it opens the channel.
+
+The last call between `zerobus_sdk_builder_disable_tls` and any TLS setter wins.
+A TLS setter after `disable_tls` turns TLS on again and uses the settings of
+all earlier TLS setters. `disable_tls` after a TLS setter selects a plaintext
+channel.
+TLS settings apply to an `https://` endpoint or one with no scheme. An
+`http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
+settings the SDK cannot read or use still fail stream creation.
+With TLS disabled, stream creation works only for an `http://` endpoint. An
+endpoint with no scheme becomes `https://` at build, so stream creation fails.
+
 ### JSON/protobuf stream handle lifetime
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
@@ -688,8 +764,85 @@ valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
-Build a protobuf descriptor and encode records straight from Unity Catalog
-table metadata — no pre-generated `.proto` file and no second Rust crate:
+Use `zerobus_proto_schema_fetch_async` to fetch table metadata with OAuth client
+credentials and build a schema. See the [workspace URL format](../../README.md#1-connection-urls-and-workspace-id).
+The fetch mints a workspace OAuth token with the client credentials, then reads
+the table. The principal needs `USE CATALOG` and `USE SCHEMA` on the parents and
+`SELECT` on the table. The workspace URL must use `https`; `http` is accepted only
+for a loopback IP address, for tests.
+
+Pass `NULL` options for the defaults, or a zero-initialized `CSchemaFetchOptions`
+with `struct_size = sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). A
+`struct_size` below 12 bytes (64-bit) or above 4096 bytes, a non-zero
+`reserved0`, or non-zero bytes past the known struct fail the call.
+`timeout_ms` applies to each HTTP request; 0 uses the 30-second default. The fetch sends two requests (token,
+then table), so the callback can come up to 2 x `timeout_ms` after the call
+(60 seconds by default). The fetch cannot be cancelled.
+
+```c
+typedef struct {
+    CZerobusProtoSchema *schema;
+    char error[256];
+    /* plus a mutex and condition variable, or another completion signal */
+} FetchResult;
+
+static void on_fetch(CZerobusProtoSchema *schema, const CResult *r, void *user_data) {
+    FetchResult *out = user_data;
+    out->schema = schema;
+    if (!r->success)  /* borrowed: copy, do not free */
+        snprintf(out->error, sizeof out->error, "%s", r->error_message);
+    /* signal the waiting thread; make no blocking FFI calls here */
+}
+
+FetchResult fetched = {0};
+CSchemaFetchOptions options = { .struct_size = sizeof(CSchemaFetchOptions), .timeout_ms = 10000 };
+CResult r = { .struct_size = sizeof(CResult) };
+if (!zerobus_proto_schema_fetch_async(workspace_url, table_name, client_id, client_secret,
+                                      &options, on_fetch, &fetched, &r)) {
+    zerobus_free_error_message(r.error_message);  /* no callback will run */
+    return;
+}
+/* wait for on_fetch, then: */
+if (!fetched.schema) {
+    /* fetched.error has the reason */
+    return;
+}
+uintptr_t dlen = 0;
+const uint8_t *desc = zerobus_proto_schema_descriptor_bytes(fetched.schema, &dlen);
+/* ... create the stream with desc and dlen, encode records, then
+   zerobus_proto_schema_free(fetched.schema) */
+```
+
+A false return means no callback: `ZEROBUS_ERROR_INVALID_POINTER` for a NULL
+string or callback, and `ZEROBUS_ERROR_INVALID_ARGUMENT` for a string that is
+not UTF-8 or a bad `struct_size`. Free its message with
+`zerobus_free_error_message`. Errors found after scheduling reach the callback,
+not the return value:
+
+- `ZEROBUS_ERROR_INVALID_TABLE_NAME` unless the name is `catalog.schema.table`,
+  and `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` for a malformed or non-`https` URL.
+- A failed token request: `ZEROBUS_ERROR_TOKEN_FETCH` or
+  `ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE` (both retryable), or
+  a non-retryable `ZEROBUS_ERROR_INVALID_UC_TOKEN`.
+- A failed table request: `ZEROBUS_ERROR_SCHEMA_FETCH`, retryable for network
+  errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501. A malformed
+  response or a table without columns is a non-retryable
+  `ZEROBUS_ERROR_SCHEMA_FETCH`.
+- A schema the SDK cannot convert, such as an unsupported column type:
+  non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+- A panic in the SDK: `ZEROBUS_ERROR_PANIC`.
+
+A true return means the callback runs exactly once on an SDK runtime thread,
+possibly before the call returns. Keep `user_data` valid until the callback
+runs. Blocking FFI calls, such as `zerobus_sdk_create_stream`, flush, close, or
+wait, fail with `ZEROBUS_ERROR_PANIC` in the callback; use
+`zerobus_sdk_create_stream_async` or hand that work to another thread. Free a
+successful schema with `zerobus_proto_schema_free`. The callback result and its
+error message are borrowed; copy the message during the callback and do not
+free it.
+
+Alternatively, build a protobuf descriptor and encode records from table
+metadata JSON — no pre-generated `.proto` file and no second Rust crate:
 
 ```c
 CResult r = { .struct_size = sizeof(CResult) };

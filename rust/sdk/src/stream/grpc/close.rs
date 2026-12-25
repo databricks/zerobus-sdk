@@ -233,6 +233,9 @@ mod tests {
             terminal_token: CancellationToken::new(),
             server_error_rx: error_rx,
             terminal_error: Arc::new(std::sync::OnceLock::new()),
+            stream_stats: Arc::new(Default::default()),
+            #[cfg(feature = "test-hooks")]
+            teardown_hooks: Arc::default(),
             cancellation_token: CancellationToken::new(),
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
@@ -270,6 +273,8 @@ mod tests {
         let landing_zone = Arc::clone(&stream.landing_zone);
         let oneshot_map = Arc::clone(&stream.oneshot_map);
         let failed_records = Arc::clone(&stream.failed_records);
+        let error_tx =
+            crate::stream_stats::ServerErrorSender::new(error_tx, Arc::clone(&stream.stream_stats));
         let failing = tokio::spawn(async move {
             let callback_tx = None;
             let error = ZerobusError::InvalidArgument("terminal".into());
@@ -284,6 +289,7 @@ mod tests {
                 failed_records,
                 &error,
                 &callback_tx,
+                None,
                 Some(&gate),
             )
             .await;

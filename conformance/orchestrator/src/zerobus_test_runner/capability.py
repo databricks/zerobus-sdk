@@ -32,12 +32,12 @@ class Capability:
 
 
 # What each SDK ships (gate 2), independent of what the conformance harness wires (see WIRED).
-# avro ships on rust/python/typescript/java; Arrow Flight ships on rust/python/go/cpp/typescript/java.
-# purec is unreleased and has no harness, so it is intentionally absent.
+# avro ships on rust/python/typescript/java; Arrow Flight ships on rust/python/cpp/typescript/java.
+# Intentionally absent: purec (unreleased, no harness) and the cgo "go" SDK (no conformance harness;
+# the pure-Go "purego" SDK is the Go target here).
 CAPABILITIES = {
     "rust": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "python": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
-    "go": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "arrow"})),
     "typescript": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "java": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "cpp": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "arrow"})),
@@ -47,8 +47,7 @@ CAPABILITIES = {
 
 # Tuples whose harness is actually implemented; a tuple that passes gates 1-3 but is not here is
 # reported NOT_WIRED (distinct from UNSUPPORTED, which means the SDK does not ship it at all).
-# grpc+proto is wired for every harnessed SDK (.NET via PREENCODED bytes; cgo go has no harness,
-# so it is absent here); the rest are partial.
+# grpc+proto is wired for every harnessed SDK (.NET via PREENCODED bytes); the rest are partial.
 WIRED = frozenset(
     {(sdk, "grpc", "proto") for sdk in ("rust", "python", "typescript", "java", "cpp", "purego")}
     # .NET proto is wired via orchestrator-supplied pre-encoded bytes (issue #1329): the .NET SDK
@@ -135,6 +134,10 @@ def admits(
         return Classification(State.NA, "scenario gate excludes this tuple")
     if fmt not in set(schema_formats):
         return Classification(State.NA, f"schema has no {fmt} artifact")
+    if needs_preencoded(sdk, transport, fmt):
+        # An object-record scenario has no path on a PREENCODED cell (.NET proto takes only
+        # pre-encoded bytes), so it is N-A rather than silently pre-encoded.
+        return Classification(State.NA, f"{sdk} {transport}/{fmt} ingests pre-encoded bytes, not objects")
     return None
 
 

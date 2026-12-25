@@ -42,6 +42,49 @@ for (int id = 1; id <= 100; id++)
 stream.Flush();
 ```
 
+### Protobuf from a Unity Catalog table
+
+Get the table metadata JSON with
+`GET /api/2.1/unity-catalog/tables/{table}` on the workspace URL, where `{table}` is
+the full `catalog.schema.table` name. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+Use a workspace OAuth token or a personal access token for a principal with
+`USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. The token
+the SDK uses for streams and the token from `GetToken` do not work: they allow only
+Zerobus writes, and Unity Catalog rejects them.
+The SDK does not fetch this JSON. Pass the response body to `ProtoSchema`.
+Use the same table in `TableProperties` and in the JSON request.
+
+```csharp
+using var schema = ProtoSchema.FromUnityCatalogJson(tableJson);
+using var stream = sdk.CreateProtoStream(
+    new TableProperties(tableName, schema.DescriptorProto),
+    StreamAuth.OAuth(clientId, clientSecret));
+foreach (var json in records)
+{
+    stream.IngestRecord(schema.EncodeJson(json));
+}
+await stream.FlushAsync();
+```
+
+`EncodeJson` ignores unknown keys, so a misspelled or extra key is dropped without
+an error. Dates and timestamps are integers counted from 1970-01-01:
+
+- `DATE`: days since 1970-01-01.
+- `TIMESTAMP`: microseconds since 1970-01-01 00:00:00 UTC.
+- `TIMESTAMP_NTZ`: wall-clock time in microseconds since 1970-01-01 00:00:00,
+  with no timezone offset applied.
+
+`DateOnly.DayNumber` counts from 0001-01-01, so subtract
+`new DateOnly(1970, 1, 1).DayNumber`. Decimal values use strings. A variant
+value is a string that holds the variant's JSON. Binary uses base64. Arrays are
+JSON arrays; maps and structs are JSON objects. Use strings for integers above
+2^53. A missing non-nullable scalar or struct column
+fails locally, at any depth. An omitted non-nullable array or map encodes as
+empty. Encode calls can run concurrently; disposal waits for active calls. In
+[`examples/ProtoDynamic`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic), set `ZEROBUS_TABLE_SCHEMA_FILE`
+to the path of a file with the table JSON. Change the record to match your table.
+
 ### Acknowledgments and throughput
 
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
@@ -278,8 +321,8 @@ creating or recovering a stream fails with a non-retryable `ZerobusException`
 (`IsRetryable` is `false`); create a new stream with a new token, and see
 [Replaying records after the token is rotated](#replaying-records-after-the-token-is-rotated)
 to keep the records the failed stream had not acknowledged. For these factories, a `null`
-token throws `ArgumentNullException`, and an empty token throws a non-retryable
-`ZerobusException`.
+token throws `ArgumentNullException`, a token with a NUL character throws `ArgumentException`,
+and an empty token throws a non-retryable `ZerobusException`.
 
 Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads. It throws
 `ArgumentNullException` for a `null` token and `ArgumentException` for an empty, white-space-only
@@ -693,6 +736,35 @@ values with the same client ID share tokens, so a supplier might not be called.
 A value is immutable and can be used for several streams. Then the SDK can call one headers
 provider or token supplier from several threads at the same time. `ToString()` never shows
 the client secret or the token. The set of variants is fixed: code outside the SDK cannot add new ones.
+
+### `ProtoSchema`
+
+Builds a protobuf descriptor from a Unity Catalog table and encodes JSON records
+for that table. See [Protobuf from a Unity Catalog table](#protobuf-from-a-unity-catalog-table).
+
+```csharp
+public sealed class ProtoSchema : IDisposable
+{
+    public static ProtoSchema FromUnityCatalogJson(string tableJson);
+    public ReadOnlyMemory<byte> DescriptorProto { get; }
+    public byte[] EncodeJson(string recordJson);
+    public void Dispose();
+}
+```
+
+- `FromUnityCatalogJson` takes the response body of
+  `GET /api/2.1/unity-catalog/tables/{table}`. It throws `ArgumentNullException` for
+  null, `ArgumentException` for a NUL character, and a non-retryable `ZerobusException`
+  (`InvalidArgument`) for JSON it cannot convert.
+- `DescriptorProto` is a copy of the descriptor. It stays valid after `Dispose`. Every
+  read returns the same memory. Do not change it. Pass it
+  as `new TableProperties(tableName, schema.DescriptorProto)` to `CreateProtoStream`.
+- `EncodeJson` returns the protobuf bytes for one record. It throws the same argument
+  exceptions, a non-retryable `ZerobusException` (`InvalidArgument`) for a record it
+  cannot encode, and `ObjectDisposedException` after `Dispose`. Calls can run on several
+  threads at the same time.
+- `Dispose` waits for active `EncodeJson` calls, then frees the native schema. A second
+  call does nothing.
 
 ### `StreamConfigurationOptions`
 
@@ -1159,6 +1231,7 @@ dotnet/
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
+│       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/
 │       │   └── AssemblyInfo.cs
 │       └── Native/                            # P/Invoke layer (internal)
@@ -1180,6 +1253,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
+    ├── ProtoDynamic/                          # Protobuf from table JSON
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)

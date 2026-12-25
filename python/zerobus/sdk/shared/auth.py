@@ -1,11 +1,12 @@
 """
-Alternative authentication methods for Zerobus streams.
+Alternative authentication methods for Zerobus streams and unary clients.
 
 This module defines the opt-in values for the ``auth`` argument of
 ``create_stream``, used instead of a Databricks OAuth client_id/client_secret:
 :class:`FederatedToken` authenticates with an external identity provider (for
 example Entra ID), and :class:`PersonalAccessToken` with a Databricks personal
-access token.
+access token. ``create_unary_client`` takes one of these, or
+:class:`OAuthCredentials`, as its required ``auth`` argument.
 """
 
 import uuid
@@ -20,8 +21,9 @@ IdpTokenSupplier = Callable[[], Union[str, Awaitable[str]]]
 
 @dataclass(frozen=True)
 class FederatedToken:
-    """Authenticate a Zerobus stream by federating an external IdP token, passed as
-    the ``auth`` argument to ``create_stream``.
+    """Authenticate a Zerobus stream or unary client by federating an external IdP
+    token, passed as the ``auth`` argument to ``create_stream`` or
+    ``create_unary_client``.
 
     Immutable: a distinct callback is a distinct ``FederatedToken``. Because
     ``_cache_identity`` is fixed at construction and partitions the account-level
@@ -38,7 +40,8 @@ class FederatedToken:
             a fresh token must be minted, not on every request. Keep a *synchronous*
             callback fast: it runs inline and holds the interpreter (GIL) while it
             blocks, so a slow blocking one stalls the SDK for the whole IdP
-            round-trip and is not interrupted by ``recovery_timeout_ms``. This is
+            round-trip and is not interrupted by ``recovery_timeout_ms`` (for a unary client,
+            ``server_lack_of_ack_timeout_ms``). This is
             true on the async SDK too — a sync callback is invoked before the
             await point, so it blocks the event loop / a worker just as it blocks
             the sync SDK. For real network I/O, use the async SDK with an
@@ -61,33 +64,35 @@ class FederatedToken:
     _cache_identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False, compare=False)
 
 
-def _require_non_empty_token(token: str) -> str:
+def _require_non_empty_token(token: str, name: str = "personal access token") -> str:
     """Return ``token`` unchanged if it is a string that is not empty or whitespace-only.
 
     Never echoes the token in the error. As in the Rust core, only the check strips it.
+    ``name`` names the value in the error message.
     """
     if not isinstance(token, str) or not token.strip():
-        raise ValueError("personal access token must be a non-empty string")
+        raise ValueError(f"{name} must be a non-empty string")
     return token
 
 
 @dataclass(frozen=True)
 class PersonalAccessToken:
-    """Authenticate a Zerobus stream with a Databricks personal access token (PAT),
-    passed as the ``auth`` argument to ``create_stream``.
+    """Authenticate a Zerobus stream or unary client with a Databricks personal
+    access token (PAT), passed as the ``auth`` argument to ``create_stream`` or
+    ``create_unary_client``.
 
     Private Preview: PAT authentication for Zerobus requires server-side
     enablement.
 
     The PAT must be created with the ``zerobus`` API scope in the workspace that the
     Zerobus endpoint belongs to. The SDK sends it as a bearer token and cannot refresh
-    it: once it expires or is revoked, creating or recovering a stream fails with an
-    authentication error.
+    it: once it expires or is revoked, creating or recovering a stream, or making a
+    unary call, fails with an authentication error.
 
-    Works with ``create_stream`` only; persistent streams take the token through
-    ``PersistentStreamBuilder.personal_access_token`` instead, and Arrow Flight streams
-    do not support PAT authentication yet. ``ZerobusSdk`` still needs the workspace URL,
-    but PAT authentication does not use it.
+    Works with ``create_stream`` and ``create_unary_client``. Persistent streams take
+    the token through ``PersistentStreamBuilder.personal_access_token`` instead.
+    Arrow Flight streams do not support PAT authentication yet. ``ZerobusSdk`` still
+    needs the workspace URL, but PAT authentication does not use it.
 
     The token is left out of ``repr()``, so printing or logging the object does not
     reveal it.
@@ -106,8 +111,34 @@ class PersonalAccessToken:
         _require_non_empty_token(self.token)
 
 
+@dataclass(frozen=True)
+class OAuthCredentials:
+    """Authenticate a unary client with Databricks OAuth client credentials, passed as
+    the ``auth`` argument to ``create_unary_client``.
+
+    The client secret is left out of ``repr()``, so printing or logging the object
+    does not reveal it.
+
+    Args:
+        client_id: The OAuth client ID of the service principal.
+        client_secret: The OAuth client secret of the service principal.
+
+    Raises:
+        ValueError: If either value is not a string, or is empty or whitespace-only.
+            The SDK does not strip valid values.
+    """
+
+    client_id: str
+    client_secret: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        _require_non_empty_token(self.client_id, name="client_id")
+        _require_non_empty_token(self.client_secret, name="client_secret")
+
+
 __all__ = [
     "FederatedToken",
     "IdpTokenSupplier",
+    "OAuthCredentials",
     "PersonalAccessToken",
 ]

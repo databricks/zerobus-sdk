@@ -3,7 +3,7 @@ mod utils;
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use databricks_zerobus_ingest_sdk::{
@@ -14,11 +14,14 @@ use rcgen::{generate_simple_self_signed, CertifiedKey};
 use scripted::{start_mock_flight_server, start_mock_tls_flight_server, MockFlightResponse};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio_rustls::rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
 use tokio_rustls::TlsAcceptor;
 use tracing::info;
 use utils::{
-    create_test_arrow_schema, create_test_record_batch, setup_tracing, TestHeadersProvider,
+    create_test_arrow_schema, create_test_descriptor_proto, create_test_record_batch,
+    run_with_paused_time_watchdog_timeout, setup_tracing, CountingHeadersProvider,
+    TestHeadersProvider,
 };
 use zerobus_test_support::grpc::{start_mock_server, start_mock_tls_server, MockResponse};
 
@@ -65,7 +68,16 @@ impl TlsConfig for TestTlsConfig {
 /// Minimal HTTP CONNECT proxy for testing.
 /// Tracks the number of CONNECT requests received.
 async fn start_mock_proxy() -> (String, Arc<AtomicUsize>) {
-    start_mock_proxy_inner("http", "127.0.0.1", None).await
+    start_mock_proxy_inner("http", "127.0.0.1", None, None).await
+}
+
+/// Holds the first CONNECT request a mock proxy receives, like a slow tunnel.
+#[derive(Default)]
+struct FirstConnectGate {
+    used: AtomicBool,
+    /// Fires once the first CONNECT request is held.
+    reached: Notify,
+    release: Notify,
 }
 
 /// Minimal HTTPS CONNECT proxy backed by a runtime-generated test identity.
@@ -82,6 +94,7 @@ async fn start_mock_tls_proxy() -> (String, Arc<AtomicUsize>, Vec<u8>) {
         "https",
         "localhost",
         Some(TlsAcceptor::from(Arc::new(config))),
+        None,
     )
     .await;
     (proxy_url, connect_count, cert_pem)
@@ -91,6 +104,7 @@ async fn start_mock_proxy_inner(
     scheme: &str,
     host: &str,
     tls_acceptor: Option<TlsAcceptor>,
+    gate: Option<Arc<FirstConnectGate>>,
 ) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
@@ -107,13 +121,14 @@ async fn start_mock_proxy_inner(
 
             let count = Arc::clone(&count_clone);
             let tls_acceptor = tls_acceptor.clone();
+            let gate = gate.clone();
             tokio::spawn(async move {
                 if let Some(acceptor) = tls_acceptor {
                     if let Ok(client) = acceptor.accept(client).await {
-                        handle_proxy_connection(client, count).await;
+                        handle_proxy_connection(client, count, gate).await;
                     }
                 } else {
-                    handle_proxy_connection(client, count).await;
+                    handle_proxy_connection(client, count, gate).await;
                 }
             });
         }
@@ -122,8 +137,11 @@ async fn start_mock_proxy_inner(
     (proxy_url, connect_count)
 }
 
-async fn handle_proxy_connection<S>(mut client: S, count: Arc<AtomicUsize>)
-where
+async fn handle_proxy_connection<S>(
+    mut client: S,
+    count: Arc<AtomicUsize>,
+    gate: Option<Arc<FirstConnectGate>>,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut buf = vec![0u8; 4096];
@@ -145,6 +163,10 @@ where
 
     info!("[mock-proxy] CONNECT {}", target);
     count.fetch_add(1, Ordering::SeqCst);
+    if let Some(gate) = gate.filter(|gate| !gate.used.swap(true, Ordering::SeqCst)) {
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
 
     let mut upstream = match tokio::net::TcpStream::connect(target).await {
         Ok(s) => s,
@@ -582,5 +604,74 @@ async fn test_arrow_custom_connector_factory_is_reused_for_recreation(
         "Expected the original and recreated Arrow streams through the proxy"
     );
 
+    Ok(())
+}
+
+// A dial that outlasts one attempt must survive the attempt's timeout: the retry
+// continues it instead of starting over on a new connection.
+#[tokio::test(start_paused = true)]
+async fn test_timed_out_attempt_keeps_a_connection_still_being_dialed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ATTEMPT_TIMEOUT_MS: u64 = 1_000;
+    let _env_lock = ENV_LOCK.lock().await;
+    setup_tracing();
+
+    let (mock_server, server_url) = start_mock_server().await?;
+    mock_server
+        .inject_responses(
+            TABLE_NAME,
+            vec![MockResponse::CreateStream {
+                stream_id: "test_stream".to_string(),
+                delay_ms: 0,
+            }],
+        )
+        .await;
+    let gate = Arc::new(FirstConnectGate::default());
+    let (proxy_url, connect_count) =
+        start_mock_proxy_inner("http", "127.0.0.1", None, Some(Arc::clone(&gate))).await;
+    let connector_factory: ConnectorFactory =
+        Arc::new(move |_| Some(ProxyConnector::new(&proxy_url).expect("valid mock proxy URL")));
+    let sdk = ZerobusSdk::builder()
+        .endpoint(&server_url)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(NoTlsConfig))
+        .connector_factory(connector_factory)
+        .build()?;
+    let headers_provider = Arc::new(CountingHeadersProvider::default());
+    let header_fetches = Arc::clone(&headers_provider.get_headers_calls);
+
+    run_with_paused_time_watchdog_timeout(
+        async {
+            let open = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(headers_provider)
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery_timeout_ms(ATTEMPT_TIMEOUT_MS)
+                .recovery_backoff_ms(0)
+                .build();
+            let finish_the_tunnel_late = async {
+                gate.reached.notified().await;
+                tokio::time::advance(std::time::Duration::from_millis(ATTEMPT_TIMEOUT_MS)).await;
+                gate.release.notify_one();
+            };
+            let (stream, ()) = tokio::join!(open, finish_the_tunnel_late);
+            stream.map(drop)
+        },
+        std::time::Duration::from_secs(30),
+    )
+    .await?;
+
+    assert_eq!(
+        header_fetches.load(Ordering::SeqCst),
+        2,
+        "the first attempt must time out and be retried"
+    );
+    assert_eq!(
+        connect_count.load(Ordering::SeqCst),
+        1,
+        "the retry must continue the dial in progress, not start a new one"
+    );
+    assert_eq!(mock_server.get_create_requests().await.len(), 1);
     Ok(())
 }
