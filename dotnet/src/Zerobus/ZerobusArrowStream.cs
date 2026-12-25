@@ -130,7 +130,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         }
         catch
         {
-            // RunAsync throws synchronously only when the stream was disposed in between.
+            // RunAsync throws synchronously when the stream was disposed in between or the native
+            // schedule threw. The delegate may have released the buffer already; a second Dispose
+            // is a no-op.
             ipc.Dispose();
             throw;
         }

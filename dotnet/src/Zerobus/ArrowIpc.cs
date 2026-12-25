@@ -30,9 +30,9 @@ internal static class ArrowIpc
     }
 
     /// <summary>
-    /// Writes an IPC stream with the schema and one batch. The result is a fresh buffer that the
-    /// caller owns, so it is safe to hand to an async native call. Reads the bytes in place:
-    /// <c>[0, Count)</c> of the returned segment.
+    /// Writes an IPC stream with the schema and one batch into a fresh buffer that the caller owns.
+    /// Only tests use it; the ingest paths use <see cref="SerializeBatchPooled"/>. Reads the bytes in
+    /// place: <c>[0, Count)</c> of the returned segment.
     /// </summary>
     internal static ArraySegment<byte> SerializeBatch(RecordBatch batch)
     {
@@ -208,16 +208,16 @@ internal static class ArrowIpc
             (MapType a, MapType b) => a.KeySorted == b.KeySorted &&
                 ArrowTypesEqual(a.KeyField.DataType, b.KeyField.DataType) &&
                 ArrowTypesEqual(a.ValueField.DataType, b.ValueField.DataType),
-            (StructType a, StructType b) => FieldsHaveSameTypes(a.Fields, b.Fields),
+            (StructType a, StructType b) => FieldsMatch(a.Fields, b.Fields),
             (UnionType a, UnionType b) => a.Mode == b.Mode && a.TypeIds.AsSpan().SequenceEqual(b.TypeIds) &&
-                FieldsHaveSameTypes(a.Fields, b.Fields),
+                FieldsMatch(a.Fields, b.Fields),
             (DictionaryType a, DictionaryType b) => a.Ordered == b.Ordered &&
                 ArrowTypesEqual(a.IndexType, b.IndexType) && ArrowTypesEqual(a.ValueType, b.ValueType),
             _ => true,
         };
     }
 
-    private static bool FieldsHaveSameTypes(IReadOnlyList<Field> left, IReadOnlyList<Field> right)
+    private static bool FieldsMatch(IReadOnlyList<Field> left, IReadOnlyList<Field> right)
     {
         if (left.Count != right.Count) return false;
         for (var i = 0; i < left.Count; i++)
