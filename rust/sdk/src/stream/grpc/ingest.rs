@@ -174,15 +174,7 @@ impl ZerobusStream {
                         "Avro schema required but not provided in stream configuration".to_string(),
                     )
                 })?;
-                let datum = value
-                    .resolve(&schema.parsed)
-                    .and_then(|resolved| {
-                        apache_avro::writer::datum::GenericDatumWriter::builder(&schema.parsed)
-                            .build()?
-                            .write_value_to_vec(resolved)
-                    })
-                    .map_err(|e| ZerobusError::AvroEncodingError(e.to_string()))?;
-                Ok(EncodedRecord::Avro(datum))
+                Ok(EncodedRecord::Avro(schema.encode(value)?))
             }
         }
     }

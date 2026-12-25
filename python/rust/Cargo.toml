@@ -2,7 +2,8 @@
 name = "zerobus-python"
 version = "1.12.0"
 edition = "2021"
-rust-version = "1.88"
+# 1.89 (not 1.88): the wrapper always builds the SDK with `avro`, which pulls apache-avro 0.23.
+rust-version = "1.89"
 
 [lib]
 name = "_zerobus_core"
