@@ -57,8 +57,8 @@
   rejects sources that imported C Data.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
-- Added an Arrow stream stats callback that reports each sent and acknowledged
-  batch and each reconnect.
+- Added an Arrow stream stats callback (Beta) that reports each sent and
+  acknowledged batch and each reconnect.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

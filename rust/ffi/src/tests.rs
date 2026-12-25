@@ -2314,7 +2314,7 @@ fn test_create_arrow_stream_stats_size_inside_pointer_rejected() {
     let sdk = build_unreachable_sdk();
     let mut options = default_arrow_config();
     options.struct_size =
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) + 4;
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) + 1;
     let mut result = unwritten_result();
     let stream = zerobus_sdk_create_arrow_stream(
         sdk,
@@ -2328,9 +2328,13 @@ fn test_create_arrow_stream_stats_size_inside_pointer_rejected() {
     );
     assert!(stream.is_null());
     assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-    let (success, is_retryable, _) = drain_result(&mut result);
+    let (success, is_retryable, message) = drain_result(&mut result);
     assert!(!success);
     assert!(!is_retryable, "a struct_size error must be permanent");
+    assert!(
+        message.contains("ends inside a stats pointer field"),
+        "unexpected message: {message}"
+    );
     zerobus_sdk_free(sdk);
 }
 

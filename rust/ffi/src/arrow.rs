@@ -89,26 +89,35 @@ impl CReconnectReason {
     pub const SERVER_ROTATION: Self = Self(2);
 }
 
-/// Arrow stream statistic. Unused fields are zero. Valid only during the callback.
+/// Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
+/// callback.
 #[repr(C)]
 pub struct CStreamStat {
     /// Size of this record. Read only complete fields within this size.
     pub struct_size: usize,
     /// One of the `CStreamStatKind_*` values. Ignore unknown values.
     pub kind: CStreamStatKind,
+    /// One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
+    pub reason: CReconnectReason,
     /// Batch offset for sent and acknowledged events.
     pub offset: i64,
     /// Transmission attempt: 0 for the first send, greater than 0 for a retry.
     pub attempt: u32,
+    /// Always 0.
+    pub reserved0: u32,
     /// Rows in this transmission; a retry can contain only a batch suffix.
     pub records: u64,
     /// Encoded FlightData payload bytes, excluding transport framing and schema.
     pub approximate_wire_bytes: u64,
     /// IPC buffer bytes before compression, excluding metadata and padding.
     pub uncompressed_bytes: u64,
-    /// One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
-    pub reason: CReconnectReason,
 }
+
+// Appended fields need the struct to end at its last field, not in tail padding.
+const _: () = assert!(
+    std::mem::size_of::<CStreamStat>()
+        == std::mem::offset_of!(CStreamStat, uncompressed_bytes) + std::mem::size_of::<u64>()
+);
 
 /// Receives an Arrow stream statistic and the caller's user data.
 pub type CStreamStatCallback =
@@ -177,17 +186,18 @@ pub struct CArrowStreamConfigurationOptions {
     /// running, and the next attempt waits for it. Each retry waits as
     /// recovery_backoff_ms sets; both apply even with recovery disabled.
     pub create_retries: u32,
-    /// Optional callback; NULL disables it. It runs inline on the stream IO task
-    /// and can run concurrently.
+    /// Optional stats callback (Beta); NULL disables it. It runs inline on the
+    /// stream IO task and can run concurrently.
     /// Return at once; do not block, call SDK functions, or unwind. A slow callback
     /// delays acknowledgments, flush and wait.
     pub stats_callback: CStreamStatCallback,
     /// Thread-safe data passed to the callback. Keep it valid until a failed create
     /// reports its error, or until the last free of this stream and every stream
     /// recreated from it returns and every scheduled recreate has reported its result.
-    /// A pending recreate counts as a stream until it completes. Free waits for
-    /// running callbacks; do not hold a lock they need. No callback starts after
-    /// the last free and all scheduled recreates have completed.
+    /// A pending recreate counts as a stream until it completes. The last of these
+    /// frees waits for running callbacks; do not hold a lock they need. No
+    /// callback starts after the last free and all scheduled recreates have
+    /// completed.
     pub stats_user_data: *mut c_void,
 }
 
@@ -391,12 +401,13 @@ pub(crate) fn c_stream_stat(stat: StreamStat) -> Option<CStreamStat> {
     let mut event = CStreamStat {
         struct_size: std::mem::size_of::<CStreamStat>(),
         kind: CStreamStatKind(0),
+        reason: CReconnectReason::NONE,
         offset: 0,
         attempt: 0,
+        reserved0: 0,
         records: 0,
         approximate_wire_bytes: 0,
         uncompressed_bytes: 0,
-        reason: CReconnectReason::NONE,
     };
     match stat {
         StreamStat::BatchSent {

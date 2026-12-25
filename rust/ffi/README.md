@@ -107,8 +107,8 @@ start; both are non-retryable. If the host owns the `log` logger, registration
 still succeeds, but those logs stay with the host, and the SDK does not change
 the `log` maximum level.
 
-`CArrowStreamConfigurationOptions.stats_callback` receives Arrow Flight batch
-and reconnect statistics inline on stream IO threads. Calls can run
+`CArrowStreamConfigurationOptions.stats_callback` (Beta) receives Arrow Flight
+batch and reconnect statistics inline on stream IO threads. Calls can run
 concurrently; `stats_user_data` must be thread-safe. Return at once. Do not
 block, call SDK functions, or unwind. A slow callback delays acknowledgments,
 flush and wait; acknowledgment stats run before the offset is published. The
@@ -118,8 +118,8 @@ Keep `stats_user_data` valid until a failed create reports its error, or until
 the last free of the stream and of every stream recreated from it returns and
 every scheduled recreate has reported its result. No stats call starts after
 that. A pending recreate counts as a stream until it reports its result. The
-last release waits for running stats calls, so do not hold a lock the callback
-needs while calling free.
+last of these frees waits for running stats calls, so do not hold a lock the
+callback needs while calling free.
 
 ## Version checks
 

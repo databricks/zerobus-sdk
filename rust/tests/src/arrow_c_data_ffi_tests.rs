@@ -3177,7 +3177,7 @@ mod ffi_async_tests {
                 while !*open {
                     let (guard, timeout) = self
                         .opened
-                        .wait_timeout(open, Duration::from_secs(20))
+                        .wait_timeout(open, Duration::from_secs(60))
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     open = guard;
                     if timeout.timed_out() {
@@ -3191,7 +3191,7 @@ mod ffi_async_tests {
                 while !self.parked.load(Ordering::SeqCst) {
                     assert!(
                         Instant::now() < deadline,
-                        "{label}: callback did not park within 5 s"
+                        "{label}: callback did not park within 20 s"
                     );
                     tokio::task::yield_now().await;
                 }

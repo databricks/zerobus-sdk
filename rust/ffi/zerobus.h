@@ -345,7 +345,8 @@ typedef int32_t CReconnectReason;
 #define CReconnectReason_SERVER_ROTATION 2
 
 /**
- * Arrow stream statistic. Unused fields are zero. Valid only during the callback.
+ * Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
+ * callback.
  */
 typedef struct CStreamStat {
   /**
@@ -357,6 +358,10 @@ typedef struct CStreamStat {
    */
   CStreamStatKind kind;
   /**
+   * One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
+   */
+  CReconnectReason reason;
+  /**
    * Batch offset for sent and acknowledged events.
    */
   int64_t offset;
@@ -364,6 +369,10 @@ typedef struct CStreamStat {
    * Transmission attempt: 0 for the first send, greater than 0 for a retry.
    */
   uint32_t attempt;
+  /**
+   * Always 0.
+   */
+  uint32_t reserved0;
   /**
    * Rows in this transmission; a retry can contain only a batch suffix.
    */
@@ -376,10 +385,6 @@ typedef struct CStreamStat {
    * IPC buffer bytes before compression, excluding metadata and padding.
    */
   uint64_t uncompressed_bytes;
-  /**
-   * One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
-   */
-  CReconnectReason reason;
 } CStreamStat;
 
 /**
@@ -471,8 +476,8 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   uint32_t create_retries;
   /**
-   * Optional callback; NULL disables it. It runs inline on the stream IO task
-   * and can run concurrently.
+   * Optional stats callback (Beta); NULL disables it. It runs inline on the
+   * stream IO task and can run concurrently.
    * Return at once; do not block, call SDK functions, or unwind. A slow callback
    * delays acknowledgments, flush and wait.
    */
@@ -481,9 +486,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * Thread-safe data passed to the callback. Keep it valid until a failed create
    * reports its error, or until the last free of this stream and every stream
    * recreated from it returns and every scheduled recreate has reported its result.
-   * A pending recreate counts as a stream until it completes. Free waits for
-   * running callbacks; do not hold a lock they need. No callback starts after
-   * the last free and all scheduled recreates have completed.
+   * A pending recreate counts as a stream until it completes. The last of these
+   * frees waits for running callbacks; do not hold a lock they need. No
+   * callback starts after the last free and all scheduled recreates have
+   * completed.
    */
   void *stats_user_data;
 } CArrowStreamConfigurationOptions;
