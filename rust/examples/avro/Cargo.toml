@@ -20,7 +20,7 @@ path = "multiplexed.rs"
 databricks-zerobus-ingest-sdk = { path = "../../sdk", features = ["avro"] }
 # Same apache-avro version as the SDK, so `AvroValue` (re-exported by the SDK) and the
 # `Schema` / `GenericDatumWriter` used here to pre-encode the `AvroBytes` datums are the same types.
-apache-avro = "0.22"
+apache-avro = "0.23"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]

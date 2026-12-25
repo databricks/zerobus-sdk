@@ -9,6 +9,10 @@
 
 ### New Features and Improvements
 
+- Added TLS setters to the SDK builder: CA certificates and a client identity
+  (PEM bytes or files), the TLS domain name, and turning off the system CA
+  certificates ([#1130](https://github.com/databricks/zerobus-sdk/issues/1130)).
+  Certificate files are read again on each connect.
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system
@@ -370,6 +374,13 @@
   `zerobus_ffi_struct_size`. The function fetches a Unity Catalog table schema
   with OAuth client credentials and passes an owned `CZerobusProtoSchema` to the
   callback.
+- Added `zerobus_sdk_builder_tls_ca_certificate_pem`,
+  `zerobus_sdk_builder_tls_ca_certificate_file`,
+  `zerobus_sdk_builder_tls_client_identity_pem`,
+  `zerobus_sdk_builder_tls_client_identity_files`,
+  `zerobus_sdk_builder_tls_domain_name`, and
+  `zerobus_sdk_builder_tls_without_native_roots`. They are additive and keep ABI
+  version 5.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is

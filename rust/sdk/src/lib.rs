@@ -53,6 +53,8 @@ use proto::databricks;
 #[cfg(doctest)]
 struct GeneratedProtoIsPrivate;
 
+#[cfg(feature = "avro")]
+mod avro_prepare;
 mod backoff;
 mod builder;
 mod callbacks;
@@ -77,6 +79,7 @@ mod stats;
 mod stream;
 mod stream_configuration;
 pub mod stream_options;
+mod stream_stats;
 mod tls_config;
 mod token_cache;
 mod unary_client;
@@ -132,6 +135,7 @@ pub use stream::{
     DataType, Field, RecordBatch, TimeUnit, ZerobusArrowStream,
 };
 pub use stream_configuration::{RecordType, StreamConfigurationOptions};
+pub use stream_stats::{LastStreamError, StreamStats, StreamStatsReader};
 #[cfg(feature = "testing")]
 pub use tls_config::NoTlsConfig;
 pub use tls_config::{SecureTlsConfig, TlsConfig, TlsSettings};
@@ -167,6 +171,49 @@ pub enum StreamType {
 pub(crate) struct AvroSchema {
     pub(crate) json: String,
     pub(crate) parsed: apache_avro::Schema,
+    /// Whether the encode pre-pass has anything to correct (a `decimal` node, or a non-ASCII
+    /// string default on a `bytes`/`fixed` field). When false, records resolve directly with no
+    /// per-record work (the common case).
+    pub(crate) needs_prepare: bool,
+    /// Named types for `Ref` resolution in the pre-pass, owned so they don't borrow `parsed`.
+    /// Empty unless the schema has `Ref`s. Built once per stream.
+    pub(crate) names: crate::avro_prepare::Names,
+}
+
+#[cfg(feature = "avro")]
+impl AvroSchema {
+    /// Builds the schema and the encode pre-pass metadata once (the schema is fixed for the
+    /// stream's life, so this is kept off the per-record path).
+    pub(crate) fn new(json: String, parsed: apache_avro::Schema) -> Self {
+        let (needs_prepare, names) = crate::avro_prepare::precompute(&parsed);
+        Self {
+            json,
+            parsed,
+            needs_prepare,
+            names,
+        }
+    }
+
+    /// Encodes an Avro value against the writer schema: the pre-pass (only when the schema needs
+    /// it), then resolve and write. The ingest path and the pre-pass tests both go through here,
+    /// so the tests exercise the real wiring.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn encode(&self, value: apache_avro::types::Value) -> ZerobusResult<Vec<u8>> {
+        // The common case (no decimal, no non-ASCII bytes/fixed default) resolves directly.
+        let value = if self.needs_prepare {
+            crate::avro_prepare::prepare(value, &self.parsed, &self.names)?
+        } else {
+            value
+        };
+        value
+            .resolve(&self.parsed)
+            .and_then(|resolved| {
+                apache_avro::writer::datum::GenericDatumWriter::builder(&self.parsed)
+                    .build()?
+                    .write_value_to_vec(resolved)
+            })
+            .map_err(|e| ZerobusError::AvroEncodingError(e.to_string()))
+    }
 }
 
 /// The properties of the table to ingest to.
