@@ -667,6 +667,8 @@ typedef struct CStreamStats {
   uintptr_t struct_size;
   /**
    * Records accepted by ingest and not yet acknowledged, counted per record.
+   * For Arrow streams this counts rows. See the Stream Statistics section of
+   * `rust/README.md`.
    */
   uint64_t records_in_flight;
   /**
@@ -689,12 +691,14 @@ typedef struct CStreamStats {
   bool has_last_error;
   /**
    * `ZEROBUS_ERROR_*` code of the last error, as in `CResult.error_code`;
-   * `ZEROBUS_ERROR_NONE` when there is none.
+   * `ZEROBUS_ERROR_NONE` when there is none. This is the stored error, which
+   * can differ from the code that the failing call returned.
    */
   int32_t last_error_code;
   /**
    * gRPC status code (0-16) of the last error, as in `CResult.grpc_code`;
-   * -1 when there is none.
+   * -1 when there is none. This is the stored error, which can differ from
+   * the gRPC code that the failing call returned.
    */
   int32_t last_error_grpc_code;
   /**
@@ -1417,7 +1421,8 @@ bool zerobus_arrow_stream_flush(struct CArrowStream *stream, struct CResult *res
  * that have an offset when the call starts are covered. Not ordered with async calls;
  * wait for their ingest callbacks first. Call close only after
  * every other call on this handle has returned, and every async call after its
- * callback has run. On failure, unacknowledged batches stay readable with
+ * callback has run. The exception is `zerobus_arrow_stream_get_stats`, which may
+ * run during close. On failure, unacknowledged batches stay readable with
  * `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
  */
 bool zerobus_arrow_stream_close(struct CArrowStream *stream, struct CResult *result);
@@ -2509,11 +2514,17 @@ bool zerobus_stream_is_closed(struct CZerobusStream *stream);
  * Interior NUL bytes in the message are replaced with U+FFFD.
  *
  * Works after close and until free. Safe to call from any thread, including
- * during ingest, but not while close or free runs on this handle.
+ * during ingest, but not while close or free runs on this handle: gRPC close
+ * takes the handle exclusively. The Arrow and persistent getters may run
+ * during close.
+ *
  * Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
  * or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is
  * below the end of `reserved0` (80 bytes on 64-bit targets) or above 4096
- * bytes. On failure `out` is unchanged. Bytes beyond the library's known struct are zeroed.
+ * bytes. On failure `out` is unchanged.
+ *
+ * On success, bytes of `out` beyond `sizeof(CStreamStats)`, up to `struct_size`,
+ * are set to zero.
  */
 bool zerobus_stream_get_stats(struct CZerobusStream *stream,
                               struct CStreamStats *out,

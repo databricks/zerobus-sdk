@@ -3466,8 +3466,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
                     );
                     assert!(!result.is_retryable);
                     zerobus_free_error_message(result.error_message);
+                    // The minimum is the end of reserved0, not the full struct size.
+                    let min = std::mem::offset_of!(CStreamStats, reserved0) + size_of::<usize>();
+                    assert_eq!(min, 80, "the documented minimum on 64-bit targets");
                     let mut short: CStreamStats = unsafe { std::mem::zeroed() };
-                    short.struct_size = size_of::<CStreamStats>() - 1;
+                    short.struct_size = min - 1;
                     short.records_in_flight = 123;
                     let mut result = new_result();
                     assert!(!zerobus_stream_get_stats(stream, &mut short, &mut result));
@@ -3476,14 +3479,14 @@ mod stream_initialization_and_basic_lifecycle_tests {
                         zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
                     );
                     assert!(!result.is_retryable);
-                    assert_eq!(short.struct_size, size_of::<CStreamStats>() - 1);
+                    assert_eq!(short.struct_size, min - 1);
                     assert_eq!(short.records_in_flight, 123);
                     assert_eq!(
                         take_ffi_result_error(&mut result).unwrap(),
                         format!(
                             "CStreamStats.struct_size is {}; the minimum is {}",
-                            size_of::<CStreamStats>() - 1,
-                            size_of::<CStreamStats>()
+                            min - 1,
+                            min
                         )
                     );
                     for record in [r#"{"id":1}"#, r#"{"id":2}"#, r#"{"id":3}"#] {
@@ -3546,6 +3549,39 @@ mod stream_initialization_and_basic_lifecycle_tests {
         }
 
         #[tokio::test]
+        async fn test_ffi_grpc_stats_count_reconnect() -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![
+                    create("ffi_stats_reconnect_first"),
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("retryable failure"),
+                        delay_ms: 0,
+                    },
+                    create("ffi_stats_reconnect_second"),
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+                || options(true),
+                |stream| {
+                    ingest(stream, r#"{"id":1}"#);
+                    flush_ok(stream);
+                    let mut stats = get(stream);
+                    assert_eq!(stats.reconnects, 1);
+                    assert_eq!(stats.records_in_flight, 0);
+                    assert!(stats.has_last_acked_offset);
+                    assert_eq!(stats.last_acked_offset, 0);
+                    // A recovery keeps the error that started it.
+                    assert!(stats.has_last_error);
+                    assert!(take_message(&mut stats)
+                        .is_some_and(|text| text.contains("retryable failure")));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
         async fn test_ffi_grpc_stats_keep_last_error_after_failed_flush(
         ) -> Result<(), Box<dyn std::error::Error>> {
             run_stream(
@@ -3556,6 +3592,13 @@ mod stream_initialization_and_basic_lifecycle_tests {
                     ingest(stream, r#"{"id":1}"#);
                     let mut result = new_result();
                     assert!(!zerobus_stream_flush(stream, &mut result));
+                    // The flush call reports the server's status; the snapshot below keeps
+                    // the stored closed-stream error with its own codes.
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert_eq!(result.grpc_code, -1);
                     take_ffi_result_error(&mut result);
                     let after_flush = now_ms();
 

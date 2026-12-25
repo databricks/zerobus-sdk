@@ -285,6 +285,8 @@ pub(crate) fn c_grpc_code(err: &ZerobusError) -> i32 {
 pub struct CStreamStats {
     pub struct_size: usize,
     /// Records accepted by ingest and not yet acknowledged, counted per record.
+    /// For Arrow streams this counts rows. See the Stream Statistics section of
+    /// `rust/README.md`.
     pub records_in_flight: u64,
     /// True after the first acknowledgment.
     pub has_last_acked_offset: bool,
@@ -297,10 +299,12 @@ pub struct CStreamStats {
     /// successful recovery.
     pub has_last_error: bool,
     /// `ZEROBUS_ERROR_*` code of the last error, as in `CResult.error_code`;
-    /// `ZEROBUS_ERROR_NONE` when there is none.
+    /// `ZEROBUS_ERROR_NONE` when there is none. This is the stored error, which
+    /// can differ from the code that the failing call returned.
     pub last_error_code: i32,
     /// gRPC status code (0-16) of the last error, as in `CResult.grpc_code`;
-    /// -1 when there is none.
+    /// -1 when there is none. This is the stored error, which can differ from
+    /// the gRPC code that the failing call returned.
     pub last_error_grpc_code: i32,
     /// Whether the last error is retryable; false when there is none.
     pub last_error_retryable: bool,
@@ -395,6 +399,9 @@ pub(crate) fn write_stream_stats(
     }
     let value = CStreamStats::from_stats(snapshot());
     // Write fields separately so padding and incomplete future fields stay untouched.
+    // The per-field guards are for fields appended later: a caller with an older,
+    // shorter struct gets only the fields it has room for. Every field that exists
+    // today fits in the minimum size, so for a valid size they all pass.
     macro_rules! write_field {
         ($field:ident) => {
             if given >= offset_of!(CStreamStats, $field) + std::mem::size_of_val(&value.$field) {

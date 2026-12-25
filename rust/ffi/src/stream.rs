@@ -2915,11 +2915,17 @@ pub extern "C" fn zerobus_stream_is_closed(stream: *mut CZerobusStream) -> bool 
 /// Interior NUL bytes in the message are replaced with U+FFFD.
 ///
 /// Works after close and until free. Safe to call from any thread, including
-/// during ingest, but not while close or free runs on this handle.
+/// during ingest, but not while close or free runs on this handle: gRPC close
+/// takes the handle exclusively. The Arrow and persistent getters may run
+/// during close.
+///
 /// Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
 /// or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is
 /// below the end of `reserved0` (80 bytes on 64-bit targets) or above 4096
-/// bytes. On failure `out` is unchanged. Bytes beyond the library's known struct are zeroed.
+/// bytes. On failure `out` is unchanged.
+///
+/// On success, bytes of `out` beyond `sizeof(CStreamStats)`, up to `struct_size`,
+/// are set to zero.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_get_stats(
     stream: *mut CZerobusStream,

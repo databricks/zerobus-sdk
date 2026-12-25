@@ -11521,6 +11521,7 @@ fn test_proto_schema_fetch_schema_error() {
 // Every stats getter, in one table; the eos-only persistent getter is added under its feature.
 fn stats_getters() -> Vec<fn(*mut crate::CStreamStats, *mut CResult) -> bool> {
     use crate::*;
+    // `mut` is needed only when the eos feature pushes the persistent getter below.
     #[allow(unused_mut)]
     let mut getters: Vec<fn(*mut CStreamStats, *mut CResult) -> bool> = vec![
         |out, result| zerobus_stream_get_stats(ptr::null_mut(), out, result),
@@ -11557,9 +11558,9 @@ fn stats_getters_reject_null_arguments() {
         assert!(!getter(ptr::null_mut(), ptr::null_mut()));
     }
 
-    // (b) NULL out and sizes below the minimum. The getters check the stream
-    // first, so these cases reach the shared writer directly. Its snapshot must
-    // not run, so each closure panics if it does.
+    // (b) NULL out, and sizes below the minimum or above the 4096-byte cap. The
+    // getters check the stream first, so these cases reach the shared writer
+    // directly. Its snapshot must not run, so each closure panics if it does.
     let mut result = unwritten_result();
     assert!(!write_stream_stats(
         ptr::null_mut(),
@@ -11572,14 +11573,14 @@ fn stats_getters_reject_null_arguments() {
     zerobus_free_error_message(result.error_message);
 
     let min = crate::common::STREAM_STATS_MIN_SIZE;
-    for given in [0, min - 1] {
+    for given in [0, min - 1, 4097] {
         bytes.fill(0xaa);
         bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
         let before = bytes.to_vec();
         let out = bytes.as_mut_ptr().cast::<CStreamStats>();
         let mut result = unwritten_result();
         assert!(!write_stream_stats(out, &mut result, || unreachable!(
-            "snapshot must not run for a short size"
+            "snapshot must not run for an invalid size"
         )));
         assert_eq!(
             result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT,
