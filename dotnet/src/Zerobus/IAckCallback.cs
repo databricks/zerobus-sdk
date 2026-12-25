@@ -35,9 +35,10 @@ namespace Databricks.Zerobus;
 /// stream keeps the stream alive until you dispose it. Always dispose the stream.
 /// </para>
 /// <para>
-/// Do not call the owning stream from a callback. Do not call a synchronous SDK method, or
-/// dispose any stream (<c>DisposeAsync</c> included), from a callback. Hand that work to another
-/// thread. Two callbacks that dispose each other's streams can deadlock. Do not wait for
+/// Do not call any SDK method from a callback, on any stream, async methods and
+/// <c>DisposeAsync</c> included: an async call can still wait on the calling thread for that
+/// stream's lock. Hand that work to another thread, for example with <c>Task.Run</c>. Two
+/// callbacks that dispose each other's streams can deadlock. Do not wait for
 /// anything that the thread closing or disposing the stream holds: dispose and the finalizer
 /// wait for a running callback, so either can block them. A running callback can still run
 /// after close returns. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> waits for a

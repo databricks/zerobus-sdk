@@ -83,13 +83,13 @@ sealed class AckLogger : IAckCallback
   from firing. Acks queue behind a slow callback with no bound; `MaxInflightRequests` does
   not limit them, so memory grows while ingest outpaces the callback. Hand slow work to your
   own queue, such as a `Channel<long>`.
-- Do not call the owning stream from a callback. Do not call a synchronous SDK method, or
-  dispose any stream (`DisposeAsync` included), from a callback. Hand that work to another
-  thread. Two callbacks that dispose each other's streams can deadlock. Do not wait in a
-  callback for anything the closing or disposing thread holds. Dispose waits for a callback
-  that is already running; a callback can still run after close returns. `RecreateStream`
-  waits for a close that is still running, but after that it does not wait for a running
-  callback of the source stream.
+- Do not call any SDK method from a callback, on any stream, async methods and `DisposeAsync`
+  included: an async call can still wait on the calling thread for that stream's lock. Hand
+  that work to another thread, for example with `Task.Run`. Two callbacks that dispose each
+  other's streams can deadlock. Do not wait in a callback for anything the closing or
+  disposing thread holds. Dispose waits for a callback that is already running; a callback can
+  still run after close returns. `RecreateStream` waits for a close that is still running, but
+  after that it does not wait for a running callback of the source stream.
 - An exception thrown by a callback is caught, reported through the configured SDK logger when
   set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
 - The SDK keeps the callback alive until the stream is disposed. A callback that references its
