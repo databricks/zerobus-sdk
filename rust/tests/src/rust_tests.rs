@@ -3622,7 +3622,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
                     );
                     assert!(!result.is_retryable);
                     assert!(bytes[size_of::<usize>()..].iter().all(|&b| b == 0xaa));
-                    take_ffi_result_error(&mut result);
+                    let message = take_ffi_result_error(&mut result).unwrap();
+                    assert!(message.contains("the maximum is 4096"), "{message}");
                 },
             )
             .await
