@@ -114,7 +114,12 @@ internal static class ArrowIpc
             FixedSizeListType list => rows * list.ListSize,
             _ => -1L,
         };
-        return childRows < 0 || data.Children is null || data.Children.All(child => child.Length == childRows);
+        if (childRows < 0 || data.Children is null) return true;
+        foreach (var child in data.Children)
+        {
+            if (child.Length != childRows) return false;
+        }
+        return true;
     }
 
     // Arrow pads buffers to 64 bytes; allow one more block.
