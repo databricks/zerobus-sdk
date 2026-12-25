@@ -347,14 +347,12 @@ internal static class NativeArrowInterop
     internal static void Close(IntPtr stream)
     {
         var result = CResult.Create();
-#if DEBUG
-        var test = CloseForTest;
         bool success;
-        if (test is not null) { result = test(stream); success = result.Success; }
-        else success = NativeMethods.ArrowStreamClose(stream, ref result);
-#else
-        var success = NativeMethods.ArrowStreamClose(stream, ref result);
+#if DEBUG
+        if (CloseForTest is { } test) { result = test(stream); success = result.Success; }
+        else
 #endif
+            success = NativeMethods.ArrowStreamClose(stream, ref result);
         if (!success) NativeInterop.ThrowIfFailed(ref result);
     }
 
@@ -369,8 +367,6 @@ internal static class NativeArrowInterop
         {
 #if DEBUG
             BeforeAsyncScheduleForTest?.Invoke();
-#endif
-#if DEBUG
             if (CloseAsyncForTest is { } test)
             {
                 var testResult = test(stream);

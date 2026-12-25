@@ -1490,14 +1490,12 @@ internal static class NativeInterop
     public static void StreamClose(IntPtr streamPtr)
     {
         var result = CResult.Create();
-#if DEBUG
-        var test = StreamCloseForTest;
         bool success;
-        if (test is not null) { result = test(streamPtr); success = result.Success; }
-        else success = NativeMethods.StreamClose(streamPtr, ref result);
-#else
-        var success = NativeMethods.StreamClose(streamPtr, ref result);
+#if DEBUG
+        if (StreamCloseForTest is { } test) { result = test(streamPtr); success = result.Success; }
+        else
 #endif
+            success = NativeMethods.StreamClose(streamPtr, ref result);
 
         if (!success)
             ThrowIfFailed(ref result);
