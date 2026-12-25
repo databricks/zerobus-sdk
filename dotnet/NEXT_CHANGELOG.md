@@ -84,6 +84,15 @@
   not valid base64 fails with a non-retryable `ZerobusException`
   (`InvalidArgument`). A key that ends in `-Bin` or `-BIN` fails the same way.
 
+- Beta: set `StreamConfigurationOptions.AckCallback` (`IAckCallback`) to receive
+  acknowledgments and errors for gRPC streams without a wait after each record; still call
+  `Flush` once at the end.
+  `CallbackMaxWaitTime` bounds close's wait for queued callbacks, except for a callback
+  already running. The default is 5 seconds; `Timeout.InfiniteTimeSpan` removes the bound.
+  An exception from an `IAckCallback` method goes as an error to the
+  `ZerobusSdk.SetLoggerFactory` factory, category `Databricks.Zerobus`, on the SDK thread
+  that ran the callback. With no factory set, it goes to `Trace`.
+
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both
@@ -455,6 +464,9 @@
   streams need zerobus-ffi 2.0.0 or later: the Arrow create, recreate and async exports they call
   are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
   export and required FFI version.
+- Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
+  `StreamConfigurationOptions.AckCallback` and
+  `StreamConfigurationOptions.CallbackMaxWaitTime`.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on

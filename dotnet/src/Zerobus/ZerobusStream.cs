@@ -21,10 +21,31 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
     private int _recreateClaimed;
+    private AckCallbackRegistration? _ack;
 
-    internal ZerobusStream(IntPtr ptr)
+    internal ZerobusStream(IntPtr ptr, AckCallbackRegistration? ack)
     {
         _ptr = ptr;
+        _ack = ack;
+    }
+
+    // The ack callback registration this stream holds one reference to, if any.
+    internal AckCallbackRegistration? AckRegistration => _ack;
+
+    // Frees the native stream and then drops this stream's reference to its ack callback,
+    // so the managed callback outlives every native call that can reach it.
+    private void FreeNative(IntPtr ptr)
+    {
+        try
+        {
+            NativeMethods.StreamFree(ptr);
+        }
+        finally
+        {
+            var ack = _ack;
+            _ack = null;
+            ack?.Release();
+        }
     }
 
     /// <summary>
@@ -385,7 +406,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// Callers already waiting for that close still receive its failure. Other calls on the stream
     /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
     /// calls return. If the stream is disposed during that wait, an async call's task reports
-    /// <see cref="ObjectDisposedException"/>.
+    /// <see cref="ObjectDisposedException"/>. With an ack callback, close also waits up to
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (default 5 seconds; no bound
+    /// for <see cref="Timeout.InfiniteTimeSpan"/>).
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
@@ -512,20 +535,31 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
-    /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
-    /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
-    /// canceled, disposal reports a close failure after freeing the stream.</remarks>
+    /// <remarks>
+    /// After a canceled flush, disposal can wait about twice FlushTimeout (about ten minutes with
+    /// the default timeout), because close flushes again. With an ack callback, close also waits
+    /// up to <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> for queued callbacks;
+    /// <see cref="Timeout.InfiniteTimeSpan"/> removes that bound. The timeout does not stop a
+    /// callback that is already running. The free of the last native handle that shares the
+    /// callback waits for it to return. This also applies after close returned at its deadline,
+    /// or after the stream failed: that free then blocks the calling thread until the running
+    /// callback returns. When a recreated stream shares the callback, this stream's disposal can
+    /// return first, and the free of the other stream waits instead. If every close wait was canceled,
+    /// disposal reports a close failure after freeing the stream.
+    /// </remarks>
     public void Dispose()
     {
         Dispose(true);
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
-    /// <remarks>Waits asynchronously for canceled async native operations. After a canceled
-    /// flush, disposal can wait about twice FlushTimeout (about ten minutes with the default),
-    /// because close flushes again. If every close wait was canceled, disposal reports a close
-    /// failure after freeing the stream.</remarks>
+    /// <inheritdoc cref="Dispose()" path="/summary"/>
+    /// <remarks>
+    /// <inheritdoc cref="Dispose()" path="/remarks/node()"/>
+    /// Waits asynchronously for canceled async native operations. When it frees the last native
+    /// handle that shares the ack callback, the final free still blocks the calling thread until a
+    /// running callback returns.
+    /// </remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()
     {
@@ -559,7 +593,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        FreeNative(ptr);
         GC.SuppressFinalize(this);
 
         if (closeError is not null)
@@ -571,14 +605,23 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         if (!BeginDispose()) return;
 
         Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
-        using var handle = WithWriteLock();
-        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (ptr == IntPtr.Zero)
+        IntPtr ptr;
+        bool shouldClose;
+        // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
+        // calls this stream against the docs cannot deadlock with native free. For a
+        // failed (closed) stream, close is skipped and free can drop queued ack and error calls.
+        using (WithWriteLock())
         {
-            return;
+            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            shouldClose = disposing && !NativeMethods.StreamIsClosed(ptr);
         }
 
-        if (disposing && !NativeMethods.StreamIsClosed(ptr))
+        if (shouldClose)
         {
             try
             {
@@ -590,7 +633,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             }
         }
 
-        NativeMethods.StreamFree(ptr);
+        FreeNative(ptr);
 
         if (disposing && closeError is not null)
             ExceptionDispatchInfo.Capture(closeError).Throw();
@@ -665,7 +708,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// used) is owned by the FFI, not the stream, so only the pointer moves.
     /// Internal use only.
     /// </summary>
-    internal ZerobusStream Recreate(IntPtr newPtr)
+    internal ZerobusStream Recreate(IntPtr newPtr, AckCallbackRegistration? newAck)
     {
         ObjectDisposedException.ThrowIf(!BeginDispose(), this);
         var pending = Volatile.Read(ref _pendingClose);
@@ -674,14 +717,17 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             try { pending.GetAwaiter().GetResult(); } catch { }
         }
 
-        using var handle = WithWriteLock();
+        IntPtr oldPtr;
+        using (WithWriteLock())
+            oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        var newStream = new ZerobusStream(newPtr, newAck);
 
-        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        var newStream = new ZerobusStream(newPtr);
-
-        // Free the old native stream (don't Close — it's already failed/closed)
+        // Free the old native stream (don't Close — it's already failed/closed), outside the
+        // write lock like Dispose. Queued ack and error callbacks on the old stream can be lost.
+        // The old stream drops its own ack reference; the new stream holds the one taken for the
+        // recreate.
         if (oldPtr != IntPtr.Zero)
-            NativeMethods.StreamFree(oldPtr);
+            FreeNative(oldPtr);
 
         return newStream;
     }
