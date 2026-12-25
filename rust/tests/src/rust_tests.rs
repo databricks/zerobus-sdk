@@ -10123,7 +10123,7 @@ mod ffi_submission_order_tests {
     const ORDER_CALLS: usize = 6;
 
     #[tokio::test]
-    async fn test_ffi_async_ingests_take_offsets_in_call_order_and_flush_covers_them(
+    async fn test_ffi_async_ingests_take_offsets_in_call_order_then_flush(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;
         // The first ack is held, and the stream has one slot. Every later call must wait

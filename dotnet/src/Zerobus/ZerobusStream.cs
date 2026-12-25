@@ -274,7 +274,8 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// On an open stream with no close pending, sequential async ingest and flush calls run
     /// in call order. This flush covers every earlier async ingest that succeeds. Its turn
     /// wait and acknowledgment wait share one <see cref="StreamConfigurationOptions.FlushTimeout"/>
-    /// budget. Overlapping calls have no defined order.
+    /// budget. Overlapping calls have no defined order. Records queued while the flush is in
+    /// progress are not included.
     /// </remarks>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
