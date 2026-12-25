@@ -205,6 +205,12 @@
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
+- Added Arrow Flight streams (Beta). `ZerobusSdk.CreateArrowStream` and
+  `CreateArrowStreamAsync` take an `ArrowTableProperties` (table name and Arrow IPC schema
+  bytes), a `StreamAuth` and optional `ArrowStreamConfigurationOptions`. The returned
+  `ZerobusArrowStream` ingests Arrow IPC batch bytes and has the same lifecycle methods as
+  the other streams. Personal access token auth is not supported for Arrow streams.
+
 ### Deprecations
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
@@ -417,6 +423,13 @@
 
 ### API Changes
 
+- Added `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` (Beta), `ArrowTableProperties`,
+  `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and
+  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `WaitForOffset`, `Flush`, `Close`,
+  `GetUnackedIpcBatches` (each with an `Async` form), `IsClosed`, `Dispose` and `DisposeAsync`.
+  Arrow streams need zerobus-ffi 2.0.0 or later: the Arrow create and async exports they call
+  are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`)
+  naming the export and required FFI version.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on

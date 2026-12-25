@@ -66,7 +66,7 @@ internal static class NativeInterop
     /// Unlike <see cref="ToException(ref CResult)"/>, this overload does <b>not</b> free
     /// the error message — Rust owns and frees it after the callback returns.
     /// </summary>
-    private static unsafe ZerobusException ToException(CResult* result)
+    internal static unsafe ZerobusException ToException(CResult* result)
     {
         var message = result->ErrorMessage != IntPtr.Zero
             ? Marshal.PtrToStringUTF8(result->ErrorMessage) ?? "unknown error"
@@ -667,7 +667,7 @@ internal static class NativeInterop
     }
 
     // Before native entry .NET owns user_data: free it with the bridge that made it.
-    private static void FreeUserDataBeforeEntry(in CStreamAuth native)
+    internal static void FreeUserDataBeforeEntry(in CStreamAuth native)
     {
         switch (native.Kind)
         {
@@ -682,7 +682,7 @@ internal static class NativeInterop
 
     // A library without CStreamAuth, or with a smaller one, cannot read every
     // field this SDK sets. A larger one reads the fields it adds as zero.
-    private static void CheckStreamAuthSize()
+    internal static void CheckStreamAuthSize()
     {
 #if DEBUG
         var nativeSize = StreamAuthSizeOverrideForTest ?? NativeStreamAuthSize.Value;
@@ -702,7 +702,7 @@ internal static class NativeInterop
 
     // A missing export or library fails at binding, before the native call
     // starts, so the FFI has not taken user_data.
-    private static bool NotEntered(bool entered, Exception e) =>
+    internal static bool NotEntered(bool entered, Exception e) =>
         !entered || e is EntryPointNotFoundException or DllNotFoundException;
 
     // Frees its own allocations if it throws. On success the caller frees the
@@ -1562,7 +1562,7 @@ internal static class NativeInterop
         return config;
     }
 
-    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
+    internal static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
         ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
         : null;
 
