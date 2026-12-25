@@ -74,14 +74,90 @@ internal static class ArrowIpc
 
         for (var i = 0; i < fields.Count; i++)
         {
-            var columnType = batch.Column(i).Data.DataType;
+            var data = batch.Column(i).Data;
             var field = fields[i];
-            if (!ArrowTypesEqual(columnType, field.DataType))
+            if (!ArrowTypesEqual(data.DataType, field.DataType))
             {
                 throw InvalidBatch(
-                    $"Column {i} ('{field.Name}') has type {FormatDataType(columnType)}, " +
+                    $"Column {i} ('{field.Name}') has type {FormatDataType(data.DataType)}, " +
                     $"but the schema field has {FormatDataType(field.DataType)}.");
             }
+            ValidateArrayChildren(data, field.DataType, i, field.Name);
+        }
+    }
+
+    private static void ValidateArrayData(ArrayData? data, IArrowType expected, int column, string name)
+    {
+        if (data is null)
+        {
+            throw InvalidBatch($"Column {column} ('{name}') is missing nested data of type {FormatDataType(expected)}.");
+        }
+        if (!ArrowTypesEqual(data.DataType, expected))
+        {
+            throw InvalidBatch(
+                $"Column {column} ('{name}') has nested data of type {FormatDataType(data.DataType)}, " +
+                $"but the schema expects {FormatDataType(expected)}.");
+        }
+        ValidateArrayChildren(data, expected, column, name);
+    }
+
+    private static void ValidateArrayChildren(ArrayData data, IArrowType expected, int column, string name)
+    {
+        switch (expected)
+        {
+            case ListType list:
+                ValidateSingleChild(data, list.ValueDataType, column, name);
+                break;
+            case LargeListType list:
+                ValidateSingleChild(data, list.ValueDataType, column, name);
+                break;
+            case FixedSizeListType list:
+                ValidateSingleChild(data, list.ValueDataType, column, name);
+                break;
+            case ListViewType list:
+                ValidateSingleChild(data, list.ValueDataType, column, name);
+                break;
+            case MapType map:
+                ValidateSingleChild(data, map.KeyValueType, column, name);
+                break;
+            case StructType structure:
+                ValidateChildFields(data, structure.Fields, column, name);
+                break;
+            case UnionType union:
+                ValidateChildFields(data, union.Fields, column, name);
+                break;
+            case DictionaryType dictionary:
+                if (data.Dictionary is null)
+                {
+                    throw InvalidBatch($"Column {column} ('{name}') is missing its dictionary data.");
+                }
+                ValidateArrayData(data.Dictionary, dictionary.ValueType, column, name);
+                break;
+        }
+    }
+
+    private static void ValidateSingleChild(ArrayData data, IArrowType expected, int column, string name)
+    {
+        ValidateChildCount(data, 1, column, name);
+        ValidateArrayData(data.Children[0], expected, column, name);
+    }
+
+    private static void ValidateChildFields(ArrayData data, IReadOnlyList<Field> fields, int column, string name)
+    {
+        ValidateChildCount(data, fields.Count, column, name);
+        for (var i = 0; i < fields.Count; i++)
+        {
+            ValidateArrayData(data.Children[i], fields[i].DataType, column, name);
+        }
+    }
+
+    private static void ValidateChildCount(ArrayData data, int expected, int column, string name)
+    {
+        var actual = data.Children?.Length ?? 0;
+        if (actual != expected)
+        {
+            throw InvalidBatch(
+                $"Column {column} ('{name}') has {actual} nested children, but the schema expects {expected}.");
         }
     }
 
@@ -89,6 +165,7 @@ internal static class ArrowIpc
     // the IPC schema, including nested child types, before the writer pairs buffers with that schema.
     private static bool ArrowTypesEqual(IArrowType left, IArrowType right)
     {
+        if (ReferenceEquals(left, right)) return true;
         if (left.TypeId != right.TypeId) return false;
         return (left, right) switch
         {
@@ -114,7 +191,7 @@ internal static class ArrowIpc
                 ArrowTypesEqual(a.KeyField.DataType, b.KeyField.DataType) &&
                 ArrowTypesEqual(a.ValueField.DataType, b.ValueField.DataType),
             (StructType a, StructType b) => FieldsHaveSameTypes(a.Fields, b.Fields),
-            (UnionType a, UnionType b) => a.Mode == b.Mode && a.TypeIds.SequenceEqual(b.TypeIds) &&
+            (UnionType a, UnionType b) => a.Mode == b.Mode && a.TypeIds.AsSpan().SequenceEqual(b.TypeIds) &&
                 FieldsHaveSameTypes(a.Fields, b.Fields),
             (DictionaryType a, DictionaryType b) => a.Ordered == b.Ordered &&
                 ArrowTypesEqual(a.IndexType, b.IndexType) && ArrowTypesEqual(a.ValueType, b.ValueType),

@@ -209,6 +209,110 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void RecordBatch_Serialize_RejectsListChildDataTypeMismatch()
+    {
+        var listType = new ListType(new Decimal128Type(10, 2));
+        var schema = new Schema.Builder().Field(new Field("items", listType, false)).Build();
+        var values = new Decimal128Array.Builder(new Decimal128Type(10, 0)).Append(42m).Build();
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange([0, 1]).Build();
+        var items = new ListArray(listType, 1, offsets, values, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { items }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('items') has nested data of type Decimal128(10, 0), " +
+            "but the schema expects Decimal128(10, 2)."));
+        var pooledEx = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatchPooled(batch));
+        AssertInvalidBatch(pooledEx);
+        Assert.That(pooledEx!.Message, Is.EqualTo(ex.Message));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsStructChildDataTypeMismatch()
+    {
+        var type = new StructType(new[] { new Field("amount", new Decimal128Type(10, 2), false) });
+        var schema = new Schema.Builder().Field(new Field("item", type, false)).Build();
+        var values = new Decimal128Array.Builder(new Decimal128Type(10, 0)).Append(42m).Build();
+        var item = new StructArray(type, 1, new IArrowArray[] { values }, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { item }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('item') has nested data of type Decimal128(10, 0), " +
+            "but the schema expects Decimal128(10, 2)."));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsMapValueDataTypeMismatch()
+    {
+        var type = new MapType(StringType.Default, new Decimal128Type(10, 2), false, false);
+        var schema = new Schema.Builder().Field(new Field("items", type, false)).Build();
+        var keys = new StringArray.Builder().Append("a").Build();
+        var values = new Decimal128Array.Builder(new Decimal128Type(10, 0)).Append(42m).Build();
+        var entries = new StructArray(type.KeyValueType, 1, new IArrowArray[] { keys, values }, ArrowBuffer.Empty, 0, 0);
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange([0, 1]).Build();
+        var items = new MapArray(type, 1, offsets, entries, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { items }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('items') has nested data of type Decimal128(10, 0), " +
+            "but the schema expects Decimal128(10, 2)."));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsDictionaryValueDataTypeMismatch()
+    {
+        var type = new DictionaryType(Int32Type.Default, new Decimal128Type(10, 2), ordered: false);
+        var schema = new Schema.Builder().Field(new Field("amount", type, false)).Build();
+        var indices = new Int32Array.Builder().Append(0).Build();
+        var values = new Decimal128Array.Builder(new Decimal128Type(10, 0)).Append(42m).Build();
+        var amount = new DictionaryArray(type, indices, values);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { amount }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('amount') has nested data of type Decimal128(10, 0), " +
+            "but the schema expects Decimal128(10, 2)."));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsMissingStructChild()
+    {
+        var type = new StructType(new[] { new Field("value", Int32Type.Default, false) });
+        var schema = new Schema.Builder().Field(new Field("item", type, false)).Build();
+        var item = new StructArray(type, 1, System.Array.Empty<IArrowArray>(), ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { item }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('item') has 0 nested children, but the schema expects 1."));
+    }
+
+    [Test]
+    public void RecordBatch_NestedStructAndList_RoundTrip()
+    {
+        var listType = new ListType(new Decimal128Type(10, 2));
+        var type = new StructType(new[] { new Field("amounts", listType, false) });
+        var schema = new Schema.Builder().Field(new Field("item", type, false)).Build();
+        var values = new Decimal128Array.Builder(new Decimal128Type(10, 2)).Append(42m).Build();
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange([0, 1]).Build();
+        var list = new ListArray(listType, 1, offsets, values, ArrowBuffer.Empty, 0, 0);
+        var item = new StructArray(type, 1, new IArrowArray[] { list }, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { item }, 1);
+
+        using var back = ArrowIpc.DeserializeBatch(ArrowIpc.SerializeBatch(batch).ToArray());
+
+        var amounts = (ListArray)((StructArray)back!.Column(0)).Fields[0];
+        Assert.That(((Decimal128Array)amounts.GetSlicedValues(0)).GetValue(0), Is.EqualTo(42m));
+    }
+
+    [Test]
     public void RecordBatch_Serialize_RejectsTimestampUnitMismatch()
     {
         var columnType = new TimestampType(TimeUnit.Microsecond, "UTC");
