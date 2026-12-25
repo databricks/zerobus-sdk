@@ -1027,12 +1027,12 @@ impl ZerobusArrowStream {
             Ok(admission) => admission,
             Err(_expired) => {
                 error!(target: LOG_TARGET, "Flush timed out before its admission turn");
-                let terminal_error = if self.is_ingest_admission_closed() {
-                    self.server_error_rx.borrow().clone()
-                } else {
-                    None
-                };
-                return Err(terminal_error.unwrap_or_else(CloseCoordinator::flush_timeout_error));
+                // Only a published failure outcome is the stream's own error. The error
+                // channel can also hold a transient recovery error.
+                if let Some(Err(error)) = self.close.outcome() {
+                    return Err(error);
+                }
+                return Err(CloseCoordinator::flush_timeout_error());
             }
         };
         self.flush_with_admission(Some(submitted_at), move || drop(admission))

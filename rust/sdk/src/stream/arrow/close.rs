@@ -69,6 +69,11 @@ impl CloseCoordinator {
         self.state_tx.subscribe()
     }
 
+    /// The published close or failure outcome, or `None` while the stream has none.
+    pub(super) fn outcome(&self) -> Option<ZerobusResult<()>> {
+        self.outcome_tx.borrow().clone()
+    }
+
     pub(super) fn subscribe_outcome(&self) -> watch::Receiver<Option<ZerobusResult<()>>> {
         self.outcome_tx.subscribe()
     }

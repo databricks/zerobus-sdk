@@ -2770,10 +2770,24 @@ mod ffi_async_tests {
         .await
     }
 
-    /// A recovery error is transient while the stream remains open. An expired flush
-    /// turn reports its own timeout rather than that error.
+    /// A recovery error is transient while the stream has no published outcome. An
+    /// expired flush turn reports its own timeout rather than that error.
     #[tokio::test]
     async fn ordered_flush_timeout_ignores_transient_recovery_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        flush_timeout_during_recovery_backoff(false).await
+    }
+
+    /// A user close that has started during the backoff publishes no outcome yet, so
+    /// the expired flush still reports its own timeout.
+    #[tokio::test]
+    async fn ordered_flush_timeout_ignores_transient_error_during_user_close(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        flush_timeout_during_recovery_backoff(true).await
+    }
+
+    async fn flush_timeout_during_recovery_backoff(
+        user_close: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         crate::utils::run_with_paused_time_watchdog_timeout(
             async {
@@ -2807,17 +2821,28 @@ mod ffi_async_tests {
                 let flush = flush_arrow_stream_ordered(&stream, later);
                 tokio::pin!(flush);
                 assert!(futures::poll!(flush.as_mut()).is_pending());
+                let mut close = None;
+                if user_close {
+                    // The flush deadline passes first, so the close can start while
+                    // the supervisor has not yet seen it and published no outcome.
+                    tokio::time::advance(Duration::from_millis(SHARED_BUDGET_MS + 10)).await;
+                    let mut started = Box::pin(stream.close_concurrently_for_test());
+                    assert!(futures::poll!(started.as_mut()).is_pending());
+                    close = Some(started);
+                }
                 let err = advance_until_done(
                     flush.as_mut(), Duration::from_millis(SHARED_BUDGET_MS + 10),
                 )
                 .await
                 .expect_err("flush must time out waiting for its turn");
                 drop(held);
-                let elapsed = backoff_elapsed.notified();
-                tokio::pin!(elapsed);
-                assert!(futures::poll!(elapsed.as_mut()).is_pending());
-                assert!(!stream.is_closed());
-                assert!(stream.terminal_error().await.is_none());
+                if close.is_none() {
+                    let elapsed = backoff_elapsed.notified();
+                    tokio::pin!(elapsed);
+                    assert!(futures::poll!(elapsed.as_mut()).is_pending());
+                    assert!(!stream.is_closed());
+                    assert!(stream.terminal_error().await.is_none());
+                }
                 assert!(
                     matches!(
                         &err,
