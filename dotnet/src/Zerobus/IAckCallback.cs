@@ -16,9 +16,9 @@ namespace Databricks.Zerobus;
 /// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> returns, so an offset alone does not
 /// say which stream it belongs to. Call <see cref="TypedZerobusStream.Flush()"/> or
 /// <see cref="TypedZerobusStream.WaitForOffset(long)"/> on the replacement to confirm its records.
-/// On a stream failure, <see cref="OnError"/> runs for each pending ingest submission; one batch is one
-/// submission. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays those records,
-/// so an error does not always mean that the records were lost. Keep the
+/// On a stream failure, <see cref="OnError"/> runs for each pending ingest submission; one
+/// batch is one submission. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays
+/// those records, so an error does not always mean that the records were lost. Keep the
 /// callbacks short. A slow callback delays later callbacks of that stream. The threads are shared
 /// by every stream in the process, so a slow callback also delays other streams' sends, acks,
 /// <c>Flush</c> and <c>Close</c>. When all threads are busy, it can also stop the

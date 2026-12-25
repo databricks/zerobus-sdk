@@ -97,9 +97,9 @@ sealed class AckLogger : IAckCallback
 - `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
   from 0, and callbacks of the source stream can still run after `RecreateStream` returns, so an
   offset alone does not say which stream it belongs to. Use `Flush` or `WaitForOffset` on the
-  replacement to confirm its records. On a stream failure, `OnError` runs for each pending ingest submission; one batch is
-  one submission. `RecreateStream` replays those records, so an `OnError` does not always mean
-  the records were lost.
+  replacement to confirm its records. On a stream failure, `OnError` runs for each pending
+  ingest submission; one batch is one submission. `RecreateStream` replays those records, so
+  an `OnError` does not always mean the records were lost.
 - Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open
   stream, close or dispose runs queued callbacks, within `CallbackMaxWaitTime`. The default is
   5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
