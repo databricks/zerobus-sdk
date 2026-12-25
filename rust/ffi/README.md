@@ -245,12 +245,12 @@ capacity) fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recover
 still running: close interrupts it and reports the error that started it, such as
 `ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
 `ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
-batches are durable. Otherwise
-close succeeds only if the batches it covers are acknowledged by the deadline, and else
-reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to
-500 ms after the budget before the callback runs. A wait or flush still running when close
-starts can fail; use the close result instead. Synchronous calls are not ordered with
-async calls. Before a synchronous flush or close, wait for all earlier ingest callbacks.
+batches are durable. Otherwise close succeeds only if the batches it covers are
+acknowledged by the deadline, and else reports the flush timeout
+(`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the budget
+before the callback runs. A wait or flush still running when close starts can fail; use
+the close result instead. Synchronous calls are not ordered with async calls. Before a
+synchronous flush or close, wait for all earlier ingest callbacks.
 
 For an IPC-only stream, pending operations still run after free, and the
 stream runs with them, headers-provider and token callbacks included, until the
