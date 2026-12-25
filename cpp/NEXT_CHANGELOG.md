@@ -169,6 +169,10 @@
   `max_inflight_batches` as `std::uint64_t`, reads Arrow defaults through the
   out-param `zerobus_arrow_get_default_config`, and expects native ABI version
   5. No API or behavior change.
+- High-volume per-record, per-batch and per-acknowledgment ingest events, ingest/flush spans
+  and token cache hits in the Rust core are now at TRACE instead of DEBUG. An app that sets
+  `RUST_LOG=debug` no longer sees them. To retain them, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`.
 
 ### Breaking Changes
 

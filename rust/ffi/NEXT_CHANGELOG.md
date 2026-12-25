@@ -261,6 +261,11 @@
   SDK's record enums are now `#[non_exhaustive]`
   ([#909](https://github.com/databricks/zerobus-sdk/issues/909)). No record type
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
+- High-volume per-record, per-batch and per-acknowledgment ingest events, ingest/flush spans
+  and token cache hits in the Rust core are now at TRACE instead of DEBUG. A callback
+  registered with `zerobus_set_log_callback` at `CLogLevel_DEBUG`, or `RUST_LOG=debug`,
+  no longer gets them. To retain them, register the callback at `CLogLevel_TRACE`, or set
+  `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`.
 
 ### Behavior Changes
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[cfg(feature = "test-hooks")]
 use tokio::sync::Notify;
 use tokio::time::Duration;
-use tracing::{debug, error, instrument, trace};
+use tracing::{error, instrument, trace};
 
 use super::ZerobusStream;
 use crate::grpc_status::GrpcStatus;
@@ -87,7 +87,7 @@ impl ZerobusStream {
                 };
                 if let Some(offset) = offset {
                     if offset >= offset_to_wait {
-                        debug!(stream_id = %stream_id, "Stream is caught up to the given offset. {} completed.", operation_name);
+                        trace!(stream_id = %stream_id, "Stream is caught up to the given offset. {} completed.", operation_name);
                         return Ok(());
                     } else {
                         trace!(
@@ -232,7 +232,7 @@ impl ZerobusStream {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
         let offset_to_wait = match self.logical_offset_id_generator.last() {
             Some(offset) => offset,

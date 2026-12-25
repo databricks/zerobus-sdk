@@ -393,6 +393,12 @@
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 - The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
+- High-volume per-record, per-batch and per-acknowledgment ingest events, ingest/flush spans
+  and token cache hits in the Rust core are now at TRACE instead of DEBUG. With
+  `ZerobusSdk.SetLoggerFactory`, they now need Trace on the Zerobus root categories;
+  Debug no longer shows them. Without a factory, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`
+  to retain them.
 
 ### API Changes
 
