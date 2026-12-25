@@ -38,7 +38,7 @@ use crate::{
     ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN,
     ZEROBUS_STRUCT_LOG_RECORD, ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY,
     ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
-    ZEROBUS_STRUCT_TOKEN,
+    ZEROBUS_STRUCT_STREAM_STAT, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
     ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
@@ -7789,6 +7789,10 @@ fn ffi_struct_size_matches_each_public_struct() {
     assert_eq!(
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
         std::mem::size_of::<crate::logging::CLogRecord>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_STAT),
+        std::mem::size_of::<CStreamStat>()
     );
 }
 

@@ -195,7 +195,14 @@ pub struct CArrowStreamConfigurationOptions {
     /// Optional stats callback (Beta); NULL disables it. It runs inline on the
     /// stream IO task and can run concurrently.
     /// Return at once; do not block, call SDK functions, or unwind. A slow callback
-    /// delays acknowledgments, flush and wait.
+    /// delays acknowledgments, flush and wait. Without a callback, no
+    /// callback-specific accounting runs. With one, each batch allocates an
+    /// atomic counter, and each send locks an encoder slot. Each data frame
+    /// parses an IPC header and locks the slot; the first frame per send attempt
+    /// also increments the counter. An acknowledgment that completes batches
+    /// allocates an offsets vector and dispatches each event. Each callback
+    /// enters and leaves a mutex gate. With gRPC compression, extra frame
+    /// tracking and locking measure compressed sizes.
     pub stats_callback: CStreamStatCallback,
     /// Thread-safe data passed to the callback. Keep it valid until a failed create
     /// reports its error, or until the last free of this stream and every stream
@@ -480,6 +487,24 @@ impl StatsOwner {
         }))
     }
 
+    /// Takes a gate share for a recreated stream. A failed recreate drops it
+    /// before its error is reported.
+    ///
+    /// # Safety
+    /// `stream` must be a live pointer returned by an Arrow stream create function.
+    pub(crate) unsafe fn share(stream: *mut CArrowStream) -> Self {
+        let handle = &*(stream as *const ArrowStreamHandle);
+        let stats = handle
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gate = stats.as_ref().and_then(|owner| owner.0.clone());
+        if let Some(gate) = &gate {
+            gate.gate.acquire_handle();
+        }
+        Self(gate)
+    }
+
     /// Sets the gate as the stats exporter of `builder`.
     pub(crate) fn apply<'a>(&self, builder: StreamBuilder<'a>) -> StreamBuilder<'a> {
         match &self.0 {
@@ -497,40 +522,7 @@ impl Drop for StatsOwner {
     }
 }
 
-/// A gate handle taken for a recreated stream before the recreate runs. A failed
-/// recreate drops it before the async callback runs or the sync call returns.
-pub(crate) struct PendingStatsRecreate(Option<Arc<CallbackStatsExporter>>);
-
-impl PendingStatsRecreate {
-    /// # Safety
-    /// `stream` must be a live pointer returned by an Arrow stream create function.
-    pub(crate) unsafe fn new(stream: *mut CArrowStream) -> Self {
-        let handle = &*(stream as *const ArrowStreamHandle);
-        let stats = handle
-            .stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let gate = stats.as_ref().and_then(|owner| owner.0.clone());
-        if let Some(gate) = &gate {
-            gate.gate.acquire_handle();
-        }
-        Self(gate)
-    }
-
-    /// Hands the gate handle to the recreated stream.
-    pub(crate) fn finish(mut self) -> StatsOwner {
-        StatsOwner(self.0.take())
-    }
-}
-
-impl Drop for PendingStatsRecreate {
-    fn drop(&mut self) {
-        if let Some(gate) = &self.0 {
-            gate.gate.release_handle_blocking();
-        }
-    }
-}
-
+// Every `*mut CArrowStream` must come from `ArrowStreamHandle::into_raw`; casts back are not type-checked.
 // The core stream is first so internal C Data test hooks can inspect the opaque handle.
 #[repr(C)]
 pub(crate) struct ArrowStreamHandle {
@@ -1898,6 +1890,52 @@ mod stats_gate_tests {
         state.calls.fetch_add(1, Ordering::SeqCst);
         let _ = state.entered.send(());
         let _ = state.proceed.lock().unwrap().recv();
+    }
+
+    #[test]
+    fn failed_stats_recreate_releases_gate_share() {
+        extern "C" fn noop_callback(_event: *const CStreamStat, _user_data: *mut c_void) {}
+        let exporter = Arc::new(CallbackStatsExporter {
+            callback: noop_callback,
+            user_data: ptr::null_mut(),
+            gate: Arc::new(AckGate::new()),
+        });
+        let (_server, endpoint) = RUNTIME
+            .block_on(zerobus_test_support::flight::scripted::start_mock_flight_server())
+            .unwrap();
+        let sdk = ZerobusSdk::builder()
+            .endpoint(endpoint)
+            .unity_catalog_url("https://example.com")
+            .tls_config(Arc::new(databricks_zerobus_ingest_sdk::NoTlsConfig))
+            .build()
+            .unwrap();
+        let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "id",
+            arrow_schema::DataType::Int64,
+            false,
+        )]));
+        let stream = RUNTIME
+            .block_on(
+                sdk.stream_builder()
+                    .table("catalog.schema.table")
+                    .no_auth()
+                    .arrow(schema)
+                    .stats_exporter(Arc::clone(&exporter))
+                    .build_arrow(),
+            )
+            .unwrap();
+        let stream =
+            ArrowStreamHandle::new(stream, StatsOwner(Some(Arc::clone(&exporter)))).into_raw();
+        let pending = unsafe { StatsOwner::share(stream) };
+        zerobus_arrow_stream_free(stream);
+
+        let mut admitted = false;
+        exporter.gate.run(|| admitted = true);
+        assert!(admitted, "a pending recreate keeps the gate open");
+        drop(pending); // The recreate failed.
+        let mut admitted = false;
+        exporter.gate.run(|| admitted = true);
+        assert!(!admitted, "a failed recreate must close the gate");
     }
 
     #[test]

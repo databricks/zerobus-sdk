@@ -3370,17 +3370,18 @@ mod ffi_async_tests {
             let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
             ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?;
             flush_ffi_stream(stream).await?;
-            let events = lock(&unsafe { &*rec }.events);
-            let reconnects: Vec<_> = events
-                .iter()
-                .filter(|e| e.kind.0 == CStreamStatKind::RECONNECTED.0)
-                .collect();
-            assert_eq!(reconnects.len(), 1);
-            assert_eq!(
-                reconnects[0].reason.0,
-                CReconnectReason::TRANSIENT_FAILURE.0
-            );
-            drop(events);
+            {
+                let events = lock(&unsafe { &*rec }.events);
+                let reconnects: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.kind.0 == CStreamStatKind::RECONNECTED.0)
+                    .collect();
+                assert_eq!(reconnects.len(), 1);
+                assert_eq!(
+                    reconnects[0].reason.0,
+                    CReconnectReason::TRANSIENT_FAILURE.0
+                );
+            }
             close_ffi_stream(stream).await?;
             free_ffi_handles(sdk, stream).await;
             drop(unsafe { Box::from_raw(rec) });

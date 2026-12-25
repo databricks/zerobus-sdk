@@ -256,6 +256,11 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_LOG_RECORD 12
 
 /**
+ * `CStreamStat`.
+ */
+#define ZEROBUS_STRUCT_STREAM_STAT 14
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -485,7 +490,14 @@ typedef struct CArrowStreamConfigurationOptions {
    * Optional stats callback (Beta); NULL disables it. It runs inline on the
    * stream IO task and can run concurrently.
    * Return at once; do not block, call SDK functions, or unwind. A slow callback
-   * delays acknowledgments, flush and wait.
+   * delays acknowledgments, flush and wait. Without a callback, no
+   * callback-specific accounting runs. With one, each batch allocates an
+   * atomic counter, and each send locks an encoder slot. Each data frame
+   * parses an IPC header and locks the slot; the first frame per send attempt
+   * also increments the counter. An acknowledgment that completes batches
+   * allocates an offsets vector and dispatches each event. Each callback
+   * enters and leaves a mutex gate. With gRPC compression, extra frame
+   * tracking and locking measure compressed sizes.
    */
   CStreamStatCallback stats_callback;
   /**

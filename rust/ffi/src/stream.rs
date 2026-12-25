@@ -3,7 +3,7 @@
 use crate::arrow::{
     build_arrow_stream_from_parts, clone_arrow_stream_arc, ipc_bytes_to_schema,
     read_arrow_stream_configuration_options, spawn_arrow, validate_arrow_stream_ptr,
-    ArrowStreamHandle, CArrowStream, CArrowStreamConfigurationOptions, PendingStatsRecreate,
+    ArrowStreamHandle, CArrowStream, CArrowStreamConfigurationOptions, StatsOwner,
 };
 use crate::common::*;
 use crate::federated::{
@@ -3110,11 +3110,11 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
-        let pending = unsafe { PendingStatsRecreate::new(stream_ptr) };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         let outcome = RUNTIME.block_on(checked_arrow_recreate(&sdk, stream));
         match outcome {
             Ok(stream) => {
-                let handle = ArrowStreamHandle::new(stream, pending.finish());
+                let handle = ArrowStreamHandle::new(stream, pending);
                 write_success_result(result);
                 handle.into_raw()
             }
@@ -3193,13 +3193,14 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             );
             return false;
         }
-        let pending = unsafe { PendingStatsRecreate::new(stream) };
+        // Free releases the gate even if a stream Arc is alive; take the share first.
+        let pending = unsafe { StatsOwner::share(stream) };
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
             async move {
                 let recreated = checked_arrow_recreate(&sdk, &stream).await?;
-                Ok(ArrowStreamHandle::new(recreated, pending.finish()))
+                Ok(ArrowStreamHandle::new(recreated, pending))
             },
             callback,
             user_data,

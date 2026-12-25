@@ -194,6 +194,14 @@ block, call SDK functions, or unwind. A slow callback delays acknowledgments,
 flush and wait; acknowledgment stats run before the offset is published. The
 stat pointer is valid only during the call. NULL disables the callback.
 
+Without a callback, no callback-specific accounting runs. With one, each batch
+allocates an atomic counter, and each send locks an encoder slot. Each data
+frame parses an IPC header and locks the slot; the first frame per send attempt
+also increments the counter. An acknowledgment that completes batches allocates
+an offsets vector and dispatches each event. Each callback enters and leaves a
+mutex gate. With gRPC compression, extra frame tracking and locking measure
+compressed sizes.
+
 Keep `stats_user_data` valid until a failed create reports its error, or until
 the last free of the stream and of every stream recreated from it returns and
 every scheduled recreate has reported its result. No stats call starts after
