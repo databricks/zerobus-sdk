@@ -278,7 +278,7 @@ pub(crate) fn c_grpc_code(err: &ZerobusError) -> i32 {
 /// (Beta) Stream counters written by `zerobus_stream_get_stats`,
 /// `zerobus_arrow_stream_get_stats` and `zerobus_persistent_stream_get_stats`.
 /// Zero-initialize it and set `struct_size` to `sizeof(CStreamStats)` before
-/// the call. Read a field only if `struct_size` covers its end. Each field is
+/// the call. A field this library does not know reads as zero. Each field is
 /// read separately, so values taken during ingest or acknowledgment can come
 /// from slightly different moments.
 #[repr(C)]
@@ -381,6 +381,14 @@ pub(crate) fn write_stream_stats(
         write_invalid_argument(
             result,
             &format!("CStreamStats.struct_size is {given}; the minimum is {STREAM_STATS_MIN_SIZE}"),
+            false,
+        );
+        return false;
+    }
+    if given > MAX_STRUCT_SIZE {
+        write_invalid_argument(
+            result,
+            &format!("CStreamStats.struct_size is {given}; the maximum is {MAX_STRUCT_SIZE}"),
             false,
         );
         return false;

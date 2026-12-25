@@ -3585,7 +3585,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                     // Words give the buffer the alignment of CStreamStats.
                     let mut words = [usize::MAX; 1100];
                     let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
-                    for given in [full, full + 8, full + 4104] {
+                    for given in [full, full + 8, 4096] {
                         bytes.fill(0xaa);
                         bytes[..size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
                         let out = bytes.as_mut_ptr().cast::<CStreamStats>();
@@ -3606,6 +3606,23 @@ mod stream_initialization_and_basic_lifecycle_tests {
                         assert!(take_message(&mut written)
                             .is_some_and(|text| text.contains("bad record")));
                     }
+
+                    // A size above the 4096-byte cap fails and leaves the buffer as it was.
+                    bytes.fill(0xaa);
+                    bytes[..size_of::<usize>()].copy_from_slice(&4097usize.to_ne_bytes());
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(
+                        stream,
+                        bytes.as_mut_ptr().cast::<CStreamStats>(),
+                        &mut result
+                    ));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert!(!result.is_retryable);
+                    assert!(bytes[size_of::<usize>()..].iter().all(|&b| b == 0xaa));
+                    take_ffi_result_error(&mut result);
                 },
             )
             .await

@@ -659,7 +659,7 @@ typedef struct CArrowBatchArray {
  * (Beta) Stream counters written by `zerobus_stream_get_stats`,
  * `zerobus_arrow_stream_get_stats` and `zerobus_persistent_stream_get_stats`.
  * Zero-initialize it and set `struct_size` to `sizeof(CStreamStats)` before
- * the call. Read a field only if `struct_size` covers its end. Each field is
+ * the call. A field this library does not know reads as zero. Each field is
  * read separately, so values taken during ingest or acknowledgment can come
  * from slightly different moments.
  */
@@ -2512,8 +2512,8 @@ bool zerobus_stream_is_closed(struct CZerobusStream *stream);
  * during ingest, but not while close or free runs on this handle.
  * Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
  * or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is
- * below the end of `reserved0` (80 bytes on 64-bit targets). On failure `out`
- * is unchanged. Bytes beyond the library's known struct are zeroed.
+ * below the end of `reserved0` (80 bytes on 64-bit targets) or above 4096
+ * bytes. On failure `out` is unchanged. Bytes beyond the library's known struct are zeroed.
  */
 bool zerobus_stream_get_stats(struct CZerobusStream *stream,
                               struct CStreamStats *out,

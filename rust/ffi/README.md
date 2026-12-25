@@ -926,7 +926,8 @@ keeps the earlier id. A `user-agent` value returned by a
 `CStreamStats`: records in flight, the last acknowledged offset, completed
 recoveries, and the last error with its `ZEROBUS_ERROR_*` code, gRPC code,
 retryable flag, Unix epoch milliseconds and message. Initialize the struct to
-zero and set `struct_size = sizeof(CStreamStats)` first. The getters work after
+zero and set `struct_size = sizeof(CStreamStats)` first; a size above 4096
+bytes fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`. The getters work after
 close, until free, and consume nothing. Call them from any thread, but not with
 free; for a JSON or protobuf stream, also not while `zerobus_stream_close` or
 `zerobus_stream_close_async` runs. Each field is read separately, so a
