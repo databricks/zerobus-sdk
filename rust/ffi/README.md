@@ -775,7 +775,8 @@ its turn, the flush covers nothing and fails with the flush timeout, or with the
 own error if the stream has failed. `zerobus_stream_wait_for_offset_async` takes no turn.
 Close takes no turn either, so wait for the callbacks of earlier async calls before
 close. Synchronous calls, including the `*_nowait` ingests, are not ordered with async
-calls, and an async flush does not cover a `*_nowait` ingest that started after it.
+calls. An async flush does not cover an async ingest that started after it, and may not
+cover a synchronous or `*_nowait` ingest that started after it.
 
 ### Producer id
 

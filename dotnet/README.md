@@ -788,7 +788,7 @@ var options = StreamConfigurationOptions.Default with
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
-| `FlushTimeout` | 5 minutes | Flush timeout |
+| `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
 
@@ -870,9 +870,10 @@ Every async method except `DisposeAsync` takes an optional `CancellationToken`.
 An already-canceled token starts no native work, so it is safe to retry. Except for
 recreate, cancellation after scheduling stops the wait only. The native operation
 continues. A canceled ingest may still become durable. Do not retry it, or you may
-write the record twice. An ingest blocked by the inflight limit may not yet be
-queued, so a concurrent flush may not include it. A later wait or flush can confirm
-a canceled wait or flush.
+write the record twice. A `FlushAsync` called after an async ingest returned, even
+after its wait was canceled, covers that ingest, or fails when its `FlushTimeout`
+ends. A sync `Flush()`, or a call that overlaps the ingest, may not include it.
+A later wait or flush can confirm a canceled wait or flush.
 After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
 If close fails, a later close reports the failure only if no caller has received it,
 and tries again if that close failed before the native close ran and the stream is
