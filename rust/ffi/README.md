@@ -117,9 +117,9 @@ stat pointer is valid only during the call. NULL disables the callback.
 Keep `stats_user_data` valid until a failed create reports its error, or until
 the last free of the stream and of every stream recreated from it returns and
 every scheduled recreate has reported its result. No stats call starts after
-that. A pending recreate counts as a stream until it reports its result. The last
-release waits for running stats calls, so do not hold a lock the callback needs
-while calling free.
+that. A pending recreate counts as a stream until it reports its result. The
+last release waits for running stats calls, so do not hold a lock the callback
+needs while calling free.
 
 ## Version checks
 

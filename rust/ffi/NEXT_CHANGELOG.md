@@ -57,6 +57,8 @@
   rejects sources that imported C Data.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
+- Added an Arrow stream stats callback that reports each sent and acknowledged
+  batch and each reconnect.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -134,10 +136,6 @@
   it, and the server drops a non-ASCII `user-agent`. A blank value means no
   producer id, and the last call wins. A null value is a no-op and keeps the
   earlier id.
-
-- Added Arrow stream `stats_callback` and `stats_user_data` options,
-  `CStreamStat`, `CStreamStatKind`, `CReconnectReason`, and
-  `CStreamStatCallback`.
 
 ### Bug Fixes
 
@@ -391,6 +389,9 @@
   for `zerobus_ffi_struct_size`, and `zerobus_set_log_callback`. Its optional
   `free_user_data` hook releases owned data after the last delivery or when
   registration fails.
+- Added the `stats_callback` and `stats_user_data` fields of
+  `CArrowStreamConfigurationOptions`, `CStreamStatCallback`, `CStreamStat`,
+  `CStreamStatKind`, and `CReconnectReason`. The `zerobus.h` change is additive.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

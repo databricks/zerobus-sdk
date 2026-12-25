@@ -398,8 +398,8 @@ typedef void (*CStreamStatCallback)(const struct CStreamStat *stat, void *user_d
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
  * bytes, a size inside a stats pointer field, or a larger struct with non-zero
  * unknown bytes fails stream creation with a non-retryable error. Older sizes
- * get defaults for fields they do not
- * cover. Every `bool` field must hold 0 or 1.
+ * get defaults for fields they do not cover. Every `bool` field must hold 0 or
+ * 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
