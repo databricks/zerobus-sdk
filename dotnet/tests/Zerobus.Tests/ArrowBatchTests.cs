@@ -115,11 +115,13 @@ public class ArrowBatchTests
     {
         internal List<byte[]> Rented { get; } = new();
         internal List<byte[]> Returned { get; } = new();
+        internal Action? OnRent { get; init; }
 
         public override byte[] Rent(int minimumLength)
         {
             var buffer = new byte[minimumLength];
             Rented.Add(buffer);
+            OnRent?.Invoke();
             return buffer;
         }
 
@@ -674,6 +676,23 @@ public class ArrowBatchTests
             pending.TrySetResult();
             await stream.DisposeAsync();
         }
+    }
+
+    [Test]
+    public void IngestBatchAsync_CanceledWhileSerializing_ReturnsTheBuffer()
+    {
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        using var batch = TestBatch();
+        using var cts = new CancellationTokenSource();
+        // The cancel lands after IngestBatchAsync checked the token, while the batch is written.
+        var pool = new CountingPool { OnRent = cts.Cancel };
+
+        var task = stream.IngestBatchAsync(batch, pool, cts.Token);
+
+        Assert.That(task.IsCanceled, Is.True);
+        // No native call ran, so the rented buffer came back.
+        Assert.That(pool.Rented, Is.Not.Empty);
+        Assert.That(pool.Returned, Is.EquivalentTo(pool.Rented));
     }
 
     [Test]

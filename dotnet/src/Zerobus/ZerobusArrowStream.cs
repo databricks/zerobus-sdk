@@ -553,7 +553,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         {
             ThrowIfDisposed();
             if (cancellationToken.IsCancellationRequested)
+            {
+                // The call delegate never runs, so release the caller's lease here.
+                lease?.Dispose();
                 return Task.FromCanceled<T>(cancellationToken);
+            }
         }
         catch
         {
