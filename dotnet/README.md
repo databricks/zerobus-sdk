@@ -321,8 +321,8 @@ creating or recovering a stream fails with a non-retryable `ZerobusException`
 (`IsRetryable` is `false`); create a new stream with a new token, and see
 [Replaying records after the token is rotated](#replaying-records-after-the-token-is-rotated)
 to keep the records the failed stream had not acknowledged. For these factories, a `null`
-token throws `ArgumentNullException`, and an empty token throws a non-retryable
-`ZerobusException`.
+token throws `ArgumentNullException`, a token with a NUL character throws `ArgumentException`,
+and an empty token throws a non-retryable `ZerobusException`.
 
 Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads. It throws
 `ArgumentNullException` for a `null` token and `ArgumentException` for an empty, white-space-only

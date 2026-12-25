@@ -41,6 +41,18 @@
   `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
   `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
+- The JSON and protobuf stream creates, sync and async, including the deprecated
+  forms, throw `ArgumentException` at the call for a `TableName` that contains a NUL
+  character. Before, the native call read the name only up to the NUL, so the stream
+  could write to a different table. This is a behavior change: such a call created a
+  stream before and now throws. `ZerobusSdk.GetToken` rejects a NUL character in any
+  argument; before, it minted a token for the table name up to the NUL. The deprecated
+  OAuth creates reject one in the client ID or client secret, and the personal access
+  token creates reject one in the token. The `ZerobusSdkBuilder` setters `Endpoint`,
+  `UnityCatalogUrl`, `SdkIdentifier` and `ApplicationName` reject one too, as
+  `ProducerId` already did. Before, the native call cut these values at the NUL.
+  Migration: pass the intended table name. Before, the stream used the part of the name
+  before the NUL. For the other values, remove the NUL.
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
