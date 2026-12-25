@@ -10,20 +10,22 @@ use crate::common::{
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key,
     stream::spawn_arrow_create, validate_sdk_ptr, validate_stream_ptr, write_invalid_argument,
-    write_success_result, zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
-    zerobus_arrow_get_default_config, zerobus_arrow_stream_close_async,
-    zerobus_arrow_stream_flush_async, zerobus_arrow_stream_ingest_batch_async,
-    zerobus_arrow_stream_wait_for_offset_async, zerobus_ffi_abi_version, zerobus_ffi_features,
-    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message, zerobus_free_headers,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
+    write_success_result, zerobus_alloc_binary_header_value, zerobus_alloc_cstring,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
+    zerobus_arrow_stream_ingest_batch_async, zerobus_arrow_stream_wait_for_offset_async,
+    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
     zerobus_sdk_builder_token_cache_enabled, zerobus_sdk_builder_token_refresh_buffer_ms,
     zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream,
     zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
     zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
     zerobus_sdk_free, zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
+    zerobus_sdk_recreate_arrow_stream_with_copy, zerobus_sdk_recreate_arrow_stream_with_copy_async,
     zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
@@ -5451,6 +5453,63 @@ fn test_zerobus_free_error_message_valid() {
     // If we get here without crashing, test passed
 }
 
+#[test]
+fn test_alloc_binary_header_value_null_input() {
+    assert!(zerobus_alloc_binary_header_value(ptr::null(), 1).is_null());
+}
+
+// Both lengths fail the size checks before the helper reads `data`, so a 1-byte
+// buffer is enough.
+#[test]
+fn test_alloc_binary_header_value_rejects_overflowing_length() {
+    let byte = [0u8];
+    // The encoded length overflows usize.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), usize::MAX).is_null());
+    // The encoded length fits, but the reserve fails.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), isize::MAX as usize).is_null());
+}
+
+#[test]
+fn test_alloc_binary_header_value_encodes_and_frees() {
+    use base64::Engine as _;
+    let bytes = [0x00, 0x01, 0x02, 0xff];
+    for (data, len, expected) in [
+        (ptr::null(), 0, ""),
+        (bytes.as_ptr(), 0, ""),
+        (bytes.as_ptr(), 1, "AA=="),
+        (bytes.as_ptr(), 2, "AAE="),
+        (bytes.as_ptr(), 3, "AAEC"),
+        (bytes.as_ptr(), 4, "AAEC/w=="),
+    ] {
+        let value = zerobus_alloc_binary_header_value(data, len);
+        assert!(!value.is_null());
+        let encoded = unsafe { CStr::from_ptr(value) }.to_bytes();
+        assert_eq!(encoded, expected.as_bytes());
+        let input: &[u8] = if len == 0 { &[] } else { &bytes[..len] };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            input
+        );
+        let headers = crate::zerobus_alloc_header_array(1);
+        assert!(!headers.is_null());
+        unsafe {
+            headers.write(CHeader {
+                key: zerobus_alloc_cstring(b"x-test-bin".as_ptr(), 10),
+                value,
+            });
+        }
+        let mut out = CHeaders {
+            struct_size: std::mem::size_of::<CHeaders>(),
+            headers,
+            count: 1,
+            error_message: ptr::null_mut(),
+        };
+        zerobus_free_headers(&mut out);
+    }
+}
+
 // ========================================================================
 // Thread Safety Tests
 // ========================================================================
@@ -8572,6 +8631,301 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
         zerobus_free_error_message(result.error_message);
     }
     completions.assert_no_more(&receiver, 0);
+    zerobus_sdk_free(sdk);
+}
+
+/// What an async copy recreate with an injected copy function reported.
+struct InjectedCopyOutcome {
+    stream_is_null: bool,
+    success: bool,
+    is_retryable: bool,
+    error_code: i32,
+    copy_pending: bool,
+    connections: (u64, u64),
+    batches: (u64, u64),
+}
+
+// A copy that panics must still release the copy guard. If it did not, free
+// would wait for the copy forever. The source has one acknowledged batch and
+// one unacknowledged batch, so the copy step runs and panics.
+#[test]
+fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
+    fn panicking_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        panic!("arrow copy boom");
+    }
+
+    let outcome = recreate_with_injected_copy(panicking_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
+    assert!(
+        !outcome.copy_pending,
+        "the copy guard must be released after the panic"
+    );
+}
+
+// A copy that fails stops the recreate before it opens a stream or sends a batch.
+#[test]
+fn arrow_recreate_with_copy_failure_sends_nothing() {
+    fn failing_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        Err(ZerobusError::InvalidArgument(
+            "arrow copy failed".to_string(),
+        ))
+    }
+
+    let outcome = recreate_with_injected_copy(failing_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.copy_pending, "the copy guard must be released");
+    assert_eq!(
+        outcome.connections.0, outcome.connections.1,
+        "no new connection"
+    );
+    assert_eq!(outcome.batches.0, outcome.batches.1, "no batch sent");
+}
+
+/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
+/// with `copy` in place of the real copy, then checks that free returns.
+fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+    use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
+    use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
+
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
+        }
+    }
+
+    fn ipc_bytes(batch: &arrow_array::RecordBatch) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut writer =
+            arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &batch.schema()).unwrap();
+        writer.write(batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        bytes
+    }
+
+    let table = "catalog.schema.table";
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]));
+    let batch = |id: i64| {
+        arrow_array::RecordBatch::try_new(
+            std::sync::Arc::clone(&schema),
+            vec![std::sync::Arc::new(arrow_array::Int64Array::from(vec![id]))],
+        )
+        .unwrap()
+    };
+
+    let (server, url) = crate::common::RUNTIME
+        .block_on(start_mock_flight_server())
+        .unwrap();
+    crate::common::RUNTIME.block_on(server.inject_responses(
+        table,
+        vec![
+            MockFlightResponse::BatchAck {
+                ack_up_to_offset: 0,
+                delay_ms: 0,
+                ack_up_to_records: 1,
+            },
+            MockFlightResponse::Error {
+                status: tonic::Status::invalid_argument("terminal copy panic test failure"),
+                delay_ms: 0,
+            },
+        ],
+    ));
+
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success && !sdk.is_null(), "SDK build should succeed");
+
+    let table_c = CString::new(table).unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut opts = default_arrow_config();
+    opts.recovery = false;
+    let mut result = unwritten_result();
+    let stream = crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk,
+        table_c.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        no_headers,
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(!stream.is_null(), "stream create should succeed");
+
+    // Batch 0 is acknowledged; batch 1 stays unacknowledged after the failed flush.
+    for (id, expect_flush_ok) in [(0, true), (1, false)] {
+        let bytes = ipc_bytes(&batch(id));
+        let mut result = unwritten_result();
+        let offset = crate::zerobus_arrow_stream_ingest_batch(
+            stream,
+            bytes.as_ptr(),
+            bytes.len(),
+            &mut result,
+        );
+        assert_eq!(offset, id, "ingest offset");
+        let mut result = unwritten_result();
+        assert_eq!(
+            crate::zerobus_arrow_stream_flush(stream, &mut result),
+            expect_flush_ok
+        );
+        zerobus_free_error_message(result.error_message);
+    }
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_arrow_stream_close(stream, &mut result));
+    zerobus_free_error_message(result.error_message);
+
+    // Mark the source as C Data so the copy step runs for its one unacknowledged batch.
+    let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+    mark_arrow_stream_c_data_ingested(stream_ref);
+
+    let connections_before = server.connection_count();
+    let batches_before = crate::common::RUNTIME.block_on(server.get_batch_count());
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let source = unsafe { clone_arrow_stream_arc(stream) };
+    let sdk_arc = unsafe { clone_sdk_arc(sdk) };
+    schedule_arrow_recreate_with_copy_async(
+        sdk_arc,
+        source,
+        record_arrow_create,
+        completions.user_data(),
+        copy,
+    );
+    // Hang guard only: the callback runs once the copy result reaches the task.
+    let (stream_is_null, success, is_retryable, error_code, _grpc_code) = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the copy result must reach the completion callback");
+    let outcome = InjectedCopyOutcome {
+        stream_is_null,
+        success,
+        is_retryable,
+        error_code,
+        copy_pending: c_data_copy_pending(stream_ref),
+        connections: (connections_before, server.connection_count()),
+        batches: (
+            batches_before,
+            crate::common::RUNTIME.block_on(server.get_batch_count()),
+        ),
+    };
+
+    // Free must return. The hang guard fails the test instead of blocking it.
+    let stream_addr = stream as usize;
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        crate::zerobus_arrow_stream_free(stream_addr as *mut CArrowStream);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("free must return after the copy");
+    zerobus_sdk_free(sdk);
+    outcome
+}
+
+#[test]
+fn arrow_recreate_with_copy_rejects_null_arguments() {
+    #[derive(Clone, Copy)]
+    enum BadArgument {
+        SyncNullSdk,
+        SyncNullStream,
+        AsyncNullSdk,
+        AsyncNullStream,
+        AsyncNullCallback,
+    }
+
+    let sdk = build_unreachable_sdk();
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let cases = [
+        (BadArgument::SyncNullSdk, "SDK pointer is null"),
+        (BadArgument::SyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullSdk, "SDK pointer is null"),
+        (BadArgument::AsyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullCallback, "Callback must not be NULL"),
+    ];
+
+    for (case, expected) in cases {
+        let mut result = unwritten_result();
+        match case {
+            BadArgument::SyncNullSdk => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::SyncNullStream => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    sdk,
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::AsyncNullSdk
+            | BadArgument::AsyncNullStream
+            | BadArgument::AsyncNullCallback => {
+                let (sdk_ptr, callback): (
+                    *mut crate::CZerobusSdk,
+                    crate::stream::CreateArrowStreamAsyncCallback,
+                ) = match case {
+                    BadArgument::AsyncNullSdk => (ptr::null_mut(), Some(record_arrow_create)),
+                    BadArgument::AsyncNullStream => (sdk, Some(record_arrow_create)),
+                    BadArgument::AsyncNullCallback => (sdk, None),
+                    _ => unreachable!(),
+                };
+                assert!(!zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                    sdk_ptr,
+                    ptr::null_mut(),
+                    callback,
+                    completions.user_data(),
+                    &mut result,
+                ));
+            }
+        }
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected);
+        zerobus_free_error_message(result.error_message);
+    }
+
+    assert_eq!(
+        completions.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(receiver.try_recv().is_err());
     zerobus_sdk_free(sdk);
 }
 
