@@ -47,7 +47,8 @@
   could write to a different table. This is a behavior change: such a call created a
   stream before and now throws. `ZerobusSdk.GetToken` also rejects a table name with
   a NUL character. Before, it minted a token for the name up to the NUL.
-  Migration: remove the NUL from the table name.
+  Migration: pass the intended table name. Before, the stream used the part of the name
+  before the NUL.
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
