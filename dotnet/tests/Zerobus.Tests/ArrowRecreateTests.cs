@@ -231,7 +231,7 @@ public class ArrowRecreateTests
     }
 
     [Test]
-    public async Task ClaimedSource_AsyncCallFailsWithoutWaitingForBarrier()
+    public async Task ClaimedSource_CallsFailWithoutWaitingForBarrier()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
@@ -243,12 +243,15 @@ public class ArrowRecreateTests
         lifetimeLock.EnterWriteLock();
         try
         {
-            // Task.Run unwraps the returned task; before the fix it blocks in EnterReadLock.
-            var call = Task.Run(() => stream.FlushAsync());
-            var ex = Assert.ThrowsAsync<ZerobusException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
-            Assert.That(ex.IsRetryable, Is.False);
-            Assert.That(ex.RawMessage, Is.EqualTo("The source stream is already claimed for recreation."));
+            // Without the check before the lock, each call blocks in EnterReadLock.
+            foreach (var call in new Func<Task>[] { () => stream.FlushAsync(), () => Task.Run(stream.Flush) })
+            {
+                var task = Task.Run(call);
+                var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+                Assert.That(ex.IsRetryable, Is.False);
+                Assert.That(ex.RawMessage, Is.EqualTo("The source stream is already claimed for recreation."));
+            }
         }
         finally
         {

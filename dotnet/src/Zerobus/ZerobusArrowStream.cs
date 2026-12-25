@@ -65,6 +65,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         return NativeArrowInterop.IngestBatch(GetNativePointerForCall(), ipc);
     }
@@ -494,6 +495,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, this);
 
+    // Fails at once instead of waiting behind the recreate barrier; the check under
+    // the lock still covers a claim made after this read.
+    private void ThrowIfClaimed()
+    {
+        ThrowIfDisposed();
+        if (Volatile.Read(ref _recreateClaimed) != 0)
+            throw ClaimedError();
+    }
+
     private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
@@ -537,12 +547,14 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     private T WithReadLock<T>(Func<IntPtr, T> call)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         return call(GetNativePointerForCall());
     }
 
     private void WithReadLock(Action<IntPtr> call)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         call(GetNativePointerForCall());
     }
