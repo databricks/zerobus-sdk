@@ -522,7 +522,8 @@ impl Drop for StatsOwner {
     }
 }
 
-// Every `*mut CArrowStream` must come from `ArrowStreamHandle::into_raw`; casts back are not type-checked.
+// Every `*mut CArrowStream` must come from `ArrowStreamHandle::into_raw`; casts back are
+// not type-checked.
 // The core stream is first so internal C Data test hooks can inspect the opaque handle.
 #[repr(C)]
 pub(crate) struct ArrowStreamHandle {
