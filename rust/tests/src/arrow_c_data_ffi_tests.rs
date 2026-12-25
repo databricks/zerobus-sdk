@@ -4924,4 +4924,99 @@ mod ffi_async_tests {
         }
         Ok(())
     }
+
+    /// Arrow stats through their own getter: the acked offset, the same
+    /// values after close, and a recreated handle.
+    #[tokio::test]
+    async fn ffi_stats_arrow_getter_follows_ack_close_and_recreate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The mock acks each batch on its own; the binding keeps it alive.
+        let (_mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let (sdk, source) = match create_ffi_stream_with(
+            server_url,
+            Arc::clone(&schema),
+            empty_headers,
+            default_arrow_options(),
+        )
+        .await
+        {
+            Ok(handles) => handles,
+            Err((message, _, _)) => panic!("create failed: {message}"),
+        };
+
+        let mut result = async_scheduling_result();
+        assert!(!zerobus_ffi::zerobus_arrow_stream_get_stats(
+            source as *mut _,
+            ptr::null_mut(),
+            &mut result
+        ));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+        assert!(!result.is_retryable);
+        zerobus_free_error_message(result.error_message);
+        let mut short: zerobus_ffi::CStreamStats = unsafe { std::mem::zeroed() };
+        short.struct_size = std::mem::size_of::<zerobus_ffi::CStreamStats>() - 1;
+        short.records_in_flight = 123;
+        let mut result = async_scheduling_result();
+        assert!(!zerobus_ffi::zerobus_arrow_stream_get_stats(
+            source as *mut _,
+            &mut short,
+            &mut result
+        ));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(!result.is_retryable);
+        assert_eq!(short.records_in_flight, 123);
+        assert_eq!(
+            short.struct_size,
+            std::mem::size_of::<zerobus_ffi::CStreamStats>() - 1
+        );
+        zerobus_free_error_message(result.error_message);
+
+        let batch =
+            create_test_record_batch(Arc::clone(&schema), (0..10).collect(), vec![Some("x"); 10]);
+        let offset = ingest_ffi_ipc_batch(source, batch_ipc_bytes(&batch)).await?;
+        flush_ffi_stream(source).await?;
+        let acked = arrow_stats(source).await;
+        assert_eq!(acked, (0, true, offset, false));
+
+        close_ffi_stream(source).await?;
+        assert_eq!(arrow_stats(source).await, acked);
+
+        // The recreated handle has its own reader and reports no error.
+        let (new_stream, success, retryable, code, _) = recreate_sync(sdk, source).await;
+        assert!(success && !retryable && code == ZEROBUS_ERROR_NONE && new_stream != 0);
+        assert_eq!(arrow_stats(new_stream).await, (0, false, 0, false));
+
+        tokio::task::spawn_blocking(move || {
+            zerobus_ffi::zerobus_arrow_stream_free(new_stream as *mut CArrowStream)
+        })
+        .await?;
+        free_ffi_handles(sdk, source).await;
+        Ok(())
+    }
+
+    /// Reads (records in flight, has acked, last acked offset, has error).
+    async fn arrow_stats(stream: usize) -> (u64, bool, i64, bool) {
+        use zerobus_ffi::{zerobus_arrow_stream_get_stats, CStreamStats};
+        tokio::task::spawn_blocking(move || {
+            let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+            stats.struct_size = std::mem::size_of::<CStreamStats>();
+            let mut result = async_scheduling_result();
+            let ok = zerobus_arrow_stream_get_stats(
+                stream as *mut CArrowStream,
+                &mut stats,
+                &mut result,
+            );
+            assert!(ok, "get failed with error code {}", result.error_code);
+            zerobus_ffi::zerobus_free_error_message(result.error_message);
+            (
+                stats.records_in_flight,
+                stats.has_last_acked_offset,
+                stats.last_acked_offset,
+                stats.has_last_error,
+            )
+        })
+        .await
+        .unwrap()
+    }
 }

@@ -3270,6 +3270,347 @@ mod stream_initialization_and_basic_lifecycle_tests {
         // Stream cleanup completed successfully
         Ok(())
     }
+
+    // Stream stats through the C ABI against the mock. The FFI blocks on its own
+    // runtime, so each test drives it on a blocking thread.
+    mod ffi_stream_stats_tests {
+        use super::*;
+        use std::ffi::{CStr, CString};
+        use std::mem::size_of;
+        use std::ptr;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        use tonic_types::{ErrorDetails, StatusExt};
+        use zerobus_ffi::{
+            zerobus_free_error_message, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_close, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_get_stats, zerobus_stream_ingest_json_record, CResult,
+            CStreamConfigurationOptions, CStreamStats, CZerobusSdk, CZerobusStream,
+            ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        };
+        use zerobus_test_support::grpc::MockResponseGate;
+
+        fn new_result() -> CResult {
+            CResult {
+                struct_size: size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            }
+        }
+
+        fn now_ms() -> i64 {
+            let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            i64::try_from(since_epoch.as_millis()).unwrap()
+        }
+
+        fn options(recovery: bool) -> CStreamConfigurationOptions {
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = recovery;
+            options
+        }
+
+        /// Builds an SDK and a PAT stream against the mock. The caller frees both.
+        fn open(
+            server_url: &str,
+            options: &CStreamConfigurationOptions,
+        ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+            let mut result = new_result();
+            let sdk = build_ffi_sdk(server_url, &mut result).unwrap_or_else(|e| panic!("{e}"));
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                options,
+                &mut result,
+            );
+            assert!(
+                !stream.is_null(),
+                "create: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            (sdk, stream)
+        }
+
+        /// Starts a mock that plays `responses`, opens a PAT stream with `opts`,
+        /// runs `body` on a blocking thread, then frees the stream and the SDK.
+        async fn run_stream(
+            responses: Vec<MockResponse>,
+            opts: fn() -> CStreamConfigurationOptions,
+            body: impl FnOnce(*mut CZerobusStream) + Send + 'static,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server.inject_responses(TABLE_NAME, responses).await;
+            tokio::task::spawn_blocking(move || {
+                let (sdk, stream) = open(&server_url, &opts());
+                body(stream);
+                zerobus_stream_free(stream);
+                zerobus_sdk_free(sdk);
+            })
+            .await?;
+            Ok(())
+        }
+
+        fn ingest(stream: *mut CZerobusStream, json: &str) -> i64 {
+            let json = CString::new(json).unwrap();
+            let mut result = new_result();
+            let offset = zerobus_stream_ingest_json_record(stream, json.as_ptr(), &mut result);
+            assert!(
+                offset >= 0,
+                "ingest: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            offset
+        }
+
+        fn flush_ok(stream: *mut CZerobusStream) {
+            let mut result = new_result();
+            let flushed = zerobus_stream_flush(stream, &mut result);
+            assert!(flushed, "flush: {:?}", take_ffi_result_error(&mut result));
+        }
+
+        /// Reads the stats. The message, if any, is owned by the caller.
+        fn get(stream: *mut CZerobusStream) -> CStreamStats {
+            let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+            stats.struct_size = size_of::<CStreamStats>();
+            let mut result = new_result();
+            let ok = zerobus_stream_get_stats(stream, &mut stats, &mut result);
+            assert!(ok, "get: {:?}", take_ffi_result_error(&mut result));
+            stats
+        }
+
+        /// Frees the stats message and returns its text.
+        fn take_message(stats: &mut CStreamStats) -> Option<String> {
+            if stats.last_error_message.is_null() {
+                return None;
+            }
+            let text = unsafe { CStr::from_ptr(stats.last_error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(stats.last_error_message);
+            stats.last_error_message = ptr::null_mut();
+            Some(text)
+        }
+
+        /// Asserts the "no value" values of a snapshot without an error.
+        fn no_error(stats: &CStreamStats) {
+            assert!(!stats.has_last_error);
+            assert_eq!(stats.last_error_code, ZEROBUS_ERROR_NONE);
+            assert_eq!(stats.last_error_grpc_code, -1);
+            assert!(!stats.last_error_retryable);
+            assert_eq!(stats.last_error_timestamp_ms, 0);
+            assert!(stats.last_error_message.is_null());
+        }
+
+        fn fields(s: &CStreamStats) -> (u64, bool, i64, u64, bool, i32, i32, bool, i64) {
+            (
+                s.records_in_flight,
+                s.has_last_acked_offset,
+                s.last_acked_offset,
+                s.reconnects,
+                s.has_last_error,
+                s.last_error_code,
+                s.last_error_grpc_code,
+                s.last_error_retryable,
+                s.last_error_timestamp_ms,
+            )
+        }
+
+        fn create(stream_id: &str) -> MockResponse {
+            MockResponse::CreateStream {
+                stream_id: stream_id.to_string(),
+                delay_ms: 0,
+            }
+        }
+
+        fn bad_record_error() -> MockResponse {
+            MockResponse::Error {
+                status: tonic::Status::with_error_details(
+                    tonic::Code::InvalidArgument,
+                    "bad record",
+                    ErrorDetails::with_retry_info(Some(Duration::from_secs(3))),
+                ),
+                delay_ms: 0,
+            }
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_follow_ack_and_survive_close(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let gate = Arc::new(MockResponseGate::new());
+            run_stream(
+                vec![
+                    create("ffi_stats_gated"),
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 2,
+                        gate: Arc::clone(&gate),
+                    },
+                ],
+                || options(false),
+                move |stream| {
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(
+                        stream,
+                        ptr::null_mut(),
+                        &mut result
+                    ));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+                    );
+                    assert!(!result.is_retryable);
+                    zerobus_free_error_message(result.error_message);
+                    let mut short: CStreamStats = unsafe { std::mem::zeroed() };
+                    short.struct_size = size_of::<CStreamStats>() - 1;
+                    short.records_in_flight = 123;
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(stream, &mut short, &mut result));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert!(!result.is_retryable);
+                    assert_eq!(short.struct_size, size_of::<CStreamStats>() - 1);
+                    assert_eq!(short.records_in_flight, 123);
+                    assert_eq!(
+                        take_ffi_result_error(&mut result).unwrap(),
+                        format!(
+                            "CStreamStats.struct_size is {}; the minimum is {}",
+                            size_of::<CStreamStats>() - 1,
+                            size_of::<CStreamStats>()
+                        )
+                    );
+                    for record in [r#"{"id":1}"#, r#"{"id":2}"#, r#"{"id":3}"#] {
+                        ingest(stream, record);
+                    }
+                    let pending = get(stream);
+                    assert_eq!(pending.records_in_flight, 3);
+                    assert!(!pending.has_last_acked_offset);
+                    assert_eq!(pending.last_acked_offset, 0);
+
+                    gate.release();
+                    flush_ok(stream);
+                    let acked = get(stream);
+                    assert_eq!(acked.records_in_flight, 0);
+                    assert!(acked.has_last_acked_offset);
+                    assert_eq!(acked.last_acked_offset, 2);
+                    assert_eq!(acked.reconnects, 0);
+                    no_error(&acked);
+
+                    let mut result = new_result();
+                    let closed_ok = zerobus_stream_close(stream, &mut result);
+                    assert!(closed_ok, "close: {:?}", take_ffi_result_error(&mut result));
+                    let closed = get(stream);
+                    assert_eq!(fields(&closed), fields(&acked));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_preserve_retryable_error(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![
+                    create("ffi_stats_retryable"),
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("retryable failure"),
+                        delay_ms: 0,
+                    },
+                ],
+                || options(false),
+                |stream| {
+                    let before = now_ms();
+                    ingest(stream, r#"{"id":1}"#);
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_flush(stream, &mut result));
+                    take_ffi_result_error(&mut result);
+                    let mut stats = get(stream);
+                    assert!(stats.has_last_error);
+                    assert_eq!(stats.last_error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+                    assert_eq!(stats.last_error_grpc_code, 14);
+                    assert!(stats.last_error_retryable);
+                    assert!((before..=now_ms()).contains(&stats.last_error_timestamp_ms));
+                    assert_eq!(take_message(&mut stats).as_deref(), Some(
+                        "Stream is closed: code: 'The service is currently unavailable', message: \"retryable failure\""
+                    ));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_keep_last_error_after_failed_flush(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![create("ffi_stats_bad_record"), bad_record_error()],
+                || options(false),
+                |stream| {
+                    let before_ingest = now_ms();
+                    ingest(stream, r#"{"id":1}"#);
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_flush(stream, &mut result));
+                    take_ffi_result_error(&mut result);
+                    let after_flush = now_ms();
+
+                    // The stored error is the closed-stream error, not the flush code.
+                    let mut first = get(stream);
+                    assert!(first.has_last_error);
+                    assert_eq!(first.last_error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+                    assert_eq!(first.last_error_grpc_code, 3);
+                    assert!(!first.last_error_retryable);
+                    assert!((before_ingest..=after_flush).contains(&first.last_error_timestamp_ms));
+                    let first_ptr = first.last_error_message;
+
+                    // A second read takes a new copy; the first copy is still valid.
+                    let mut second = get(stream);
+                    assert!(!second.last_error_message.is_null());
+                    assert_ne!(first_ptr, second.last_error_message);
+                    let first_text = take_message(&mut first).expect("first message");
+                    assert_eq!(first_text, "Stream is closed: code: 'Client specified an invalid argument', message: \"bad record\"");
+                    assert_eq!(
+                        take_message(&mut second).as_deref(),
+                        Some(first_text.as_str())
+                    );
+
+                    // Accepted sizes: the struct size and a larger one. The fields end
+                    // at the struct size; future fields are zeroed.
+                    let full = size_of::<CStreamStats>();
+                    // Words give the buffer the alignment of CStreamStats.
+                    let mut words = [usize::MAX; 1100];
+                    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+                    for given in [full, full + 8, full + 4104] {
+                        bytes.fill(0xaa);
+                        bytes[..size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+                        let out = bytes.as_mut_ptr().cast::<CStreamStats>();
+                        let mut result = new_result();
+                        assert!(
+                            zerobus_stream_get_stats(stream, out, &mut result),
+                            "size {given}"
+                        );
+                        assert!(result.success);
+                        assert_eq!(&bytes[..size_of::<usize>()], &given.to_ne_bytes()[..]);
+                        assert!(
+                            bytes[full..given].iter().all(|&b| b == 0),
+                            "size {given}"
+                        );
+                        assert!(bytes[given..].iter().all(|&b| b == 0xaa), "size {given}");
+                        let mut written = unsafe { ptr::read(out) };
+                        assert!(written.has_last_error);
+                        assert!(take_message(&mut written)
+                            .is_some_and(|text| text.contains("bad record")));
+                    }
+                },
+            )
+            .await
+        }
+    }
 }
 
 mod schema_tests {

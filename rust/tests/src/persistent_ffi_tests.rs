@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use zerobus_ffi::{
     zerobus_free_error_message, zerobus_get_default_config, zerobus_persistent_stream_close,
-    zerobus_persistent_stream_flush, zerobus_persistent_stream_free, zerobus_persistent_stream_id,
+    zerobus_persistent_stream_flush, zerobus_persistent_stream_free,
+    zerobus_persistent_stream_get_stats, zerobus_persistent_stream_id,
     zerobus_persistent_stream_ingest_json_record, zerobus_persistent_stream_ingest_json_records,
     zerobus_persistent_stream_ingest_proto_record, zerobus_persistent_stream_ingest_proto_records,
     zerobus_persistent_stream_is_closed, zerobus_persistent_stream_resume_watermark,
@@ -20,8 +21,8 @@ use zerobus_ffi::{
     zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
     zerobus_sdk_create_persistent_stream, zerobus_sdk_create_persistent_stream_with_auth,
     zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CHeaders,
-    CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusPersistentStream,
-    CZerobusSdk, ZEROBUS_ERROR_INVALID_ARGUMENT,
+    CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CStreamStats,
+    CZerobusPersistentStream, CZerobusSdk, ZEROBUS_ERROR_INVALID_ARGUMENT,
 };
 use zerobus_test_support::grpc::{start_mock_server, MockZerobusServer};
 
@@ -213,11 +214,41 @@ fn create_ingest_single_and_batch_then_flush_and_close() {
 
     flush(stream);
     assert_eq!(env.committed_offset(&stream_id), Some(1));
+    let mut invalid = new_result();
+    assert!(!zerobus_persistent_stream_get_stats(
+        stream,
+        ptr::null_mut(),
+        &mut invalid
+    ));
+    assert_eq!(
+        invalid.error_code,
+        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+    );
+    assert!(!invalid.is_retryable);
+    zerobus_free_error_message(invalid.error_message);
+    let mut short: CStreamStats = unsafe { std::mem::zeroed() };
+    short.struct_size = std::mem::size_of::<CStreamStats>() - 1;
+    short.records_in_flight = 123;
+    let mut invalid = new_result();
+    assert!(!zerobus_persistent_stream_get_stats(
+        stream,
+        &mut short,
+        &mut invalid
+    ));
+    assert_eq!(invalid.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!invalid.is_retryable);
+    assert_eq!(short.records_in_flight, 123);
+    assert_eq!(short.struct_size, std::mem::size_of::<CStreamStats>() - 1);
+    zerobus_free_error_message(invalid.error_message);
+    let acked = persistent_stats(stream);
+    assert_eq!(acked, (0, true, batch_offset, false));
 
     assert!(!zerobus_persistent_stream_is_closed(stream));
     let mut closed = new_result();
     assert!(zerobus_persistent_stream_close(stream, &mut closed));
     assert!(zerobus_persistent_stream_is_closed(stream));
+    // Close keeps the handle; the same counters are readable.
+    assert_eq!(persistent_stats(stream), acked);
     zerobus_persistent_stream_free(stream);
 }
 
@@ -932,4 +963,19 @@ fn persistent_stream_free_waits_for_a_running_ack_callback() {
         "free returned while the callback was running"
     );
     assert!(valid, "callback observed poisoned user data");
+}
+
+/// Reads (records in flight, has acked, last acked offset, has error).
+fn persistent_stats(stream: *mut CZerobusPersistentStream) -> (u64, bool, i64, bool) {
+    let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+    stats.struct_size = std::mem::size_of::<CStreamStats>();
+    let mut result = new_result();
+    let ok = zerobus_persistent_stream_get_stats(stream, &mut stats, &mut result);
+    assert!(ok, "get: {:?}", take_error(&mut result));
+    (
+        stats.records_in_flight,
+        stats.has_last_acked_offset,
+        stats.last_acked_offset,
+        stats.has_last_error,
+    )
 }

@@ -441,6 +441,7 @@ FFI release libraries do not include them.
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
+| Stats (Beta) | `zerobus_persistent_stream_get_stats` |
 
 Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
@@ -917,6 +918,39 @@ token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
 means no producer id, and the last call wins. A null `value` is a no-op and
 keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
+
+### Stream stats (Beta)
+
+`zerobus_stream_get_stats`, `zerobus_arrow_stream_get_stats` and, with `eos`,
+`zerobus_persistent_stream_get_stats` write a stream's counters to a
+`CStreamStats`: records in flight, the last acknowledged offset, completed
+recoveries, and the last error with its `ZEROBUS_ERROR_*` code, gRPC code,
+retryable flag, Unix epoch milliseconds and message. Initialize the struct to
+zero and set `struct_size = sizeof(CStreamStats)` first. The getters work after
+close, until free, and consume nothing. Call them from any thread, but not with
+free; for a JSON or protobuf stream, also not while `zerobus_stream_close` or
+`zerobus_stream_close_async` runs. Each field is read separately, so a
+snapshot taken during ingest can mix values from slightly different moments.
+Without an acknowledgment, `has_last_acked_offset` is false and
+`last_acked_offset` is 0. Without an error, `has_last_error` is false,
+`last_error_grpc_code` is -1, the other error fields are 0, and
+`last_error_message` is NULL. Free a non-NULL `last_error_message` with
+`zerobus_free_error_message` before reusing the struct. Interior NUL bytes in
+it are replaced by U+FFFD.
+
+After ingesting records in a loop and flushing, read a snapshot:
+
+```c
+CStreamStats stats = { .struct_size = sizeof(CStreamStats) };
+CResult result = { .struct_size = sizeof(CResult) };
+if (zerobus_stream_get_stats(stream, &stats, &result)) {
+    printf("Records in flight: %llu\n",
+           (unsigned long long)stats.records_in_flight);
+    zerobus_free_error_message(stats.last_error_message);
+} else {
+    zerobus_free_error_message(result.error_message);
+}
+```
 
 ### Results
 

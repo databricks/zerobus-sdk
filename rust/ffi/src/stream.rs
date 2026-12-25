@@ -2906,6 +2906,36 @@ pub extern "C" fn zerobus_stream_is_closed(stream: *mut CZerobusStream) -> bool 
     })
 }
 
+/// (Beta) Writes a snapshot of stream counters to `out`.
+///
+/// Zero-initialize `out` and set `out->struct_size = sizeof(CStreamStats)`.
+/// `out` must point to at least that many writable bytes. Each call takes a new
+/// snapshot without consuming data. A non-NULL `last_error_message` is owned by
+/// the caller; free it with `zerobus_free_error_message` before reusing `out`.
+/// Interior NUL bytes in the message are replaced with U+FFFD.
+///
+/// Works after close and until free. Safe to call from any thread, including
+/// during ingest, but not while close or free runs on this handle.
+/// Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
+/// or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is
+/// below the end of `reserved0` (80 bytes on 64-bit targets). On failure `out`
+/// is unchanged. Bytes beyond the library's known struct are zeroed.
+#[no_mangle]
+pub extern "C" fn zerobus_stream_get_stats(
+    stream: *mut CZerobusStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(message) = validate_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_stream_arc(stream) };
+        write_stream_stats(out, result, || stream.stats())
+    })
+}
+
 /// Free error message string
 #[no_mangle]
 pub extern "C" fn zerobus_free_error_message(message: *mut c_char) {

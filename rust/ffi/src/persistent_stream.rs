@@ -17,7 +17,7 @@ use crate::common::*;
 use crate::stream::{begin_stream_auth, clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
-    ZerobusError, ZerobusResult, ZerobusSdk,
+    StreamStatsReader, ZerobusError, ZerobusResult, ZerobusSdk,
 };
 use prost::Message;
 use std::ffi::CString;
@@ -55,6 +55,8 @@ pub(crate) struct NativePersistentStream {
     closing: AtomicBool,
     stream_id: CString,
     resume_watermark: Option<OffsetId>,
+    // Read without taking the lock held by close.
+    stats_reader: StreamStatsReader,
     // Set when the stream has an ack callback; free closes it.
     ack_gate: Option<Arc<AckGate>>,
 }
@@ -165,11 +167,13 @@ impl NativePersistentStream {
             ZerobusError::InvalidStateError("persistent stream_id contains a NUL byte".to_string())
         })?;
         let resume_watermark = stream.resume_watermark();
+        let stats_reader = stream.stats_reader();
         let native = NativePersistentStream {
             stream: RwLock::new(stream),
             closing: AtomicBool::new(false),
             stream_id,
             resume_watermark,
+            stats_reader,
             ack_gate,
         };
         Ok(Box::into_raw(Box::new(native)) as *mut CZerobusPersistentStream)
@@ -901,6 +905,28 @@ pub extern "C" fn zerobus_persistent_stream_resume_watermark(
             },
             Err(_) => false,
         }
+    })
+}
+
+/// (Beta) Writes a snapshot of persistent stream counters to `out`.
+///
+/// See `zerobus_stream_get_stats` for the output and error contract. Safe to
+/// call from any thread, including during close, but not during free.
+#[no_mangle]
+pub extern "C" fn zerobus_persistent_stream_get_stats(
+    stream: *mut CZerobusPersistentStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_persistent_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        write_stream_stats(out, result, || stream.stats_reader.stats())
     })
 }
 

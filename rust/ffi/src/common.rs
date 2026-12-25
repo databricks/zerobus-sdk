@@ -3,7 +3,8 @@
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
+    AckCallback, GrpcCode, HeadersProvider, OffsetId, StreamStats, ZerobusError, ZerobusResult,
+    ZerobusStream,
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
@@ -15,6 +16,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::runtime::Runtime;
 
 // Global Tokio runtime for handling async Rust calls
@@ -203,55 +205,8 @@ impl CResult {
 
     pub(crate) fn error(err: ZerobusError) -> Self {
         let is_retryable = err.is_retryable();
-        let error_code = match &err {
-            ZerobusError::ChannelCreationError(_) => ZEROBUS_ERROR_CHANNEL_CREATION,
-            ZerobusError::CreateStreamError(_) => ZEROBUS_ERROR_CREATE_STREAM,
-            ZerobusError::FailedToEstablishTlsConnectionError => ZEROBUS_ERROR_TLS_CONNECTION,
-            ZerobusError::InvalidZerobusEndpointError(_) => ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
-            ZerobusError::InvalidTableName(_) => ZEROBUS_ERROR_INVALID_TABLE_NAME,
-            ZerobusError::InvalidUCEndpointError(_) => ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
-            ZerobusError::InvalidUCTokenError(_) => ZEROBUS_ERROR_INVALID_UC_TOKEN,
-            ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
-            ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
-            ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
-            ZerobusError::UnexpectedStreamResponseError(_) => {
-                ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE
-            }
-            ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
-            ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
-            ZerobusError::TokenFetchError(_) => ZEROBUS_ERROR_TOKEN_FETCH,
-            ZerobusError::TokenTemporarilyUnavailable { .. } => {
-                ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
-            }
-            ZerobusError::SchemaFetchError { .. } => ZEROBUS_ERROR_SCHEMA_FETCH,
-            ZerobusError::UnaryIngestError(_) => ZEROBUS_ERROR_UNARY_INGEST,
-            _ => ZEROBUS_ERROR_UNKNOWN,
-        };
-        let grpc_code = match &err {
-            ZerobusError::CreateStreamError(status)
-            | ZerobusError::StreamClosedError(status)
-            | ZerobusError::UnaryIngestError(status) => match status.code() {
-                GrpcCode::Ok => 0,
-                GrpcCode::Cancelled => 1,
-                GrpcCode::Unknown => 2,
-                GrpcCode::InvalidArgument => 3,
-                GrpcCode::DeadlineExceeded => 4,
-                GrpcCode::NotFound => 5,
-                GrpcCode::AlreadyExists => 6,
-                GrpcCode::PermissionDenied => 7,
-                GrpcCode::ResourceExhausted => 8,
-                GrpcCode::FailedPrecondition => 9,
-                GrpcCode::Aborted => 10,
-                GrpcCode::OutOfRange => 11,
-                GrpcCode::Unimplemented => 12,
-                GrpcCode::Internal => 13,
-                GrpcCode::Unavailable => 14,
-                GrpcCode::DataLoss => 15,
-                GrpcCode::Unauthenticated => 16,
-                _ => 2, // Future gRPC codes map to UNKNOWN.
-            },
-            _ => -1,
-        };
+        let error_code = c_error_code(&err);
+        let grpc_code = c_grpc_code(&err);
         let message = CString::new(err.to_string())
             .unwrap_or_else(|_| CString::new("Unknown error").unwrap());
         CResult {
@@ -263,6 +218,204 @@ impl CResult {
             ..Self::zeroed()
         }
     }
+}
+
+/// Maps an error to its `ZEROBUS_ERROR_*` code; unknown variants give `ZEROBUS_ERROR_UNKNOWN`.
+pub(crate) fn c_error_code(err: &ZerobusError) -> i32 {
+    match err {
+        ZerobusError::ChannelCreationError(_) => ZEROBUS_ERROR_CHANNEL_CREATION,
+        ZerobusError::CreateStreamError(_) => ZEROBUS_ERROR_CREATE_STREAM,
+        ZerobusError::FailedToEstablishTlsConnectionError => ZEROBUS_ERROR_TLS_CONNECTION,
+        ZerobusError::InvalidZerobusEndpointError(_) => ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
+        ZerobusError::InvalidTableName(_) => ZEROBUS_ERROR_INVALID_TABLE_NAME,
+        ZerobusError::InvalidUCEndpointError(_) => ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
+        ZerobusError::InvalidUCTokenError(_) => ZEROBUS_ERROR_INVALID_UC_TOKEN,
+        ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
+        ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
+        ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
+        ZerobusError::UnexpectedStreamResponseError(_) => ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE,
+        ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
+        ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
+        ZerobusError::TokenFetchError(_) => ZEROBUS_ERROR_TOKEN_FETCH,
+        ZerobusError::TokenTemporarilyUnavailable { .. } => {
+            ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+        }
+        ZerobusError::SchemaFetchError { .. } => ZEROBUS_ERROR_SCHEMA_FETCH,
+        ZerobusError::UnaryIngestError(_) => ZEROBUS_ERROR_UNARY_INGEST,
+        _ => ZEROBUS_ERROR_UNKNOWN,
+    }
+}
+
+/// Maps an error to its gRPC status code (0-16), or -1 when it keeps no status.
+pub(crate) fn c_grpc_code(err: &ZerobusError) -> i32 {
+    match err {
+        ZerobusError::CreateStreamError(status)
+        | ZerobusError::StreamClosedError(status)
+        | ZerobusError::UnaryIngestError(status) => match status.code() {
+            GrpcCode::Ok => 0,
+            GrpcCode::Cancelled => 1,
+            GrpcCode::Unknown => 2,
+            GrpcCode::InvalidArgument => 3,
+            GrpcCode::DeadlineExceeded => 4,
+            GrpcCode::NotFound => 5,
+            GrpcCode::AlreadyExists => 6,
+            GrpcCode::PermissionDenied => 7,
+            GrpcCode::ResourceExhausted => 8,
+            GrpcCode::FailedPrecondition => 9,
+            GrpcCode::Aborted => 10,
+            GrpcCode::OutOfRange => 11,
+            GrpcCode::Unimplemented => 12,
+            GrpcCode::Internal => 13,
+            GrpcCode::Unavailable => 14,
+            GrpcCode::DataLoss => 15,
+            GrpcCode::Unauthenticated => 16,
+            _ => 2, // Future gRPC codes map to UNKNOWN.
+        },
+        _ => -1,
+    }
+}
+
+/// (Beta) Stream counters written by `zerobus_stream_get_stats`,
+/// `zerobus_arrow_stream_get_stats` and `zerobus_persistent_stream_get_stats`.
+/// Zero-initialize it and set `struct_size` to `sizeof(CStreamStats)` before
+/// the call. Read a field only if `struct_size` covers its end. Each field is
+/// read separately, so values taken during ingest or acknowledgment can come
+/// from slightly different moments.
+#[repr(C)]
+pub struct CStreamStats {
+    pub struct_size: usize,
+    /// Records accepted by ingest and not yet acknowledged, counted per record.
+    pub records_in_flight: u64,
+    /// True after the first acknowledgment.
+    pub has_last_acked_offset: bool,
+    /// Offset of the most recently acknowledged batch; 0 when
+    /// `has_last_acked_offset` is false. Never decreases.
+    pub last_acked_offset: i64,
+    /// Automatic recoveries that completed. Stream creation does not count.
+    pub reconnects: u64,
+    /// True when the stream has recorded an error. The error is kept after a
+    /// successful recovery.
+    pub has_last_error: bool,
+    /// `ZEROBUS_ERROR_*` code of the last error, as in `CResult.error_code`;
+    /// `ZEROBUS_ERROR_NONE` when there is none.
+    pub last_error_code: i32,
+    /// gRPC status code (0-16) of the last error, as in `CResult.grpc_code`;
+    /// -1 when there is none.
+    pub last_error_grpc_code: i32,
+    /// Whether the last error is retryable; false when there is none.
+    pub last_error_retryable: bool,
+    /// When the stream recorded the last error, in Unix epoch milliseconds; 0
+    /// when there is none.
+    pub last_error_timestamp_ms: i64,
+    /// NUL-terminated copy of the last error message, or NULL when there is
+    /// none. The caller owns it and frees it with `zerobus_free_error_message`.
+    pub last_error_message: *mut c_char,
+    /// Reserved for future use.
+    pub reserved0: usize,
+}
+
+/// Smallest `struct_size` accepted for `CStreamStats`: the end of
+/// `reserved0` (80 bytes on 64-bit targets). Never changes when fields are appended.
+pub(crate) const STREAM_STATS_MIN_SIZE: usize =
+    offset_of!(CStreamStats, reserved0) + std::mem::size_of::<usize>();
+
+const _: () = assert!(std::mem::size_of::<CStreamStats>() == STREAM_STATS_MIN_SIZE);
+
+impl CStreamStats {
+    fn from_stats(stats: StreamStats) -> Self {
+        let mut out = CStreamStats {
+            struct_size: std::mem::size_of::<CStreamStats>(),
+            records_in_flight: stats.records_in_flight,
+            has_last_acked_offset: stats.last_acked_offset.is_some(),
+            last_acked_offset: stats.last_acked_offset.unwrap_or(0),
+            reconnects: stats.reconnects,
+            has_last_error: false,
+            last_error_code: ZEROBUS_ERROR_NONE,
+            last_error_grpc_code: -1,
+            last_error_retryable: false,
+            last_error_timestamp_ms: 0,
+            last_error_message: ptr::null_mut(),
+            reserved0: 0,
+        };
+        if let Some(error) = stats.last_error {
+            out.has_last_error = true;
+            out.last_error_code = c_error_code(&error.error);
+            out.last_error_grpc_code = c_grpc_code(&error.error);
+            out.last_error_retryable = error.is_retryable;
+            out.last_error_timestamp_ms = epoch_ms(error.timestamp);
+            out.last_error_message = owned_error_message(&error.message);
+        }
+        out
+    }
+}
+
+/// Milliseconds since the Unix epoch, saturating; 0 for a time before the epoch.
+pub(crate) fn epoch_ms(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Copies `message` into a string the caller frees with
+/// `zerobus_free_error_message`, replacing each interior NUL with U+FFFD.
+pub(crate) fn owned_error_message(message: &str) -> *mut c_char {
+    CString::new(message.replace('\0', "\u{fffd}"))
+        .expect("NUL replaced")
+        .into_raw()
+}
+
+/// Writes one stats snapshot into `out` and the outcome into `result`. On
+/// failure returns false, writes nothing to `out`, and does not take the
+/// snapshot.
+pub(crate) fn write_stream_stats(
+    out: *mut CStreamStats,
+    result: *mut CResult,
+    snapshot: impl FnOnce() -> StreamStats,
+) -> bool {
+    if out.is_null() {
+        write_error_code(result, "out is null", false, ZEROBUS_ERROR_INVALID_POINTER);
+        return false;
+    }
+    let given = unsafe { ptr::read(out.cast::<usize>()) };
+    if given < STREAM_STATS_MIN_SIZE {
+        write_invalid_argument(
+            result,
+            &format!("CStreamStats.struct_size is {given}; the minimum is {STREAM_STATS_MIN_SIZE}"),
+            false,
+        );
+        return false;
+    }
+    let value = CStreamStats::from_stats(snapshot());
+    // Write fields separately so padding and incomplete future fields stay untouched.
+    macro_rules! write_field {
+        ($field:ident) => {
+            if given >= offset_of!(CStreamStats, $field) + std::mem::size_of_val(&value.$field) {
+                unsafe { ptr::addr_of_mut!((*out).$field).write(value.$field) };
+            }
+        };
+    }
+    write_field!(records_in_flight);
+    write_field!(has_last_acked_offset);
+    write_field!(last_acked_offset);
+    write_field!(reconnects);
+    write_field!(has_last_error);
+    write_field!(last_error_code);
+    write_field!(last_error_grpc_code);
+    write_field!(last_error_retryable);
+    write_field!(last_error_timestamp_ms);
+    write_field!(last_error_message);
+    write_field!(reserved0);
+    if given > std::mem::size_of::<CStreamStats>() {
+        unsafe {
+            ptr::write_bytes(
+                out.cast::<u8>().add(std::mem::size_of::<CStreamStats>()),
+                0,
+                given - std::mem::size_of::<CStreamStats>(),
+            );
+        }
+    }
+    write_success_result(result);
+    true
 }
 
 /// `record_type` value for compiled protobuf records.

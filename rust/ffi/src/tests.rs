@@ -5674,6 +5674,30 @@ fn test_alloc_binary_header_value_encodes_and_frees() {
     }
 }
 
+#[test]
+fn stats_seam_epoch_ms_and_owned_message() {
+    use crate::common::{epoch_ms, owned_error_message};
+    use std::time::{Duration, UNIX_EPOCH};
+    assert_eq!(epoch_ms(UNIX_EPOCH), 0);
+    assert_eq!(
+        epoch_ms(UNIX_EPOCH + Duration::from_micros(1_500_900)),
+        1500
+    );
+    let before_epoch = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).unwrap();
+    assert_eq!(epoch_ms(before_epoch), 0);
+
+    // An interior NUL becomes U+FFFD; the bytes after it are kept.
+    let message = owned_error_message("a\0b");
+    let text = unsafe { CStr::from_ptr(message) }.to_str().unwrap();
+    assert_eq!(text, "a\u{fffd}b");
+    zerobus_free_error_message(message);
+
+    let empty = owned_error_message("");
+    assert!(!empty.is_null());
+    assert_eq!(unsafe { CStr::from_ptr(empty) }.to_bytes(), b"");
+    zerobus_free_error_message(empty);
+}
+
 // ========================================================================
 // Thread Safety Tests
 // ========================================================================
@@ -8514,6 +8538,10 @@ fn ffi_struct_size_matches_each_public_struct() {
     assert_eq!(
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_STAT),
         std::mem::size_of::<CStreamStat>()
+    );
+    assert_eq!(
+        crate::zerobus_ffi_struct_size(crate::ZEROBUS_STRUCT_STREAM_STATS),
+        std::mem::size_of::<crate::CStreamStats>()
     );
 }
 
@@ -11488,4 +11516,77 @@ fn test_proto_schema_fetch_schema_error() {
     assert!(outcome.retryable);
     assert!(outcome.message.contains("503"));
     server.join().unwrap();
+}
+
+// Every stats getter, in one table; the eos-only persistent getter is added under its feature.
+fn stats_getters() -> Vec<fn(*mut crate::CStreamStats, *mut CResult) -> bool> {
+    use crate::*;
+    #[allow(unused_mut)]
+    let mut getters: Vec<fn(*mut CStreamStats, *mut CResult) -> bool> = vec![
+        |out, result| zerobus_stream_get_stats(ptr::null_mut(), out, result),
+        |out, result| zerobus_arrow_stream_get_stats(ptr::null_mut(), out, result),
+    ];
+    #[cfg(feature = "eos")]
+    getters.push(|out, result| zerobus_persistent_stream_get_stats(ptr::null_mut(), out, result));
+    getters
+}
+
+#[test]
+fn stats_getters_reject_null_arguments() {
+    use crate::common::write_stream_stats;
+    use crate::CStreamStats;
+    let size = std::mem::size_of::<CStreamStats>();
+    // The word array gives the buffer the alignment of CStreamStats.
+    let mut words = [usize::MAX; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    for getter in stats_getters() {
+        // (a) NULL stream, a valid struct_size: no write, the invalid-pointer code.
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+        let before = bytes.to_vec();
+        let out = bytes.as_mut_ptr().cast::<CStreamStats>();
+        let mut result = unwritten_result();
+        assert!(!getter(out, &mut result));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+        assert!(!result.is_retryable);
+        assert_eq!(result.grpc_code, -1);
+        assert_eq!(bytes, before);
+        zerobus_free_error_message(result.error_message);
+
+        // (c) NULL stream and NULL result: false, and no crash.
+        assert!(!getter(ptr::null_mut(), ptr::null_mut()));
+    }
+
+    // (b) NULL out and sizes below the minimum. The getters check the stream
+    // first, so these cases reach the shared writer directly. Its snapshot must
+    // not run, so each closure panics if it does.
+    let mut result = unwritten_result();
+    assert!(!write_stream_stats(
+        ptr::null_mut(),
+        &mut result,
+        || unreachable!("snapshot must not run for a NULL out")
+    ));
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+    assert!(!result.is_retryable);
+    assert_eq!(result.grpc_code, -1);
+    zerobus_free_error_message(result.error_message);
+
+    let min = crate::common::STREAM_STATS_MIN_SIZE;
+    for given in [0, min - 1] {
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+        let before = bytes.to_vec();
+        let out = bytes.as_mut_ptr().cast::<CStreamStats>();
+        let mut result = unwritten_result();
+        assert!(!write_stream_stats(out, &mut result, || unreachable!(
+            "snapshot must not run for a short size"
+        )));
+        assert_eq!(
+            result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "size {given}"
+        );
+        assert!(!result.is_retryable);
+        assert_eq!(bytes, before, "size {given}");
+        zerobus_free_error_message(result.error_message);
+    }
 }

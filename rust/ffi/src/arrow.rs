@@ -1591,6 +1591,28 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
     )
 }
 
+/// (Beta) Writes a snapshot of Arrow stream counters to `out`.
+///
+/// See `zerobus_stream_get_stats` for the output and error contract. Safe to
+/// call from any thread, including during close, but not during free.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_stats(
+    stream: *mut CArrowStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        write_stream_stats(out, result, || stream.stats())
+    })
+}
+
 /// Fills `out` with the default Arrow stream configuration options.
 ///
 /// Zero-initialize the struct (`= {0}`) and set `out->struct_size =
