@@ -92,7 +92,7 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.GrpcCode, Is.Null);
         Assert.That(ex.Message, Does.Contain($"does not export {export}:")
-            .And.Contain($"zerobus-ffi {NativeArrowInterop.RequiredFfiVersion} or later"));
+            .And.Contain($"zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
     }
 #endif
 

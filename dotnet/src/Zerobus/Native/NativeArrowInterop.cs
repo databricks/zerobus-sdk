@@ -89,17 +89,13 @@ internal static class NativeArrowInterop
         _ => throw new ArgumentOutOfRangeException(nameof(handling), handling, "Unknown dictionary handling."),
     };
 
-    // The zerobus-ffi version that adds the Arrow create and async exports. One value for the SDK.
-    internal const string RequiredFfiVersion = NativeLogBridge.RequiredFfiVersion;
-
 #if DEBUG
     // Runs inside each async operation's scheduling try, just before the P/Invoke.
     internal static Action? BeforeAsyncScheduleForTest;
 #endif
 
     private static ZerobusException RequiresNewerFfi(string export, EntryPointNotFoundException exception) =>
-        new($"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {export} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
-            isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+        NativeMethods.RequiresNewerFfi(export, export, exception);
 
     // A scheduling call threw: free the callback handle, which Track would free, and name a missing export.
     private static void ScheduleThrew(GCHandle handle, string export, Exception exception)
