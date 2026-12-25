@@ -9912,6 +9912,7 @@ mod ffi_submission_order_tests {
         flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
     };
     use databricks_zerobus_ingest_sdk::ZerobusStream;
+    use prost::Message;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
     use zerobus_ffi::{
         zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
@@ -9919,8 +9920,9 @@ mod ffi_submission_order_tests {
         zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
         zerobus_stream_close_async, zerobus_stream_flush_async, zerobus_stream_free,
         zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
+        zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
         zerobus_stream_wait_for_offset_async, CHeaders, CResult, CZerobusSdk, CZerobusStream,
-        ZEROBUS_ERROR_STREAM_CLOSED, ZEROBUS_RECORD_TYPE_JSON,
+        ZEROBUS_ERROR_STREAM_CLOSED, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
     };
 
     /// Outcome of one async call, as its callback saw it.
@@ -10039,6 +10041,75 @@ mod ffi_submission_order_tests {
         })
     }
 
+    fn schedule_proto_record(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        let record = [0x08, 0x01];
+        scheduled("proto record", |user_data, result| {
+            zerobus_stream_ingest_proto_record_async(
+                stream,
+                record.as_ptr(),
+                record.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_proto_batch(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        let records = [vec![0x08, 0x01], vec![0x08, 0x02]];
+        let pointers: Vec<*const u8> = records.iter().map(|record| record.as_ptr()).collect();
+        let lengths: Vec<usize> = records.iter().map(Vec::len).collect();
+        scheduled("proto batch", |user_data, result| {
+            zerobus_stream_ingest_proto_records_async(
+                stream,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                pointers.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    enum AsyncIngestCase {
+        JsonSingle,
+        JsonBatch,
+        ProtoSingle,
+        ProtoBatch,
+    }
+
+    impl AsyncIngestCase {
+        fn record_type(self) -> i32 {
+            match self {
+                Self::JsonSingle | Self::JsonBatch => ZEROBUS_RECORD_TYPE_JSON,
+                Self::ProtoSingle | Self::ProtoBatch => ZEROBUS_RECORD_TYPE_PROTO,
+            }
+        }
+
+        fn schedule(self, stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+            match self {
+                Self::JsonSingle => schedule_json_record(stream, r#"{"id":1}"#),
+                Self::JsonBatch => schedule_json_batch(
+                    stream,
+                    &[r#"{"id":1}"#.to_owned(), r#"{"id":2}"#.to_owned()],
+                ),
+                Self::ProtoSingle => schedule_proto_record(stream),
+                Self::ProtoBatch => schedule_proto_batch(stream),
+            }
+        }
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::JsonSingle => "JSON single",
+                Self::JsonBatch => "JSON batch",
+                Self::ProtoSingle => "proto single",
+                Self::ProtoBatch => "proto batch",
+            }
+        }
+    }
+
     fn schedule_flush(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
         scheduled("flush", |user_data, result| {
             zerobus_stream_flush_async(stream, Some(bool_callback), user_data, result)
@@ -10071,11 +10142,12 @@ mod ffi_submission_order_tests {
             .expect("callback channel closed")
     }
 
-    /// Creates an SDK and a JSON gRPC stream with one-record-at-a-time options.
-    async fn create_json_stream(
+    /// Creates a gRPC stream with one-record-at-a-time options.
+    async fn create_stream_for_record_type(
         server_url: String,
         max_inflight_requests: u64,
         flush_timeout_ms: u64,
+        record_type: i32,
     ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
         let (sdk, stream) = tokio::task::spawn_blocking(move || {
             let mut result = scheduling_result();
@@ -10086,16 +10158,28 @@ mod ffi_submission_order_tests {
             let sdk = zerobus_sdk_builder_build(builder, &mut result);
             assert!(!sdk.is_null(), "sdk build: {:?}", take_error(&mut result));
             let table = CString::new(TABLE_NAME).unwrap();
+            let descriptor = if record_type == ZEROBUS_RECORD_TYPE_PROTO {
+                create_test_descriptor_proto()
+                    .expect("test descriptor should exist")
+                    .encode_to_vec()
+            } else {
+                Vec::new()
+            };
+            let descriptor_ptr = if descriptor.is_empty() {
+                ptr::null()
+            } else {
+                descriptor.as_ptr()
+            };
             let mut options = crate::utils::ffi_default_config();
-            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.record_type = record_type;
             options.recovery = false;
             options.max_inflight_requests = max_inflight_requests;
             options.flush_timeout_ms = flush_timeout_ms;
             let stream = zerobus_sdk_create_stream_with_headers_provider(
                 sdk,
                 table.as_ptr(),
-                ptr::null(),
-                0,
+                descriptor_ptr,
+                descriptor.len(),
                 no_headers,
                 ptr::null_mut(),
                 None,
@@ -10108,6 +10192,20 @@ mod ffi_submission_order_tests {
         .await
         .unwrap();
         (sdk as *mut CZerobusSdk, stream as *mut CZerobusStream)
+    }
+
+    async fn create_json_stream(
+        server_url: String,
+        max_inflight_requests: u64,
+        flush_timeout_ms: u64,
+    ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+        create_stream_for_record_type(
+            server_url,
+            max_inflight_requests,
+            flush_timeout_ms,
+            ZEROBUS_RECORD_TYPE_JSON,
+        )
+        .await
     }
 
     async fn free_stream(sdk: *mut CZerobusSdk, stream: *mut CZerobusStream) {
@@ -10187,6 +10285,69 @@ mod ffi_submission_order_tests {
         let mut close = schedule_close(stream);
         assert!(next_outcome(&mut close).await.success);
         free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_async_ingests_wait_for_the_held_turn(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        let cases = [
+            AsyncIngestCase::JsonSingle,
+            AsyncIngestCase::JsonBatch,
+            AsyncIngestCase::ProtoSingle,
+            AsyncIngestCase::ProtoBatch,
+        ];
+
+        for (index, case) in cases.into_iter().enumerate() {
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: format!("test_stream_ffi_async_ingest_turn_{index}"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let (sdk, stream) =
+                create_stream_for_record_type(server_url.clone(), 1, 200, case.record_type()).await;
+
+            let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+            let held = grpc_admission_ticket(stream_ref).wait().await;
+            let mut ingest = case.schedule(stream);
+            let mut wait = schedule_wait(stream, 0);
+            let waited = next_outcome(&mut wait).await;
+            assert!(
+                !waited.success,
+                "{} wait must fail: {waited:?}",
+                case.name()
+            );
+            assert_eq!(waited.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+            assert!(
+                matches!(
+                    ingest.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                ),
+                "{} ingest callback ran while its turn was held",
+                case.name()
+            );
+
+            drop(held);
+            let ingested = next_outcome(&mut ingest).await;
+            assert!(
+                ingested.success,
+                "{} ingest failed: {ingested:?}",
+                case.name()
+            );
+            assert_eq!(ingested.value, 0, "{} offset", case.name());
+            free_stream(sdk, stream).await;
+        }
         Ok(())
     }
 
