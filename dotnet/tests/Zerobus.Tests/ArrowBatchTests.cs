@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
@@ -642,6 +644,35 @@ public class ArrowBatchTests
 
         Assert.Throws<ArgumentNullException>(() => stream.IngestBatch(null!));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestBatchAsync(null!));
+    }
+
+    [Test]
+    public async Task IngestBatchAsync_PendingClose_CancelsAndReturnsTheBuffer()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(ZerobusArrowStream).GetField("_pendingClose", flags)!.SetValue(stream, pending.Task);
+        var pool = new CountingPool();
+        using var batch = TestBatch();
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            // The ingest waits for the pending close instead of running the native ingest.
+            var task = stream.IngestBatchAsync(batch, pool, cts.Token);
+            Assert.That(task.IsCompleted, Is.False);
+            cts.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await task);
+            // The canceled wait never reached the native call, so the rented buffer came back.
+            Assert.That(pool.Returned, Is.EqualTo(pool.Rented));
+        }
+        finally
+        {
+            ptr.SetValue(stream, IntPtr.Zero);
+            pending.TrySetResult();
+            await stream.DisposeAsync();
+        }
     }
 
     [Test]

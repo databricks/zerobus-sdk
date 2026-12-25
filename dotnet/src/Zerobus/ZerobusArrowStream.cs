@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Apache.Arrow;
@@ -81,8 +82,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
-    /// The SDK writes the batch to a new buffer before this method returns, so the caller can reuse or
-    /// dispose the batch at once. The limits in <see cref="IngestIpcBatchAsync"/> apply: await each
+    /// The SDK writes the batch to a rented buffer before this method returns, so the caller can reuse
+    /// or dispose the batch at once. The limits in <see cref="IngestIpcBatchAsync"/> apply: await each
     /// group of N ingest tasks, then flush.
     /// </para>
     /// </remarks>
@@ -100,17 +101,39 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
     /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
-    public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
+    public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default) =>
+        IngestBatchAsync(batch, ArrayPool<byte>.Shared, cancellationToken);
+
+    // The pool parameter is a test seam: the public overload always rents from the shared pool.
+    internal Task<long> IngestBatchAsync(RecordBatch batch, ArrayPool<byte> pool, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long>(cancellationToken);
-        // A fresh buffer per call: the bytes must stay unchanged until the task completes.
-        ArraySegment<byte> ipc;
-        try { ipc = ArrowIpc.SerializeBatch(batch); }
+        // Like the sync path, write the batch to a rented buffer: the native async ingest decodes
+        // the bytes before it returns. A pending close defers that native call until after this
+        // method has returned, so the buffer is released inside the call delegate, right after the
+        // native ingest has run, and on every path that never reaches it.
+        PooledBufferStream ipc;
+        try { ipc = ArrowIpc.SerializeBatchPooled(batch, pool); }
         catch (ZerobusException ex) { return Task.FromException<long>(ex); }
-        return IngestIpcBatchAsync(ipc.AsMemory(), cancellationToken);
+        try
+        {
+            return RunAsync(
+                ptr =>
+                {
+                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes); }
+                    finally { ipc.Dispose(); }
+                },
+                cancellationToken, ipc);
+        }
+        catch
+        {
+            // RunAsync throws synchronously only when the stream was disposed in between.
+            ipc.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -515,12 +538,21 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, this);
 
-    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease = null)
     {
-        ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<T>(cancellationToken);
-        return WithReadLockAsync(call, cancellationToken);
+        try
+        {
+            ThrowIfDisposed();
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled<T>(cancellationToken);
+        }
+        catch
+        {
+            // The call delegate never ran, so the caller's lease would leak.
+            lease?.Dispose();
+            throw;
+        }
+        return WithReadLockAsync(call, cancellationToken, lease);
     }
 
     private Task RunAsync(Func<IntPtr, Task> call, CancellationToken token) =>
@@ -564,18 +596,25 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         call(GetNativePointerForCall());
     }
 
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    // The lease holds a resource (an ingest's rented buffer) that the call delegate releases; the
+    // paths below that never invoke the delegate must release it too.
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease = null)
     {
         _lifetimeLock.EnterReadLock();
         try
         {
-            var ptr = GetNativePointerForCall();
+            IntPtr ptr;
+            try { ptr = GetNativePointerForCall(); }
+            catch { lease?.Dispose(); throw; }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken);
+                return AfterCloseAsync(pending, call, cancellationToken, lease);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
+            {
+                lease?.Dispose();
                 return Task.FromCanceled<T>(cancellationToken);
+            }
             BeginAsyncOperation();
             Task<T> task;
             try { task = CompleteAsyncOperation(call(ptr)); }
@@ -586,12 +625,17 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The wait was canceled, so the call delegate never ran and would leak the lease.
+            lease?.Dispose();
+            throw;
+        }
         catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
+        return await WithReadLockAsync(call, cancellationToken, lease).ConfigureAwait(false);
     }
 
     private LockHandle WithReadLock()

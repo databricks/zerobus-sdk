@@ -233,7 +233,7 @@ public class ArrowStreamConfigurationOptionsTests
         {
             var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
             Func<IntPtr, Task<long>> start = _ => operation.Task;
-            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token])!;
+            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token, null])!;
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await wait);
             ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
