@@ -134,7 +134,7 @@ internal static unsafe class NativeLogBridge
             {
                 Volatile.Write(ref s_registration, old);
                 throw NativeMethods.RequiresNewerFfi(
-                    "zerobus_set_log_callback", "zerobus_set_log_callback", ex);
+                    "zerobus_set_log_callback", "SetLoggerFactory", ex);
             }
             catch
             {
