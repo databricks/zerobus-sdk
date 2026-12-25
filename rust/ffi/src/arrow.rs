@@ -17,12 +17,14 @@ use databricks_zerobus_ingest_sdk::internal::{
     prepare_arrow_ipc_batch,
 };
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
-    StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult, ZerobusSdk,
+    ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, ReconnectReason,
+    RecordBatch, StatsExporter, StreamBuilder, StreamStat, ZerobusArrowStream, ZerobusError,
+    ZerobusResult, ZerobusSdk,
 };
 use futures::FutureExt;
 use std::future::Future;
 use std::io::Write as _;
+use std::ops::Deref;
 use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -59,6 +61,59 @@ pub const ZEROBUS_ARROW_DICTIONARY_RESEND: i32 = 1;
 /// Send dictionary deltas when possible.
 pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 
+/// Arrow stream statistic kind.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct CStreamStatKind(pub i32);
+
+impl CStreamStatKind {
+    /// A batch transmission completed.
+    pub const BATCH_SENT: Self = Self(1);
+    /// A batch was acknowledged.
+    pub const BATCH_ACKED: Self = Self(2);
+    /// A stream reconnected.
+    pub const RECONNECTED: Self = Self(3);
+}
+
+/// Reason for a stream reconnect.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct CReconnectReason(pub i32);
+
+impl CReconnectReason {
+    /// No reconnect reason applies.
+    pub const NONE: Self = Self(0);
+    /// A transient failure triggered recovery.
+    pub const TRANSIENT_FAILURE: Self = Self(1);
+    /// The server requested a rotation.
+    pub const SERVER_ROTATION: Self = Self(2);
+}
+
+/// Arrow stream statistic. Unused fields are zero. Valid only during the callback.
+#[repr(C)]
+pub struct CStreamStat {
+    /// Size of this record. Read only complete fields within this size.
+    pub struct_size: usize,
+    /// One of the `CStreamStatKind_*` values. Ignore unknown values.
+    pub kind: CStreamStatKind,
+    /// Batch offset for sent and acknowledged events.
+    pub offset: i64,
+    /// Transmission attempt: 0 for the first send, greater than 0 for a retry.
+    pub attempt: u32,
+    /// Rows in this transmission; a retry can contain only a batch suffix.
+    pub records: u64,
+    /// Encoded FlightData payload bytes, excluding transport framing and schema.
+    pub approximate_wire_bytes: u64,
+    /// IPC buffer bytes before compression, excluding metadata and padding.
+    pub uncompressed_bytes: u64,
+    /// One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
+    pub reason: CReconnectReason,
+}
+
+/// Receives an Arrow stream statistic and the caller's user data.
+pub type CStreamStatCallback =
+    Option<extern "C" fn(stat: *const CStreamStat, user_data: *mut c_void)>;
+
 /// Configuration options for Arrow Flight streams.
 ///
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
@@ -67,8 +122,9 @@ pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 /// only appended. An appended field must start at or after the previous
 /// `sizeof`. A `struct_size` smaller than the end of
 /// `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
-/// bytes, or a larger struct with non-zero unknown bytes, fails stream creation
-/// with a non-retryable error. Older sizes get defaults for fields they do not
+/// bytes, a size inside a stats pointer field, or a larger struct with non-zero
+/// unknown bytes fails stream creation with a non-retryable error. Older sizes
+/// get defaults for fields they do not
 /// cover. Every `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -108,8 +164,7 @@ pub struct CArrowStreamConfigurationOptions {
     /// dictionary-encoded columns fails stream creation with
     /// `ZEROBUS_ERROR_INVALID_SCHEMA`.
     pub dictionary_handling: i32,
-    /// Must be 0; another value fails stream creation with a non-retryable
-    /// error. Ends the struct at its last field, with no tail padding.
+    /// Must be 0; another value fails stream creation with a non-retryable error.
     pub reserved0: u32,
     /// Whether create_retries is set. False (default) uses recovery_retries
     /// for first open when recovery is enabled, otherwise no retries.
@@ -122,7 +177,22 @@ pub struct CArrowStreamConfigurationOptions {
     /// running, and the next attempt waits for it. Each retry waits as
     /// recovery_backoff_ms sets; both apply even with recovery disabled.
     pub create_retries: u32,
+    /// Optional callback; NULL disables it. It runs inline on the stream IO task
+    /// and can run concurrently.
+    /// Return at once; do not block, call SDK functions, or unwind. A slow callback
+    /// delays acknowledgments, flush and wait.
+    pub stats_callback: CStreamStatCallback,
+    /// Thread-safe data passed to the callback. Keep it valid until a failed create
+    /// reports its error, or until the last free of this stream and every stream
+    /// recreated from it returns and every scheduled recreate has reported its result.
+    /// A pending recreate counts as a stream until it completes. Free waits for
+    /// running callbacks; do not hold a lock they need. No callback starts after
+    /// the last free and all scheduled recreates have completed.
+    pub stats_user_data: *mut c_void,
 }
+
+// Safety: the caller owns and synchronizes the opaque callback data.
+unsafe impl Send for CArrowStreamConfigurationOptions {}
 
 pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
     match value {
@@ -176,8 +246,8 @@ const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
 /// end in tail padding (add an explicit reserved field instead), so
 /// `struct_size` tells the layouts apart.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
-        + std::mem::size_of::<u32>();
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data)
+        + std::mem::size_of::<*mut c_void>();
 
 // Appended fields begin at the previous size, not in its tail padding, and the
 // struct ends at its last field.
@@ -194,8 +264,16 @@ const _: () = assert!(
     std::mem::size_of::<CArrowStreamConfigurationOptions>()
         == ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END
 );
+// The prior layout ended at create_retries, with no tail padding.
+const ARROW_STREAM_CONFIGURATION_OPTIONS_PRE_STATS_SIZE: usize =
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
+        + std::mem::size_of::<u32>();
+const _: () = assert!(
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback)
+        >= ARROW_STREAM_CONFIGURATION_OPTIONS_PRE_STATS_SIZE
+);
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<CArrowStreamConfigurationOptions>() == 104);
+const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_PRE_STATS_SIZE == 104);
 
 /// Returns the default Arrow stream options written by the default-config function.
 pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
@@ -217,6 +295,8 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
         reserved0: 0,
         has_create_retries: false,
         create_retries: 0,
+        stats_callback: None,
+        stats_user_data: ptr::null_mut(),
     }
 }
 
@@ -243,6 +323,15 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
 ) -> ZerobusResult<Option<CArrowStreamConfigurationOptions>> {
     if options.is_null() {
         return Ok(None);
+    }
+    let given = ptr::read(options.cast::<usize>());
+    let callback_start = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
+    let callback_end = callback_start + std::mem::size_of::<CStreamStatCallback>();
+    let data_start = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
+    let data_end = data_start + std::mem::size_of::<*mut c_void>();
+    if (given > callback_start && given < callback_end) || (given > data_start && given < data_end)
+    {
+        return Err(ZerobusError::InvalidArgument(format!("CArrowStreamConfigurationOptions.struct_size is {given}; it ends inside a stats pointer field")));
     }
     let mut read = read_sized_struct(
         options,
@@ -297,6 +386,162 @@ pub struct CArrowBatchArray {
     pub count: usize,
 }
 
+/// Maps a core stat to its C record. Returns `None` for a variant the C ABI does not name.
+pub(crate) fn c_stream_stat(stat: StreamStat) -> Option<CStreamStat> {
+    let mut event = CStreamStat {
+        struct_size: std::mem::size_of::<CStreamStat>(),
+        kind: CStreamStatKind(0),
+        offset: 0,
+        attempt: 0,
+        records: 0,
+        approximate_wire_bytes: 0,
+        uncompressed_bytes: 0,
+        reason: CReconnectReason::NONE,
+    };
+    match stat {
+        StreamStat::BatchSent {
+            offset,
+            attempt,
+            stats,
+        } => {
+            event.kind = CStreamStatKind::BATCH_SENT;
+            event.offset = offset;
+            event.attempt = attempt;
+            event.records = stats.records;
+            event.approximate_wire_bytes = stats.approximate_wire_bytes;
+            event.uncompressed_bytes = stats.uncompressed_bytes;
+        }
+        StreamStat::BatchAcked { offset } => {
+            event.kind = CStreamStatKind::BATCH_ACKED;
+            event.offset = offset;
+        }
+        StreamStat::Reconnected { reason } => {
+            event.kind = CStreamStatKind::RECONNECTED;
+            event.reason = match reason {
+                ReconnectReason::TransientFailure(_) => CReconnectReason::TRANSIENT_FAILURE,
+                ReconnectReason::ServerRotation => CReconnectReason::SERVER_ROTATION,
+                _ => return None,
+            };
+        }
+        _ => return None,
+    }
+    Some(event)
+}
+
+struct CallbackStatsExporter {
+    callback: extern "C" fn(*const CStreamStat, *mut c_void),
+    user_data: *mut c_void,
+    gate: Arc<AckGate>,
+}
+
+// Safety: the caller keeps user_data valid and synchronizes concurrent callbacks.
+unsafe impl Send for CallbackStatsExporter {}
+unsafe impl Sync for CallbackStatsExporter {}
+
+impl StatsExporter for CallbackStatsExporter {
+    fn record(&self, stat: StreamStat) {
+        if let Some(event) = c_stream_stat(stat) {
+            self.gate.run(|| (self.callback)(&event, self.user_data));
+        }
+    }
+}
+
+/// One stream handle's share of a stats gate.
+pub(crate) struct StatsOwner(Option<Arc<CallbackStatsExporter>>);
+
+impl StatsOwner {
+    /// Creates the first handle of a new gate, or no gate without a stats callback.
+    pub(crate) fn new(options: Option<&CArrowStreamConfigurationOptions>) -> Self {
+        Self(options.and_then(|options| {
+            options.stats_callback.map(|callback| {
+                Arc::new(CallbackStatsExporter {
+                    callback,
+                    user_data: options.stats_user_data,
+                    gate: Arc::new(AckGate::new()),
+                })
+            })
+        }))
+    }
+
+    /// Sets the gate as the stats exporter of `builder`.
+    pub(crate) fn apply<'a>(&self, builder: StreamBuilder<'a>) -> StreamBuilder<'a> {
+        match &self.0 {
+            Some(gate) => builder.stats_exporter(Arc::clone(gate)),
+            None => builder,
+        }
+    }
+}
+
+impl Drop for StatsOwner {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.gate.release_handle_blocking();
+        }
+    }
+}
+
+/// A gate handle taken for a recreated stream before the recreate runs. A failed
+/// recreate drops it before the async callback runs or the sync call returns.
+pub(crate) struct PendingStatsRecreate(Option<Arc<CallbackStatsExporter>>);
+
+impl PendingStatsRecreate {
+    /// # Safety
+    /// `stream` must be a live pointer returned by an Arrow stream create function.
+    pub(crate) unsafe fn new(stream: *mut CArrowStream) -> Self {
+        let handle = &*(stream as *const ArrowStreamHandle);
+        let stats = handle
+            .stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let gate = stats.as_ref().and_then(|owner| owner.0.clone());
+        if let Some(gate) = &gate {
+            gate.gate.acquire_handle();
+        }
+        Self(gate)
+    }
+
+    /// Hands the gate handle to the recreated stream.
+    pub(crate) fn finish(mut self) -> StatsOwner {
+        StatsOwner(self.0.take())
+    }
+}
+
+impl Drop for PendingStatsRecreate {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.gate.release_handle_blocking();
+        }
+    }
+}
+
+// The core stream is first so internal C Data test hooks can inspect the opaque handle.
+#[repr(C)]
+pub(crate) struct ArrowStreamHandle {
+    stream: ZerobusArrowStream,
+    stats: StdMutex<Option<StatsOwner>>,
+}
+
+impl ArrowStreamHandle {
+    pub(crate) fn new(stream: ZerobusArrowStream, stats: StatsOwner) -> Self {
+        Self {
+            stream,
+            stats: StdMutex::new(Some(stats)),
+        }
+    }
+
+    pub(crate) fn into_raw(self) -> *mut CArrowStream {
+        Arc::into_raw(Arc::new(self)) as *mut CArrowStream
+    }
+}
+
+impl Deref for ArrowStreamHandle {
+    type Target = ZerobusArrowStream;
+
+    fn deref(&self) -> &Self::Target {
+        &self.stream
+    }
+}
+
 // ---- Arrow pointer validation helpers ----
 
 pub(crate) fn validate_arrow_stream_ptr<'a>(
@@ -305,16 +550,16 @@ pub(crate) fn validate_arrow_stream_ptr<'a>(
     if stream.is_null() {
         return Err("Arrow stream pointer is null");
     }
-    unsafe { Ok(&*(stream as *const ZerobusArrowStream)) }
+    unsafe { Ok(&(*(stream as *const ArrowStreamHandle)).stream) }
 }
 
 /// Clones the reference held by a live Arrow stream handle.
 ///
 /// # Safety
 /// `stream` must be a live pointer returned by an Arrow stream create function.
-pub(crate) unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ZerobusArrowStream> {
-    Arc::increment_strong_count(stream as *const ZerobusArrowStream);
-    Arc::from_raw(stream as *const ZerobusArrowStream)
+pub(crate) unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ArrowStreamHandle> {
+    Arc::increment_strong_count(stream as *const ArrowStreamHandle);
+    Arc::from_raw(stream as *const ArrowStreamHandle)
 }
 
 // ---- Arrow IPC helpers ----
@@ -377,14 +622,16 @@ pub(crate) async fn build_arrow_stream_from_parts(
     schema: Arc<ArrowSchema>,
     auth: StreamCreateAuth,
     options: Option<&CArrowStreamConfigurationOptions>,
-) -> ZerobusResult<ZerobusArrowStream> {
+) -> ZerobusResult<ArrowStreamHandle> {
+    let stats = StatsOwner::new(options);
     let mut builder = auth
         .apply_to_builder(sdk_ref.stream_builder().table(table_name))
         .arrow(schema);
     if let Some(options) = options {
         builder = apply_c_arrow_stream_options(builder, options)?;
     }
-    builder.build_arrow().await
+    let stream = stats.apply(builder).build_arrow().await?;
+    Ok(ArrowStreamHandle::new(stream, stats))
 }
 
 // ---- Arrow FFI functions ----
@@ -443,6 +690,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
+            let stats = StatsOwner::new(arrow_options.as_ref());
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
@@ -452,9 +700,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            let stream = stats
+                .apply(builder)
+                .build_arrow()
+                .await
+                .map_err(CResult::error)?;
 
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
         });
 
         match res {
@@ -541,6 +793,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
+            let stats = StatsOwner::new(arrow_options.as_ref());
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
@@ -550,9 +803,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            let stream = stats
+                .apply(builder)
+                .build_arrow()
+                .await
+                .map_err(CResult::error)?;
 
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
         });
 
         match res {
@@ -630,6 +887,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
+            let stats = StatsOwner::new(arrow_options.as_ref());
             let mut builder = sdk_ref
                 .stream_builder()
                 .table(table_name_str)
@@ -640,8 +898,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
             }
 
             // Keep the typed error so a transient IdP failure stays retryable.
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            let stream = stats
+                .apply(builder)
+                .build_arrow()
+                .await
+                .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
         });
 
         match res {
@@ -669,7 +931,7 @@ fn fatal(message: &str) -> ! {
     std::process::abort();
 }
 
-fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream(stream: Arc<ArrowStreamHandle>) {
     let mut stream = Some(stream);
     let shutdown = catch_unwind(AssertUnwindSafe(|| {
         let stream_ref = stream
@@ -708,7 +970,7 @@ fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
     }
 }
 
-fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ArrowStreamHandle>) {
     let stream_slot = Arc::new(StdMutex::new(Some(stream)));
     let worker_slot = Arc::clone(&stream_slot);
     let worker = thread::Builder::new()
@@ -755,18 +1017,19 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
 /// callback.
 ///
-/// IPC-only streams: free does not block. Pending async operations still run, and the
+/// IPC-only streams: free does not block except while the last handle waits for
+/// a running stats callback. Pending async operations still run, and the
 /// stream runs with them, headers-provider and token callbacks included, until the last
 /// one completes. Without a `free_user_data` hook, nothing tells the caller when
 /// `user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
 /// after the last headers-provider or token callback has returned.
-/// Each callback runs once and can run after free returns.
+/// Each async completion callback runs once and can run after free returns.
 ///
 /// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
 /// until background shutdown completes, every Flight request body reaches EOF or is dropped,
 /// and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
 /// async operations fail, except an ingest that already queued its batch: it still reports its
-/// offset. Each callback runs once and can run after free returns.
+/// offset. Each async completion callback runs once and can run after free returns.
 /// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
 /// continuing to wait; it does not return on a timeout.
 /// When the calling restrictions below are respected, no C Data release callback for that
@@ -791,7 +1054,13 @@ pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !stream.is_null() {
             unsafe {
-                let stream = Arc::from_raw(stream as *const ZerobusArrowStream);
+                let stream = Arc::from_raw(stream as *const ArrowStreamHandle);
+                let stats = stream
+                    .stats
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                drop(stats);
                 if !arrow_stream_has_ingested_c_data(&stream) {
                     drop(stream);
                     return;
@@ -1467,7 +1736,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
             schema,
             result,
             false,
-            stream_owner.as_deref(),
+            stream_owner.as_deref().map(|v| &**v),
             |_, imported_batch| {
                 batch = Some(imported_batch);
                 true
@@ -1608,4 +1877,93 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         );
         true
     })
+}
+
+#[cfg(test)]
+mod stats_gate_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+
+    struct State {
+        calls: AtomicUsize,
+        entered: mpsc::Sender<()>,
+        proceed: StdMutex<mpsc::Receiver<()>>,
+    }
+
+    extern "C" fn callback(_event: *const CStreamStat, user_data: *mut c_void) {
+        let state = unsafe { &*(user_data as *const State) };
+        state.calls.fetch_add(1, Ordering::SeqCst);
+        let _ = state.entered.send(());
+        let _ = state.proceed.lock().unwrap().recv();
+    }
+
+    #[test]
+    fn stats_exporter_uses_ack_gate_until_last_release() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (proceed_tx, proceed_rx) = mpsc::channel();
+        let state = Box::new(State {
+            calls: AtomicUsize::new(0),
+            entered: entered_tx,
+            proceed: StdMutex::new(proceed_rx),
+        });
+        let exporter = Arc::new(CallbackStatsExporter {
+            callback,
+            user_data: (&*state as *const State).cast_mut().cast(),
+            gate: Arc::new(AckGate::new()),
+        });
+        let (_server, endpoint) = RUNTIME
+            .block_on(zerobus_test_support::flight::scripted::start_mock_flight_server())
+            .unwrap();
+        let sdk = ZerobusSdk::builder()
+            .endpoint(endpoint)
+            .unity_catalog_url("https://example.com")
+            .tls_config(Arc::new(databricks_zerobus_ingest_sdk::NoTlsConfig))
+            .build()
+            .unwrap();
+        let schema = Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+            "id",
+            arrow_schema::DataType::Int64,
+            false,
+        )]));
+        let stream = RUNTIME
+            .block_on(
+                sdk.stream_builder()
+                    .table("catalog.schema.table")
+                    .no_auth()
+                    .arrow(schema)
+                    .stats_exporter(Arc::clone(&exporter))
+                    .build_arrow(),
+            )
+            .unwrap();
+        let stream = ArrowStreamHandle::new(stream, StatsOwner(Some(Arc::clone(&exporter))))
+            .into_raw() as usize;
+        let running = Arc::clone(&exporter);
+        let task = std::thread::spawn(move || running.record(StreamStat::BatchAcked { offset: 1 }));
+        entered_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let free = std::thread::spawn(move || {
+            zerobus_arrow_stream_free(stream as *mut CArrowStream);
+            done_tx.send(()).unwrap();
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut admitted = false;
+            exporter.gate.run(|| admitted = true);
+            if !admitted {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "gate did not close");
+            std::thread::yield_now();
+        }
+        assert!(done_rx.try_recv().is_err());
+        proceed_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        task.join().unwrap();
+        free.join().unwrap();
+        exporter.record(StreamStat::BatchAcked { offset: 2 });
+        assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    }
 }

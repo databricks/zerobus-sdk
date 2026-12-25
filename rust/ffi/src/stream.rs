@@ -2,8 +2,8 @@
 
 use crate::arrow::{
     build_arrow_stream_from_parts, clone_arrow_stream_arc, ipc_bytes_to_schema,
-    read_arrow_stream_configuration_options, spawn_arrow, validate_arrow_stream_ptr, CArrowStream,
-    CArrowStreamConfigurationOptions,
+    read_arrow_stream_configuration_options, spawn_arrow, validate_arrow_stream_ptr,
+    ArrowStreamHandle, CArrowStream, CArrowStreamConfigurationOptions, PendingStatsRecreate,
 };
 use crate::common::*;
 use crate::federated::{
@@ -2997,7 +2997,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
             )
             .await
             .map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
         match res {
             Ok(stream) => {
@@ -3032,19 +3032,17 @@ pub type CreateArrowStreamAsyncCallback = Option<
 // spawn_arrow drops the completed future before invoking the callback, so the
 // callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
-    future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
+    future: impl Future<Output = ZerobusResult<ArrowStreamHandle>> + Send + 'static,
     callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     fn invoke(
         callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
-        stream: Option<Arc<ZerobusArrowStream>>,
+        stream: Option<ArrowStreamHandle>,
         result: CResult,
         user_data: *mut c_void,
     ) {
-        let stream = stream.map_or(ptr::null_mut(), |stream| {
-            Arc::into_raw(stream) as *mut CArrowStream
-        });
+        let stream = stream.map_or(ptr::null_mut(), |stream| stream.into_raw());
         invoke_create_stream_async_callback(callback, stream, result, user_data);
     }
     spawn_arrow(
@@ -3101,6 +3099,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let stream_ptr = stream;
         let stream = match validate_arrow_stream_ptr(stream) {
             Ok(stream) => stream,
             Err(msg) => {
@@ -3108,13 +3107,16 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let pending = unsafe { PendingStatsRecreate::new(stream_ptr) };
         let outcome = RUNTIME.block_on(checked_arrow_recreate(&sdk, stream));
         match outcome {
             Ok(stream) => {
+                let handle = ArrowStreamHandle::new(stream, pending.finish());
                 write_success_result(result);
-                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+                handle.into_raw()
             }
             Err(err) => {
+                drop(pending);
                 write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
@@ -3185,10 +3187,14 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             );
             return false;
         }
+        let pending = unsafe { PendingStatsRecreate::new(stream) };
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
-            async move { checked_arrow_recreate(&sdk, &stream).await.map(Arc::new) },
+            async move {
+                let recreated = checked_arrow_recreate(&sdk, &stream).await?;
+                Ok(ArrowStreamHandle::new(recreated, pending.finish()))
+            },
             callback,
             user_data,
         );

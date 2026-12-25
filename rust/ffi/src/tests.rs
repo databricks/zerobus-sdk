@@ -1,6 +1,7 @@
 use crate::arrow::{
-    default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
-    spawn_arrow_bool, spawn_arrow_offset, ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    c_stream_stat, default_arrow_stream_configuration_options,
+    read_arrow_stream_configuration_options, spawn_arrow_bool, spawn_arrow_offset,
+    ArrowStreamHandle, ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
@@ -28,15 +29,16 @@ use crate::{
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStream,
-    CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CRecord, CRecordArray,
-    CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CZerobusToken,
-    CallbackHeadersProvider, ZerobusError, ZEROBUS_ERROR_INVALID_ARGUMENT,
-    ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS,
-    ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
-    ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
-    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
-    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
-    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
+    CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CReconnectReason, CRecord,
+    CRecordArray, CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CStreamStat,
+    CStreamStatCallback, CStreamStatKind, CZerobusToken, CallbackHeadersProvider, ZerobusError,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
+    ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
+    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN,
+    ZEROBUS_STRUCT_LOG_RECORD, ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY,
+    ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
     ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
@@ -45,11 +47,11 @@ use crate::{
     ZEROBUS_RECORD_TYPE_PROTO,
 };
 use databricks_zerobus_ingest_sdk::{
-    EncodedRecord, HeadersProvider, ZerobusArrowStream, ZerobusResult,
+    BatchStats, EncodedRecord, HeadersProvider, ReconnectReason, StreamStat, ZerobusResult,
 };
 use std::ffi::{CStr, CString};
 use std::ptr;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 #[test]
@@ -1947,13 +1949,11 @@ fn test_arrow_create_retries_fields_append_without_tail_padding() {
         std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries),
         previous_size + 4
     );
-    assert_eq!(
-        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
-            + std::mem::size_of::<u32>()
-    );
+    let old_end = std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
+        + std::mem::size_of::<u32>();
+    assert!(std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) >= old_end);
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(std::mem::size_of::<CArrowStreamConfigurationOptions>(), 104);
+    assert_eq!(old_end, 104);
 }
 
 #[test]
@@ -2193,6 +2193,144 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
     );
     assert!(stream.is_null());
     assert_create_invalid_argument(&mut result, "Unknown dictionary_handling 3");
+    zerobus_sdk_free(sdk);
+}
+
+// ========================================================================
+// Arrow stats callback tests
+// ========================================================================
+
+#[test]
+fn test_c_stream_stat_maps_core_variants_and_zeroes_unused_fields() {
+    let size = std::mem::size_of::<CStreamStat>();
+    let fields = |stat: CStreamStat| {
+        (
+            stat.struct_size,
+            stat.kind.0,
+            stat.offset,
+            stat.attempt,
+            stat.records,
+            stat.approximate_wire_bytes,
+            stat.uncompressed_bytes,
+            stat.reason.0,
+        )
+    };
+    let sent_kind = CStreamStatKind::BATCH_SENT.0;
+    let acked_kind = CStreamStatKind::BATCH_ACKED.0;
+    let reconnect_kind = CStreamStatKind::RECONNECTED.0;
+    let none = CReconnectReason::NONE.0;
+    let transient_reason = CReconnectReason::TRANSIENT_FAILURE.0;
+    let rotation_reason = CReconnectReason::SERVER_ROTATION.0;
+    let sent = c_stream_stat(StreamStat::BatchSent {
+        offset: 7,
+        attempt: 2,
+        stats: BatchStats::new(3, 11, 13),
+    })
+    .unwrap();
+    assert_eq!(fields(sent), (size, sent_kind, 7, 2, 3, 11, 13, none));
+    let acked = c_stream_stat(StreamStat::BatchAcked { offset: 9 }).unwrap();
+    assert_eq!(fields(acked), (size, acked_kind, 9, 0, 0, 0, 0, none));
+    let transient = c_stream_stat(StreamStat::Reconnected {
+        reason: ReconnectReason::TransientFailure(ZerobusError::InvalidArgument("x".to_string())),
+    })
+    .unwrap();
+    assert_eq!(
+        fields(transient),
+        (size, reconnect_kind, 0, 0, 0, 0, 0, transient_reason)
+    );
+    let rotation = c_stream_stat(StreamStat::Reconnected {
+        reason: ReconnectReason::ServerRotation,
+    })
+    .unwrap();
+    assert_eq!(
+        fields(rotation),
+        (size, reconnect_kind, 0, 0, 0, 0, 0, rotation_reason)
+    );
+}
+
+#[test]
+fn test_arrow_options_stats_size_rule_rejects_only_sizes_inside_pointer_fields() {
+    let defaults = default_arrow_config();
+    assert!(defaults.stats_callback.is_none());
+    assert!(defaults.stats_user_data.is_null());
+
+    let callback = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
+    let data = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
+    let data_end = data + std::mem::size_of::<*mut std::ffi::c_void>();
+    let full = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    for size in ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE..=full {
+        let inside_pointer = (callback < size && size < data) || (data < size && size < data_end);
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) };
+        if inside_pointer {
+            assert!(
+                matches!(read, Err(ZerobusError::InvalidArgument(_))),
+                "size {size}"
+            );
+        } else {
+            let read = read.unwrap().unwrap();
+            assert!(read.stats_callback.is_none(), "size {size} kept a callback");
+            assert!(read.stats_user_data.is_null(), "size {size} kept user data");
+        }
+    }
+}
+
+#[test]
+fn test_arrow_options_partial_size_reads_only_complete_stats_fields() {
+    extern "C" fn stats_probe(_stat: *const CStreamStat, _user_data: *mut std::ffi::c_void) {}
+    let probe: CStreamStatCallback = Some(stats_probe);
+    let callback = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
+    let data = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
+    let full = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+
+    static PROBE_USER_DATA: u8 = 0;
+    let user_data = &PROBE_USER_DATA as *const u8 as *mut std::ffi::c_void;
+    let read = |size| {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        buf.set(callback, probe);
+        buf.set(data, user_data);
+        buf.0[size..full].fill(0xAA);
+        unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+            .unwrap()
+            .unwrap()
+    };
+    let read_callback = |size| {
+        let options = read(size);
+        (
+            options.stats_callback.map(|f| f as usize),
+            options.stats_user_data,
+        )
+    };
+    assert_eq!(read_callback(callback), (None, ptr::null_mut()));
+    assert_eq!(
+        read_callback(data),
+        (probe.map(|f| f as usize), ptr::null_mut())
+    );
+    assert_eq!(read_callback(full), (probe.map(|f| f as usize), user_data));
+}
+
+#[test]
+fn test_create_arrow_stream_stats_size_inside_pointer_rejected() {
+    let sdk = build_unreachable_sdk();
+    let mut options = default_arrow_config();
+    options.struct_size =
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) + 4;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, is_retryable, _) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!is_retryable, "a struct_size error must be permanent");
     zerobus_sdk_free(sdk);
 }
 
@@ -4496,7 +4634,7 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
-async fn panicking_create_future() -> ZerobusResult<Arc<ZerobusArrowStream>> {
+async fn panicking_create_future() -> ZerobusResult<ArrowStreamHandle> {
     panic!("arrow async create task boom");
 }
 
@@ -5858,7 +5996,6 @@ fn test_default_config_has_no_ack_callback() {
 
 use databricks_zerobus_ingest_sdk::CallbackHandlerHarness;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::Arc;
 
 // Heap user_data each callback dereferences; a post-free call is a UAF ASan
 // catches, and `magic` detects a freed/garbage box. `block_ms` lets a callback

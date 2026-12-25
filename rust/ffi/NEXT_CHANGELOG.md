@@ -135,6 +135,10 @@
   producer id, and the last call wins. A null value is a no-op and keeps the
   earlier id.
 
+- Added Arrow stream `stats_callback` and `stats_user_data` options,
+  `CStreamStat`, `CStreamStatKind`, `CReconnectReason`, and
+  `CStreamStatCallback`.
+
 ### Bug Fixes
 
 - Async functions now reject a NULL callback with a non-retryable
@@ -299,6 +303,9 @@
   must now stay valid for the life of the process, not only for the life of the
   stream. Migration: set `free_user_data` and release `user_data` in it
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
+
+- An Arrow options `struct_size` that ends inside a stats pointer field fails
+  stream creation with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 
 ### Breaking Changes
 

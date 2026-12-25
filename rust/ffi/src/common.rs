@@ -1286,7 +1286,7 @@ pub type AckOnAckCallback = extern "C" fn(offset_id: i64, user_data: *mut std::f
 pub type AckOnErrorCallback =
     extern "C" fn(offset_id: i64, error_message: *const c_char, user_data: *mut std::ffi::c_void);
 
-/// Stops the ack callbacks of a stream when its last FFI handle is freed.
+/// Stops callbacks of a stream when its last FFI handle is freed.
 ///
 /// The stream's `Drop` aborts the callback task but does not wait for it, so a
 /// callback that is running at free time would otherwise keep using
@@ -1316,7 +1316,7 @@ thread_local! {
 
 impl AckGate {
     /// Creates an open gate with one handle.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: Mutex::new(AckGateState {
                 handles: 1,
@@ -1372,7 +1372,7 @@ impl AckGate {
     }
 
     /// Runs `f` unless the gate is closed. `f` must not panic.
-    fn run(&self, f: impl FnOnce()) {
+    pub(crate) fn run(&self, f: impl FnOnce()) {
         {
             let mut state = self.lock();
             if state.closed {
