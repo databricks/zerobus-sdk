@@ -311,11 +311,12 @@ typedef struct CZerobusSdk {
 } CZerobusSdk;
 
 /**
- * Arrow stream statistic kind.
+ * Arrow stream statistic kind (Beta).
  */
 typedef int32_t CStreamStatKind;
 /**
- * A batch transmission completed.
+ * A batch was encoded and handed to the transport; this does not confirm
+ * delivery.
  */
 #define CStreamStatKind_BATCH_SENT 1
 /**
@@ -328,7 +329,7 @@ typedef int32_t CStreamStatKind;
 #define CStreamStatKind_RECONNECTED 3
 
 /**
- * Reason for a stream reconnect.
+ * Reason for a stream reconnect (Beta).
  */
 typedef int32_t CReconnectReason;
 /**
@@ -392,7 +393,7 @@ typedef struct CStreamStat {
 } CStreamStat;
 
 /**
- * Receives an Arrow stream statistic and the caller's user data.
+ * Receives an Arrow stream statistic and the caller's user data (Beta).
  */
 typedef void (*CStreamStatCallback)(const struct CStreamStat *stat, void *user_data);
 

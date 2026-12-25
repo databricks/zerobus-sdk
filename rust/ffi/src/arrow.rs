@@ -61,13 +61,14 @@ pub const ZEROBUS_ARROW_DICTIONARY_RESEND: i32 = 1;
 /// Send dictionary deltas when possible.
 pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 
-/// Arrow stream statistic kind.
+/// Arrow stream statistic kind (Beta).
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct CStreamStatKind(pub i32);
 
 impl CStreamStatKind {
-    /// A batch transmission completed.
+    /// A batch was encoded and handed to the transport; this does not confirm
+    /// delivery.
     pub const BATCH_SENT: Self = Self(1);
     /// A batch was acknowledged.
     pub const BATCH_ACKED: Self = Self(2);
@@ -75,7 +76,7 @@ impl CStreamStatKind {
     pub const RECONNECTED: Self = Self(3);
 }
 
-/// Reason for a stream reconnect.
+/// Reason for a stream reconnect (Beta).
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct CReconnectReason(pub i32);
@@ -123,7 +124,7 @@ const _: () = assert!(
         == std::mem::offset_of!(CStreamStat, uncompressed_bytes) + std::mem::size_of::<u64>()
 );
 
-/// Receives an Arrow stream statistic and the caller's user data.
+/// Receives an Arrow stream statistic and the caller's user data (Beta).
 pub type CStreamStatCallback =
     Option<extern "C" fn(stat: *const CStreamStat, user_data: *mut c_void)>;
 
