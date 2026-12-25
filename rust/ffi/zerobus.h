@@ -382,8 +382,9 @@ typedef struct CStreamStat {
   uint64_t records;
   /**
    * Encoded FlightData payload bytes, excluding transport framing and schema.
-   * With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size after gRPC
-   * compression and can count payload that was never sent.
+   * Counts payload handed to the transport, which can be dropped before it
+   * is sent. With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size
+   * after gRPC compression.
    */
   uint64_t approximate_wire_bytes;
   /**

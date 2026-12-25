@@ -302,9 +302,6 @@
   stream. Migration: set `free_user_data` and release `user_data` in it
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 
-- An Arrow options `struct_size` that ends inside a stats pointer field fails
-  stream creation with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
-
 ### Breaking Changes
 
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
@@ -392,7 +389,9 @@
 - Added the `stats_callback` and `stats_user_data` fields of
   `CArrowStreamConfigurationOptions`, `CStreamStatCallback`, `CStreamStat`,
   `CStreamStatKind`, and `CReconnectReason` (Beta). The `zerobus.h` change is
-  additive.
+  additive. An Arrow options `struct_size` that ends inside a stats pointer
+  field fails stream creation with non-retryable
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

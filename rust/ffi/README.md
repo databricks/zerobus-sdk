@@ -188,7 +188,7 @@ have fixed layouts and no `struct_size`.
 ### Arrow stream stats (Beta)
 
 `CArrowStreamConfigurationOptions.stats_callback` (Beta) receives Arrow Flight
-batch and reconnect statistics inline on stream IO threads. Calls can run
+batch and reconnect statistics inline on the stream IO task. Calls can run
 concurrently; `stats_user_data` must be thread-safe. Return at once. Do not
 block, call SDK functions, or unwind. A slow callback delays acknowledgments,
 flush and wait; acknowledgment stats run before the offset is published. The

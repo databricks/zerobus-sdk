@@ -111,8 +111,9 @@ pub struct CStreamStat {
     /// Rows in this transmission; a retry can contain only a batch suffix.
     pub records: u64,
     /// Encoded FlightData payload bytes, excluding transport framing and schema.
-    /// With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size after gRPC
-    /// compression and can count payload that was never sent.
+    /// Counts payload handed to the transport, which can be dropped before it
+    /// is sent. With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size
+    /// after gRPC compression.
     pub approximate_wire_bytes: u64,
     /// IPC buffer bytes before compression, excluding metadata and padding.
     pub uncompressed_bytes: u64,
@@ -805,23 +806,16 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
-            let stats = StatsOwner::new(arrow_options.as_ref());
-            let mut builder = sdk_ref
-                .stream_builder()
-                .table(table_name_str)
-                .headers_provider(headers_provider)
-                .arrow(schema);
-            if let Some(options) = arrow_options.as_ref() {
-                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
-            }
-
-            let stream = stats
-                .apply(builder)
-                .build_arrow()
-                .await
-                .map_err(CResult::error)?;
-
-            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
+            let stream = build_arrow_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                schema,
+                StreamCreateAuth::HeadersProvider { headers_provider },
+                arrow_options.as_ref(),
+            )
+            .await
+            .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
 
         match res {
