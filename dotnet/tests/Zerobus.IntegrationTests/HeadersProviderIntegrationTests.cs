@@ -124,20 +124,22 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         Assert.That(Convert.FromBase64String(encoded!), Is.EqualTo(bytes));
     }
 
-    [Test]
-    public async Task CreateStream_InvalidTextBinaryHeader_ReturnsNonRetryableInvalidArgument()
+    [TestCase("x-context-bin", "not base64!")]
+    [TestCase("x-context-Bin", "AP8=")]
+    [TestCase("x-context-BIN", "AP8=")]
+    public async Task CreateStream_InvalidBinaryHeader_ReturnsNonRetryableInvalidArgument(string key, string value)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
-        var provider = new CountingHeadersProvider(new Dictionary<string, string> { ["x-context-bin"] = "not base64!" });
+        var provider = new CountingHeadersProvider(new Dictionary<string, string> { [key] = value });
         var options = StreamConfigurationOptions.Default with { Recovery = false };
 
         var ex = Assert.Throws<ZerobusException>(() =>
             sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.IsRetryable, Is.False);
-        Assert.That(ex.RawMessage, Is.EqualTo("Invalid argument: Invalid metadata for header 'x-context-bin'."));
-        Assert.That(ex.RawMessage, Does.Not.Contain("not base64!"));
+        Assert.That(ex.RawMessage, Is.EqualTo($"Invalid argument: Invalid metadata for header '{key}'."));
+        Assert.That(ex.RawMessage, Does.Not.Contain(value));
     }
 
     [Test]
