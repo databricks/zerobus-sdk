@@ -72,7 +72,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
-        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
+        _lifetime.RunCancelableAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
 
     /// <summary>
     /// Waits until the server acknowledges the batch at <paramref name="offset"/>.
@@ -89,7 +89,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default) =>
-        RunAsync(ptr => NativeArrowInterop.WaitForOffsetAsync(ptr, offset), cancellationToken);
+        _lifetime.RunCancelableAsync(ptr => NativeArrowInterop.WaitForOffsetAsync(ptr, offset), cancellationToken);
 
     /// <summary>
     /// Waits until the server acknowledges every batch that has an offset when the flush starts.
@@ -117,7 +117,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(NativeArrowInterop.FlushAsync, cancellationToken);
+        _lifetime.RunCancelableAsync(NativeArrowInterop.FlushAsync, cancellationToken);
 
     /// <summary>
     /// Gracefully closes the stream after flushing all pending batches.
@@ -167,7 +167,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<byte[][]> GetUnackedIpcBatchesAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
+        _lifetime.RunCancelableAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
@@ -186,11 +186,5 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     {
         _lifetime?.Dispose(false);
     }
-
-    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken) =>
-        _lifetime.RunCancelableAsync(call, cancellationToken);
-
-    private Task RunAsync(Func<IntPtr, Task> call, CancellationToken token) =>
-        RunAsync(async ptr => { await call(ptr).ConfigureAwait(false); return true; }, token);
 
 }

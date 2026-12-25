@@ -83,7 +83,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken);
+        return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload), cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -106,7 +106,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload), cancellationToken);
+        return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload), cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -161,7 +161,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(records);
         NativeInterop.ThrowIfNullRecord(records);
-        return RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken);
+        return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records), cancellationToken);
     }
 
     /// <summary>
@@ -196,7 +196,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(records);
         NativeInterop.ThrowIfNullRecord(records);
-        return RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken);
+        return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records), cancellationToken);
     }
 
     // ── Acknowledgment / flush ───────────────────────────────────────────
@@ -233,7 +233,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default)
     {
-        return RunCancelableAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset), cancellationToken);
+        return _lifetime.RunCancelableAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset), cancellationToken);
     }
 
     /// <summary>
@@ -267,7 +267,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        return RunCancelableAsync(NativeInterop.StreamFlushAsync, cancellationToken);
+        return _lifetime.RunCancelableAsync(NativeInterop.StreamFlushAsync, cancellationToken);
     }
 
     // ── Unacknowledged records ───────────────────────────────────────────
@@ -319,7 +319,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return RunCancelableAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken);
+        return _lifetime.RunCancelableAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken);
     }
 
     // ── Close / Dispose ──────────────────────────────────────────────────
@@ -403,11 +403,5 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// Internal use only.
     /// </summary>
     internal ZerobusStream Recreate(IntPtr newPtr) => _lifetime.DetachForRecreate(() => new ZerobusStream(newPtr));
-
-    private Task<T> RunCancelableAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken) =>
-        _lifetime.RunCancelableAsync(call, cancellationToken);
-
-    private Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken) =>
-        _lifetime.RunCancelableAsync(call, cancellationToken);
 
 }

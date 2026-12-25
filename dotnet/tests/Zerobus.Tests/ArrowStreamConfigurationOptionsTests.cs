@@ -217,16 +217,14 @@ public class ArrowStreamConfigurationOptionsTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
-        var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
         var disposed = typeof(StreamLifetime).GetField("_disposed", flags)!;
         var operation = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource();
         try
         {
-            var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
-            Func<IntPtr, Task<long>> start = _ => operation.Task;
-            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token])!;
+            var wait = lifetime.RunCancelableAsync(_ => operation.Task, cts.Token);
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await wait);
             ptr.SetValue(lifetime, IntPtr.Zero); // This test has no native handle.
@@ -249,7 +247,7 @@ public class ArrowStreamConfigurationOptionsTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
-        var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
         var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
         typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);

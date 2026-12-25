@@ -194,7 +194,8 @@ public class StreamLifetimeTests
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
         try
         {
-            LifetimeOf(stream).Dispose(false);
+            stream.GetType().GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)!
+                .Invoke(stream, null);
             Assert.That(frees, Is.EqualTo(1));
             Assert.That(syncCloses, Is.Zero);
             Assert.That(asyncCloses, Is.Zero);
