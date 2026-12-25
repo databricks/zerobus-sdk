@@ -101,6 +101,48 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task CreateStream_Base64BinHeader_ReachesServerAsBytes()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_binary_headers"),
+        ]);
+        byte[] bytes = [0x00, 0xff, 0xc3, 0x28];
+        var provider = new CountingHeadersProvider(new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer token",
+            ["x-context-bin"] = Convert.ToBase64String(bytes),
+        });
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = StreamConfigurationOptions.Default with { Recovery = false };
+        using var stream = sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options);
+
+        var headers = fixture.MockServer.GetLastRequestHeaders(TestTableName);
+        Assert.That(headers.TryGetValue("x-context-bin", out var encoded), Is.True);
+        // The mock base64-encodes the server's decoded ValueBytes when it snapshots metadata.
+        Assert.That(Convert.FromBase64String(encoded!), Is.EqualTo(bytes));
+    }
+
+    [TestCase("x-context-bin", "not base64!")]
+    [TestCase("x-context-Bin", "AP8=")]
+    [TestCase("x-context-BIN", "AP8=")]
+    public async Task CreateStream_InvalidBinaryHeader_ReturnsNonRetryableInvalidArgument(string key, string value)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var provider = new CountingHeadersProvider(new Dictionary<string, string> { [key] = value });
+        var options = StreamConfigurationOptions.Default with { Recovery = false };
+
+        var ex = Assert.Throws<ZerobusException>(() =>
+            sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Is.EqualTo($"Invalid argument: Invalid metadata for header '{key}'."));
+        Assert.That(ex.RawMessage, Does.Not.Contain(value));
+    }
+
+    [Test]
     public async Task CreateStream_AsyncHeadersProviderThrows_SurfacesAsZerobusException()
     {
         await using var fixture = await MockServerFixture.StartAsync();
