@@ -31,8 +31,10 @@ namespace Databricks.Zerobus;
 /// recreated stream, can be called by those streams at the same time, so it must be thread-safe.
 /// </para>
 /// <para>
-/// The SDK keeps the callback alive until the stream is disposed. A callback that references its
-/// stream keeps the stream alive until you dispose it. Always dispose the stream.
+/// The SDK keeps the callback alive until the stream is disposed. With
+/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/>, it keeps the callback alive until
+/// the last stream that shares it is disposed. A callback that references its stream keeps the
+/// stream alive until you dispose it. Always dispose the stream.
 /// </para>
 /// <para>
 /// Do not call any SDK method from a callback, on any stream, async methods and

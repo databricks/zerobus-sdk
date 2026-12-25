@@ -94,10 +94,11 @@ sealed class AckLogger : IAckCallback
   source's disposal can return first; the free of the last of the two streams waits.
 - An exception thrown by a callback is caught, reported through the configured SDK logger when
   set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
-- The SDK keeps the callback alive until the stream is disposed. A callback that references its
-  stream keeps the stream alive until you dispose it; always dispose the stream. One instance
-  that serves more than one stream, as with a reused options object or a recreated stream, can
-  be called by those streams at the same time. Make it thread-safe.
+- The SDK keeps the callback alive until the stream is disposed. With `RecreateStream`, it keeps
+  the callback alive until the last stream that shares it is disposed. A callback that
+  references its stream keeps the stream alive until you dispose it; always dispose the
+  stream. One instance that serves more than one stream, as with a reused options object or a
+  recreated stream, can be called by those streams at the same time. Make it thread-safe.
 - `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
   from 0, and callbacks of the source stream can still run after `RecreateStream` returns, so an
   offset alone does not say which stream it belongs to. Use `Flush` or `WaitForOffset` on the
