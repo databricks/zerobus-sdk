@@ -70,6 +70,7 @@ impl CloseCoordinator {
     }
 
     /// The published close or failure outcome, or `None` while the stream has none.
+    #[cfg(feature = "internal-arrow-c-data")]
     pub(super) fn outcome(&self) -> Option<ZerobusResult<()>> {
         self.outcome_tx.borrow().clone()
     }
