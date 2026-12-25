@@ -60,7 +60,7 @@
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
-- On a JSON or protobuf stream, `FlushTimeout` now also covers the time an
+- On a JSON or protobuf stream, `FlushTimeout` now also covers the time
   `FlushAsync` waits for earlier async calls, so a flush queued behind a
   slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
   async flush queues behind slow async calls.
