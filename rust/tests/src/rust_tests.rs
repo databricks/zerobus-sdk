@@ -3468,6 +3468,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                     zerobus_free_error_message(result.error_message);
                     // The minimum is the end of reserved0, not the full struct size.
                     let min = std::mem::offset_of!(CStreamStats, reserved0) + size_of::<usize>();
+                    #[cfg(target_pointer_width = "64")]
                     assert_eq!(min, 80, "the documented minimum on 64-bit targets");
                     let mut short: CStreamStats = unsafe { std::mem::zeroed() };
                     short.struct_size = min - 1;
