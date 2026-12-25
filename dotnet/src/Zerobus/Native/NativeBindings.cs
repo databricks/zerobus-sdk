@@ -422,7 +422,7 @@ internal static class FfiStructKind
     internal const int ArrowBatchArray = 8;
     internal const int SchemaFetchOptions = 13;
     internal const int StreamStat = 14;
-    internal const int StreamStats = 13;
+    internal const int StreamStats = 15;
 }
 
 /// <summary>
