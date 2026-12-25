@@ -86,6 +86,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Do not set the factory per SDK instance or per stream. Native stderr output
     /// and <c>RUST_LOG</c> are off while a factory is set. Unset it before disposal.
     /// When this call returns, the old factory gets no more log calls.
+    /// The factory also gets exceptions from <see cref="IAckCallback"/> methods, as errors
+    /// in category <c>Databricks.Zerobus</c>, on the SDK thread that ran the callback.
+    /// With no factory set, they go to <see cref="System.Diagnostics.Trace"/>.
     /// Never call this method from a logging provider, while holding a lock the
     /// provider needs, or from a thread the provider waits for.
     /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/dotnet/README.md#logging">README logging section</see>

@@ -60,6 +60,9 @@
   `Flush` once at the end.
   `CallbackMaxWaitTime` bounds close's wait for queued callbacks, except for a callback
   already running. The default is 5 seconds; `Timeout.InfiniteTimeSpan` removes the bound.
+  An exception from an `IAckCallback` method goes as an error to the
+  `ZerobusSdk.SetLoggerFactory` factory, category `Databricks.Zerobus`, on the SDK thread
+  that ran the callback. With no factory set, it goes to `Trace`.
 
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
