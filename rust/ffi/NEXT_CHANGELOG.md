@@ -62,7 +62,8 @@
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
-  rejects sources that imported C Data.
+  rejects sources that imported C Data. To recreate such a source, use the Beta
+  `zerobus_sdk_recreate_arrow_stream_with_copy` and `_with_copy_async`.
 - Added `zerobus_sdk_create_arrow_stream_with_auth_async` to create Arrow
   streams without blocking, and `zerobus_arrow_stream_get_unacked_batches_async`
   to read the unacknowledged batches of a closed or failed Arrow stream without
@@ -278,7 +279,9 @@
 
 - Already scheduled async Arrow operations keep the stream alive after
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
-  streams, free aborts them. Free drops unacknowledged batches for both kinds. To
+  streams, free aborts them, except a pending
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async`: free waits for its copy, and the
+  recreate then continues. Free drops unacknowledged batches for both kinds. To
   keep the data, wait for every ingest callback, then call
   `zerobus_arrow_stream_close` or wait for a successful
   `zerobus_arrow_stream_close_async` callback, then free; if close fails, read
@@ -415,6 +418,11 @@
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
   additive.
+
+- Added `zerobus_sdk_recreate_arrow_stream_with_copy` and
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async` to replay C Data batches
+  through Arrow IPC into SDK-owned buffers. These functions are Beta; their names and
+  shapes may change. The `zerobus.h` change is additive.
 
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
