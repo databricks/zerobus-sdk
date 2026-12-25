@@ -52,7 +52,7 @@ The Zerobus Rust SDK provides a robust, async-first interface for ingesting larg
 - **Acknowledgment Callbacks** - Receive notifications when records are acknowledged or encounter errors
 - **Multiplexed Streams** *(Beta)* - Raise aggregate ingestion throughput when one stream is the bottleneck while the SDK manages sub-stream routing and lifecycles
 - **Arrow Flight Ingestion** (opt-in) — Stream Apache Arrow `RecordBatch` data directly to Zerobus using Arrow Flight's gRPC transport. Enable with `features = ["arrow-flight"]`; see [`examples/arrow/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/arrow). Note: the `arrow-flight` feature requires Rust 1.88 (via Arrow 60); default builds are unaffected.
-- **Avro Ingestion** *(Beta, opt-in)* — Ingest Avro records on ephemeral streams. Enable with `features = ["avro"]`, select via `.avro(schema_json)`. Build records as `AvroValue` and let the stream encode them against the writer schema (`AvroRecord`), or ingest pre-encoded datums via `AvroBytes`. See [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro). Note: the `avro` feature requires Rust 1.88 (via `apache-avro`); default builds are unaffected. Feature in development.
+- **Avro Ingestion** *(Beta, opt-in)* — Ingest Avro records on ephemeral streams. Enable with `features = ["avro"]`, select via `.avro(schema_json)`. Build records as `AvroValue` and let the stream encode them against the writer schema (`AvroRecord`), or ingest pre-encoded datums via `AvroBytes`. See [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro). Note: the `avro` feature requires Rust 1.89 (via `apache-avro` 0.23); default builds are unaffected. Feature in development.
 - **Personal Access Token Authentication** *(Private Preview, opt-in)* — Authenticate with a Databricks personal access token via `.personal_access_token(token)`. Enable with `features = ["pat-auth"]`; see [Personal access token](#personal-access-token-private-preview-opt-in). Requires server-side enablement; not available for Arrow Flight streams yet; default builds are unaffected.
 - **Persistent Streams** *(Beta, opt-in)* — Create a durable stream, save its `stream_id()`, and resume it later from the server's committed offset, even from a new process. Enable with `features = ["eos"]`; see [Persistent Stream](#persistent-stream-beta-opt-in) and [`examples/json/persistent.rs`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/json/persistent.rs). JSON and compiled Protocol Buffers only. Default builds are unaffected.
 - **Unary Ingestion** — For sparse traffic, send a batch in one request and get back once it is durable, without opening a stream. Create a client with `unary_client_builder()`; see [Unary Ingestion](#unary-ingestion-sparse-traffic).
@@ -1028,7 +1028,11 @@ stream.flush().await?; // wait once for all pending acknowledgments
 ```
 
 `AvroValue` is `apache_avro`'s value type (re-exported), so it can represent any Avro
-type — unions, `fixed`, `decimal`, and logical types included. See
+type — unions, `fixed`, `decimal`, and logical types included. Pass a `decimal` field's
+unscaled value as `AvroValue::Decimal` or `AvroValue::Bytes` (minimal-width two's-complement
+bytes are accepted). On a plain or nullable `decimal` field a string is rejected, because the
+Avro library would otherwise store its code points as the unscaled integer and silently corrupt
+the value; in a union with more than one non-null branch the value is left to the library. See
 [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro).
 Avro can also be multiplexed by calling `.multiplexed(n)` after `.avro(schema)`;
 all managed sub-streams use the same writer schema. See the
@@ -1290,6 +1294,42 @@ Multiplexed streams use `multiplexed_ack_callback` with
 `AckCallback<MessageId>`. Different sub-stream workers may call it concurrently,
 so implementations must be thread-safe and must not rely on global ordering. See the complete
 [`proto_compiled_multiplexed`](examples/proto/compiled/multiplexed.rs) example.
+
+## Stream Statistics
+
+`stats()` returns a point-in-time snapshot of a stream's counters. It reads atomics and does not wait on the stream's tasks.
+
+```rust
+let stats = stream.stats();
+println!("in flight: {} records", stats.records_in_flight);
+println!("last acked offset: {:?}", stats.last_acked_offset);
+println!("reconnects: {}", stats.reconnects);
+if let Some(err) = &stats.last_error {
+    println!("last error ({}): {}", if err.is_retryable { "retryable" } else { "terminal" }, err.message);
+    println!("status code: {:?}, server retry delay: {:?}", err.grpc_code(), err.retry_delay());
+}
+```
+
+- `records_in_flight` counts records accepted by ingest and not yet acknowledged. It counts records, not batches, and counting starts when a batch is admitted, not when it reaches the wire. A record whose ingest call returned an error is not counted, unless its batch was already retained for replay or terminal handling. Records retained after a terminal failure, or left unacknowledged at close, stay counted. A partially acknowledged Arrow batch counts only its unacknowledged rows.
+- `last_acked_offset` is the offset of the most recent batch the server fully acknowledged. It is `None` until the first acknowledgment and never decreases.
+- `reconnects` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
+- `last_error` is the most recent error the stream recorded, including errors that were recovered from. It is kept after a successful recovery. A failure can be recorded more than once, for example by the receiver and the supervisor, so its timestamp is the latest recording. Once a failure ends the stream, `last_error` keeps that terminal cause, and errors reported after it are not recorded. `last_error.error` holds the typed `ZerobusError`; `message` is its display text, so match on `error` rather than parsing `message`.
+
+  A server close or error status is recorded, including one with OK status, a rotation while recovery is off, and an error status the server ends the stream with during `close()`. These are not recorded:
+
+  - The end of a graceful gRPC rotation (a close signal followed by end of stream) while recovery is on.
+  - A graceful Arrow rotation that recovery handles.
+  - The rotation error returned when the caller closes during an Arrow rotation. A server status or other failure the rotation read before the close is still recorded.
+  - A gRPC rotation (a close signal followed by end of stream) that the teardown drain reads after the caller's `close()` has ended the stream, whether or not recovery is on.
+  - An end of stream after the caller's `close()` half-closed the request with every record acknowledged, since it can't be told apart from the answer to the close. One that arrives before the half-close is recorded.
+  - A `close()` whose flush runs out of `flush_timeout_ms`, on either transport, since the deadline is the caller's and not a stream error. An error status, or an end of stream without a close signal, that the server then sends while records are still unacknowledged is recorded.
+- `last_error.grpc_code()` returns the gRPC status code of the error as a `GrpcCode`, and `last_error.retry_delay()` returns the delay the server sent in a `RetryInfo` detail. Both return `None` for an error whose variant keeps no gRPC status, such as a local validation error, and `retry_delay()` also returns `None` when the server sent no delay. The delay is the server's hint. It does not authorize a retry and does not report how long the SDK waited: the SDK honors it only for `ResourceExhausted`, and its configured backoff and jitter can make the actual wait longer. `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any error you hold.
+- When a server `InvalidArgument` status ends a gRPC stream, the terminal error that `flush()` and `wait_for_offset()` return is `ZerobusError::InvalidArgument` with the message, but `last_error.error` is the original `StreamClosedError`, so `grpc_code()` and `retry_delay()` still work. A schema rejection that ends an Arrow reconnect is returned and recorded as `ZerobusError::InvalidSchema`, which keeps no gRPC status.
+- A gRPC reconnect that fails to open and is retried is not recorded when a later attempt succeeds; a successful gRPC recovery leaves the previous `last_error` unchanged, including when it was `None`. Arrow records the failed attempt that triggers the next retry.
+
+`stats_reader()` returns a cloneable `StreamStatsReader` that reads the same counters without borrowing the stream. Use it when the stream is held behind a lock or owned by another component.
+
+The snapshot is not atomic across fields. A snapshot taken during concurrent ingest or acknowledgment can mix values from slightly different moments. Multiplexed streams (`MultiplexedStream`, `MultiplexedArrowStream`) do not expose statistics.
 
 ## Unary Ingestion (sparse traffic)
 
@@ -1854,6 +1894,8 @@ for record in stream.get_unacked_records().await? {
 }
 ```
 
+`stats()` returns a `StreamStats` snapshot, described in [Stream Statistics](#stream-statistics). `stats_reader()` returns a cloneable `StreamStatsReader`, whose `stats()` returns the same snapshot.
+
 ### `StreamBuilder`
 
 Configure stream parameters via fluent setters; all configuration goes through the builder. See [Create a Stream](#4-create-a-stream) for usage and [Configuration Options](#configuration-options) for the full list of available setters and their defaults.
@@ -1922,6 +1964,12 @@ pub fn is_closed(&self) -> bool
 ```
 Flush and end the connection, or check whether the stream is closed. A closed stream can be resumed with `resume()`.
 
+```rust
+pub fn stats(&self) -> StreamStats
+pub fn stats_reader(&self) -> StreamStatsReader
+```
+Read the stream's counters, as on `ZerobusStream`. See [Stream Statistics](#stream-statistics).
+
 ### `UnaryClientBuilder`
 
 Returned by `ZerobusSdk::unary_client_builder()`. Its setters have the same names and defaults as the matching `StreamBuilder` setters: `table()`, `oauth()`, `federated_auth()`, `headers_provider()`, `recovery()`, `recovery_retries()`, `recovery_backoff_ms()`, `server_lack_of_ack_timeout_ms()`, and `max_ingest_payload_bytes()`, plus `personal_access_token()` with the `pat-auth` feature (Private Preview). The format setter is `json()`.
@@ -1957,6 +2005,10 @@ The same as `ingest_records` with one record. For very sparse traffic only.
 ### `UnaryIngestResult`
 
 The result of a successful unary ingest call. It has no fields: the server returns no data for `InsertRecords`. It is `#[non_exhaustive]`, so fields can be added later without a breaking change.
+
+### `ZerobusArrowStream`
+
+Available with `arrow-flight`. `stats()` and `stats_reader()` work as on `ZerobusStream`. See [Stream Statistics](#stream-statistics).
 
 ### `MultiplexedStream`
 
@@ -2050,6 +2102,11 @@ pub fn is_retryable(&self) -> bool
 ```
 Returns `true` if the error can be automatically recovered by the SDK.
 
+```rust
+pub fn grpc_status(&self) -> Option<&GrpcStatus>
+```
+Returns the gRPC status that the error variant keeps, or `None`.
+
 `ZerobusError::CreateStreamError`, `ZerobusError::StreamClosedError`, and `ZerobusError::UnaryIngestError` carry a `GrpcStatus`. Use `code()` to read the gRPC status code as a `GrpcCode`, and `message()` to read the message:
 
 ```rust
@@ -2072,8 +2129,11 @@ impl GrpcStatus {
     pub fn new(code: GrpcCode, message: impl Into<String>) -> Self
     pub fn code(&self) -> GrpcCode
     pub fn message(&self) -> &str
+    pub fn retry_delay(&self) -> Option<std::time::Duration>
 }
 ```
+
+`retry_delay()` returns the delay the server sent in a `RetryInfo` detail, or `None`. It is the server's hint, not the SDK's wait. `ZerobusError::grpc_status()` returns the `GrpcStatus` that the error variant keeps, or `None`; `None` does not prove the error was local.
 
 ## Language Bindings
 

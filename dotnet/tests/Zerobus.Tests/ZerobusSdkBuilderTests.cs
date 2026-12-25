@@ -155,12 +155,28 @@ public class ZerobusSdkBuilderTests
         Assert.Throws<ArgumentNullException>(() => builder.ProducerId(null!));
     }
 
-    [Test]
-    public void ProducerId_EmbeddedNul_ThrowsArgumentException()
+    [TestCase("endpoint", "Value")]
+    [TestCase("unityCatalogUrl", "Value")]
+    [TestCase("sdkIdentifier", "Value")]
+    [TestCase("applicationName", "Value")]
+    [TestCase("producerId", "Producer id")]
+    public void Setter_EmbeddedNul_ThrowsArgumentException(string parameter, string name)
     {
         using var builder = ZerobusSdk.CreateBuilder();
+        const string value = "team\0x";
+        Action call = parameter switch
+        {
+            "endpoint" => () => builder.Endpoint(value),
+            "unityCatalogUrl" => () => builder.UnityCatalogUrl(value),
+            "sdkIdentifier" => () => builder.SdkIdentifier(value),
+            "applicationName" => () => builder.ApplicationName(value),
+            "producerId" => () => builder.ProducerId(value),
+            _ => throw new InvalidOperationException(),
+        };
 
-        Assert.Throws<ArgumentException>(() => builder.ProducerId("team\0x"));
+        var ex = Assert.Throws<ArgumentException>(() => call());
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex.Message, Does.StartWith($"{name} must not contain a NUL character."));
     }
 
     [Test]

@@ -49,7 +49,7 @@ bytes.workspace = true
 futures.workspace = true
 rand.workspace = true
 self_cell = { version = "1.2", optional = true }
-apache-avro = { version = "0.22", optional = true }
+apache-avro = { version = "0.23", optional = true }
 
 # Arrow Flight dependencies
 arrow-flight = { workspace = true, optional = true }
@@ -79,7 +79,9 @@ default = ["webpki-version-floor"]
 # Requires the rustls-webpki and webpki-roots versions that distrust the compromised
 # eMudhra (emSign) CAs. Builds without it must get that distrust some other way.
 webpki-version-floor = ["dep:rustls-webpki", "dep:webpki-roots"]
-# Avro record format (Beta), opt-in. Requires Rust 1.88 (apache-avro 0.22).
+# Avro record format (Beta), opt-in. Requires Rust 1.89 and pulls an edition-2024
+# dependency (apache-avro 0.23). This floor applies only when `avro` is enabled;
+# the base crate keeps its lower MSRV. Keep CI's avro lane on Rust >= 1.89.
 avro = ["dep:apache-avro"]
 # Arrow Flight support
 arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "dep:http-body", "tonic/zstd"]

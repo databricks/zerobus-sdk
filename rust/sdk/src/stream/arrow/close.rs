@@ -5,12 +5,16 @@ use tokio::sync::{watch, Mutex};
 use tokio::time::Instant;
 
 use crate::errors::ZerobusError;
-use crate::grpc_status::GrpcStatus;
+use crate::grpc_status::{GrpcCode, GrpcStatus};
 use crate::offset_generator::OffsetId;
+use crate::stream_stats::ServerErrorSender;
 use crate::ZerobusResult;
 
+use super::acks::AckProcessor;
 use super::batch::PendingBatch;
 use super::{BatchSender, RecordBatch, ZerobusArrowStream};
+
+const FLUSH_TIMEOUT_MESSAGE: &str = "Flush timed out";
 
 /// The immutable target and deadline selected by the first `close()` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,17 +73,28 @@ impl CloseCoordinator {
         self.state_tx.subscribe()
     }
 
+    /// The published close or failure outcome, or `None` while the stream has none.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(super) fn outcome(&self) -> Option<ZerobusResult<()>> {
+        self.outcome_tx.borrow().clone()
+    }
+
     pub(super) fn subscribe_outcome(&self) -> watch::Receiver<Option<ZerobusResult<()>>> {
         self.outcome_tx.subscribe()
     }
 
     #[allow(clippy::result_large_err)]
-    fn publish_outcome(&self, mut outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+    fn publish_outcome(
+        &self,
+        mut outcome: ZerobusResult<()>,
+        on_first: impl FnOnce(&ZerobusResult<()>),
+    ) -> ZerobusResult<()> {
         self.outcome_tx.send_if_modified(|stored| {
             if let Some(existing) = stored {
                 outcome = existing.clone();
                 false
             } else {
+                on_first(&outcome);
                 *stored = Some(outcome.clone());
                 true
             }
@@ -173,7 +188,16 @@ impl CloseCoordinator {
     }
 
     pub(super) fn flush_timeout_error() -> ZerobusError {
-        ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded("Flush timed out"))
+        ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded(FLUSH_TIMEOUT_MESSAGE))
+    }
+
+    fn is_flush_timeout_error(error: &ZerobusError) -> bool {
+        matches!(
+            error,
+            ZerobusError::StreamClosedError(status)
+                if status.code() == GrpcCode::DeadlineExceeded
+                    && status.message() == FLUSH_TIMEOUT_MESSAGE
+        )
     }
 }
 
@@ -189,7 +213,7 @@ pub(super) struct CloseFinalizer {
     pending_batches: Arc<Mutex<Vec<PendingBatch>>>,
     failed_batches: Arc<Mutex<Vec<RecordBatch>>>,
     last_acked_records: Arc<AtomicU64>,
-    server_error_tx: watch::Sender<Option<ZerobusError>>,
+    server_error_tx: ServerErrorSender,
     #[cfg(feature = "test-hooks")]
     test_hooks: Arc<super::TestHooks>,
 }
@@ -213,11 +237,13 @@ impl CloseFinalizer {
     }
 
     pub(super) async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+        let close_requested;
         {
             let _guard = self.ingest_mutex.lock().await;
             if let CloseState::Finalized(existing) = self.close.state() {
                 return existing;
             }
+            close_requested = self.close.has_started();
             // `is_closed` remains false until the retained-batch snapshot is complete.
             // Release: empty flush loads this flag without ingest_mutex.
             self.admission_closed.store(true, Ordering::Release);
@@ -225,9 +251,19 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
-        let outcome = self.close.publish_outcome(outcome);
+        let outcome = self.close.publish_outcome(outcome, |selected| {
+            if let Err(error) = selected {
+                // A close's own flush deadline is the caller's, not a stream error; gRPC doesn't
+                // record it either.
+                let close_own_error = AckProcessor::is_rotation_error(error)
+                    || CloseCoordinator::is_flush_timeout_error(error);
+                if !close_requested || !close_own_error {
+                    self.server_error_tx.record_terminal(error);
+                }
+            }
+        });
         self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
 
         #[cfg(feature = "test-hooks")]
         {
@@ -248,7 +284,7 @@ impl CloseFinalizer {
         .await;
         self.close.publish_finalized(outcome.clone());
         self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
         outcome
     }
 
@@ -284,6 +320,8 @@ impl CloseFinalizer {
 mod tests {
     use super::{CloseCoordinator, CloseRequest, CloseState};
     use crate::errors::ZerobusError;
+    use crate::stream_stats::{ServerErrorSender, StreamStatsState};
+    use std::sync::Arc;
     use tokio::time::{Duration, Instant};
 
     fn request(target_offset: Option<i64>) -> CloseRequest {
@@ -307,19 +345,46 @@ mod tests {
     fn first_terminal_outcome_is_sticky() {
         let close = CloseCoordinator::new();
         let mut rx = close.subscribe_outcome();
-        let first = close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())));
+        let first =
+            close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())), |_| {});
         assert!(matches!(first, Err(ZerobusError::InvalidArgument(message)) if message == "first"));
         assert!(rx.has_changed().unwrap());
         assert!(
             matches!(&*rx.borrow_and_update(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
         );
-        let second = close.publish_outcome(Err(ZerobusError::InvalidStateError("second".into())));
+        let second = close.publish_outcome(
+            Err(ZerobusError::InvalidStateError("second".into())),
+            |_| panic!("a later outcome must not be recorded"),
+        );
         assert!(
             matches!(second, Err(ZerobusError::InvalidArgument(message)) if message == "first")
         );
         assert!(!rx.has_changed().unwrap());
         assert!(
             matches!(&*rx.borrow(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
+        );
+    }
+
+    #[test]
+    fn terminal_outcome_is_recorded_before_watch_notification() {
+        let close = CloseCoordinator::new();
+        let rx = close.subscribe_outcome();
+        let stats = Arc::new(StreamStatsState::default());
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let sender = ServerErrorSender::new(tx, Arc::clone(&stats));
+
+        let outcome = close.publish_outcome(
+            Err(ZerobusError::InvalidArgument("first".into())),
+            |selected| {
+                sender.record(selected.as_ref().unwrap_err());
+                assert!(!rx.has_changed().unwrap());
+            },
+        );
+        assert!(outcome.is_err());
+        assert!(rx.has_changed().unwrap());
+        let error = stats.snapshot().last_error.unwrap();
+        assert!(
+            matches!(error.error, ZerobusError::InvalidArgument(message) if message == "first")
         );
     }
 
