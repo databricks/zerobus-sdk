@@ -857,7 +857,7 @@ var options = StreamConfigurationOptions.Default with
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
-| `FlushTimeout` | 5 minutes | Flush timeout |
+| `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
 | `AckCallback` | `null` | Beta. Receives acks and errors; see [Ack callbacks](#ack-callbacks-beta) |
@@ -942,9 +942,13 @@ Every async method except `DisposeAsync` takes an optional `CancellationToken`.
 An already-canceled token starts no native work, so it is safe to retry. Except for
 recreate, cancellation after scheduling stops the wait only. The native operation
 continues. A canceled ingest may still become durable. Do not retry it, or you may
-write the record twice. An ingest blocked by the inflight limit may not yet be
-queued, so a concurrent flush may not include it. A later wait or flush can confirm
-a canceled wait or flush.
+write the record twice. A `FlushAsync` called after an async ingest returned, even
+after its wait was canceled, covers that ingest if the native side accepted it, or
+fails when its `FlushTimeout` ends. A rejected ingest, such as an oversized record,
+is not queued, and a canceled wait hides its error, so a successful flush does not
+show that a canceled ingest was written. A sync `Flush()`, or a call that overlaps
+the ingest, may not include it. A later wait or flush can confirm a canceled wait or
+flush.
 After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
 If close fails, a later close reports the failure only if no caller has received it,
 and tries again if that close failed before the native close ran and the stream is
@@ -983,32 +987,53 @@ extra cancellation task or registration.
 ### Arrow Flight streams (Beta)
 
 `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` open an Arrow Flight stream.
-The SDK takes Arrow IPC bytes. It does not build Arrow arrays. Create the schema bytes
-with an Arrow library, then pass them in `ArrowTableProperties`.
+The SDK takes Apache.Arrow `Schema` and `RecordBatch` objects. The main package depends on
+[Apache.Arrow](https://www.nuget.org/packages/Apache.Arrow) with a minimum version of 18.0.0.
+The SDK is built and tested with 18.0.0. Newer versions resolve through the range.
 
 ```csharp
+using Apache.Arrow;
+using Apache.Arrow.Types;
+
+var schema = new Schema.Builder()
+    .Field(new Field("id", Int64Type.Default, nullable: false))
+    .Field(new Field("name", StringType.Default, nullable: true))
+    .Build();
+
 using var stream = await sdk.CreateArrowStreamAsync(
-    new ArrowTableProperties("catalog.schema.table", schemaIpc),
+    new ArrowTableProperties("catalog.schema.table", schema),
     StreamAuth.OAuth(clientId, clientSecret));
 
-for (var i = 0; i < batchCount; i++)
+foreach (var batch in batches) // RecordBatch objects that match the schema
 {
-    stream.IngestIpcBatch(batchIpc); // Queues the batch. Do not wait per batch.
+    stream.IngestBatch(batch); // Queues the batch. Do not wait per batch.
 }
 
 await stream.FlushAsync(); // One flush for all queued batches.
 ```
 
+The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a reference to it.
+`GetUnackedBatches` returns `RecordBatch` objects. Dispose them when you are done.
+If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
+`GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
+
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
-- A flush is sure to include only ingest calls that have returned, or whose `IngestIpcBatchAsync`
-  task has completed; a pending task may not be included. Await the ingest tasks before you flush.
-- `MaxInflightBatches` bounds admitted batches, not pending `IngestIpcBatchAsync` calls. Each
-  pending call keeps its decoded batch in memory, so await each group of N ingest tasks, then flush.
-  Offsets can be assigned in a different order than the calls.
+- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`
+  or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
+  ingest tasks before you flush.
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
+  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
+  each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
+  the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
-  fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
+  fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
+  unacknowledged batches. Batches that reached the server before the failure can be written twice
+  by the replay.
+
+See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
+for a runnable version.
 
 #### `ArrowStreamConfigurationOptions`
 
@@ -1326,6 +1351,7 @@ dotnet/
     ├── ProtoDynamic/                          # Protobuf from table JSON
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
+    ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

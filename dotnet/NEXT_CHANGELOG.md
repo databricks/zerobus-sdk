@@ -60,10 +60,18 @@
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
+- On a JSON or protobuf stream, `FlushTimeout` now also covers the time
+  `FlushAsync` waits for earlier async calls, so a flush queued behind a
+  slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
+  async flush queues behind slow async calls.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
   such as `() => stream.FlushAsync()` or pass `default` for the token.
+- The main package now depends on Apache.Arrow 18.0.0 or later, also for apps
+  that use only JSON or protobuf streams. A project that references Apache.Arrow
+  directly at a lower version fails restore with NU1605. Migration: raise the
+  direct Apache.Arrow reference to 18.0.0 or later.
 
 ### New Features and Improvements
 
@@ -219,6 +227,11 @@
   bytes), a `StreamAuth` and optional `ArrowStreamConfigurationOptions`. The returned
   `ZerobusArrowStream` ingests Arrow IPC batch bytes and has the same lifecycle methods as
   the other streams. Personal access token auth is not supported for Arrow streams.
+- Added Apache.Arrow support for Arrow streams (Beta). `ZerobusArrowStream.IngestBatch` and
+  `IngestBatchAsync` take a `RecordBatch`, `GetUnackedBatches` and `GetUnackedBatchesAsync`
+  return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
+  Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
+  This adds a dependency on Apache.Arrow 18.0.0 or later; see Breaking Changes.
 
 ### Deprecations
 
@@ -290,6 +303,12 @@
 
 ### Bug Fixes
 
+- On an open JSON or protobuf stream with no close pending, sequential
+  `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
+  order, so offsets follow call order. `FlushAsync` covers every earlier async
+  ingest that succeeded, even if its task has not completed. Tasks can complete in
+  a different order. Calls that overlap have no defined order. Synchronous calls
+  are unchanged and are not ordered with async calls.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -434,11 +453,13 @@
 
 - Added `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` (Beta), `ArrowTableProperties`,
   `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and
-  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `WaitForOffset`, `Flush`, `Close`,
-  `GetUnackedIpcBatches` (each with an `Async` form), `IsClosed`, `Dispose` and `DisposeAsync`.
-  Arrow streams need zerobus-ffi 2.0.0 or later: the Arrow create and async exports they call
-  are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`)
-  naming the export and required FFI version.
+  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `IngestBatch`, `WaitForOffset`, `Flush`,
+  `Close`, `GetUnackedIpcBatches`, `GetUnackedBatches` (each with an `Async` form), `IsClosed`,
+  `Dispose` and `DisposeAsync`. `IngestBatch` and `GetUnackedBatches` use the Apache.Arrow
+  `RecordBatch` type, and `ArrowTableProperties` has a constructor that takes a `Schema`. Arrow
+  streams need zerobus-ffi 2.0.0 or later: the Arrow create and async exports they call are new in
+  it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
+  export and required FFI version.
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.

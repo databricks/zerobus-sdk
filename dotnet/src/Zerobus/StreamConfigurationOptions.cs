@@ -88,6 +88,8 @@ public sealed record StreamConfigurationOptions
 
     /// <summary>
     /// Flush operation timeout. <c>null</c> uses the native default of 5 minutes.
+    /// For <see cref="ZerobusStream.FlushAsync"/>, it also covers the wait for earlier async
+    /// calls, counted from the call.
     /// <see cref="TimeSpan.Zero"/> gives flush no time to wait for pending acknowledgments.
     /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
     /// Negative values are rejected when creating a stream.

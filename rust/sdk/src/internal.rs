@@ -11,9 +11,9 @@ pub mod arrow_c_data {
     };
 }
 
-/// Submit-order admission for native Arrow calls. This is not a public SDK API.
+/// Submit-order admission for native stream calls. This is not a public SDK API.
 #[doc(hidden)]
-pub mod arrow_admission {
+pub mod ffi_admission {
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
@@ -120,6 +120,11 @@ pub mod arrow_admission {
             self.issued_at
         }
 
+        /// Wait until all earlier admissions have finished, with no deadline.
+        pub(crate) async fn wait(self) -> OwnedMutexGuard<()> {
+            self.ticket.wait().await
+        }
+
         /// Waits for the turn until `deadline`. On expiry, return the ticket with its
         /// waiter still queued so a state-changing caller can release it after publishing.
         pub(crate) async fn wait_until(
@@ -223,7 +228,7 @@ pub mod arrow_admission {
 
 /// Reserve the next FFI admission turn before spawning an asynchronous operation.
 #[doc(hidden)]
-pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admission::Ticket {
+pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> ffi_admission::Ticket {
     stream.ffi_admission_ticket()
 }
 
@@ -231,8 +236,30 @@ pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> arrow_admis
 #[doc(hidden)]
 pub fn arrow_admission_ticket_timed(
     stream: &crate::ZerobusArrowStream,
-) -> arrow_admission::TimedTicket {
+) -> ffi_admission::TimedTicket {
     stream.ffi_admission_ticket_timed()
+}
+
+/// Reserve the next FFI admission turn for a gRPC stream before spawning an async call.
+#[doc(hidden)]
+pub fn grpc_admission_ticket(stream: &crate::ZerobusStream) -> ffi_admission::Ticket {
+    stream.ffi_admission_ticket()
+}
+
+/// Reserve a timed gRPC FFI admission turn for an async flush.
+#[doc(hidden)]
+pub fn grpc_admission_ticket_timed(stream: &crate::ZerobusStream) -> ffi_admission::TimedTicket {
+    stream.ffi_admission_ticket_timed()
+}
+
+/// Flush a gRPC stream in submission order. The turn wait and the acknowledgment wait
+/// share one `flush_timeout_ms` budget counted from `ticket`'s submission.
+#[doc(hidden)]
+pub async fn flush_grpc_stream_ordered(
+    stream: &crate::ZerobusStream,
+    ticket: ffi_admission::TimedTicket,
+) -> crate::ZerobusResult<()> {
+    stream.flush_ordered(ticket).await
 }
 
 /// Stops Arrow stream background work without flushing and waits for shutdown to complete.
@@ -254,7 +281,7 @@ pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::Ze
 #[doc(hidden)]
 pub async fn flush_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::TimedTicket,
+    ticket: ffi_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.flush_ordered(ticket).await
 }
@@ -264,7 +291,7 @@ pub async fn flush_arrow_stream_ordered(
 #[doc(hidden)]
 pub async fn close_arrow_stream_ordered(
     stream: &crate::ZerobusArrowStream,
-    ticket: arrow_admission::TimedTicket,
+    ticket: ffi_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.close_for_ffi(Some(ticket)).await
 }
