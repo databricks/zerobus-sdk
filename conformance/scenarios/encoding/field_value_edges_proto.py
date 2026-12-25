@@ -3,8 +3,9 @@ boundaries, floating point, decimal, bool, binary, temporal, array, map, struct,
 strings, null-vs-unset and a rejected lone surrogate.
 
 Each scenario ingests record objects and asserts the record counts and the exact proto wire bytes.
-On cpp and purego the harness encodes the record, so there the byte check tests the harness's protobuf
-library, not the SDK. .NET proto takes only pre-encoded bytes, so it is N-A here.
+The SDK encodes the object into proto, so this suite runs only where there is a real object->proto
+path: rust, python, typescript and java. .NET, C++ and pure-Go ingest only pre-encoded bytes, so they
+are N-A here -- the bytes-ingestion suite covers their proto path.
 """
 
 from zerobus_test_runner import gate, scenario
@@ -79,16 +80,12 @@ def null_vs_unset(s):
     )
 
 
-# A lone surrogate (unpaired UTF-16 half) can't be a proto3 string. On these four SDKs the harness's
-# protobuf-JSON parse refuses it before the SDK, so nothing reaches the wire -- that is what this
-# checks. typescript and java pass it to the SDK and mis-handle it today, so they are excluded until
-# fixed.
-REJECTS_SURROGATE = gate(
-    formats=["proto"], transports=["grpc"], sdks=["rust", "python", "purego", "cpp"]
-)
-
-
-@scenario(applies=REJECTS_SURROGATE)
+# A lone surrogate (unpaired UTF-16 half) can't be a proto3 string. This runs on the object-encoding
+# SDKs like the rest of the suite; .NET, C++ and pure-Go ingest pre-encoded bytes, so it is N-A
+# there. On rust and python the harness's protobuf-JSON parse refuses the surrogate before the SDK,
+# so nothing reaches the wire. typescript and java pass it to the SDK, which mis-handles it today, so
+# they FAIL here until fixed.
+@scenario(applies=PROTO)
 def lone_surrogate_rejected(s):
     st = s.sdk.create_stream(schema="all_types_record")
     s.sdk.ingest(st, {"string_col": "\ud800"})

@@ -55,19 +55,24 @@ def test_supported_but_unwired_reports_not_wired_not_unsupported():
     assert c2.state is State.NOT_WIRED and "no conformance harness" in c2.reason
 
 
-def test_dotnet_proto_is_preencoded_and_na_for_object_scenarios():
-    # .NET proto ingests only pre-encoded bytes (issue #1329). It stays wired + PREENCODED, but an
-    # object-record scenario (the only kind today) is N-A on it: it has no object path. The
-    # bytes-ingestion scenarios will opt it back in.
-    assert needs_preencoded("dotnet", "grpc", "proto")
-    assert is_wired("dotnet", "grpc", "proto")
-    c = classify("dotnet", "grpc", "proto", None, SIMPLE)
-    assert c.state is State.NA and "pre-encoded bytes" in c.reason
-    # Other proto SDKs encode in their own harness, so they are not pre-encoded and they run.
-    assert not needs_preencoded("rust", "grpc", "proto")
-    assert classify("rust", "grpc", "proto", None, SIMPLE).runs
-    # .NET JSON is a plain pass-through (object/string path), not pre-encoded, so it runs.
+def test_bytes_only_proto_sdks_are_preencoded_and_na_for_object_scenarios():
+    # .NET, C++ and pure-Go all have a bytes-only proto ingest API (no typed/object message), so the
+    # harness must not encode on their behalf (issue #1329). Each stays wired + PREENCODED, but an
+    # object-record scenario is N-A on it: it has no object path. The bytes-ingestion scenarios opt
+    # them back in.
+    for sdk in ("dotnet", "cpp", "purego"):
+        assert needs_preencoded(sdk, "grpc", "proto"), sdk
+        assert is_wired(sdk, "grpc", "proto"), sdk
+        c = classify(sdk, "grpc", "proto", None, SIMPLE)
+        assert c.state is State.NA and "pre-encoded bytes" in c.reason, sdk
+    # SDKs with a real object->proto encoder (rust, python, typescript, java) are not pre-encoded and
+    # they run.
+    for sdk in ("rust", "python", "typescript", "java"):
+        assert not needs_preencoded(sdk, "grpc", "proto"), sdk
+        assert classify(sdk, "grpc", "proto", None, SIMPLE).runs, sdk
+    # JSON is a plain pass-through (string path) on the bytes-only SDKs that wire it, not pre-encoded.
     assert not needs_preencoded("dotnet", "grpc", "json")
     assert classify("dotnet", "grpc", "json", None, SIMPLE).runs
+    assert classify("purego", "grpc", "json", None, SIMPLE).runs
     # Contrast: a genuinely unsupported tuple stays UNSUPPORTED.
     assert classify("dotnet", "arrow_flight", "arrow", None, frozenset({"arrow"})).state is State.UNSUPPORTED

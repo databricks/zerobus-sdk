@@ -60,6 +60,16 @@ message CreateStreamRequest {
   bytes file_descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
   string avro_schema_json = 6;       // AVRO: Avro writer schema JSON
   bytes arrow_schema_ipc = 7;        // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
+  // JSON only: deliver each record to the SDK as a native object, so the SDK serializes it to
+  // JSON text itself. Default (false) sends the record_json string to the SDK's string ingest.
+  // Selects the SDK's object JSON ingest (Rust JsonValue, Python dict, TypeScript object); an
+  // SDK whose JSON path is string-only is gated out of these scenarios. Other formats ignore it.
+  bool json_as_object = 8;
+  // Pre-encoded (bytes-input) proto stream: the orchestrator sends each record's proto wire
+  // bytes in record_bytes and the harness forwards them to the SDK's byte-based ingest without
+  // encoding. When false (the default), a proto stream gets the record as record_json and the
+  // harness/SDK encodes it. Only meaningful for a PROTO/gRPC stream.
+  bool preencoded = 9;
 }
 
 message CreateStreamResponse {
@@ -73,13 +83,11 @@ message IngestRecordRequest {
   // record type and submits it via the SDK.
   // Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
   string record_json = 2;
-  // Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
-  // whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
-  // message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
-  // the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
-  // encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
-  // record_json otherwise -- not by checking which one is set, since record_bytes is empty for
-  // an all-default record (proto3 omits an empty bytes field).
+  // Pre-encoded record payload (proto wire bytes), supplied instead of record_json on a
+  // pre-encoded proto stream (CreateStreamRequest.preencoded). The orchestrator owns the
+  // encoding; the harness forwards these bytes to the SDK's byte-based ingest and never encodes.
+  // The stream's preencoded flag picks the field -- not a check of which one is set, since
+  // record_bytes is empty for an all-default record (proto3 omits an empty bytes field).
   bytes record_bytes = 3;
 }
 
@@ -93,8 +101,8 @@ message IngestRecordsRequest {
   // Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
   repeated string record_json = 2;
   // Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
-  // record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
-  // The stream's format picks the field, not a check of which one is set.
+  // record_json on a pre-encoded proto stream (see IngestRecordRequest and
+  // CreateStreamRequest.preencoded). The stream's preencoded flag picks the field.
   repeated bytes record_bytes = 3;
 }
 

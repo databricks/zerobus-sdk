@@ -17,7 +17,6 @@ from typing import Any, Iterable, Optional
 
 import grpc
 
-from zerobus_test_runner.capability import needs_preencoded
 from zerobus_test_runner.clients import DEFAULT_RPC_TIMEOUT_S, SdkFault
 from zerobus_test_runner.data.schemas import load_schema
 from zerobus_test_runner.errors import HarnessError
@@ -52,16 +51,21 @@ class Check:
 class Executor:
     """Walks a recorded step list for one concrete (sdk, transport, format)."""
 
-    def __init__(self, *, harness, mock, sdk: str, transport: str, fmt: str, server_endpoint: str):
+    def __init__(
+        self, *, harness, mock, sdk: str, transport: str, fmt: str, server_endpoint: str, input_mode: str = "object"
+    ):
         self._h = harness
         self._m = mock
         self._sdk = sdk
         self._transport = transport
         self._fmt = fmt
         self._endpoint = server_endpoint
+        # A bytes-input scenario pre-encodes each record to proto wire bytes and sends them in
+        # record_bytes; the harness forwards them to the SDK's byte-based ingest. Proto-only.
+        self._preencoded = input_mode == "bytes"
         self._streams: dict[int, str] = {}  # StreamRef.index -> harness stream id
-        # StreamRef.index -> encoder, present only for a stream whose SDK needs pre-encoded records
-        # (see needs_preencoded). The orchestrator encodes and the harness forwards the bytes.
+        # StreamRef.index -> encoder, present only on a pre-encoded (bytes-input) stream. The
+        # orchestrator encodes each record to proto bytes and the harness forwards them.
         self._encoders: dict[int, ProtoEncoder] = {}
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
@@ -101,6 +105,8 @@ class Executor:
                     file_descriptor_proto_bytes=art.file_descriptor_proto_bytes if self._fmt == "proto" else b"",
                     avro_schema_json=art.avro_schema_json if self._fmt == "avro" else "",
                     arrow_schema_ipc=art.arrow_schema_ipc if self._fmt == "arrow" else b"",
+                    json_as_object=step.json_as_object if self._fmt == "json" else False,
+                    preencoded=self._preencoded,
                 )
                 if fault is not None:
                     # A create failure is ALWAYS unexpected: the injected abort fires on records,
@@ -110,7 +116,7 @@ class Executor:
                     self._checks.append(Check(f"stream@{step.out.index} created", passed=False, actual=fault.message))
                     return
                 self._streams[step.out.index] = sid
-                if needs_preencoded(self._sdk, self._transport, self._fmt):
+                if self._preencoded:
                     self._encoders[step.out.index] = ProtoEncoder(art.file_descriptor_proto_bytes)
             case Ingest():
                 if self._dead(step.stream.index):
