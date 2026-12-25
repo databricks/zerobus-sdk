@@ -218,6 +218,48 @@ public class ArrowRecreateTests
 #endif
 
     [Test]
+    public void FinishRecreate_ZeroPointerAndFailedPendingClose_DisposesSource()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(IntPtr.Zero);
+        typeof(ZerobusArrowStream).GetField("_pendingClose", flags)!
+            .SetValue(stream, Task.FromException(new InvalidOperationException("close failed")));
+
+        Assert.DoesNotThrow(stream.FinishRecreate);
+        Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
+        Assert.Throws<ObjectDisposedException>(stream.FinishRecreate);
+    }
+
+    [Test]
+    public async Task ClaimedSource_AsyncCallFailsWithoutWaitingForBarrier()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusArrowStream)
+            .GetField("_lifetimeLock", flags)!.GetValue(stream)!;
+        stream.ClaimRecreate();
+        // The recreate barrier holds the write lock while earlier calls finish.
+        lifetimeLock.EnterWriteLock();
+        try
+        {
+            // Task.Run unwraps the returned task; before the fix it blocks in EnterReadLock.
+            var call = Task.Run(() => stream.FlushAsync());
+            var ex = Assert.ThrowsAsync<ZerobusException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(ex.IsRetryable, Is.False);
+            Assert.That(ex.RawMessage, Is.EqualTo("The source stream is already claimed for recreation."));
+        }
+        finally
+        {
+            lifetimeLock.ExitWriteLock();
+            stream.ReleaseRecreate();
+            ptr.SetValue(stream, IntPtr.Zero);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Test]
     public async Task RecreateOperation_AfterFailedPendingClose_RunsOnce()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

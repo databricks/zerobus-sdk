@@ -19,6 +19,11 @@ namespace Databricks.Zerobus;
 /// <see cref="GetUnackedIpcBatches()"/> before disposing, which frees unacknowledged batches.
 /// </para>
 /// <para>
+/// While <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> or its async form has
+/// claimed this stream, other calls on it fail with a non-retryable <see cref="ZerobusException"/>
+/// (<see cref="ZerobusErrorCode.InvalidState"/>).
+/// </para>
+/// <para>
 /// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
 /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>). Use
 /// <see cref="StreamAuth.OAuth(string, string)"/>, <see cref="StreamAuth.Headers(IHeadersProvider)"/>,
@@ -424,9 +429,12 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         // Claim first, so a second recreate fails at once instead of waiting for the lock.
         if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
-            throw new ZerobusException("The source stream is already claimed for recreation.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, null);
+            throw ClaimedError();
     }
+
+    private static ZerobusException ClaimedError() =>
+        new("The source stream is already claimed for recreation.",
+            isRetryable: false, ZerobusErrorCode.InvalidState, null);
 
     private void RecreateBarrier()
     {
@@ -478,8 +486,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         if (!allowRecreate && Volatile.Read(ref _recreateClaimed) != 0)
-            throw new ZerobusException("The source stream is already claimed for recreation.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, null);
+            throw ClaimedError();
         var ptr = _ptr;
         ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
         return ptr;
@@ -492,6 +499,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<T>(cancellationToken);
+        // Fail at once instead of waiting behind the recreate barrier; the check under
+        // the lock still covers a claim made after this read.
+        if (Volatile.Read(ref _recreateClaimed) != 0)
+            return Task.FromException<T>(ClaimedError());
         return WithReadLockAsync(call, cancellationToken);
     }
 
