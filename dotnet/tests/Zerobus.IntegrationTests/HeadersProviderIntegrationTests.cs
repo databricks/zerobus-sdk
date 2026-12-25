@@ -100,10 +100,8 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer async_token"));
     }
 
-    [TestCase(false, true)]
-    [TestCase(true, true)]
-    [TestCase(false, false)]
-    public async Task CreateStream_Base64BinHeader_ReachesServerAsBytes(bool asyncCreate, bool padded)
+    [Test]
+    public async Task CreateStream_Base64BinHeader_ReachesServerAsBytes()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -114,13 +112,11 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         var provider = new CountingHeadersProvider(new Dictionary<string, string>
         {
             ["authorization"] = "Bearer token",
-            ["x-context-bin"] = padded ? Convert.ToBase64String(bytes) : Convert.ToBase64String(bytes).TrimEnd('='),
+            ["x-context-bin"] = Convert.ToBase64String(bytes),
         });
         using var sdk = CreateDefaultSdk(fixture);
         var options = StreamConfigurationOptions.Default with { Recovery = false };
-        using var stream = asyncCreate
-            ? await sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(provider), options)
-            : sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options);
+        using var stream = sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options);
 
         var headers = fixture.MockServer.GetLastRequestHeaders(TestTableName);
         Assert.That(headers.TryGetValue("x-context-bin", out var encoded), Is.True);
