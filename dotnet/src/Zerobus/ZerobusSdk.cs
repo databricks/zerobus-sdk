@@ -110,6 +110,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Non-retryable for invalid input, a rejected request, or an incompatible native library ABI.
     /// </exception>
+    /// <exception cref="ArgumentException">The table name contains a NUL character.</exception>
     public static OAuthToken GetToken(
         string workspaceUrl,
         string tableName,
@@ -122,6 +123,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
         ArgumentNullException.ThrowIfNull(workspaceId);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
 
         return NativeInterop.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
     }
@@ -142,7 +144,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument or the table name is null.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid.</exception>
+    /// <exception cref="ArgumentException">The table properties or descriptor are invalid, or the table name contains a NUL character.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <example>
     /// Replacement:
@@ -180,7 +182,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The table properties or descriptor are invalid, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync with StreamAuth.OAuth(clientId, clientSecret). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -217,6 +219,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
+    /// <exception cref="ArgumentException">The table name contains a NUL character.</exception>
     [Obsolete("Use CreateJsonStream(new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public JsonZerobusStream CreateJsonStream(
         string tableName,
@@ -226,6 +229,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
 
@@ -250,6 +254,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateJsonStreamAsync(new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -262,6 +267,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
 
@@ -304,6 +310,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
@@ -330,7 +337,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The descriptor is invalid, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateProtoStreamAsync(new TableProperties(tableName, descriptorProto), StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -344,6 +351,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
@@ -471,7 +479,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument or the table name is null.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid.</exception>
+    /// <exception cref="ArgumentException">The table properties or descriptor are invalid, or the table name contains a NUL character.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <example>
     /// Replacement:
@@ -507,7 +515,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The table properties or descriptor are invalid, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync with StreamAuth.Headers(provider). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -538,6 +546,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
+    /// <exception cref="ArgumentException">The table name contains a NUL character.</exception>
     [Obsolete("Use CreateJsonStream(new TableProperties(tableName), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public JsonZerobusStream CreateJsonStreamWithHeadersProvider(
         string tableName,
@@ -546,6 +555,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(headersProvider);
 
         var stream = CreateStreamWithHeadersProviderCore(
@@ -567,6 +577,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateJsonStreamAsync(new TableProperties(tableName), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -578,6 +589,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(headersProvider);
 
         var tableProperties = new TableProperties(tableName);
@@ -613,6 +625,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(headersProvider);
 
@@ -636,7 +649,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The descriptor is invalid, or the table name contains a NUL character. Thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
     [Obsolete("Use CreateProtoStreamAsync(new TableProperties(tableName, descriptorProto), StreamAuth.Headers(headersProvider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -649,6 +662,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
+        ThrowIfTableNameHasNul(tableName, nameof(tableName));
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(headersProvider);
 
@@ -1617,14 +1631,19 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         return (options ?? StreamConfigurationOptions.Default) with { RecordType = recordType };
     }
 
+    private static void ThrowIfTableNameHasNul(string tableName, string paramName)
+    {
+        if (tableName.Contains('\0'))
+            throw new ArgumentException("TableName must not contain a NUL character.", paramName);
+    }
+
     private static void ValidateStreamConfiguration(
         TableProperties tableProperties,
         StreamConfigurationOptions? options)
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
-        if (tableProperties.TableName.Contains('\0'))
-            throw new ArgumentException("TableName must not contain a NUL character.", nameof(tableProperties));
+        ThrowIfTableNameHasNul(tableProperties.TableName, nameof(tableProperties));
 
         var descriptor = tableProperties.DescriptorProto;
         var effectiveRecordType = options?.RecordType switch

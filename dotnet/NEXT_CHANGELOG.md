@@ -41,6 +41,13 @@
   `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
   `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
+- The JSON and protobuf stream creates, sync and async, including the deprecated
+  forms, throw `ArgumentException` at the call for a `TableName` that contains a NUL
+  character. Before, the native call read the name only up to the NUL, so the stream
+  could write to a different table. This is a behavior change: such a call created a
+  stream before and now throws. `ZerobusSdk.GetToken` also rejects a table name with
+  a NUL character. Before, it minted a token for the name up to the NUL.
+  Migration: remove the NUL from the table name.
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
@@ -254,11 +261,6 @@
 
 ### Bug Fixes
 
-- The JSON and protobuf stream creates, sync and async, including the deprecated
-  forms, throw `ArgumentException` at the call for a `TableName` that contains a NUL
-  character. Before, the native call read the name only up to the NUL, so the stream
-  could write to a different table. This is a behavior change: such a call created a
-  stream before and now throws. Migration: remove the NUL from the table name.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for

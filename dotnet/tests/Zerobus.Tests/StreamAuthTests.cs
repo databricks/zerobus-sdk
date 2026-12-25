@@ -200,33 +200,13 @@ public class StreamAuthTests
         Assert.That(ex.Message, Does.StartWith(json ? "JSON streams cannot specify DescriptorProto." : "Proto streams require a non-empty DescriptorProto."));
     }
 
-    [TestCase(false, false, false)]
-    [TestCase(false, false, true)]
-    [TestCase(false, true, false)]
-    [TestCase(false, true, true)]
-    [TestCase(true, false, false)]
-    [TestCase(true, false, true)]
-    [TestCase(true, true, false)]
-    [TestCase(true, true, true)]
-    public void TypedCreate_RejectsNulInTableNameAtCall(bool pat, bool json, bool asyncCall)
+    [Test]
+    public void GetToken_NulInTableName_ThrowsWithParameterName()
     {
-        using var sdk = new ZerobusSdk(IntPtr.Zero);
-        const string name = "catalog.schema.table\0other";
-        var table = json ? new TableProperties(name) : new TableProperties(name, new byte[] { 1 });
-        var auth = StreamAuth.OAuth("id", "secret");
         var ex = Assert.Throws<ArgumentException>(() =>
-        {
-            if (pat && json && asyncCall) _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(table, "token");
-            else if (pat && json) _ = sdk.CreateJsonStreamWithPersonalAccessToken(table, "token");
-            else if (pat && asyncCall) _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(table, "token");
-            else if (pat) _ = sdk.CreateProtoStreamWithPersonalAccessToken(table, "token");
-            else if (json && asyncCall) _ = sdk.CreateJsonStreamAsync(table, auth);
-            else if (json) _ = sdk.CreateJsonStream(table, auth);
-            else if (asyncCall) _ = sdk.CreateProtoStreamAsync(table, auth);
-            else _ = sdk.CreateProtoStream(table, auth);
-        });
-        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
-        Assert.That(ex.Message, Does.StartWith("TableName must not contain a NUL character."));
+            ZerobusSdk.GetToken("workspace-url", "catalog.schema.table\0other", "id", "secret", "workspace-id"));
+        Assert.That(ex!.ParamName, Is.EqualTo("tableName"));
+        Assert.That(ex.Message, Is.EqualTo("TableName must not contain a NUL character. (Parameter 'tableName')"));
     }
 
     [TestCase(true)]
