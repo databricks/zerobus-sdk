@@ -245,6 +245,65 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void RecordBatch_Serialize_RejectsStructChildNameMismatch()
+    {
+        // Same child types, swapped names: without the name check the values would silently swap.
+        var schemaType = new StructType(new[]
+        {
+            new Field("credit", new Decimal128Type(10, 2), false),
+            new Field("debit", new Decimal128Type(10, 2), false),
+        });
+        var dataType = new StructType(new[]
+        {
+            new Field("debit", new Decimal128Type(10, 2), false),
+            new Field("credit", new Decimal128Type(10, 2), false),
+        });
+        var schema = new Schema.Builder().Field(new Field("item", schemaType, false)).Build();
+        var children = new IArrowArray[]
+        {
+            new Decimal128Array.Builder(new Decimal128Type(10, 2)).Append(1m).Build(),
+            new Decimal128Array.Builder(new Decimal128Type(10, 2)).Append(2m).Build(),
+        };
+        var item = new StructArray(dataType, 1, children, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { item }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Column 0 ('item') has type " +
+            "Struct<debit: Decimal128(10, 2), credit: Decimal128(10, 2)>, " +
+            "but the schema field has Struct<credit: Decimal128(10, 2), debit: Decimal128(10, 2)>."));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_AcceptsMapEntriesWithDifferentNames()
+    {
+        // Arrow gives map entry and entry-child names no meaning, so only the key and value types matter.
+        var mapType = new MapType(StringType.Default, Int64Type.Default, false, false);
+        var schema = new Schema.Builder().Field(new Field("items", mapType, false)).Build();
+        var entryType = new StructType(new[]
+        {
+            new Field("k", StringType.Default, false),
+            new Field("v", Int64Type.Default, false),
+        });
+        var entries = new StructArray(entryType, 1, new IArrowArray[]
+        {
+            new StringArray.Builder().Append("a").Build(),
+            new Int64Array.Builder().Append(1L).Build(),
+        }, ArrowBuffer.Empty, 0, 0);
+        var map = new MapArray(mapType, 1,
+            new ArrowBuffer.Builder<int>().AppendRange([0, 1]).Build(), entries, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { map }, 1);
+
+        using var back = ArrowIpc.DeserializeBatch(ArrowIpc.SerializeBatch(batch).ToArray());
+
+        var backMap = (MapArray)back!.Column(0);
+        var first = (StructArray)backMap.GetSlicedValues(0);
+        Assert.That(((StringArray)first.Fields[0]).GetString(0), Is.EqualTo("a"));
+        Assert.That(((Int64Array)first.Fields[1]).GetValue(0), Is.EqualTo(1L));
+    }
+
+    [Test]
     public void RecordBatch_Serialize_RejectsMapValueDataTypeMismatch()
     {
         var type = new MapType(StringType.Default, new Decimal128Type(10, 2), false, false);

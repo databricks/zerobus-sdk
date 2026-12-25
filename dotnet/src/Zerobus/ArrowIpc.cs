@@ -118,7 +118,7 @@ internal static class ArrowIpc
                 ValidateSingleChild(data, list.ValueDataType, column, name);
                 break;
             case MapType map:
-                ValidateSingleChild(data, map.KeyValueType, column, name);
+                ValidateMapEntry(data, map, column, name);
                 break;
             case StructType structure:
                 ValidateChildFields(data, structure.Fields, column, name);
@@ -140,6 +140,24 @@ internal static class ArrowIpc
     {
         ValidateChildCount(data, 1, column, name);
         ValidateArrayData(data.Children[0], expected, column, name);
+    }
+
+    // Map entry and entry-child names carry no meaning in Arrow, so compare the entry's key and
+    // value types by role, not by name.
+    private static void ValidateMapEntry(ArrayData data, MapType map, int column, string name)
+    {
+        ValidateChildCount(data, 1, column, name);
+        var entries = data.Children[0];
+        if (entries.DataType is not StructType entryType ||
+            entryType.Fields.Count != 2 ||
+            !ArrowTypesEqual(entryType.Fields[0].DataType, map.KeyField.DataType) ||
+            !ArrowTypesEqual(entryType.Fields[1].DataType, map.ValueField.DataType))
+        {
+            throw InvalidBatch(
+                $"Column {column} ('{name}') has nested data of type {FormatDataType(entries.DataType)}, " +
+                $"but the schema expects {FormatDataType(map.KeyValueType)}.");
+        }
+        ValidateArrayChildren(entries, map.KeyValueType, column, name);
     }
 
     private static void ValidateChildFields(ArrayData data, IReadOnlyList<Field> fields, int column, string name)
@@ -204,6 +222,8 @@ internal static class ArrowIpc
         if (left.Count != right.Count) return false;
         for (var i = 0; i < left.Count; i++)
         {
+            // A name-only mismatch would silently swap the children's values.
+            if (!string.Equals(left[i].Name, right[i].Name, StringComparison.Ordinal)) return false;
             if (!ArrowTypesEqual(left[i].DataType, right[i].DataType)) return false;
         }
         return true;
@@ -235,7 +255,7 @@ internal static class ArrowIpc
     };
 
     private static string FormatFields(IReadOnlyList<Field> fields) =>
-        string.Join(", ", fields.Select(field => FormatDataType(field.DataType)));
+        string.Join(", ", fields.Select(field => $"{field.Name}: {FormatDataType(field.DataType)}"));
 
     private static ZerobusException InvalidBatch(string message) =>
         new ZerobusException(message, isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
