@@ -102,8 +102,13 @@ internal static class NativeInterop
     // that unwritten gRPC value as OK on a failed call.
     private static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
     {
+        return new ZerobusException(message, isRetryable, ToErrorCode(errorCode), errorCode == 0 ? null : grpcCode);
+    }
+
+    private static ZerobusErrorCode ToErrorCode(int errorCode)
+    {
         // Native code values come from ZEROBUS_ERROR_* in rust/ffi/zerobus.h.
-        var code = errorCode switch
+        return errorCode switch
         {
             1 => ZerobusErrorCode.ChannelCreation,
             2 => ZerobusErrorCode.CreateStream,
@@ -129,7 +134,6 @@ internal static class NativeInterop
             22 => ZerobusErrorCode.Unknown,
             _ => ZerobusErrorCode.Unknown,
         };
-        return new ZerobusException(message, isRetryable, code, errorCode == 0 ? null : grpcCode);
     }
 
     /// <summary>
@@ -1363,6 +1367,72 @@ internal static class NativeInterop
             TaskScheduler.Default);
 
         return tcs.Task;
+    }
+
+    private static readonly nuint StreamStatsSize = (nuint)Marshal.SizeOf<CStreamStats>();
+
+    /// <summary>
+    /// Reads a snapshot of the stream counters. Frees the native error message.
+    /// </summary>
+    public static StreamStats StreamGetStats(IntPtr streamPtr)
+    {
+        var result = CResult.Create();
+        var native = new CStreamStats { StructSize = StreamStatsSize };
+        bool success;
+        try
+        {
+            success = NativeMethods.StreamGetStats(streamPtr, ref native, ref result);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw StatsRequireNewerFfi(ex);
+        }
+        if (!success)
+            ThrowIfFailed(ref result);
+
+        return ToStreamStats(ref native);
+    }
+
+    internal static ZerobusException StatsRequireNewerFfi(EntryPointNotFoundException exception) =>
+        new(
+            $"The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: {exception.Message}. GetStats needs zerobus-ffi {NativeLogBridge.RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false,
+            ZerobusErrorCode.InvalidArgument,
+            null);
+
+    // Frees LastErrorMessage and clears it, so the struct holds no native memory after the call.
+    internal static StreamStats ToStreamStats(ref CStreamStats native)
+    {
+        string? message = null;
+        if (native.LastErrorMessage != IntPtr.Zero)
+        {
+            try
+            {
+                message = Marshal.PtrToStringUTF8(native.LastErrorMessage);
+            }
+            finally
+            {
+                NativeMethods.FreeErrorMessage(native.LastErrorMessage);
+                native.LastErrorMessage = IntPtr.Zero;
+            }
+        }
+
+        LastStreamError? lastError = null;
+        if (native.HasLastError)
+        {
+            lastError = new LastStreamError(
+                message ?? string.Empty,
+                native.LastErrorRetryable,
+                DateTimeOffset.FromUnixTimeMilliseconds(native.LastErrorTimestampMs),
+                ToErrorCode(native.LastErrorCode),
+                native.LastErrorGrpcCode < 0 ? null : native.LastErrorGrpcCode);
+        }
+
+        return new StreamStats(
+            native.RecordsInFlight,
+            native.HasLastAckedOffset ? native.LastAckedOffset : null,
+            native.Reconnects,
+            lastError);
     }
 
     /// <summary>

@@ -296,6 +296,37 @@ internal unsafe struct CLogRecord
 }
 
 /// <summary>
+/// Stream counters written by zerobus_stream_get_stats. Matches CStreamStats in
+/// zerobus.h. Zero it and set StructSize to the full size before the call. The
+/// caller frees a non-null LastErrorMessage with zerobus_free_error_message.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CStreamStats
+{
+    public nuint StructSize;
+    public ulong RecordsInFlight;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasLastAckedOffset;
+
+    public long LastAckedOffset;    // 0 when HasLastAckedOffset is false
+    public ulong Reconnects;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasLastError;
+
+    public int LastErrorCode;       // ZEROBUS_ERROR_*
+    public int LastErrorGrpcCode;   // -1 when there is no error
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool LastErrorRetryable;
+
+    public long LastErrorTimestampMs;
+    public IntPtr LastErrorMessage; // char*, freed with zerobus_free_error_message
+    public nuint Reserved0;
+}
+
+/// <summary>
 /// Callback signature for the headers provider.
 /// Matches: void (*HeadersProviderCallback)(void* user_data, CHeaders* out)
 /// </summary>
@@ -391,6 +422,7 @@ internal static class FfiStructKind
     internal const int ArrowBatchArray = 8;
     internal const int SchemaFetchOptions = 13;
     internal const int StreamStat = 14;
+    internal const int StreamStats = 13;
 }
 
 /// <summary>
@@ -637,6 +669,10 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_is_closed")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool StreamIsClosed(IntPtr stream);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_get_stats")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool StreamGetStats(IntPtr stream, ref CStreamStats output, ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_free")]
     public static extern void StreamFree(IntPtr stream);

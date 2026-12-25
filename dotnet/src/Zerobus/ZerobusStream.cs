@@ -37,6 +37,22 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(NativeMethods.StreamIsClosed);
     }
 
+    /// <summary>
+    /// (Beta) Returns a snapshot of the stream's counters.
+    /// </summary>
+    /// <remarks>
+    /// Each call takes a new snapshot and does not consume data. It does not wait
+    /// for the server. It works after <see cref="Close()"/> until the stream is
+    /// disposed, and waits while a close is pending. Safe to call from any thread,
+    /// including during ingest. This API is Beta and can change in a minor release.
+    /// </remarks>
+    /// <exception cref="ZerobusException">Thrown if the native library cannot read the counters.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    public StreamStats GetStats()
+    {
+        return WithReadLock(NativeInterop.StreamGetStats);
+    }
+
     // ── Single-record ingestion ──────────────────────────────────────────
 
     /// <summary>

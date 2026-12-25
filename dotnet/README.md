@@ -602,6 +602,26 @@ catch (ZerobusException)
 }
 ```
 
+#### `GetStats` (Beta)
+
+Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
+`LastAckedOffset` (`null` before the first acknowledgment), `Reconnects`, and
+`LastError` (`null` when there is none). It does not wait for the server and does
+not consume data. It works after `Close()` until the stream is disposed. Each field
+is read separately, so a snapshot taken during ingest can mix values from slightly
+different moments. This API is Beta and can change in a minor release.
+
+```csharp
+foreach (var record in records)
+    stream.IngestRecord(record);
+stream.Flush();
+
+var stats = stream.GetStats();
+Console.WriteLine($"in flight {stats.RecordsInFlight}, last acked {stats.LastAckedOffset}");
+if (stats.LastError is { } error)
+    Console.WriteLine($"last error {error.ErrorCode} at {error.Timestamp}: {error.Message}");
+```
+
 #### `Close` / `Dispose` / `DisposeAsync`
 
 `Close()` gracefully closes the stream (flushes first) but keeps the stream
@@ -1243,6 +1263,7 @@ dotnet/
 │       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
+│       ├── StreamStats.cs                     # GetStats snapshot types (Beta)
 │       ├── TableProperties.cs                 # Table name + optional descriptor
 │       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/

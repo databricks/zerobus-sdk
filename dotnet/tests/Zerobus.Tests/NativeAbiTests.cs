@@ -27,6 +27,7 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.LogRecord, Marshal.SizeOf<CLogRecord>());
         AssertSize(FfiStructKind.ArrowStreamConfigurationOptions, Marshal.SizeOf<CArrowStreamConfigurationOptions>());
         AssertSize(FfiStructKind.ArrowBatchArray, Marshal.SizeOf<CArrowBatchArray>());
+        AssertSize(FfiStructKind.StreamStats, Marshal.SizeOf<CStreamStats>());
     }
 
     [Test]

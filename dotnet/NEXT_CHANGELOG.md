@@ -223,6 +223,11 @@
   return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
   Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
   This adds a dependency on Apache.Arrow 18.0.0 or later; see Breaking Changes.
+- Added `GetStats()` (Beta) on `ZerobusStream`, `JsonZerobusStream` and
+  `ProtoZerobusStream`. It returns a `StreamStats` snapshot with records in
+  flight, the last acknowledged offset, completed reconnects, and the last error
+  the stream recorded. It works after `Close()` until the stream is disposed.
+  Part of [#1143](https://github.com/databricks/zerobus-sdk/issues/1143).
 
 ### Deprecations
 
@@ -468,6 +473,11 @@
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
+- Added `GetStats()` (Beta) on `ZerobusStream` and `TypedZerobusStream`, and
+  the `StreamStats` and `LastStreamError` classes. Tracks the new FFI function
+  `zerobus_stream_get_stats`, which needs zerobus-ffi 2.0.0 or later. A library
+  that lacks the export gets a non-retryable `ZerobusException` that names the
+  required FFI version.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version
