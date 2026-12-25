@@ -234,8 +234,7 @@ public class ArrowRecreateTests
     public async Task ClaimedSource_CallsFailWithoutWaitingForBarrier()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var stream = new ZerobusArrowStream(IntPtr.Zero);
         var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusArrowStream)
             .GetField("_lifetimeLock", flags)!.GetValue(stream)!;
         stream.ClaimRecreate();
@@ -248,6 +247,7 @@ public class ArrowRecreateTests
             {
                 () => stream.FlushAsync(), () => Task.Run(stream.Flush),
                 () => stream.CloseAsync(), () => Task.Run(stream.Close),
+                () => Task.Run(() => stream.IngestIpcBatch([])), () => Task.Run(() => stream.IsClosed()),
             })
             {
                 var task = Task.Run(call);
@@ -261,7 +261,6 @@ public class ArrowRecreateTests
         {
             lifetimeLock.ExitWriteLock();
             stream.ReleaseRecreate();
-            ptr.SetValue(stream, IntPtr.Zero);
             await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
     }
