@@ -87,9 +87,11 @@ sealed class AckLogger : IAckCallback
   included: an async call can still wait on the calling thread for that stream's lock. Hand
   that work to another thread, for example with `Task.Run`. Two callbacks that dispose each
   other's streams can deadlock. Do not wait in a callback for anything the closing or
-  disposing thread holds. Dispose waits for a callback that is already running; a callback can
-  still run after close returns. `RecreateStream` waits for a close that is still running, but
-  after that it does not wait for a running callback of the source stream.
+  disposing thread holds. The free of the last native handle that shares the callback waits
+  for a callback that is already running; a callback can still run after close returns.
+  `RecreateStream` waits for a close that is still running, but after that it does not wait for
+  a running callback of the source stream. The recreated stream shares the callback, so the
+  source's disposal can return first; the free of the last of the two streams waits.
 - An exception thrown by a callback is caught, reported through the configured SDK logger when
   set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
 - The SDK keeps the callback alive until the stream is disposed. A callback that references its
@@ -875,14 +877,17 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 
 `CloseAsync`, `Dispose` and `DisposeAsync` wait for running async native operations.
 `CloseAsync` and `DisposeAsync` also block the caller thread until running sync calls return.
-`Dispose` and `DisposeAsync` also block the caller thread until a running ack callback returns,
-even when close already returned at `CallbackMaxWaitTime`.
+When `Dispose` or `DisposeAsync` frees the last native handle that shares the ack callback,
+it also blocks the caller thread until a running callback returns, even when close already
+returned at `CallbackMaxWaitTime`. A stream made by `RecreateStream` shares the callback, so
+the source's disposal can return first; the free of the last of the two streams waits.
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
 (about ten minutes with the default timeout), plus close overhead. With an ack callback, close
 also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
 `Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
-blocking. Its final free still blocks the caller thread until a running ack callback returns.
+blocking. Its final free of that last handle still blocks the caller thread until a running
+ack callback returns.
 If every wait for a close was canceled and that close fails, disposal frees the
 stream and then reports the failure.
 
@@ -961,7 +966,12 @@ callback still registers at Error. Two consequences:
   inline on the SDK thread that ran the callback, not through that queue, so a slow
   provider delays that thread. `SetLoggerFactory` also waits for these logs when
   they use the old factory. They use the factory set in the load context that
-  created the stream.
+  created the stream. Without a factory they go to `System.Diagnostics.Trace`, on
+  the same thread.
+- A logging provider or `Trace` listener that handles these ack-callback failure
+  logs must not call the SDK, and should hand slow work to another thread, because
+  it runs where the callback ran. This applies only to this path: native logs come
+  from their own thread.
 - A slow provider fills the queue. Events then drop, with one warning at most
   once per second. The warning arrives only when Warning is enabled on
   `Databricks.Zerobus.Native`.

@@ -39,11 +39,13 @@ namespace Databricks.Zerobus;
 /// <c>DisposeAsync</c> included: an async call can still wait on the calling thread for that
 /// stream's lock. Hand that work to another thread, for example with <c>Task.Run</c>. Two
 /// callbacks that dispose each other's streams can deadlock. Do not wait for
-/// anything that the thread closing or disposing the stream holds: dispose and the finalizer
-/// wait for a running callback, so either can block them. A running callback can still run
-/// after close returns. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> waits for a
-/// close that is still running, but after that it does not wait for a running callback of the
-/// source stream.
+/// anything that the thread closing or disposing the stream holds: the free of the last native
+/// handle that shares the callback, by dispose or the finalizer, waits for a running callback,
+/// so the callback can block it. A running callback can still run after close returns.
+/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> waits for a close that is still
+/// running, but after that it does not wait for a running callback of the source stream. The
+/// recreated stream shares the callback, so the source's disposal can return before a running
+/// callback does; the free of the last of the two streams waits for it.
 /// </para>
 /// <para>
 /// An exception thrown by a callback is caught by the SDK, reported through the configured SDK

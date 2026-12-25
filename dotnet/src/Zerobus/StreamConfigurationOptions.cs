@@ -205,8 +205,10 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum time a closing stream waits for queued <see cref="IAckCallback"/> calls to finish.
     /// Queued calls can still start after close returns, until the stream is disposed. A callback
-    /// that is already running is not stopped: it can still run after close returns, and dispose
-    /// waits for it. <c>null</c> uses the native default of 5 seconds.
+    /// that is already running is not stopped: it can still run after close returns, and the free
+    /// of the last native handle that shares the callback waits for it. A recreated stream shares
+    /// the callback, so the source's disposal can return first. <c>null</c> uses the native
+    /// default of 5 seconds.
     /// <see cref="Timeout.InfiniteTimeSpan"/> removes the queued-callback wait bound. This is the
     /// only duration option that accepts this negative value. <see cref="TimeSpan.Zero"/> gives
     /// the wait no time. Values are truncated to whole milliseconds; a positive value below 1 ms

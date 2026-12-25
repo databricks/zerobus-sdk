@@ -501,9 +501,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// the default timeout), because close flushes again. With an ack callback, close also waits
     /// up to <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> for queued callbacks;
     /// <see cref="Timeout.InfiniteTimeSpan"/> removes that bound. The timeout does not stop a
-    /// callback that is already running, so disposal waits for it to return. This also applies
-    /// after close returned at its deadline, or after the stream failed: the free then blocks the
-    /// calling thread until the running callback returns. If every close wait was canceled,
+    /// callback that is already running. The free of the last native handle that shares the
+    /// callback waits for it to return. This also applies after close returned at its deadline,
+    /// or after the stream failed: that free then blocks the calling thread until the running
+    /// callback returns. When a recreated stream shares the callback, this stream's disposal can
+    /// return first, and the free of the other stream waits instead. If every close wait was canceled,
     /// disposal reports a close failure after freeing the stream.
     /// </remarks>
     public void Dispose()
@@ -515,8 +517,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="Dispose()" path="/summary"/>
     /// <remarks>
     /// <inheritdoc cref="Dispose()" path="/remarks/node()"/>
-    /// Waits asynchronously for canceled async native operations. The final free still blocks the
-    /// calling thread until a running ack callback returns.
+    /// Waits asynchronously for canceled async native operations. When it frees the last native
+    /// handle that shares the ack callback, the final free still blocks the calling thread until a
+    /// running callback returns.
     /// </remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()
