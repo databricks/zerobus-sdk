@@ -1613,9 +1613,12 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
 /// this call. If that wait runs out, close publishes anyway, so every earlier async
 /// ingest that has not yet queued its batch (still waiting for its turn or for capacity)
-/// fails with `ZEROBUS_ERROR_INVALID_STATE`. The close then has no time
-/// left: it succeeds only if the batches it covers are already acknowledged, and otherwise
-/// reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
+/// fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is still
+/// running: close interrupts it and reports its trigger, typically
+/// `ZEROBUS_ERROR_CONNECTION_TIMEOUT`, even if the covered batches are durable. Otherwise
+/// close succeeds only if the batches it covers are acknowledged by the deadline, and
+/// else reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can
+/// add up to 500 ms after the budget before the callback runs.
 /// A wait or flush still running when close starts can fail; use the close result
 /// instead. Do not race synchronous calls with this close. On failure,
 /// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
