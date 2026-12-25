@@ -59,7 +59,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Ingest in a loop, then call <see cref="Flush()"/> once. Do not wait per batch.</para>
     /// </remarks>
-    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata).</param>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata), and each column's type must match its schema field, including nested child types.</param>
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ZerobusException">
@@ -87,13 +87,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// group of N ingest tasks, then flush.
     /// </para>
     /// </remarks>
-    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata).</param>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata), and each column's type must match its schema field, including nested child types.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
     /// <exception cref="ZerobusException">
-    /// The returned task reports an operation failure, or a batch that cannot be written as Arrow IPC
-    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>). An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// The returned task reports an operation failure, or the batch is invalid or cannot be written as
+    /// Arrow IPC (<see cref="ZerobusErrorCode.InvalidArgument"/>). An <see cref="ZerobusErrorCode.InvalidSchema"/>
     /// error describes the stream, not the batch; keep the batch.
     /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
