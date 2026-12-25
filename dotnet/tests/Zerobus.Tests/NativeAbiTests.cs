@@ -31,6 +31,15 @@ public class NativeAbiTests
     }
 
     [Test]
+    public void SchemaFetchOptions_LayoutMatchesNative()
+    {
+        Assert.That(Marshal.OffsetOf<CSchemaFetchOptions>(nameof(CSchemaFetchOptions.StructSize)).ToInt32(), Is.Zero);
+        Assert.That(Marshal.OffsetOf<CSchemaFetchOptions>(nameof(CSchemaFetchOptions.TimeoutMs)).ToInt32(), Is.EqualTo(IntPtr.Size));
+        Assert.That(Marshal.OffsetOf<CSchemaFetchOptions>(nameof(CSchemaFetchOptions.Reserved0)).ToInt32(), Is.EqualTo(IntPtr.Size + 4));
+        Assert.That(CSchemaFetchOptions.Create(5).Reserved0, Is.Zero);
+    }
+
+    [Test]
     public void IdpToken_LayoutMatchesNative()
     {
         Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.StructSize)).ToInt32(), Is.Zero);

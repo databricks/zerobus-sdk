@@ -182,6 +182,7 @@ internal static class NativeInterop
     /// Fetches a protobuf schema from Unity Catalog asynchronously. The callback runs on an SDK
     /// runtime thread and passes the owned native schema to <paramref name="fromHandle"/>, which
     /// must free it on failure. A failed schedule or native error faults the returned task.
+    /// A native library without the export throws at the call.
     /// </summary>
     /// <remarks>
     /// The inputs are copied by Rust before this method returns. The callback frees its GCHandle once.
@@ -222,7 +223,13 @@ internal static class NativeInterop
         callbackHandle = GCHandle.Alloc(callbackDelegate);
 
         var result = CResult.Create();
-        if (!NativeMethods.ProtoSchemaFetchAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeProtoSchemaFetchForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.ProtoSchemaFetchAsync(
                 workspaceUrl,
                 tableName,
                 clientId,
@@ -230,7 +237,18 @@ internal static class NativeInterop
                 CSchemaFetchOptions.Create(timeoutMs),
                 callbackDelegate,
                 IntPtr.Zero,
-                ref result))
+                ref result);
+        }
+        catch (Exception e)
+        {
+            // The call did not reach the native code, so the callback never runs.
+            callbackHandle.Free();
+            if (e is EntryPointNotFoundException missing)
+                throw ProtoSchemaFetchRequiresNewerFfi(missing);
+            throw;
+        }
+
+        if (!scheduled)
         {
             // The callback does not run when scheduling fails, so this path owns the handle.
             var ex = ToException(ref result)
@@ -241,6 +259,18 @@ internal static class NativeInterop
 
         return tcs.Task;
     }
+
+#if DEBUG
+    // Runs inside the fetch scheduling try, just before the P/Invoke.
+    internal static Action? BeforeProtoSchemaFetchForTest;
+#endif
+
+    // The zerobus-ffi version that adds zerobus_proto_schema_fetch_async.
+    internal const string ProtoSchemaFetchRequiredFfiVersion = NativeLogBridge.RequiredFfiVersion;
+
+    internal static ZerobusException ProtoSchemaFetchRequiresNewerFfi(EntryPointNotFoundException exception) =>
+        new($"The loaded zerobus_ffi native library does not export zerobus_proto_schema_fetch_async: {exception.Message}. zerobus_proto_schema_fetch_async needs zerobus-ffi {ProtoSchemaFetchRequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
 
     /// <summary>
     /// Creates a stream with OAuth credentials asynchronously.

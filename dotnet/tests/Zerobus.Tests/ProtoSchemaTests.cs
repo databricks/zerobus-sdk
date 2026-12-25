@@ -1,3 +1,4 @@
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -163,6 +164,57 @@ public class ProtoSchemaTests
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.TokenFetch));
         Assert.That(ex.IsRetryable, Is.True);
     }
+
+    [Test]
+    public void FetchAsyncCanceledWaitDisposesLateSchema()
+    {
+        var fetch = new TaskCompletionSource<ProtoSchema>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var task = ProtoSchema.AwaitFetchAsync(fetch.Task, cts.Token);
+
+        cts.Cancel();
+        Assert.ThrowsAsync<TaskCanceledException>(async () => await task);
+
+        var late = ProtoSchema.FromUnityCatalogJson(TableJson);
+        fetch.SetResult(late);
+        SpinWait.SpinUntil(() => IsDisposed(late), TimeSpan.FromSeconds(10));
+        Assert.That(IsDisposed(late), Is.True);
+    }
+
+    private static bool IsDisposed(ProtoSchema schema)
+    {
+        try
+        {
+            schema.EncodeJson("""{"id":1}""");
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
+    }
+
+#if DEBUG
+    // Uses the DEBUG-only NativeInterop test hook.
+    [Test]
+    public void FetchAsyncMissingExportReportsRequiredFfi()
+    {
+        try
+        {
+            NativeInterop.BeforeProtoSchemaFetchForTest = () => throw new EntryPointNotFoundException();
+            var ex = Assert.Throws<ZerobusException>(() =>
+                ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "secret"));
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(ex.Message, Does.Contain("does not export zerobus_proto_schema_fetch_async:")
+                .And.Contain($"zerobus-ffi {NativeInterop.ProtoSchemaFetchRequiredFfiVersion} or later"));
+        }
+        finally
+        {
+            NativeInterop.BeforeProtoSchemaFetchForTest = null;
+        }
+    }
+#endif
 
 #if DEBUG
     // Uses the DEBUG-only ProtoSchema test hooks.

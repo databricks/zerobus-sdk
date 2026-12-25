@@ -66,7 +66,10 @@ public sealed class ProtoSchema : IDisposable
     /// <exception cref="ArgumentOutOfRangeException">
     /// <see cref="SchemaFetchOptions.Timeout"/> is not greater than zero or exceeds 4,294,967,295 ms; thrown at the call.
     /// </exception>
-    /// <exception cref="ZerobusException">The returned task reports a fetch or conversion failure.</exception>
+    /// <exception cref="ZerobusException">
+    /// The returned task reports a fetch or conversion failure. Thrown at the call, not retryable,
+    /// when the loaded native library is older than zerobus-ffi 2.0.0 and has no fetch export.
+    /// </exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the task is canceled and the HTTP requests continue.</exception>
     public static Task<ProtoSchema> FetchAsync(
         string workspaceUrl,
@@ -241,7 +244,7 @@ public sealed class ProtoSchema : IDisposable
     }
 
     // A cancel only ends the wait. The continuation disposes a schema that the fetch delivers later.
-    private static Task<ProtoSchema> AwaitFetchAsync(Task<ProtoSchema> fetchTask, CancellationToken cancellationToken)
+    internal static Task<ProtoSchema> AwaitFetchAsync(Task<ProtoSchema> fetchTask, CancellationToken cancellationToken)
     {
         return cancellationToken.CanBeCanceled
             ? AwaitCancellableFetchAsync(fetchTask, cancellationToken)

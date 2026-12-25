@@ -472,7 +472,9 @@
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
   and `SchemaFetchOptions` with `Timeout`. Tracks the new FFI function
-  `zerobus_proto_schema_fetch_async`.
+  `zerobus_proto_schema_fetch_async`, which needs zerobus-ffi 2.0.0 or later. With an
+  older native library, `FetchAsync` throws a non-retryable `ZerobusException` that
+  names the required version.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

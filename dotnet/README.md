@@ -67,8 +67,8 @@ needs `USE CATALOG` and `USE SCHEMA` on the parents and `SELECT` on the table. T
 workspace URL must use `https`. `http` is accepted only for a loopback IP address,
 for tests. `SchemaFetchOptions.Timeout` sets the timeout for each HTTP
 request. The default is 30 seconds. The fetch sends two requests (token, then
-table), so `FetchAsync` can take up to twice the timeout: 60 seconds by default. See the `ProtoSchema` API reference for errors and
-cancellation.
+table), so `FetchAsync` can take up to twice the timeout: 60 seconds by
+default. See the `ProtoSchema` API reference for errors and cancellation.
 
 Alternative: if your code already has the table JSON from
 `GET /api/2.1/unity-catalog/tables/{table}`, where `{table}` is the full
@@ -799,6 +799,9 @@ public sealed class SchemaFetchOptions
   `FetchAsync` throws `ArgumentOutOfRangeException` at the call.
 - `FetchAsync` throws `ArgumentNullException` for a null argument, `ArgumentException` for
   a NUL character or an empty client ID or secret, at the call.
+- `FetchAsync` needs zerobus-ffi 2.0.0 or later. With an older native library it
+  throws a non-retryable `ZerobusException` (`InvalidArgument`) at the call that
+  names the required version.
 - Cancellation ends the task with `OperationCanceledException`. A token that is already
   canceled starts no native work. Cancellation does not stop the HTTP requests. A schema
   that the fetch delivers after cancellation is disposed by the SDK.
