@@ -454,9 +454,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Awaits a native create task. After a canceled wait, the cancel-path continuation is the only owner of a
-    /// stream the create still delivers, and disposes it. A failed create releases <paramref name="ack"/>;
-    /// a stream that the caller receives takes over that reference.
+    /// Awaits a native gRPC create task. A failed create releases <paramref name="ack"/>; a stream that the
+    /// caller receives takes over that reference. After a canceled wait, a stream the create still delivers
+    /// is disposed with that reference.
     /// </summary>
     private static Task<IntPtr> AwaitStreamCreationAsync(
         Task<IntPtr> createTask,
@@ -477,15 +477,28 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 TaskScheduler.Default);
         }
 
+        return AwaitStreamCreationAsync(
+            createTask, cancellationToken, ptr => new ZerobusStream(ptr, ack).DisposeAsync());
+    }
+
+    /// <summary>
+    /// Awaits a native create task. After a canceled wait, the cancel-path continuation is the only owner of a
+    /// stream the create still delivers, and disposes it with <paramref name="dispose"/>.
+    /// </summary>
+    private static Task<IntPtr> AwaitStreamCreationAsync(
+        Task<IntPtr> createTask,
+        CancellationToken cancellationToken,
+        Func<IntPtr, ValueTask> dispose)
+    {
         return cancellationToken.CanBeCanceled
-            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken, ack)
+            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken, dispose)
             : createTask;
     }
 
     private static async Task<IntPtr> AwaitCancellableStreamCreationAsync(
         Task<IntPtr> createTask,
         CancellationToken cancellationToken,
-        AckCallbackRegistration? ack)
+        Func<IntPtr, ValueTask> dispose)
     {
         try
         {
@@ -494,14 +507,13 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         catch (OperationCanceledException)
         {
             _ = createTask.ContinueWith(
-                static (t, state) =>
+                t =>
                 {
                     if (t.IsCompletedSuccessfully)
-                        _ = DisposeAbandonedStreamAsync(t.Result, (AckCallbackRegistration?)state);
+                        _ = DisposeAbandonedStreamAsync(t.Result, dispose);
                     else if (t.IsFaulted)
                         _ = t.Exception;
                 },
-                ack,
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -509,11 +521,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
     }
 
-    private static async Task DisposeAbandonedStreamAsync(IntPtr streamPtr, AckCallbackRegistration? ack)
+    private static async Task DisposeAbandonedStreamAsync(IntPtr streamPtr, Func<IntPtr, ValueTask> dispose)
     {
         try
         {
-            await new ZerobusStream(streamPtr, ack).DisposeAsync().ConfigureAwait(false);
+            await dispose(streamPtr).ConfigureAwait(false);
         }
         catch
         {
@@ -1499,6 +1511,81 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 cancellationToken));
     }
 
+    /// <summary>
+    /// Creates an Arrow Flight stream that ingests Arrow IPC record batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
+    /// </remarks>
+    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
+    /// <returns>A new <see cref="ZerobusArrowStream"/> ready for IPC ingestion.</returns>
+    /// <exception cref="ZerobusException">The stream cannot be created (auth failure, invalid schema, unreachable server, etc.), or the native library rejects an option such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.</exception>
+    /// <exception cref="ArgumentException">The schema is empty, or the table name contains a NUL character.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public ZerobusArrowStream CreateArrowStream(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateArrowStream(tableProperties, auth, options);
+
+        var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+        var streamPtr = NativeArrowInterop.CreateStreamWithAuth(
+            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
+
+        return new ZerobusArrowStream(streamPtr);
+    }
+
+    /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
+    /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration. <c>null</c> uses the native defaults.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <returns>A task that completes with a new <see cref="ZerobusArrowStream"/>.</returns>
+    /// <exception cref="ZerobusException">The returned task reports a create failure, including an option the native library rejects, such as <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null. Thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The schema is empty, or the table name contains a NUL character. Thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range. Thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues, and a stream it delivers is disposed.</exception>
+    public Task<ZerobusArrowStream> CreateArrowStreamAsync(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ValidateArrowStream(tableProperties, auth, options);
+        return CreateArrowStreamCoreAsync(tableProperties, auth, options, cancellationToken);
+    }
+
+    private async Task<ZerobusArrowStream> CreateArrowStreamCoreAsync(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+
+        var createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
+            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        GC.KeepAlive(this);
+        GC.KeepAlive(tableProperties);
+        var streamPtr = await AwaitStreamCreationAsync(
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr).DisposeAsync()).ConfigureAwait(false);
+
+        return new ZerobusArrowStream(streamPtr);
+    }
+
     private ZerobusStream CreateStreamWithAuthCore(
         TableProperties tableProperties,
         StreamAuth auth,
@@ -1844,6 +1931,35 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         if (value is { } span && span != Timeout.InfiniteTimeSpan && span < TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(
                 "options", value, "CallbackMaxWaitTime must be non-negative or Timeout.InfiniteTimeSpan.");
+    }
+
+    private static void ValidateArrowStream(
+        ArrowTableProperties tableProperties,
+        StreamAuth auth,
+        ArrowStreamConfigurationOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
+        ArgumentNullException.ThrowIfNull(auth);
+        ThrowIfHasNul(tableProperties.TableName, nameof(tableProperties), "TableName");
+
+        if (tableProperties.SchemaIpc.IsEmpty)
+            throw new ArgumentException("Arrow streams require a non-empty SchemaIpc.", nameof(tableProperties));
+
+        if (options is null)
+            return;
+
+        ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
+        ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));
+        ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
+        ValidateDuration(options.FlushTimeout, nameof(options.FlushTimeout));
+        ValidateDuration(options.ConnectionTimeout, nameof(options.ConnectionTimeout));
+        ValidateDuration(options.StreamPausedMaxWaitTime, nameof(options.StreamPausedMaxWaitTime));
+
+        if (options.IpcCompression is { } compression && !Enum.IsDefined(compression))
+            throw new ArgumentOutOfRangeException("options", compression, "IpcCompression is not a known value.");
+        if (options.DictionaryHandling is { } handling && !Enum.IsDefined(handling))
+            throw new ArgumentOutOfRangeException("options", handling, "DictionaryHandling is not a known value.");
     }
 
     private static void ValidateDuration(TimeSpan? value, string propertyName)

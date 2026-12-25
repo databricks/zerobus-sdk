@@ -980,6 +980,56 @@ replacement stream or an exception. Await the result to learn the outcome.
 Except for `CloseAsync`, passing no token (or `CancellationToken.None`) adds no
 extra cancellation task or registration.
 
+### Arrow Flight streams (Beta)
+
+`ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` open an Arrow Flight stream.
+The SDK takes Arrow IPC bytes. It does not build Arrow arrays. Create the schema bytes
+with an Arrow library, then pass them in `ArrowTableProperties`.
+
+```csharp
+using var stream = await sdk.CreateArrowStreamAsync(
+    new ArrowTableProperties("catalog.schema.table", schemaIpc),
+    StreamAuth.OAuth(clientId, clientSecret));
+
+for (var i = 0; i < batchCount; i++)
+{
+    stream.IngestIpcBatch(batchIpc); // Queues the batch. Do not wait per batch.
+}
+
+await stream.FlushAsync(); // One flush for all queued batches.
+```
+
+- `ZerobusArrowStream` is thread-safe.
+- Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
+  Use OAuth, a headers provider or federated auth.
+- A flush is sure to include only ingest calls that have returned, or whose `IngestIpcBatchAsync`
+  task has completed; a pending task may not be included. Await the ingest tasks before you flush.
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestIpcBatchAsync` calls. Each
+  pending call keeps its decoded batch in memory, so await each group of N ingest tasks, then flush.
+  Offsets can be assigned in a different order than the calls.
+- `Dispose` waits for pending operations and closes the stream before freeing it. If close
+  fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
+
+#### `ArrowStreamConfigurationOptions`
+
+A `null` field keeps the native default. Durations must be non-negative. They are truncated to
+whole milliseconds; a positive value below 1 ms becomes zero.
+
+| Property | Default | Description |
+| --- | --- | --- |
+| `MaxInflightBatches` | 1,000 | Batches sent but not acknowledged; it does not bound pending async calls. Range 1–2,305,843,009,213,693,951 on 64-bit and 1–536,870,911 on 32-bit. Out-of-range values fail creation with a non-retryable `ZerobusException` (`InvalidArgument`) |
+| `Recovery` | `true` | Enable reconnects; also enables first-open retries when `CreateRetries` is null |
+| `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
+| `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
+| `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
+| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. Zero fails fast |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `FlushTimeout` | 5 minutes | Flush timeout |
+| `ConnectionTimeout` | 30 seconds | Connection timeout |
+| `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |
+| `IpcCompression` | `Zstd` | Compression for each IPC batch |
+| `DictionaryHandling` | `Hydrate` | Expand dictionary columns; `Resend` or `Delta` with dictionary columns fail creation with `InvalidSchema` |
+
 ## Logging
 
 The Rust core logs through the native `log`/`tracing` stack. By default it writes

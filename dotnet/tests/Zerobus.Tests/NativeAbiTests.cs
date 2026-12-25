@@ -25,6 +25,8 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.IdpToken, Marshal.SizeOf<CIdpToken>());
         AssertSize(FfiStructKind.StreamAuth, Marshal.SizeOf<CStreamAuth>());
         AssertSize(FfiStructKind.LogRecord, Marshal.SizeOf<CLogRecord>());
+        AssertSize(FfiStructKind.ArrowStreamConfigurationOptions, Marshal.SizeOf<CArrowStreamConfigurationOptions>());
+        AssertSize(FfiStructKind.ArrowBatchArray, Marshal.SizeOf<CArrowBatchArray>());
     }
 
     [Test]
