@@ -33,7 +33,8 @@ type StreamParams struct {
 	// (e.g. token mint). When nil, the stream is opened without an auth header.
 	HeadersProvider HeadersProvider
 	// OnRPCStart, when set, runs once headers are resolved, just before the stream
-	// RPC starts. It does not run if header resolution fails or ctx is already done.
+	// RPC starts. It does not run if header resolution fails or if the ctx passed
+	// to Open is already done when the headers return.
 	OnRPCStart func()
 }
 
