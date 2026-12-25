@@ -316,25 +316,30 @@ internal static class ArrowIpc
         var buffers = data.Buffers;
         var rows = (long)data.Length;
         if (buffers.Length > 0 && buffers[0].Length > Padded((rows + 7) / 8)) return false;
+        var typeId = data.DataType.TypeId;
+        var isBinary = typeId is ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.LargeBinary or ArrowTypeId.LargeString;
+        var isList = typeId is ArrowTypeId.List or ArrowTypeId.Map or ArrowTypeId.LargeList;
+        // 0 = the type has no offsets buffer.
+        var offsetSize = typeId switch
+        {
+            ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList => 8,
+            ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.List or ArrowTypeId.Map => 4,
+            _ => 0,
+        };
         long? sizedBuffer = data.DataType switch
         {
             FixedWidthType fixedWidth => (rows * fixedWidth.BitWidth + 7) / 8,
             StructType => null,
             FixedSizeListType => null,
-            _ => data.DataType.TypeId switch
+            _ => typeId switch
             {
-                ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.List or ArrowTypeId.Map => (rows + 1) * 4,
-                ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList => (rows + 1) * 8,
                 ArrowTypeId.Null => null,
+                _ when offsetSize > 0 => (rows + 1) * offsetSize,
                 _ => -1,
             },
         };
         if (sizedBuffer == -1) return false;
         if (sizedBuffer is { } bytes && buffers.Length > 1 && buffers[1].Length > Padded(bytes)) return false;
-        var typeId = data.DataType.TypeId;
-        var isBinary = typeId is ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.LargeBinary or ArrowTypeId.LargeString;
-        var isList = typeId is ArrowTypeId.List or ArrowTypeId.Map or ArrowTypeId.LargeList;
-        var offsetSize = typeId is ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList ? 8 : 4;
         long childRows = -1;
         if (isBinary || isList)
         {
