@@ -11,6 +11,257 @@ pub mod arrow_c_data {
     };
 }
 
+/// Submit-order admission for native stream calls. This is not a public SDK API.
+#[doc(hidden)]
+pub mod ffi_admission {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+    use tokio::sync::{Mutex, OwnedMutexGuard};
+    use tokio::time::Instant;
+
+    pub(crate) type Queue = Mutex<()>;
+    type Waiter = Pin<Box<dyn Future<Output = OwnedMutexGuard<()>> + Send>>;
+
+    /// A place in the fair admission queue, reserved before the task is spawned.
+    pub struct Ticket {
+        turn: Turn,
+    }
+
+    /// A place in the admission queue with a submission time for deadline accounting.
+    pub struct TimedTicket {
+        issued_at: Instant,
+        ticket: Ticket,
+    }
+
+    enum Turn {
+        Ready(OwnedMutexGuard<()>),
+        Waiting(Waiter),
+        Empty,
+    }
+
+    impl Ticket {
+        pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
+            Self {
+                turn: Self::reserve(queue),
+            }
+        }
+
+        fn reserve(queue: &Arc<Queue>) -> Turn {
+            if let Ok(guard) = Arc::clone(queue).try_lock_owned() {
+                return Turn::Ready(guard);
+            }
+            // Cooperative-budget exhaustion must not stop the first poll before
+            // Tokio registers this waiter. Callbacks can run on Tokio workers.
+            let mut waiter: Waiter =
+                Box::pin(tokio::task::unconstrained(Arc::clone(queue).lock_owned()));
+            // Tokio queues mutex waiters on their first poll. Register on the
+            // caller thread so task scheduling cannot change submission order.
+            let mut context = Context::from_waker(futures::task::noop_waker_ref());
+            match waiter.as_mut().poll(&mut context) {
+                Poll::Ready(guard) => Turn::Ready(guard),
+                Poll::Pending => Turn::Waiting(waiter),
+            }
+        }
+
+        /// Wait until all earlier admissions have finished.
+        pub async fn wait(mut self) -> OwnedMutexGuard<()> {
+            match std::mem::replace(&mut self.turn, Turn::Empty) {
+                Turn::Ready(guard) => guard,
+                Turn::Waiting(waiter) => waiter.await,
+                Turn::Empty => unreachable!("admission ticket was already consumed"),
+            }
+        }
+
+        fn poll_turn(&mut self, cx: &mut Context<'_>) -> Poll<OwnedMutexGuard<()>> {
+            match &mut self.turn {
+                Turn::Ready(_) => match std::mem::replace(&mut self.turn, Turn::Empty) {
+                    Turn::Ready(guard) => Poll::Ready(guard),
+                    _ => unreachable!("admission ticket changed while polling"),
+                },
+                Turn::Waiting(waiter) => match waiter.as_mut().poll(cx) {
+                    Poll::Ready(guard) => {
+                        self.turn = Turn::Empty;
+                        Poll::Ready(guard)
+                    }
+                    Poll::Pending => Poll::Pending,
+                },
+                Turn::Empty => unreachable!("admission ticket was already consumed"),
+            }
+        }
+
+        /// Waits for the turn until `deadline`. On expiry, return the ticket with its
+        /// waiter still queued so a state-changing caller can release it after publishing.
+        pub(crate) async fn wait_until(
+            mut self,
+            deadline: Instant,
+        ) -> Result<OwnedMutexGuard<()>, Self> {
+            match tokio::time::timeout_at(deadline, std::future::poll_fn(|cx| self.poll_turn(cx)))
+                .await
+            {
+                Ok(guard) => Ok(guard),
+                Err(_) => Err(self),
+            }
+        }
+    }
+
+    impl TimedTicket {
+        pub(crate) fn issue(queue: &Arc<Queue>) -> Self {
+            let issued_at = Instant::now();
+            Self {
+                issued_at,
+                ticket: Ticket::issue(queue),
+            }
+        }
+
+        /// When the call was submitted. Async deadlines count from here.
+        pub(crate) fn issued_at(&self) -> Instant {
+            self.issued_at
+        }
+
+        /// Wait until all earlier admissions have finished, with no deadline.
+        pub(crate) async fn wait(self) -> OwnedMutexGuard<()> {
+            self.ticket.wait().await
+        }
+
+        /// Waits for the turn until `deadline`. On expiry, return the ticket with its
+        /// waiter still queued so a state-changing caller can release it after publishing.
+        pub(crate) async fn wait_until(
+            self,
+            deadline: Instant,
+        ) -> Result<OwnedMutexGuard<()>, Self> {
+            match self.ticket.wait_until(deadline).await {
+                Ok(guard) => Ok(guard),
+                Err(ticket) => Err(Self {
+                    issued_at: self.issued_at,
+                    ticket,
+                }),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn exhausted_cooperative_budget_still_reserves_a_turn() {
+            let queue = Arc::new(Queue::default());
+            let head = Ticket::issue(&queue);
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            let first = Ticket::issue(&queue);
+            tokio::task::yield_now().await;
+            let second = Ticket::issue(&queue);
+            drop(head);
+            let first_guard = tokio::select! {
+                biased;
+                guard = first.wait() => guard,
+                _guard = second.wait() => panic!("later ticket acquired first"),
+            };
+            drop(first_guard);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn timed_ticket_records_submission_before_waiting() {
+            let queue = Arc::new(Queue::default());
+            let head = Ticket::issue(&queue);
+            let submitted_at = Instant::now();
+            let timed = TimedTicket::issue(&queue);
+            tokio::time::advance(std::time::Duration::from_secs(5)).await;
+            assert_eq!(timed.issued_at(), submitted_at);
+            drop(head);
+            drop(timed.wait_until(Instant::now()).await.ok().unwrap());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn expired_turn_stays_queued_until_dropped() {
+            let queue = Arc::new(Queue::default());
+            let head = Ticket::issue(&queue);
+            let expired = TimedTicket::issue(&queue);
+            let issued_at = expired.issued_at();
+            let later = Ticket::issue(&queue);
+            let expired = match expired.wait_until(Instant::now()).await {
+                Err(ticket) => ticket,
+                Ok(_) => panic!("ticket acquired while the head turn was held"),
+            };
+
+            drop(head);
+            assert_eq!(expired.issued_at(), issued_at);
+            let expired_wait = expired.ticket.wait();
+            let later_wait = later.wait();
+            tokio::pin!(expired_wait);
+            tokio::pin!(later_wait);
+            let expired_guard = tokio::select! {
+                biased;
+                guard = &mut expired_wait => guard,
+                _guard = &mut later_wait => panic!("later ticket passed the expired turn"),
+            };
+            drop(expired_guard);
+            drop(later_wait.await);
+        }
+
+        #[tokio::test]
+        async fn queued_panic_and_held_panic_release_their_turns() {
+            let queue = Arc::new(Queue::default());
+            let first = Ticket::issue(&queue);
+            let middle = Ticket::issue(&queue);
+            let last = Ticket::issue(&queue);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _middle = middle;
+                panic!("injected scheduling panic");
+            }))
+            .is_err());
+            let guard = first.wait().await;
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = guard;
+                panic!("injected admission panic");
+            }))
+            .is_err());
+            drop(last.wait().await);
+            drop(Ticket::issue(&queue).wait().await);
+        }
+    }
+}
+
+/// Reserve the next FFI admission turn before spawning an asynchronous operation.
+#[doc(hidden)]
+pub fn arrow_admission_ticket(stream: &crate::ZerobusArrowStream) -> ffi_admission::Ticket {
+    stream.ffi_admission_ticket()
+}
+
+/// Reserves a timed Arrow FFI admission turn for flush or close.
+#[doc(hidden)]
+pub fn arrow_admission_ticket_timed(
+    stream: &crate::ZerobusArrowStream,
+) -> ffi_admission::TimedTicket {
+    stream.ffi_admission_ticket_timed()
+}
+
+/// Reserve the next FFI admission turn for a gRPC stream before spawning an async call.
+#[doc(hidden)]
+pub fn grpc_admission_ticket(stream: &crate::ZerobusStream) -> ffi_admission::Ticket {
+    stream.ffi_admission_ticket()
+}
+
+/// Reserve a timed gRPC FFI admission turn for an async flush.
+#[doc(hidden)]
+pub fn grpc_admission_ticket_timed(stream: &crate::ZerobusStream) -> ffi_admission::TimedTicket {
+    stream.ffi_admission_ticket_timed()
+}
+
+/// Flush a gRPC stream in submission order. The turn wait and the acknowledgment wait
+/// share one `flush_timeout_ms` budget counted from `ticket`'s submission.
+#[doc(hidden)]
+pub async fn flush_grpc_stream_ordered(
+    stream: &crate::ZerobusStream,
+    ticket: ffi_admission::TimedTicket,
+) -> crate::ZerobusResult<()> {
+    stream.flush_ordered(ticket).await
+}
+
 /// Stops Arrow stream background work without flushing and waits for shutdown to complete.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
@@ -22,7 +273,27 @@ pub async fn abort_arrow_stream_and_wait(stream: &crate::ZerobusArrowStream) {
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::ZerobusResult<()> {
-    stream.close_for_ffi().await
+    stream.close_for_ffi(None).await
+}
+
+/// Flush in submission order. The wait and the admission share one `flush_timeout_ms`
+/// budget counted from `ticket`'s submission.
+#[doc(hidden)]
+pub async fn flush_arrow_stream_ordered(
+    stream: &crate::ZerobusArrowStream,
+    ticket: ffi_admission::TimedTicket,
+) -> crate::ZerobusResult<()> {
+    stream.flush_ordered(ticket).await
+}
+
+/// Close in submission order. The admission shares the close deadline counted from
+/// `ticket`'s submission.
+#[doc(hidden)]
+pub async fn close_arrow_stream_ordered(
+    stream: &crate::ZerobusArrowStream,
+    ticket: ffi_admission::TimedTicket,
+) -> crate::ZerobusResult<()> {
+    stream.close_for_ffi(Some(ticket)).await
 }
 
 /// Marks that an Arrow stream may retain foreign Arrow C Data owners.
@@ -39,15 +310,27 @@ pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> b
     stream.has_ingested_c_data()
 }
 
-/// Recreates an Arrow stream from a snapshot already checked by a binding.
+/// Configuration captured from an Arrow stream for a binding's recreate operation.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
-pub async fn recreate_arrow_stream_from_batches(
+pub struct ArrowRecreateSource(crate::sdk::ArrowRecreateSource);
+
+/// Captures the source configuration without retaining the stream.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub fn capture_arrow_recreate_source(stream: &crate::ZerobusArrowStream) -> ArrowRecreateSource {
+    ArrowRecreateSource(crate::sdk::ArrowRecreateSource::capture(stream))
+}
+
+/// Recreates an Arrow stream from captured configuration and checked batches.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn recreate_arrow_stream_from_source(
     sdk: &crate::ZerobusSdk,
-    stream: &crate::ZerobusArrowStream,
+    source: ArrowRecreateSource,
     batches: Vec<crate::RecordBatch>,
 ) -> crate::ZerobusResult<crate::ZerobusArrowStream> {
-    sdk.recreate_arrow_stream_from_batches(stream, batches)
+    sdk.recreate_arrow_stream_from_source(source.0, batches)
         .await
 }
 

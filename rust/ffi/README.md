@@ -183,24 +183,38 @@ columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
-`zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async`
-re-send the unacknowledged batches of a closed Arrow stream. The synchronous call
-rejects an open source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects
-a source that imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
-The async call rejects C Data already imported at scheduling first, without a callback;
-otherwise an open source fails in the callback. Do not race a synchronous call with
-source ingestion or free. For an async call, do not ingest into the source until the
-callback runs, and do not race scheduling with free. After the async call returns, the
-caller may free the source at any time, including in the callback; the pending recreate
-keeps its own reference. The caller must still free the source.
-The new stream uses the source's table, options, and auth callback with its `user_data`;
-`free_user_data` runs after the last of these streams is freed. Success means the re-sent
-batches are queued, not necessarily durable; flush the new stream to confirm durability.
-After success, recover from the new stream; recreating from the same source again re-sends
-its batches. A failed recreation can have re-sent batches already; a retry can send them
-twice. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
+`zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async` re-send
+the unacknowledged batches of a closed Arrow stream. The synchronous call rejects an open
+source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects a source that
+imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. The async call
+rejects C Data already imported at scheduling first, without a callback; otherwise an open
+source fails in the callback. To recreate a C Data source, use the `_with_copy` forms
+below. Do not race a synchronous call with source ingestion or free. For an async call, do
+not ingest into the source until the callback runs, and do not race scheduling with free.
+After the async call returns, the caller may free the source at any time, including in the
+callback; the pending recreate keeps its own reference. The caller must still free the
+source. The new stream uses the source's table, options, and auth callback with its
+`user_data`; `free_user_data` runs after the last of these streams is freed. Success means
+the re-sent batches are queued, not necessarily durable; flush the new stream to confirm
+durability. After success, recover from the new stream; recreating from the same source
+again re-sends its batches. A failed recreation can have re-sent batches already; a retry
+can send them twice. To retry after a failure, keep the source until the callback reports
+success. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
 close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
 that work to another thread.
+
+`zerobus_sdk_recreate_arrow_stream_with_copy` and
+`zerobus_sdk_recreate_arrow_stream_with_copy_async` are Beta: their names and shapes may
+change. They recreate a closed source that imported C Data by copying unacknowledged batches
+through Arrow IPC into SDK-owned buffers before replay. The copy needs memory for the
+unacknowledged data and temporary IPC buffers, and more when batches share a dictionary:
+each copied batch carries its own copy of it. A copy failure returns
+`ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing. IPC-only sources are replayed without an
+extra copy. The async form reports an open source, C Data included, in its callback with
+`ZEROBUS_ERROR_INVALID_STATE`. Free of a C Data source waits until a pending async copy
+finishes. To retry after a failure, keep the source until the callback reports
+success. The ownership, racing, `user_data`, durability and retry rules above apply to the
+`_with_copy` forms, including no synchronous call on an SDK runtime thread.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
@@ -212,11 +226,14 @@ invalid result size is not written. The IPC ingest
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
-return, so the caller can then release the IPC bytes. Calls run concurrently, so offsets
-can follow a different order than the calls. A callback offset means the batch is queued,
-not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush,
-close or wait, to another thread. Arrow free is permitted from a completion callback under
-its documented restrictions.
+return, so the caller can then release the IPC bytes. Sequential async ingest, flush and
+close calls on one stream are admitted in submission order: a call is ordered after every
+such call on the same stream that returned before it started, on any thread. Concurrent
+calls from different threads have no defined relative order. Their callbacks can run in a
+different order. A callback offset means the batch is queued, not durable. Callbacks run
+on SDK runtime threads; hand blocking FFI work, such as flush, close or wait, to another
+thread. Arrow free is permitted from a completion callback under its documented
+restrictions.
 
 `zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
 `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
@@ -239,26 +256,47 @@ decodes IPC bytes or imports C Data before the capacity wait and retains the dec
 imported data until admission. Bound your scheduling window: for example, wait for
 callbacks and flush every N batches before scheduling more.
 
-Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
-every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
-successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
-`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
-call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
-Flush and close cover only ingests that have an offset when they start. Call close only
-after every other call on the handle has returned or called back: a wait or flush still
-running when close starts fails, so use the close result instead.
+Free does not flush, and it drops unacknowledged batches. To keep the data, call
+`zerobus_arrow_stream_close` after every ingest callback has run, or wait for a successful
+`zerobus_arrow_stream_close_async` callback. A successful async close covers every earlier
+async ingest that succeeded. Check each ingest callback: a failed ingest is not kept.
+Wait for callbacks of ingests that may still be starting on other threads. Then free the
+stream. If close fails, read `zerobus_arrow_stream_get_unacked_batches` before free, not
+from inside a callback, or call `zerobus_arrow_stream_get_unacked_batches_async` and free
+in its callback.
+An async flush or close covers earlier sequentially submitted async ingests that succeed,
+even if their callbacks have not run. The wait for earlier calls and the operation share
+one `flush_timeout_ms` budget, counted from the call.
+`zerobus_arrow_stream_wait_for_offset_async` takes no turn: it waits only for the
+acknowledgment, within its own `flush_timeout_ms`, so an acknowledged offset succeeds at
+once. If the budget runs out before a flush gets its turn, the flush covers nothing and
+reports the flush timeout, or the stream's own error if the stream has failed. If the
+budget runs out before a close gets its turn, close publishes anyway, so every earlier
+async ingest that has not yet queued its batch (still waiting for its turn or for
+capacity) fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is
+still running: close interrupts it and reports the error that started it, such as
+`ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
+`ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
+batches are durable. Otherwise close succeeds only if the batches it covers are
+acknowledged by the deadline, and else reports the flush timeout
+(`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the budget
+before the callback runs. A wait or flush still running when close starts can fail; use
+the close result instead. Synchronous calls are not ordered with async calls. Before a
+synchronous flush or close, wait for all earlier ingest callbacks.
 
-For an IPC-only stream, pending operations still run after free, and the
-stream runs with them, headers-provider and token callbacks included, until the
-last one completes. Without a `free_user_data` hook, nothing tells the caller
-when `user_data` is safe to free. To free it, pass a `free_user_data` hook: it
-runs only after the last headers-provider or token callback has returned. For a
-C Data stream, free aborts them: pending operations fail, except an ingest that
-already queued its batch, which still reports its offset. A headers-provider or
-token callback can still be running when free returns; `free_user_data` runs
-after it returns. Do not call any function on a handle concurrently with free.
-Already-scheduled work and its completion callbacks may continue. The header
-describes the C Data shutdown requirements.
+For an IPC-only stream, pending operations still run after free, and the stream
+runs with them, headers-provider and token callbacks included, until the last
+one completes. Without a `free_user_data` hook, nothing tells the caller when
+`user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs
+only after the last headers-provider or token callback has returned. For a C
+Data stream, free aborts them: pending operations fail, except an ingest that
+already queued its batch, which still reports its offset, and a pending
+`zerobus_sdk_recreate_arrow_stream_with_copy_async`: free waits for its copy,
+and the recreate then continues. A headers-provider or token callback can still
+be running when free returns; `free_user_data` runs after it returns. Do not
+call any function on a handle concurrently with free. Already-scheduled work and
+its completion callbacks may continue. The header describes the C Data shutdown
+requirements.
 
 ## Cross-compilation
 
@@ -459,10 +497,20 @@ discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
 `struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
 layout: a new field requires a new struct and new functions. Values of keys
 ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
-decodes it. Raw binary is not supported.
+decodes it. Use `zerobus_alloc_binary_header_value(data, len)` to encode raw
+bytes for `CHeader.value`. The helper returns padded base64, including for bytes
+with NUL or non-UTF-8 values. The SDK decodes the value only under a key that
+ends in `-bin`; under other keys it is sent as base64 text. A zero length
+returns an empty string, even for NULL data. NULL data with a nonzero length,
+allocation failure, or length overflow returns NULL. Do not store a NULL value,
+which fails the call with a non-retryable error; set `error_message` instead, as
+in the example below. The SDK frees the result with `zerobus_free_headers`,
+like a value from `zerobus_alloc_cstring`. Raw binary in `CHeader.value` is not
+supported.
 
 This callback returns an empty header set. A real provider can allocate an array
-and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.
+with `zerobus_alloc_header_array`, its strings with `zerobus_alloc_cstring`, and
+`-bin` values with `zerobus_alloc_binary_header_value`.
 
 ```c
 #include <stddef.h>
@@ -478,6 +526,40 @@ static void empty_headers(void *user_data, CHeaders *out) {
     out->count = 0;
     out->error_message = NULL;
     out->struct_size = written;
+}
+```
+
+This callback returns one `-bin` header with raw bytes. On an allocation failure
+it reports a temporary error; the SDK frees the partly filled array with it.
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include "zerobus.h"
+
+static void binary_headers(void *user_data, CHeaders *out) {
+    static const uint8_t trace[] = {0x00, 0xff, 0x0d, 0x0a};
+    static const char key[] = "x-trace-bin";
+    static const char oom[] = "out of memory";
+    (void)user_data;
+    if (out == NULL) return;
+    uintptr_t written = offsetof(CHeaders, error_message) + sizeof(out->error_message);
+    if (out->struct_size < written) return;
+    out->struct_size = written;
+    CHeader *headers = zerobus_alloc_header_array(1);
+    if (headers == NULL) {
+        out->error_message = zerobus_alloc_retryable_error_message(
+            (const uint8_t *)oom, sizeof(oom) - 1);
+        return;
+    }
+    out->headers = headers;
+    out->count = 1;
+    headers[0].key = zerobus_alloc_cstring((const uint8_t *)key, sizeof(key) - 1);
+    headers[0].value = zerobus_alloc_binary_header_value(trace, sizeof(trace));
+    if (headers[0].key == NULL || headers[0].value == NULL) {
+        out->error_message = zerobus_alloc_retryable_error_message(
+            (const uint8_t *)oom, sizeof(oom) - 1);
+    }
 }
 ```
 
@@ -698,6 +780,19 @@ Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 The free rules here do not apply to Arrow or persistent stream handles; the
 close rule applies to Arrow streams too.
+
+Sequential async ingest and flush calls on one gRPC stream are admitted in submission
+order, as for Arrow streams above: a call is ordered after every such call on the same
+stream that returned before it started, on any thread. Calls that overlap have no defined
+order, and callbacks can run in a different order. An async flush covers earlier
+async ingests that succeeded, even if their callbacks have not run. Its `flush_timeout_ms`
+budget also covers its wait for that turn. If the budget runs out before the flush gets
+its turn, the flush covers nothing and fails with the flush timeout, or with the stream's
+own error if the stream has failed. `zerobus_stream_wait_for_offset_async` takes no turn.
+Close takes no turn either, so wait for the callbacks of earlier async calls before
+close. Synchronous calls, including the `*_nowait` ingests, are not ordered with async
+calls. An async flush does not cover an async ingest that started after it, and may not
+cover a synchronous or `*_nowait` ingest that started after it.
 
 ### Producer id
 

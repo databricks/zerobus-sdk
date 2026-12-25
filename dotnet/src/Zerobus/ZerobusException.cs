@@ -21,8 +21,9 @@ public sealed class ZerobusException : Exception
     {
     }
 
-    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode)
-        : base(FormatMessage(message, isRetryable))
+    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode,
+        Exception? innerException = null)
+        : base(FormatMessage(message, isRetryable), innerException)
     {
         IsRetryable = isRetryable;
         RawMessage = message;

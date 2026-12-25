@@ -201,6 +201,11 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.Throws<ObjectDisposedException>(() => _ = stream.WaitForOffsetAsync(0));
         Assert.Throws<ObjectDisposedException>(() => _ = stream.CloseAsync());
         Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedIpcBatchesAsync());
+        // Disposal is checked before the batch argument, so a null batch still reports disposal.
+        Assert.Throws<ObjectDisposedException>(() => stream.IngestBatch(null!));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestBatchAsync(null!));
+        Assert.Throws<ObjectDisposedException>(() => stream.GetUnackedBatches());
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedBatchesAsync());
         Assert.DoesNotThrow(stream.Dispose);
     }
 
@@ -213,6 +218,9 @@ public class ArrowStreamConfigurationOptionsTests
 
         Assert.ThrowsAsync<TaskCanceledException>(async () =>
             await stream.IngestIpcBatchAsync(SchemaBytes, cts.Token));
+        // Cancellation wins over serialization: the unwritable batch would fail with ZerobusException otherwise.
+        Assert.ThrowsAsync<TaskCanceledException>(async () =>
+            await stream.IngestBatchAsync(ArrowBatchTests.UnwritableBatch(), cts.Token));
     }
 
     [Test]
@@ -228,7 +236,7 @@ public class ArrowStreamConfigurationOptionsTests
         {
             var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
             Func<IntPtr, Task<long>> start = _ => operation.Task;
-            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token])!;
+            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token, null])!;
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await wait);
             ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
