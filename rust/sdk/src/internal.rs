@@ -120,6 +120,11 @@ pub mod ffi_admission {
             self.issued_at
         }
 
+        /// Wait until all earlier admissions have finished, with no deadline.
+        pub(crate) async fn wait(self) -> OwnedMutexGuard<()> {
+            self.ticket.wait().await
+        }
+
         /// Waits for the turn until `deadline`. On expiry, return the ticket with its
         /// waiter still queued so a state-changing caller can release it after publishing.
         pub(crate) async fn wait_until(
@@ -243,7 +248,7 @@ pub fn grpc_admission_ticket(stream: &crate::ZerobusStream) -> ffi_admission::Ti
 
 /// Reserve a timed gRPC FFI admission turn for an async flush.
 #[doc(hidden)]
-pub fn grpc_admission_ticket_timed(stream: &crate::ZerobusStream) -> ffi_admission::Ticket {
+pub fn grpc_admission_ticket_timed(stream: &crate::ZerobusStream) -> ffi_admission::TimedTicket {
     stream.ffi_admission_ticket_timed()
 }
 
@@ -252,7 +257,7 @@ pub fn grpc_admission_ticket_timed(stream: &crate::ZerobusStream) -> ffi_admissi
 #[doc(hidden)]
 pub async fn flush_grpc_stream_ordered(
     stream: &crate::ZerobusStream,
-    ticket: ffi_admission::Ticket,
+    ticket: ffi_admission::TimedTicket,
 ) -> crate::ZerobusResult<()> {
     stream.flush_ordered(ticket).await
 }

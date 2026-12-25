@@ -538,8 +538,8 @@ impl ZerobusStream {
 
     /// Reserves a timed FFI admission turn. Its deadline counts from the call.
     #[cfg(feature = "internal-arrow-c-data")]
-    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::ffi_admission::Ticket {
-        crate::internal::ffi_admission::Ticket::issue_timed(&self.ffi_admission)
+    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::ffi_admission::TimedTicket {
+        crate::internal::ffi_admission::TimedTicket::issue(&self.ffi_admission)
     }
 }
 

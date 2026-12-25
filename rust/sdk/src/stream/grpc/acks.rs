@@ -249,7 +249,7 @@ impl ZerobusStream {
     #[cfg(feature = "internal-arrow-c-data")]
     pub(crate) async fn flush_ordered(
         &self,
-        ticket: crate::internal::ffi_admission::Ticket,
+        ticket: crate::internal::ffi_admission::TimedTicket,
     ) -> ZerobusResult<()> {
         let submitted_at = ticket.issued_at();
         let budget = Duration::from_millis(self.options.flush_timeout_ms);
