@@ -79,7 +79,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// Returns before server acknowledgment. On an open stream with no close pending,
+    /// sequential async ingest and flush calls run in call order, so offsets follow call
+    /// order. Tasks can complete in a different order; overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="payload">The JSON record payload.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -102,7 +107,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// Returns before server acknowledgment. On an open stream with no close pending,
+    /// sequential async ingest and flush calls run in call order, so offsets follow call
+    /// order. Tasks can complete in a different order; overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="payload">The protobuf record payload.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -156,7 +166,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// The batch succeeds or fails as a unit. All records must be JSON strings. Prefer
+    /// this API in hot paths to amortize the per-call interop overhead. It returns before
+    /// server acknowledgment. On an open stream with no close pending, sequential async
+    /// ingest and flush calls run in call order, so offsets follow call order. Tasks can
+    /// complete in a different order; overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -191,7 +208,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// The batch succeeds or fails as a unit. All records must be serialized protobuf
+    /// byte arrays. Prefer this API in hot paths to amortize the per-call interop overhead.
+    /// It returns before server acknowledgment. On an open stream with no close pending,
+    /// sequential async ingest and flush calls run in call order, so offsets follow call
+    /// order. Tasks can complete in a different order; overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="records">The protobuf record byte arrays to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
