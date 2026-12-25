@@ -96,6 +96,9 @@
   kill the process later if it overcommits memory. In-flight batches allocate nothing up
   front. A multiplexed Arrow stream checks each lane's share of `max_inflight_batches` in
   `validate()`, before any lane opens.
+- Fixed an Arrow Flight `close()` that could fail with `Supervisor task panicked before close
+  finalization` when it was called during a graceful server rotation that read an error or the
+  end of the stream. The close now ends on the rotation error.
 
 ### Documentation
 
