@@ -41,6 +41,35 @@ public class NativeAbiTests
     }
 
     [Test]
+    public void ArrowStreamConfigurationOptions_LayoutMatchesNative()
+    {
+        Assert.That(Marshal.SizeOf<CArrowStreamConfigurationOptions>(), Is.EqualTo(120));
+        var offsets = new (string Name, int Offset)[]
+        {
+            (nameof(CArrowStreamConfigurationOptions.StructSize), 0),
+            (nameof(CArrowStreamConfigurationOptions.MaxInflightBatches), 8),
+            (nameof(CArrowStreamConfigurationOptions.Recovery), 16),
+            (nameof(CArrowStreamConfigurationOptions.RecoveryTimeoutMs), 24),
+            (nameof(CArrowStreamConfigurationOptions.RecoveryBackoffMs), 32),
+            (nameof(CArrowStreamConfigurationOptions.RecoveryRetries), 40),
+            (nameof(CArrowStreamConfigurationOptions.ServerLackOfAckTimeoutMs), 48),
+            (nameof(CArrowStreamConfigurationOptions.FlushTimeoutMs), 56),
+            (nameof(CArrowStreamConfigurationOptions.ConnectionTimeoutMs), 64),
+            (nameof(CArrowStreamConfigurationOptions.IpcCompression), 72),
+            (nameof(CArrowStreamConfigurationOptions.HasStreamPausedMaxWaitTimeMs), 76),
+            (nameof(CArrowStreamConfigurationOptions.StreamPausedMaxWaitTimeMs), 80),
+            (nameof(CArrowStreamConfigurationOptions.DictionaryHandling), 88),
+            (nameof(CArrowStreamConfigurationOptions.Reserved0), 92),
+            (nameof(CArrowStreamConfigurationOptions.HasCreateRetries), 96),
+            (nameof(CArrowStreamConfigurationOptions.CreateRetries), 100),
+            (nameof(CArrowStreamConfigurationOptions.StatsCallback), 104),
+            (nameof(CArrowStreamConfigurationOptions.StatsUserData), 112),
+        };
+        foreach (var (name, offset) in offsets)
+            Assert.That(Marshal.OffsetOf<CArrowStreamConfigurationOptions>(name).ToInt32(), Is.EqualTo(offset), name);
+    }
+
+    [Test]
     public void NativeFeatures_IncludePatAuth()
     {
         Assert.That(NativeMethods.FfiFeatures() & 1ul, Is.EqualTo(1ul));
