@@ -350,6 +350,74 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void RecordBatch_NestedSliceAtOffset_RoundTripsExactValuesAndNulls()
+    {
+        // Four rows; the slice keeps rows 2 and 3, so every column starts at offset 2.
+        var listType = new ListType(Int64Type.Default);
+        var list = new ListArray(listType, 4,
+            new ArrowBuffer.Builder<int>().AppendRange([0, 2, 3, 3, 6]).Build(),
+            new Int64Array.Builder().AppendRange([1L, 2L, 3L, 4L, 5L, 6L]).Build(),
+            new ArrowBuffer.BitmapBuilder().Append(true).Append(true).Append(false).Append(true).Build(),
+            1, 0);
+
+        var structType = new StructType(new List<Field> { new("x", Int64Type.Default, true) });
+        var item = new StructArray(structType, 4,
+            new IArrowArray[] { new Int64Array.Builder().Append(10).Append(20).AppendNull().Append(40).Build() },
+            new ArrowBuffer.BitmapBuilder().Append(true).Append(true).Append(true).Append(false).Build(),
+            1, 0);
+
+        var mapType = new MapType(StringType.Default, Int64Type.Default, false, false);
+        var entries = new StructArray(mapType.KeyValueType, 4, new IArrowArray[]
+        {
+            new StringArray.Builder().Append("a").Append("b").Append("c").Append("d").Build(),
+            new Int64Array.Builder().AppendRange([1L, 2L, 3L, 4L]).Build(),
+        }, ArrowBuffer.Empty, 0, 0);
+        var map = new MapArray(mapType, 4,
+            new ArrowBuffer.Builder<int>().AppendRange([0, 1, 1, 3, 4]).Build(),
+            entries, ArrowBuffer.Empty, 0, 0);
+
+        var flag = new BooleanArray.Builder().Append(true).Append(false).AppendNull().Append(true).Build();
+
+        var schema = new Schema.Builder()
+            .Field(new Field("list", listType, true))
+            .Field(new Field("item", structType, true))
+            .Field(new Field("map", mapType, false))
+            .Field(new Field("flag", BooleanType.Default, true))
+            .Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { list, item, map, flag }, 4);
+        using var slice = batch.Slice(2, 2);
+
+        using var back = ArrowIpc.DeserializeBatch(ArrowIpc.SerializeBatch(slice).ToArray());
+
+        Assert.That(back, Is.Not.Null);
+        Assert.That(back!.Length, Is.EqualTo(2));
+
+        var backList = (ListArray)back.Column(0);
+        Assert.That(backList.IsNull(0), Is.True);
+        Assert.That(backList.IsNull(1), Is.False);
+        Assert.That(((Int64Array)backList.GetSlicedValues(1)).ToArray(), Is.EqualTo(new long[] { 4, 5, 6 }));
+
+        var backItem = (StructArray)back.Column(1);
+        var x = (Int64Array)backItem.Fields[0];
+        Assert.That(backItem.IsNull(0), Is.False);
+        Assert.That(x.IsNull(0), Is.True);
+        Assert.That(backItem.IsNull(1), Is.True);
+
+        var backMap = (MapArray)back.Column(2);
+        var first = (StructArray)backMap.GetSlicedValues(0);
+        Assert.That(((StringArray)first.Fields[0]).GetString(0), Is.EqualTo("b"));
+        Assert.That(((StringArray)first.Fields[0]).GetString(1), Is.EqualTo("c"));
+        Assert.That(((Int64Array)first.Fields[1]).ToArray(), Is.EqualTo(new long[] { 2, 3 }));
+        var second = (StructArray)backMap.GetSlicedValues(1);
+        Assert.That(((StringArray)second.Fields[0]).GetString(0), Is.EqualTo("d"));
+        Assert.That(((Int64Array)second.Fields[1]).ToArray(), Is.EqualTo(new long[] { 4 }));
+
+        var backFlag = (BooleanArray)back.Column(3);
+        Assert.That(backFlag.GetValue(0), Is.Null);
+        Assert.That(backFlag.GetValue(1), Is.True);
+    }
+
+    [Test]
     public void RecordBatch_Serialize_PreSizesUnslicedBatchAndNotSliceFromZero()
     {
         using var batch = IdBatch(Enumerable.Range(0, 100_000).Select(i => (long)i).ToArray());
