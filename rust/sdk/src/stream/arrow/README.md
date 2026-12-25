@@ -139,6 +139,8 @@ when one logical batch is split into several wire messages.
 permit until it is acknowledged, removed during replay rebuilding, or moved into
 the terminal failed set.
 
+Native async ingests first take their submit-order turn and hold it through enqueue.
+
 The ingestion sequence is:
 
 1. Acquire an inflight permit before `ingest_mutex`.
@@ -336,6 +338,8 @@ finalization and wakes close waiters.
 
 Important invariants:
 
+- Native async ingest, flush, and close take the submit-order turn. Offset waits,
+  the supervisor, and terminal finalization never take it.
 - A batch is either ordered before close publication or rejected/buffered after
   the relevant lifecycle transition; it is never half-admitted.
 - A replacement sender is published only after complete replay.
