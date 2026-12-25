@@ -745,8 +745,85 @@ valid for the life of the process.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
-Build a protobuf descriptor and encode records straight from Unity Catalog
-table metadata — no pre-generated `.proto` file and no second Rust crate:
+Use `zerobus_proto_schema_fetch_async` to fetch table metadata with OAuth client
+credentials and build a schema. See the [workspace URL format](../../README.md#1-connection-urls-and-workspace-id).
+The fetch mints a workspace OAuth token with the client credentials, then reads
+the table. The principal needs `USE CATALOG` and `USE SCHEMA` on the parents and
+`SELECT` on the table. The workspace URL must use `https`; `http` is accepted only
+for a loopback IP address, for tests.
+
+Pass `NULL` options for the defaults, or a zero-initialized `CSchemaFetchOptions`
+with `struct_size = sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). A
+`struct_size` below 12 bytes (64-bit) or above 4096 bytes, a non-zero
+`reserved0`, or non-zero bytes past the known struct fail the call.
+`timeout_ms` applies to each HTTP request; 0 uses the 30-second default. The fetch sends two requests (token,
+then table), so the callback can come up to 2 x `timeout_ms` after the call
+(60 seconds by default). The fetch cannot be cancelled.
+
+```c
+typedef struct {
+    CZerobusProtoSchema *schema;
+    char error[256];
+    /* plus a mutex and condition variable, or another completion signal */
+} FetchResult;
+
+static void on_fetch(CZerobusProtoSchema *schema, const CResult *r, void *user_data) {
+    FetchResult *out = user_data;
+    out->schema = schema;
+    if (!r->success)  /* borrowed: copy, do not free */
+        snprintf(out->error, sizeof out->error, "%s", r->error_message);
+    /* signal the waiting thread; make no blocking FFI calls here */
+}
+
+FetchResult fetched = {0};
+CSchemaFetchOptions options = { .struct_size = sizeof(CSchemaFetchOptions), .timeout_ms = 10000 };
+CResult r = { .struct_size = sizeof(CResult) };
+if (!zerobus_proto_schema_fetch_async(workspace_url, table_name, client_id, client_secret,
+                                      &options, on_fetch, &fetched, &r)) {
+    zerobus_free_error_message(r.error_message);  /* no callback will run */
+    return;
+}
+/* wait for on_fetch, then: */
+if (!fetched.schema) {
+    /* fetched.error has the reason */
+    return;
+}
+uintptr_t dlen = 0;
+const uint8_t *desc = zerobus_proto_schema_descriptor_bytes(fetched.schema, &dlen);
+/* ... create the stream with desc and dlen, encode records, then
+   zerobus_proto_schema_free(fetched.schema) */
+```
+
+A false return means no callback: `ZEROBUS_ERROR_INVALID_POINTER` for a NULL
+string or callback, and `ZEROBUS_ERROR_INVALID_ARGUMENT` for a string that is
+not UTF-8 or a bad `struct_size`. Free its message with
+`zerobus_free_error_message`. Errors found after scheduling reach the callback,
+not the return value:
+
+- `ZEROBUS_ERROR_INVALID_TABLE_NAME` unless the name is `catalog.schema.table`,
+  and `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` for a malformed or non-`https` URL.
+- A failed token request: `ZEROBUS_ERROR_TOKEN_FETCH` or
+  `ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE` (both retryable), or
+  a non-retryable `ZEROBUS_ERROR_INVALID_UC_TOKEN`.
+- A failed table request: `ZEROBUS_ERROR_SCHEMA_FETCH`, retryable for network
+  errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501. A malformed
+  response or a table without columns is a non-retryable
+  `ZEROBUS_ERROR_SCHEMA_FETCH`.
+- A schema the SDK cannot convert, such as an unsupported column type:
+  non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+- A panic in the SDK: `ZEROBUS_ERROR_PANIC`.
+
+A true return means the callback runs exactly once on an SDK runtime thread,
+possibly before the call returns. Keep `user_data` valid until the callback
+runs. Blocking FFI calls, such as `zerobus_sdk_create_stream`, flush, close, or
+wait, fail with `ZEROBUS_ERROR_PANIC` in the callback; use
+`zerobus_sdk_create_stream_async` or hand that work to another thread. Free a
+successful schema with `zerobus_proto_schema_free`. The callback result and its
+error message are borrowed; copy the message during the callback and do not
+free it.
+
+Alternatively, build a protobuf descriptor and encode records from table
+metadata JSON — no pre-generated `.proto` file and no second Rust crate:
 
 ```c
 CResult r = { .struct_size = sizeof(CResult) };
