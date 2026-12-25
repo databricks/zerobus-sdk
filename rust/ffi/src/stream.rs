@@ -2916,9 +2916,9 @@ pub extern "C" fn zerobus_stream_is_closed(stream: *mut CZerobusStream) -> bool 
 ///
 /// Works after close and until free. Safe to call from any thread, including
 /// during ingest, but not while close or free runs on this handle: gRPC close
-/// takes the handle exclusively. This includes an ack callback, which close can
-/// run while it waits for acknowledgments. The Arrow and persistent getters may
-/// run during close.
+/// takes the handle exclusively. That includes a call from an ack callback,
+/// because close can run ack callbacks while it waits for acknowledgments. The
+/// Arrow and persistent getters may run during close.
 ///
 /// Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
 /// or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is

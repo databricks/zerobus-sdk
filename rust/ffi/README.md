@@ -942,10 +942,11 @@ The getters work after close, until free, and consume nothing. Call them from
 any thread, but not while free runs on the handle. The Arrow and persistent
 getters may also run during close. The gRPC getter, `zerobus_stream_get_stats`,
 may not run while `zerobus_stream_close` or `zerobus_stream_close_async` runs.
-This includes an ack callback, which close can run while it waits for
-acknowledgments. Each field is read separately, so a snapshot taken during ingest can mix values
-from slightly different moments. A recreated stream starts with fresh counters,
-so read the old handle's stats before you free it.
+That includes a call from an ack callback, because close can run ack callbacks
+while it waits for acknowledgments. Each field is read separately, so a snapshot
+taken during ingest can mix values from slightly different moments. A recreated
+stream starts with fresh counters, so read the old handle's stats before you
+free it.
 
 The stored error can differ from the code that a failing call returned. For
 example, when a server `InvalidArgument` status ends a gRPC stream,
