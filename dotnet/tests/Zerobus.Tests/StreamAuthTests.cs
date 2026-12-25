@@ -200,13 +200,22 @@ public class StreamAuthTests
         Assert.That(ex.Message, Does.StartWith(json ? "JSON streams cannot specify DescriptorProto." : "Proto streams require a non-empty DescriptorProto."));
     }
 
-    [Test]
-    public void GetToken_NulInTableName_ThrowsWithParameterName()
+    [TestCase("workspaceUrl", "Value")]
+    [TestCase("tableName", "TableName")]
+    [TestCase("clientId", "Value")]
+    [TestCase("clientSecret", "Value")]
+    [TestCase("workspaceId", "Value")]
+    public void GetToken_NulInArgument_ThrowsWithParameterName(string parameter, string name)
     {
-        var ex = Assert.Throws<ArgumentException>(() =>
-            ZerobusSdk.GetToken("workspace-url", "catalog.schema.table\0other", "id", "secret", "workspace-id"));
-        Assert.That(ex!.ParamName, Is.EqualTo("tableName"));
-        Assert.That(ex.Message, Is.EqualTo("TableName must not contain a NUL character. (Parameter 'tableName')"));
+        string Arg(string param, string value) => param == parameter ? value + "\0other" : value;
+        var ex = Assert.Throws<ArgumentException>(() => ZerobusSdk.GetToken(
+            Arg("workspaceUrl", "workspace-url"),
+            Arg("tableName", "catalog.schema.table"),
+            Arg("clientId", "id"),
+            Arg("clientSecret", "secret"),
+            Arg("workspaceId", "workspace-id")));
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex.Message, Is.EqualTo($"{name} must not contain a NUL character. (Parameter '{parameter}')"));
     }
 
     [TestCase(true)]
