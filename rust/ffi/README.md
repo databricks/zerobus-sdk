@@ -212,11 +212,14 @@ invalid result size is not written. The IPC ingest
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
-return, so the caller can then release the IPC bytes. Calls run concurrently, so offsets
-can follow a different order than the calls. A callback offset means the batch is queued,
-not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush,
-close or wait, to another thread. Arrow free is permitted from a completion callback under
-its documented restrictions.
+return, so the caller can then release the IPC bytes. Sequential async ingest, flush and
+close calls on one stream are admitted in submission order: a call is ordered after every
+such call on the same stream that returned before it started, on any thread. Concurrent
+calls from different threads have no defined relative order. Their callbacks can run in a
+different order. A callback offset means the batch is queued, not durable. Callbacks run
+on SDK runtime threads; hand blocking FFI work, such as flush, close or wait, to another
+thread. Arrow free is permitted from a completion callback under its documented
+restrictions.
 
 `zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
 `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
@@ -239,14 +242,33 @@ decodes IPC bytes or imports C Data before the capacity wait and retains the dec
 imported data until admission. Bound your scheduling window: for example, wait for
 callbacks and flush every N batches before scheduling more.
 
-Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
-every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
-successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
-`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
-call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
-Flush and close cover only ingests that have an offset when they start. Call close only
-after every other call on the handle has returned or called back: a wait or flush still
-running when close starts fails, so use the close result instead.
+Free does not flush, and it drops unacknowledged batches. To keep the data, call
+`zerobus_arrow_stream_close` after every ingest callback has run, or wait for a successful
+`zerobus_arrow_stream_close_async` callback. A successful async close covers every earlier
+async ingest that succeeded. Check each ingest callback: a failed ingest is not kept.
+Wait for callbacks of ingests that may still be starting on other threads. Then free the
+stream. If close fails, read `zerobus_arrow_stream_get_unacked_batches` before free, not
+from inside a callback, or call `zerobus_arrow_stream_get_unacked_batches_async` and free
+in its callback.
+An async flush or close covers earlier sequentially submitted async ingests that succeed,
+even if their callbacks have not run. The wait for earlier calls and the operation share
+one `flush_timeout_ms` budget, counted from the call.
+`zerobus_arrow_stream_wait_for_offset_async` takes no turn: it waits only for the
+acknowledgment, within its own `flush_timeout_ms`, so an acknowledged offset succeeds at
+once. If the budget runs out before a flush gets its turn, the flush covers nothing and
+reports the flush timeout, or the stream's own error if the stream has failed. If the
+budget runs out before a close gets its turn, close publishes anyway, so every earlier
+async ingest that has not yet queued its batch (still waiting for its turn or for
+capacity) fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is
+still running: close interrupts it and reports the error that started it, such as
+`ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
+`ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
+batches are durable. Otherwise close succeeds only if the batches it covers are
+acknowledged by the deadline, and else reports the flush timeout
+(`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the budget
+before the callback runs. A wait or flush still running when close starts can fail; use
+the close result instead. Synchronous calls are not ordered with async calls. Before a
+synchronous flush or close, wait for all earlier ingest callbacks.
 
 For an IPC-only stream, pending operations still run after free, and the
 stream runs with them, headers-provider and token callbacks included, until the
