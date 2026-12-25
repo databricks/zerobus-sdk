@@ -62,6 +62,10 @@
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
   rejects sources that imported C Data.
+- Added `zerobus_sdk_create_arrow_stream_with_auth_async` to create Arrow
+  streams without blocking, and `zerobus_arrow_stream_get_unacked_batches_async`
+  to read the unacknowledged batches of a closed or failed Arrow stream without
+  blocking, also from a callback. PAT is not supported for Arrow streams.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
 
@@ -412,6 +416,10 @@
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` for closed Arrow stream recovery; the
   `zerobus.h` change is additive.
+- Added `zerobus_sdk_create_arrow_stream_with_auth_async`, using
+  `CreateArrowStreamAsyncCallback`, and
+  `zerobus_arrow_stream_get_unacked_batches_async` with
+  `ArrowBatchArrayAsyncCallback`. The `zerobus.h` change is additive.
 
 - Appended `has_create_retries` and `create_retries` to both growable options
   structs. A caller using an older header's `struct_size` continues to work and

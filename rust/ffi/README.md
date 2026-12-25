@@ -204,10 +204,11 @@ that work to another thread.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
-`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
-`zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
-callback once. An invalid result size or stream, a NULL callback, or a scheduling panic
-returns false without a callback; an invalid result size is not written. The IPC ingest
+`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
+`zerobus_arrow_stream_close_async`, and `zerobus_arrow_stream_get_unacked_batches_async`.
+A successfully scheduled operation invokes its callback once. An invalid result size or
+stream, a NULL callback, or a scheduling panic returns false without a callback; an
+invalid result size is not written. The IPC ingest
 also returns false for null, empty or malformed IPC, a schema mismatch, or an empty batch.
 The C Data ingest returns false for invalid C Data; its schema mismatch and empty batch
 arrive in the callback, like later errors. IPC is decoded, and C Data is imported, before
@@ -217,6 +218,22 @@ not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such 
 close or wait, to another thread. Arrow free is permitted from a completion callback under
 its documented restrictions.
 
+`zerobus_sdk_create_arrow_stream_with_auth_async` takes the same inputs as
+`zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported for Arrow streams
+and returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also return
+false without a callback: a NULL, non-UTF-8 or empty table name; missing or unparseable
+schema bytes; and an options struct with a bad `struct_size`, nonzero bytes past the fields
+this library knows, a bool field that is not 0 or 1, or a nonzero `reserved0`. These fail
+in the `CreateArrowStreamAsyncCallback`: a table name that is not a valid header value, a
+schema that the create rejects, an unknown `ipc_compression` or `dictionary_handling`, and
+option values that the stream builder checks, such as `max_inflight_batches` above its
+maximum. On success the caller owns the new stream.
+`zerobus_arrow_stream_get_unacked_batches_async` reads the unacknowledged batches of a
+closed or failed stream without blocking, so it may be called from a callback. An open
+stream fails in the callback with non-retryable `ZEROBUS_ERROR_INVALID_STATE` and an empty
+array. Its `ArrowBatchArrayAsyncCallback` owns the array and frees it with
+`zerobus_arrow_free_batch_array`. Do not free the stream before that callback runs.
+
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async ingest
 decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or
 imported data until admission. Bound your scheduling window: for example, wait for
@@ -225,7 +242,8 @@ callbacks and flush every N batches before scheduling more.
 Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
 every ingest callback has run, then call `zerobus_arrow_stream_close` or wait for a
 successful `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
-`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback.
+`zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
+call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
 Flush and close cover only ingests that have an offset when they start. Call close only
 after every other call on the handle has returned or called back: a wait or flush still
 running when close starts fails, so use the close result instead.
@@ -315,7 +333,8 @@ when fields are appended.
 | `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
-`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+`zerobus_sdk_create_arrow_stream_with_auth` and
+`zerobus_sdk_create_arrow_stream_with_auth_async` accept headers provider, OAuth,
 and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
@@ -477,10 +496,10 @@ stream and delays `free_user_data`; put a timeout inside the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
-`zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
-`zerobus_sdk_create_arrow_stream_with_auth`. Its token callback fills a zeroed
-`CIdpToken` output
-buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+`zerobus_sdk_create_stream_with_auth`, its `_async` variant,
+`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. Its token
+callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
+buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
 end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
