@@ -77,10 +77,6 @@ else
 // reconnects, so a refreshed token in the file is used on the next connection.
 sealed class FileTokenHeadersProvider(string tokenFile, string tableName) : IHeadersProvider
 {
-    // To send binary metadata, implement this optional method:
-    // public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
-    //     new Dictionary<string, ReadOnlyMemory<byte>> { ["x-context-bin"] = new byte[] { 0x00, 0xff } };
-
     // Not called by the SDK when GetHeadersAsync is overridden.
     public IDictionary<string, string> GetHeaders() =>
         GetHeadersAsync().AsTask().GetAwaiter().GetResult();
@@ -106,6 +102,8 @@ sealed class FileTokenHeadersProvider(string tokenFile, string tableName) : IHea
         {
             ["authorization"] = "Bearer " + token,
             ["x-databricks-zerobus-table-name"] = tableName,
+            // A "-bin" key sends binary metadata: put the bytes in base64.
+            ["x-example-context-bin"] = Convert.ToBase64String(new byte[] { 0x00, 0xff }),
         };
     }
 }

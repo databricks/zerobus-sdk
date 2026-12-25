@@ -100,9 +100,10 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer async_token"));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task CreateStream_BinaryHeaders_ReachesServerAsBytes(bool asyncCreate)
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    public async Task CreateStream_Base64BinHeader_ReachesServerAsBytes(bool asyncCreate, bool padded)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -110,7 +111,11 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
             MockResponses.CreateStreamResponse("test_stream_binary_headers"),
         ]);
         byte[] bytes = [0x00, 0xff, 0xc3, 0x28];
-        var provider = new BinaryHeadersProvider(bytes, "X-context-bin");
+        var provider = new CountingHeadersProvider(new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer token",
+            ["x-context-bin"] = padded ? Convert.ToBase64String(bytes) : Convert.ToBase64String(bytes).TrimEnd('='),
+        });
         using var sdk = CreateDefaultSdk(fixture);
         var options = StreamConfigurationOptions.Default with { Recovery = false };
         using var stream = asyncCreate
@@ -140,21 +145,6 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task CreateStream_InvalidBinaryHeader_ReturnsNonRetryableInvalidArgument()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-        using var sdk = CreateDefaultSdk(fixture);
-        var provider = new BinaryHeadersProvider([1], "missing-suffix");
-        var options = StreamConfigurationOptions.Default with { Recovery = false };
-
-        var ex = Assert.Throws<ZerobusException>(() =>
-            sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(provider), options));
-        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
-        Assert.That(ex.IsRetryable, Is.False);
-        Assert.That(ex.RawMessage, Is.EqualTo("Invalid argument: Headers provider error: Invalid binary header key 'missing-suffix': expected a valid metadata key ending in lowercase -bin."));
-    }
-
-    [Test]
     public async Task CreateStream_AsyncHeadersProviderThrows_SurfacesAsZerobusException()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -167,17 +157,6 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         Assert.That(ex!.IsRetryable, Is.False);
         Assert.That(ex.RawMessage, Does.Contain("headers boom"));
     }
-}
-
-internal sealed class BinaryHeadersProvider(byte[] bytes, string key = "x-context-bin") : IHeadersProvider
-{
-    public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>
-    {
-        ["authorization"] = "Bearer token",
-    };
-
-    public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
-        new Dictionary<string, ReadOnlyMemory<byte>> { [key] = bytes };
 }
 
 /// <summary>Headers provider whose async method throws. The sync method is never called.</summary>
