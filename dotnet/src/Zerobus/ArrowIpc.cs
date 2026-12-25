@@ -43,7 +43,7 @@ internal static class ArrowIpc
         return new ArraySegment<byte>(stream.GetBuffer(), 0, (int)stream.Length);
     }
 
-    // The caller returns the buffer after the synchronous native call has finished decoding it.
+    // The caller returns the buffer once the native ingest call, sync or async, has decoded the bytes.
     internal static PooledBufferStream SerializeBatchPooled(RecordBatch batch, ArrayPool<byte>? pool = null)
     {
         ValidateBatchSchema(batch);
