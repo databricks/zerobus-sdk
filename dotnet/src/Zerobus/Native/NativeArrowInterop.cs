@@ -165,6 +165,68 @@ internal static class NativeArrowInterop
         return ptr;
     }
 
+    internal static IntPtr RecreateStream(IntPtr sdk, IntPtr source)
+    {
+        var result = CResult.Create();
+        IntPtr ptr;
+        try { ptr = NativeMethods.SdkRecreateArrowStream(sdk, source, ref result); }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw RequiresNewerFfi("zerobus_sdk_recreate_arrow_stream", ex);
+        }
+        if (ptr == IntPtr.Zero)
+            throw NativeInterop.ToException(ref result)
+                ?? new ZerobusException("Failed to recreate Arrow stream", isRetryable: false);
+        return ptr;
+    }
+
+    internal static unsafe Task<IntPtr> RecreateStreamAsync(IntPtr sdk, IntPtr source)
+    {
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CreateStreamAsyncCallback callback = (created, callResult, _) =>
+        {
+            try
+            {
+                var result = (CResult*)callResult;
+                if (result->Success && created != IntPtr.Zero)
+                {
+                    if (tcs.TrySetResult(created)) created = IntPtr.Zero;
+                }
+                else if (result->Success)
+                    tcs.TrySetException(new ZerobusException("Recreate returned a null Arrow stream", isRetryable: false));
+                else
+                    tcs.TrySetException(NativeInterop.ToException(result)
+                        ?? new ZerobusException("Failed to recreate Arrow stream", isRetryable: false));
+            }
+            catch (Exception ex)
+            {
+                // Never let a managed exception unwind through the native callback.
+                tcs.TrySetException(ex);
+            }
+            finally
+            {
+                try { if (created != IntPtr.Zero) FreeStream(created); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }
+        };
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.SdkRecreateArrowStreamAsync(sdk, source, callback, IntPtr.Zero, ref result);
+        }
+        catch (Exception ex)
+        {
+            ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_async", ex);
+            throw;
+        }
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async Arrow stream recreation");
+    }
+
     // The caller owns the returned stream handle.
     internal static unsafe Task<IntPtr> CreateStreamWithAuthAsync(
         IntPtr sdkPtr,

@@ -946,6 +946,38 @@ The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a ref
 If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
 `GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
 
+To recover, close the source first. `Close()` can rethrow the stored failure; catch it so
+recreation can run. `RecreateStream` rejects an open source with a non-retryable
+`InvalidState` error. It reuses the source's table, options and auth, and replays its
+unacknowledged batches. Flush the replacement to confirm durability. Both recreate forms
+dispose the source on success.
+
+```csharp
+try { stream.Close(); }
+catch (ZerobusException) { }
+using var replacement = sdk.RecreateStream(stream);
+foreach (var batch in newBatches)
+    replacement.IngestBatch(batch);
+replacement.Flush();
+```
+
+Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
+queued, so `RecreateStream` does not replay it. After a failed `Flush()`, every batch is
+already queued, so resend none. Batches that reached the server before the failure can be
+written twice by the replay. A non-retryable error needs a fix to the input or the
+configuration first.
+
+`RecreateStreamAsync` also recreates a closed Arrow stream. A failed recreate may already
+have re-sent batches, so a retry can send them twice. Use either recreation or manual
+replay with `GetUnackedBatches` or `GetUnackedIpcBatches`, not both. While the source is
+claimed, another recreate and other calls on the source, including close, fail with
+`InvalidState`. Dispose can wait for a running synchronous recreate. Dispose waits for an
+async recreate's native work before freeing the source. If disposal starts before handoff,
+recreate fails with `ObjectDisposedException`; replay may already have written batches, so
+sending them again can duplicate them. If an async recreate is canceled while it waits for
+running sync calls, a retry can report `InvalidState` until those calls and the recreate's
+lock wait finish.
+
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
@@ -976,7 +1008,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
-| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. Zero fails fast |
+| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
 | `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
