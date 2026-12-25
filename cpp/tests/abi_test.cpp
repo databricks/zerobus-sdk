@@ -59,7 +59,8 @@ int main() {
   expect_size(ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS, sizeof(CSchemaFetchOptions),
               "CSchemaFetchOptions");
   expect_size(ZEROBUS_STRUCT_STREAM_STAT, sizeof(CStreamStat), "CStreamStat");
-  expect_size(ZEROBUS_STRUCT_STREAM_STATS, sizeof(CStreamStats), "CStreamStats");
+  expect_size(ZEROBUS_STRUCT_STREAM_STATS, sizeof(CStreamStats),
+              "CStreamStats");
 
   // The SDK builder's load-time check: the expected version passes; another
   // version throws a non-retryable exception that names both versions.
