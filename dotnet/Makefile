@@ -89,4 +89,5 @@ examples: build
 	dotnet build examples/JsonFederated
 	dotnet build examples/JsonHeadersProvider
 	dotnet build examples/JsonTls
+	dotnet build examples/ArrowBatch
 	@echo "✓ Examples built successfully"

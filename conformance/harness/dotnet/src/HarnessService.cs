@@ -266,7 +266,7 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                     "TODO(conformance): GRPC + ARROW is not a valid pairing; ARROW rides ARROW_FLIGHT"));
             case (Protocol.ArrowFlight, _):
                 throw new RpcException(new Status(StatusCode.Unimplemented,
-                    "TODO(conformance): ARROW_FLIGHT protocol not implemented in the .NET harness yet (the .NET wrapper does not expose Arrow Flight)"));
+                    "TODO(conformance): ARROW_FLIGHT protocol not implemented in the .NET harness yet"));
             default:
                 throw new RpcException(new Status(StatusCode.InvalidArgument,
                     "protocol and format must be specified"));

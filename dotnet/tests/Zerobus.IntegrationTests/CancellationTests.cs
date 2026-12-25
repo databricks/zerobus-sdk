@@ -561,12 +561,6 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(second.IsCompleted, Is.False, "the inflight limit must hold the second ingest");
         cts.Cancel();
         Assert.CatchAsync<OperationCanceledException>(async () => await second.WaitAsync(TimeSpan.FromSeconds(10)));
-        // A flush snapshots records already queued; the blocked ingest is not yet
-        // in that snapshot. Wait until the mock receives it before flushing.
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-        while (fixture.MockServer.GetWriteCount() < 2 && DateTime.UtcNow < deadline)
-            await Task.Delay(20);
-        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2UL));
         await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2UL));
     }

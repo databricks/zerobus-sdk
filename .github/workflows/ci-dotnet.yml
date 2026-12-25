@@ -177,3 +177,7 @@ jobs:
       - name: Test JSON TLS example builds
         working-directory: dotnet/examples/JsonTls
         run: dotnet build
+
+      - name: Test Arrow batch example builds
+        working-directory: dotnet/examples/ArrowBatch
+        run: dotnet build

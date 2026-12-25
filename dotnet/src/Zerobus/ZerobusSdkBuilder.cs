@@ -64,11 +64,13 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="endpoint">The Zerobus gRPC endpoint.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="endpoint"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="endpoint"/> contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder Endpoint(string endpoint)
     {
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(endpoint);
+        ZerobusSdk.ThrowIfHasNul(endpoint, nameof(endpoint));
         _endpoint = endpoint;
         return this;
     }
@@ -81,11 +83,13 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unityCatalogUrl"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="unityCatalogUrl"/> contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder UnityCatalogUrl(string unityCatalogUrl)
     {
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(unityCatalogUrl);
+        ZerobusSdk.ThrowIfHasNul(unityCatalogUrl, nameof(unityCatalogUrl));
         _unityCatalogUrl = unityCatalogUrl;
         return this;
     }
@@ -103,11 +107,13 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="sdkIdentifier">The SDK identifier string.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="sdkIdentifier"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="sdkIdentifier"/> contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder SdkIdentifier(string sdkIdentifier)
     {
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(sdkIdentifier);
+        ZerobusSdk.ThrowIfHasNul(sdkIdentifier, nameof(sdkIdentifier));
         _sdkIdentifier = sdkIdentifier;
         return this;
     }
@@ -121,11 +127,13 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="applicationName">The application name.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="applicationName"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="applicationName"/> contains a NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder ApplicationName(string applicationName)
     {
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(applicationName);
+        ZerobusSdk.ThrowIfHasNul(applicationName, nameof(applicationName));
         _applicationName = applicationName;
         return this;
     }
@@ -162,9 +170,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     {
         ThrowIfConsumed();
         ArgumentNullException.ThrowIfNull(producerId);
-        // The native string marshaler would cut the value at a NUL.
-        if (producerId.Contains('\0'))
-            throw new ArgumentException("Producer id must not contain a NUL character.", nameof(producerId));
+        ZerobusSdk.ThrowIfHasNul(producerId, nameof(producerId), "Producer id");
         _producerId = producerId;
         return this;
     }

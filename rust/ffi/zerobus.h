@@ -256,12 +256,23 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_LOG_RECORD 12
 
 /**
+ * `CSchemaFetchOptions`.
+ */
+#define ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS 13
+
+/**
+ * `CStreamStat`.
+ */
+#define ZEROBUS_STRUCT_STREAM_STAT 14
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
- * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
- * Values for keys ending in `-bin` must be standard base64 text, padded or
- * unpadded. The SDK decodes them; raw binary values are not supported.
+ * Allocate `key` and text `value` with `zerobus_alloc_cstring`. The SDK frees
+ * them. Values for keys ending in `-bin` must be standard base64 text, padded
+ * or unpadded. Use `zerobus_alloc_binary_header_value` to encode raw bytes for
+ * these values. The SDK decodes them; raw binary in `value` is not supported.
  */
 typedef struct CHeader {
   char *key;
@@ -311,6 +322,94 @@ typedef struct CZerobusSdk {
 } CZerobusSdk;
 
 /**
+ * Arrow stream statistic kind (Beta).
+ */
+typedef int32_t CStreamStatKind;
+/**
+ * A batch was encoded and handed to the transport; this does not confirm
+ * delivery.
+ */
+#define CStreamStatKind_BATCH_SENT 1
+/**
+ * A batch was acknowledged.
+ */
+#define CStreamStatKind_BATCH_ACKED 2
+/**
+ * A stream reconnected.
+ */
+#define CStreamStatKind_RECONNECTED 3
+
+/**
+ * Reason for a stream reconnect (Beta).
+ */
+typedef int32_t CReconnectReason;
+/**
+ * No reconnect reason applies, or the reason has no C value.
+ */
+#define CReconnectReason_NONE 0
+/**
+ * A transient failure triggered recovery.
+ */
+#define CReconnectReason_TRANSIENT_FAILURE 1
+/**
+ * The server requested a rotation.
+ */
+#define CReconnectReason_SERVER_ROTATION 2
+
+/**
+ * Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
+ * callback. `BATCH_SENT` can be missing when a transmission is cancelled before
+ * its final frame or its IPC stats cannot be read. The first `BATCH_SENT` for an
+ * offset can have attempt > 0, and `BATCH_ACKED` can have no `BATCH_SENT`.
+ */
+typedef struct CStreamStat {
+  /**
+   * Size of this record. Read only complete fields within this size.
+   */
+  uintptr_t struct_size;
+  /**
+   * One of the `CStreamStatKind_*` values. Ignore unknown values.
+   */
+  CStreamStatKind kind;
+  /**
+   * One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
+   */
+  CReconnectReason reason;
+  /**
+   * Batch offset for sent and acknowledged events.
+   */
+  int64_t offset;
+  /**
+   * Transmission attempt: 0 for the first send, greater than 0 for a retry.
+   */
+  uint32_t attempt;
+  /**
+   * Always 0.
+   */
+  uint32_t reserved0;
+  /**
+   * Rows in this transmission; a retry can contain only a batch suffix.
+   */
+  uint64_t records;
+  /**
+   * Encoded FlightData payload bytes, excluding transport framing and schema.
+   * Counts payload handed to the transport, which can be dropped before it
+   * is sent. With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size
+   * after gRPC compression.
+   */
+  uint64_t approximate_wire_bytes;
+  /**
+   * IPC buffer bytes before compression, excluding metadata and padding.
+   */
+  uint64_t uncompressed_bytes;
+} CStreamStat;
+
+/**
+ * Receives an Arrow stream statistic and the caller's user data (Beta).
+ */
+typedef void (*CStreamStatCallback)(const struct CStreamStat *stat, void *user_data);
+
+/**
  * Configuration options for Arrow Flight streams.
  *
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
@@ -319,9 +418,10 @@ typedef struct CZerobusSdk {
  * only appended. An appended field must start at or after the previous
  * `sizeof`. A `struct_size` smaller than the end of
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
- * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
- * with a non-retryable error. Older sizes get defaults for fields they do not
- * cover. Every `bool` field must hold 0 or 1.
+ * bytes, a size inside a stats pointer field, or a larger struct with non-zero
+ * unknown bytes fails stream creation with a non-retryable error. Older sizes
+ * get defaults for fields they do not cover. Every `bool` field must hold 0 or
+ * 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -374,8 +474,7 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   int32_t dictionary_handling;
   /**
-   * Must be 0; another value fails stream creation with a non-retryable
-   * error. Ends the struct at its last field, with no tail padding.
+   * Must be 0; another value fails stream creation with a non-retryable error.
    */
   uint32_t reserved0;
   /**
@@ -393,6 +492,30 @@ typedef struct CArrowStreamConfigurationOptions {
    * recovery_backoff_ms sets; both apply even with recovery disabled.
    */
   uint32_t create_retries;
+  /**
+   * Optional stats callback (Beta); NULL disables it. It runs inline on the
+   * stream IO task and can run concurrently.
+   * Return at once; do not block, call SDK functions, or unwind. A slow callback
+   * delays acknowledgments, flush and wait. Without a callback, no
+   * callback-specific accounting runs. With one, each batch allocates an
+   * atomic counter, and each send locks an encoder slot. Each data frame
+   * parses an IPC header and locks the slot; the first frame per send attempt
+   * also increments the counter. An acknowledgment that completes batches
+   * allocates an offsets vector and dispatches each event. Each callback
+   * enters and leaves a mutex gate. With gRPC compression, extra frame
+   * tracking and locking measure compressed sizes.
+   */
+  CStreamStatCallback stats_callback;
+  /**
+   * Thread-safe data passed to the callback. Keep it valid until a failed create
+   * reports its error, or until the last free of this stream and every stream
+   * recreated from it returns and every scheduled recreate has reported its result.
+   * A pending recreate counts as a stream until it completes. The last of these
+   * frees waits for running callbacks; do not hold a lock they need. No
+   * callback starts after the last free and all scheduled recreates have
+   * completed.
+   */
+  void *stats_user_data;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -506,7 +629,8 @@ typedef struct CArrowSchema {
 } CArrowSchema;
 
 /**
- * An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
+ * An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`
+ * or passed to an `ArrowBatchArrayAsyncCallback`.
  * Must be freed with `zerobus_arrow_free_batch_array`.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -553,6 +677,24 @@ typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result
  * function is permitted from a completion callback under its documented restrictions.
  */
 typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
+
+/**
+ * Callback for `zerobus_arrow_stream_get_unacked_batches_async`.
+ *
+ * On success the recipient owns `batches` and frees it with
+ * `zerobus_arrow_free_batch_array`. On failure `batches` is empty. `result` and
+ * its error message are valid only during the callback. The callback runs on an
+ * SDK runtime thread and must not unwind. Blocking FFI calls, such as flush,
+ * close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this
+ * thread; hand that work to another thread.
+ *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+ * task.
+ */
+typedef void (*ArrowBatchArrayAsyncCallback)(struct CArrowBatchArray batches,
+                                             const struct CResult *result,
+                                             void *user_data);
 
 /**
  * Opaque handle for an SDK builder. Allocated by `_new`, consumed by
@@ -836,10 +978,10 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
                                          void *user_data);
 
 /**
- * Callback for asynchronous Arrow stream recreation.
+ * Callback for asynchronous Arrow stream creation and recreation.
  *
- * `stream` is null on failure. On success, re-sent batches are queued, not
- * necessarily durable. The caller owns the new stream and frees it with
+ * `stream` is null on failure. After a recreate, re-sent batches are queued, not
+ * necessarily durable. On success the caller owns the new stream and frees it with
  * `zerobus_arrow_stream_free`. `result` and its error message are valid only
  * during the callback. The callback runs on an SDK runtime thread and must not
  * unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
@@ -862,6 +1004,42 @@ typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
 typedef struct CZerobusProtoSchema {
   uint8_t _private[0];
 } CZerobusProtoSchema;
+
+/**
+ * Options for `zerobus_proto_schema_fetch_async`.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `struct_size` to
+ * `sizeof(CSchemaFetchOptions)` (16 bytes on 64-bit). New fields are only
+ * appended. A `struct_size` smaller than the end of `timeout_ms` (12 bytes on
+ * 64-bit), above 4096 bytes, or a larger struct with non-zero unknown bytes,
+ * fails the call with ZEROBUS_ERROR_INVALID_ARGUMENT. Older sizes get
+ * defaults for fields they do not cover.
+ */
+typedef struct CSchemaFetchOptions {
+  uintptr_t struct_size;
+  /**
+   * Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.
+   */
+  uint32_t timeout_ms;
+  /**
+   * Must be 0; another value fails the call with
+   * ZEROBUS_ERROR_INVALID_ARGUMENT. Ends the struct at its last field, with
+   * no tail padding.
+   */
+  uint32_t reserved0;
+} CSchemaFetchOptions;
+
+/**
+ * Receives the schema and a result. The result and its error message are
+ * borrowed and valid only during the callback. Copy the message if needed. Do
+ * not free it. The callback runs on an SDK runtime thread and must not unwind.
+ * Blocking FFI calls, such as zerobus_sdk_create_stream, flush, close, or
+ * wait, fail with ZEROBUS_ERROR_PANIC on this thread; use
+ * zerobus_sdk_create_stream_async or hand that work to another thread.
+ */
+typedef void (*ProtoSchemaFetchAsyncCallback)(struct CZerobusProtoSchema *schema,
+                                              const struct CResult *result,
+                                              void *user_data);
 
 /**
  * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
@@ -943,6 +1121,29 @@ struct CHeader *zerobus_alloc_header_array(uintptr_t count);
  * on alloc failure or if the input has an interior NUL byte.
  */
 char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
+
+/**
+ * Encode `len` bytes from `data` as standard, padded base64 in a NUL-terminated
+ * C string for a headers callback to store in `CHeader.value` for a `-bin` key.
+ * Input bytes can contain NUL and non-UTF-8 values. The SDK decodes the value
+ * only under a key that ends in `-bin`; under other keys it is sent as base64 text.
+ *
+ * `data` must point to `len` readable bytes. A null `data` with `len` greater
+ * than 0 returns null. A `len` of 0 yields an empty string, even for null `data`.
+ * Returns null on allocation failure or if the encoded length overflows. On null,
+ * do not store it: a null value fails the call with a non-retryable error. Set
+ * `CHeaders.error_message` instead, for example with
+ * `zerobus_alloc_retryable_error_message`, and return.
+ *
+ * Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. Ownership moves to
+ * the SDK when the callback stores the value in the `CHeaders` it returns; the SDK
+ * frees it with `zerobus_free_headers` after the callback. Do not free it or use it
+ * after that. To drop a value that is never returned, store it in a `CHeader` of an
+ * array from `zerobus_alloc_header_array`, in a `CHeaders` whose `struct_size` is
+ * `sizeof(CHeaders)`, and free that `CHeaders` with `zerobus_free_headers`.
+ * Thread-safe: can be called from any thread.
+ */
+char *zerobus_alloc_binary_header_value(const uint8_t *data, uintptr_t len);
 
 /**
  * Build a retryable error message for a headers callback to store in
@@ -1033,24 +1234,29 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * Frees an Arrow Flight stream instance. Free does not flush, and it drops
  * unacknowledged batches for both stream kinds.
  *
- * To keep the data: wait until every ingest callback has run, then call
- * `zerobus_arrow_stream_close` or wait for a successful
- * `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
- * `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
- * callback.
+ * To keep the data: call `zerobus_arrow_stream_close` after every ingest callback has
+ * run, or wait for a successful `zerobus_arrow_stream_close_async` callback. A successful
+ * async close covers every earlier async ingest that succeeded. Check each ingest callback:
+ * a failed ingest is not kept. Wait for callbacks of ingests that may still be starting on
+ * other threads. Then free the stream. If close fails, read
+ * `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
+ * call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
  *
- * IPC-only streams: free does not block. Pending async operations still run, and the
+ * IPC-only streams: free does not block except while the last handle waits for
+ * a running stats callback. Pending async operations still run, and the
  * stream runs with them, headers-provider and token callbacks included, until the last
  * one completes. Without a `free_user_data` hook, nothing tells the caller when
  * `user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
  * after the last headers-provider or token callback has returned.
- * Each callback runs once and can run after free returns.
+ * Each async completion callback runs once and can run after free returns.
  *
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
- * and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+ * and all retained foreign owners are released. Unacknowledged batches are dropped after
+ * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them. Free
+ * does not wait for that recreate's connection, authentication, or replay. Other pending
  * async operations fail, except an ingest that already queued its batch: it still reports its
- * offset. Each callback runs once and can run after free returns.
+ * offset. Each async completion callback runs once and can run after free returns.
  * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
  * continuing to wait; it does not return on a timeout.
  * When the calling restrictions below are respected, no C Data release callback for that
@@ -1134,16 +1340,18 @@ bool zerobus_arrow_stream_wait_for_offset(struct CArrowStream *stream,
 
 /**
  * Flushes pending batches and waits for their acknowledgment. Only ingests that
- * have an offset when the call starts are covered.
+ * have an offset when the call starts are covered. Not ordered with async calls; wait
+ * for their ingest callbacks first.
  */
 bool zerobus_arrow_stream_flush(struct CArrowStream *stream, struct CResult *result);
 
 /**
  * Gracefully closes the stream, flushing pending batches first. Only ingests
- * that have an offset when the call starts are covered. Call close only after
+ * that have an offset when the call starts are covered. Not ordered with async calls;
+ * wait for their ingest callbacks first. Call close only after
  * every other call on this handle has returned, and every async call after its
  * callback has run. On failure, unacknowledged batches stay readable with
- * `zerobus_arrow_stream_get_unacked_batches` until free.
+ * `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
  */
 bool zerobus_arrow_stream_close(struct CArrowStream *stream, struct CResult *result);
 
@@ -1157,7 +1365,8 @@ struct CArrowBatchArray zerobus_arrow_stream_get_unacked_batches(struct CArrowSt
                                                                  struct CResult *result);
 
 /**
- * Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`.
+ * Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`
+ * or passed to an `ArrowBatchArrayAsyncCallback`.
  */
 void zerobus_arrow_free_batch_array(struct CArrowBatchArray array);
 
@@ -1192,9 +1401,11 @@ bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *o
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * the decoded batch while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
- * Calls run concurrently, so offsets can be assigned in a different order than the
- * calls were made. The callback offset means the batch is queued, not durable;
- * see `zerobus_arrow_stream_free` for how to keep the data.
+ * Sequential async ingest, flush and close calls on this stream are admitted in
+ * submission order: a call is ordered after every such call on the same stream that
+ * returned before it started, on any thread. Callbacks may run in a different order.
+ * The callback offset means the batch is queued, not durable; see
+ * `zerobus_arrow_stream_free` for how to keep the data.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1222,9 +1433,11 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * imported C Data while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
- * Calls run concurrently, so offsets can be assigned in a different order than the
- * calls were made. The callback offset means the batch is queued, not durable;
- * see `zerobus_arrow_stream_free` for how to keep the data.
+ * Sequential async ingest, flush and close calls on this stream are admitted in
+ * submission order: a call is ordered after every such call on the same stream that
+ * returned before it started, on any thread. Callbacks may run in a different order.
+ * The callback offset means the batch is queued, not durable; see
+ * `zerobus_arrow_stream_free` for how to keep the data.
  */
 bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
                                               struct CArrowArray *array,
@@ -1239,6 +1452,10 @@ bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ * The wait does not take a turn after earlier async calls, so an acknowledged offset
+ * succeeds at once, and the wait does not block later calls. Callbacks may run out of
+ * order. If the offset is not acknowledged within `flush_timeout_ms`, the callback
+ * reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1255,8 +1472,14 @@ bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
+ * Covers all earlier sequentially submitted async ingests that succeed, even if
+ * their callbacks have not run. Callbacks may run in a different order.
+ * The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
+ * counted from this call. When it runs out, the callback reports the flush timeout
+ * (`ZEROBUS_ERROR_STREAM_CLOSED`, the same error as a flush that misses its
+ * acknowledgments). If the budget runs out before the flush's turn, the flush covers
+ * nothing and fails with the flush timeout, or with the stream's own error if the
+ * stream has failed.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1272,12 +1495,23 @@ bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
- * Call close only after every other call on this handle has returned or called
- * back: a wait or flush still running when close starts fails, so use the close
- * result instead. On failure, unacknowledged batches stay readable with
- * `zerobus_arrow_stream_get_unacked_batches` until free.
+ * Covers all earlier sequentially submitted async ingests that succeed, even if
+ * their callbacks have not run. Callbacks may run in a different order.
+ * The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
+ * this call. If that wait runs out, close publishes anyway, so every earlier async
+ * ingest that has not yet queued its batch (still waiting for its turn or for capacity)
+ * fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is still
+ * running: close interrupts it and reports the error that started it, such as
+ * `ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
+ * `ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
+ * batches are durable. Otherwise close succeeds only if the batches it covers are
+ * acknowledged by the deadline, and else reports the flush timeout
+ * (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the
+ * budget before the callback runs.
+ * A wait or flush still running when close starts can fail; use the close result
+ * instead. Do not race synchronous calls with this close. On failure,
+ * unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
+ * or its async form until free.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1286,6 +1520,28 @@ bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
                                       BoolAsyncCallback callback,
                                       void *user_data,
                                       struct CResult *result);
+
+/**
+ * Schedules a read of the unacknowledged batches of a closed or failed stream.
+ *
+ * The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
+ * and owns it. Unlike that call, this one does not block, so it may be called
+ * from an SDK callback. Returns false without a callback on validation failure.
+ * An open stream fails in the callback with non-retryable
+ * `ZEROBUS_ERROR_INVALID_STATE` and an empty array. Otherwise the callback runs
+ * once on an SDK runtime thread, possibly before return, including when the task
+ * panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+ * `user_data` must remain valid until the callback returns. Do not free the stream
+ * before the callback runs: free drops the unacknowledged batches. The callback
+ * may free the stream.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ */
+bool zerobus_arrow_stream_get_unacked_batches_async(struct CArrowStream *stream,
+                                                    ArrowBatchArrayAsyncCallback callback,
+                                                    void *user_data,
+                                                    struct CResult *result);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of
@@ -1868,6 +2124,12 @@ int64_t zerobus_stream_ingest_proto_record(struct CZerobusStream *stream,
 /**
  * Ingest a protobuf record on a background task and report the assigned offset via callback.
  *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the record is queued, not durable; flush or wait for its
+ * acknowledgment.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -1893,6 +2155,12 @@ int64_t zerobus_stream_ingest_json_record(struct CZerobusStream *stream,
 
 /**
  * Ingest a JSON record on a background task and report the assigned offset via callback.
+ *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the record is queued, not durable; flush or wait for its
+ * acknowledgment.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1923,6 +2191,12 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
  * Ingest a batch of protobuf records on a background task and report the batch
  * submission offset via callback.
  *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the batch is queued, not durable; flush or wait for its
+ * acknowledgment.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -1952,6 +2226,12 @@ int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
 /**
  * Ingest a batch of JSON records on a background task and report the batch
  * submission offset via callback.
+ *
+ * Sequential async ingest and flush calls on one stream are admitted in submission
+ * order: a call is ordered after every such call on the same stream that returned
+ * before it started, on any thread. Callbacks may run in a different order. The
+ * callback offset means the batch is queued, not durable; flush or wait for its
+ * acknowledgment.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2033,6 +2313,9 @@ bool zerobus_stream_wait_for_offset(struct CZerobusStream *stream,
 /**
  * Wait for an offset on a background task and report completion via callback.
  *
+ * The wait takes no turn: it waits only for the acknowledgment, within its own
+ * `flush_timeout_ms`, so an acknowledged offset succeeds at once.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -2043,7 +2326,8 @@ bool zerobus_stream_wait_for_offset_async(struct CZerobusStream *stream,
                                           struct CResult *result);
 
 /**
- * Flush all pending records
+ * Flush all pending records. Not ordered with async calls: wait for their callbacks
+ * first.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
@@ -2053,6 +2337,15 @@ bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result)
 
 /**
  * Flush all pending records on a background task and report completion via callback.
+ *
+ * Sequential async ingest and flush calls are admitted in submission order (see
+ * `zerobus_stream_ingest_proto_record_async`). The flush covers every earlier async
+ * ingest that succeeded, even if its callback has not run. The wait for those ingests
+ * and the acknowledgment wait share one `flush_timeout_ms` budget, counted from this
+ * call. If the budget runs out before the flush gets its turn, the flush covers nothing
+ * and fails with the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable), or with
+ * the stream's own error if the stream has failed. Synchronous calls are not ordered
+ * with async calls.
  *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -2113,6 +2406,9 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
  * Do not call `zerobus_stream_free`, or any other function on this handle,
  * while close is running. The close is running until its callback fires.
  *
+ * Close takes no turn, so it is not ordered with earlier async calls. Wait for their
+ * callbacks first.
+ *
  * `callback` must not be NULL. A NULL callback returns false with a
  * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
  */
@@ -2168,12 +2464,17 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  *
  * The source must be closed. An open source fails with non-retryable
  * `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is rejected with
- * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
- * source ingestion or free. The source stays valid and the caller must free it.
- * On success, the re-sent batches are queued, not necessarily durable. The
- * caller owns the new stream and frees it with `zerobus_arrow_stream_free`.
+ * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. To recreate a source that
+ * imported C Data, use `zerobus_sdk_recreate_arrow_stream_with_copy` or its async
+ * form. Do not race this call with source ingestion or free. The source stays
+ * valid and the caller must free it. On success, the re-sent batches are queued,
+ * not necessarily durable. The caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
@@ -2190,7 +2491,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * `ZEROBUS_ERROR_INVALID_ARGUMENT`, even if the source is open. Otherwise an
  * open source fails in the callback with non-retryable
  * `ZEROBUS_ERROR_INVALID_STATE`. If the task finds C Data after the closed
- * snapshot, it reports `ZEROBUS_ERROR_INVALID_ARGUMENT` in the callback.
+ * snapshot, it reports `ZEROBUS_ERROR_INVALID_ARGUMENT` in the callback. To
+ * recreate a source that imported C Data, use
+ * `zerobus_sdk_recreate_arrow_stream_with_copy_async`.
  * Do not ingest into the source until the callback runs. Do not race scheduling
  * with source free. After this call returns, the caller may free the source at
  * any time, including in the callback; the pending recreate keeps its own
@@ -2198,9 +2501,13 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
+ * To retry after a failure, keep the source until the callback reports success.
  * Returns false without a callback on validation failure. Otherwise the callback
  * runs once on an SDK runtime thread, possibly before return. The SDK handle must be
  * valid during this call; free must not race its start. Free does not cancel a
@@ -2217,11 +2524,164 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
                                              struct CResult *result);
 
 /**
+ * Recreates an Arrow stream and re-sends its unacknowledged batches.
+ *
+ * Beta: the name and shape of this function may change.
+ *
+ * The source must be closed. An open source fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data, this function
+ * copies each unacknowledged batch through Arrow IPC into SDK-owned buffers
+ * before it sends the batches. IPC-only sources are replayed without an extra
+ * copy. The copy needs memory for the unacknowledged data and temporary IPC
+ * buffers, and more when batches share a dictionary: each copied batch carries
+ * its own copy of it. A copy failure returns
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * Do not race this call with source ingestion or free. The source stays
+ * valid and the caller must free it. On success, the re-sent batches are
+ * queued, not necessarily durable. The caller owns the new stream and frees it
+ * with `zerobus_arrow_stream_free`.
+ * The new stream uses the source's table, options, and auth callback with its
+ * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * After success, recover from the new stream; recreating from the same source
+ * again re-sends its batches. A failed recreate may already have re-sent batches;
+ * retrying can send them twice.
+ */
+struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobusSdk *sdk,
+                                                                 struct CArrowStream *stream,
+                                                                 struct CResult *result);
+
+/**
+ * Schedules Arrow stream recreation and re-sends unacknowledged batches.
+ *
+ * Beta: the name and shape of this function may change.
+ *
+ * The source must be closed. An open source fails in the callback with
+ * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. If the source imported C Data,
+ * the task copies each unacknowledged batch through Arrow IPC into SDK-owned
+ * buffers before it sends the batches. IPC-only sources are replayed without
+ * an extra copy. The copy needs memory for the unacknowledged data and temporary
+ * IPC buffers, and more when batches share a dictionary: each copied batch
+ * carries its own copy of it. A copy failure reports
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT` and sends nothing.
+ * Do not ingest into the source until the callback runs. Do not
+ * race scheduling with source free. After this call returns, the caller may
+ * free the source at any time, including in the callback; the pending recreate
+ * keeps its own reference until the copy finishes, and free waits for that copy.
+ * Free does not wait for the recreate's connection, authentication, or replay.
+ * On success, the caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
+ * The new stream uses the source's table, options, and auth callback with its
+ * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * After success, recover from the new stream; recreating from the same source
+ * again re-sends its batches. A failed recreate may already have re-sent batches;
+ * retrying can send them twice.
+ * To retry after a failure, keep the source until the callback reports success.
+ * Returns false without a callback on validation failure, including an invalid
+ * SDK or stream pointer. Otherwise the callback runs once on an SDK runtime
+ * thread, possibly before return. The SDK handle must be valid during this call;
+ * free must not race its start. Free does not cancel a pending recreate. The
+ * callback and its user data must remain valid until the callback runs.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ */
+bool zerobus_sdk_recreate_arrow_stream_with_copy_async(struct CZerobusSdk *sdk,
+                                                       struct CArrowStream *stream,
+                                                       CreateArrowStreamAsyncCallback callback,
+                                                       void *user_data,
+                                                       struct CResult *result);
+
+/**
+ * Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
+ * `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
+ * returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also
+ * return false without a callback: a NULL, non-UTF-8 or empty table name; missing
+ * or unparseable schema bytes; and an options struct with a bad `struct_size`,
+ * nonzero bytes past the fields this library knows, a bool field that is not 0 or
+ * 1, or a nonzero `reserved0`. These fail in the callback with the same error as
+ * the synchronous create: a table name that is not a valid header value, a schema
+ * that the create rejects, an unknown `ipc_compression` or `dictionary_handling`,
+ * and option values that the stream builder checks, such as `max_inflight_batches`
+ * above its maximum.
+ * Returns true once the create is scheduled; then calls `callback`
+ * exactly once on an SDK runtime thread, possibly before return, including when
+ * the create task panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC`
+ * failure. See `CreateArrowStreamAsyncCallback` for the callback rules. On
+ * success the caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
+ *
+ * The SDK handle must be valid during this call; free must not race its start.
+ * Free does not cancel pending creates, which may still return a stream.
+ * Non-null input pointers must be valid until this call returns. The callback
+ * and its user data must remain valid until the callback runs. See `CStreamAuth`
+ * for ownership.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+ */
+bool zerobus_sdk_create_arrow_stream_with_auth_async(struct CZerobusSdk *sdk,
+                                                     const char *table_name,
+                                                     const uint8_t *schema_ipc_bytes,
+                                                     uintptr_t schema_ipc_len,
+                                                     const struct CStreamAuth *auth,
+                                                     const struct CArrowStreamConfigurationOptions *options,
+                                                     CreateArrowStreamAsyncCallback callback,
+                                                     void *user_data,
+                                                     struct CResult *result);
+
+/**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
  * Returns NULL on error; free with `zerobus_proto_schema_free`.
  */
 struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_table_json,
                                                               struct CResult *result);
+
+/**
+ * Fetch a protobuf schema on an SDK runtime thread.
+ *
+ * The fetch mints a workspace OAuth token with the client credentials, then
+ * reads the table. The principal needs USE CATALOG and USE SCHEMA on the
+ * parents and SELECT on the table.
+ *
+ * A true return means scheduled: the callback runs exactly once, possibly
+ * before this function returns. A false return means it will not run:
+ * ZEROBUS_ERROR_INVALID_POINTER for a NULL string or callback, and
+ * ZEROBUS_ERROR_INVALID_ARGUMENT for a string that is not UTF-8 or a bad
+ * options struct. Free any scheduling error message with
+ * zerobus_free_error_message. Keep user_data valid until the callback. Inputs
+ * and options are copied before this function returns. NULL options select
+ * the defaults.
+ * On success, free the owned schema with zerobus_proto_schema_free. On failure,
+ * the schema is NULL. The callback result and its error message are borrowed;
+ * copy the message before the callback returns. Do not free it. See
+ * ProtoSchemaFetchAsyncCallback for the calls the callback must not make.
+ *
+ * workspace_url must use https; http is accepted only for a loopback IP
+ * address, for tests. Errors the core finds after scheduling reach the
+ * callback, not the return value: ZEROBUS_ERROR_INVALID_TABLE_NAME unless
+ * table_name is catalog.schema.table, and ZEROBUS_ERROR_INVALID_UC_ENDPOINT
+ * for a malformed or non-https workspace_url. A failed token request gives
+ * ZEROBUS_ERROR_TOKEN_FETCH or ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+ * (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN. A
+ * failed table request gives ZEROBUS_ERROR_SCHEMA_FETCH, retryable for
+ * network errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501; a
+ * malformed response or a table without columns is a non-retryable
+ * ZEROBUS_ERROR_SCHEMA_FETCH. A schema the SDK cannot convert, such as an
+ * unsupported column type, gives a non-retryable
+ * ZEROBUS_ERROR_INVALID_ARGUMENT. A panic in the SDK gives ZEROBUS_ERROR_PANIC.
+ *
+ * timeout_ms applies to each HTTP request. The fetch sends two requests
+ * (token, then table), so the callback can come up to 2 x timeout_ms after
+ * the call (60 s by default). A fetch cannot be cancelled.
+ */
+bool zerobus_proto_schema_fetch_async(const char *workspace_url,
+                                      const char *table_name,
+                                      const char *client_id,
+                                      const char *client_secret,
+                                      const struct CSchemaFetchOptions *options,
+                                      ProtoSchemaFetchAsyncCallback callback,
+                                      void *user_data,
+                                      struct CResult *result);
 
 /**
  * Borrow the serialized descriptor bytes. Valid until `zerobus_proto_schema_free`.
@@ -2266,7 +2726,8 @@ bool zerobus_proto_schema_encode_json(const struct CZerobusProtoSchema *schema,
 void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
 
 /**
- * Free a handle from `zerobus_proto_schema_from_uc_json`. Call exactly once,
+ * Free a handle from `zerobus_proto_schema_from_uc_json` or the
+ * `zerobus_proto_schema_fetch_async` callback. Call exactly once,
  * after every other call using this handle has returned. The handle may be
  * shared by concurrent readers (`descriptor_bytes`, `encode_json`), but `free`
  * must not race any of them.

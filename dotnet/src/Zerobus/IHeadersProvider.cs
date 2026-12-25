@@ -66,6 +66,15 @@ public interface IHeadersProvider
     /// unless <see cref="GetHeadersAsync"/> is overridden.
     /// </summary>
     /// <returns>A dictionary of header key-value pairs.</returns>
+    /// <remarks>
+    /// A key that ends in lowercase <c>-bin</c> carries binary gRPC metadata. Its value
+    /// must be the bytes in standard base64, for example from
+    /// <see cref="Convert.ToBase64String(byte[])"/>; padding is optional. The SDK sends
+    /// the decoded bytes. A value that is not valid base64 fails with a non-retryable
+    /// <see cref="ZerobusException"/> with <see cref="ZerobusErrorCode.InvalidArgument"/>.
+    /// Write a <c>-bin</c> key in lowercase; a key that ends in <c>-Bin</c> or <c>-BIN</c>
+    /// also fails with <see cref="ZerobusErrorCode.InvalidArgument"/>.
+    /// </remarks>
     /// <exception cref="ZerobusException">
     /// With <see cref="ZerobusException.IsRetryable"/> true, a temporary failure that may be retried.
     /// </exception>
@@ -89,7 +98,8 @@ public interface IHeadersProvider
     /// The default implementation returns the result of <see cref="GetHeaders"/> as a
     /// completed value task, so a provider that implements only <see cref="GetHeaders"/>
     /// needs no change. An exception from this method, or from the task it returns, is
-    /// handled as one from <see cref="GetHeaders"/>: see its errors section.
+    /// handled as one from <see cref="GetHeaders"/>: see its errors section. The same
+    /// <c>-bin</c> base64 rule as for <see cref="GetHeaders"/> applies to the returned headers.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// With <see cref="ZerobusException.IsRetryable"/> true, a temporary failure that may be retried.

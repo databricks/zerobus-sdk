@@ -1,6 +1,8 @@
 use crate::arrow::{
-    default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
-    spawn_arrow_bool, spawn_arrow_offset, ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    c_stream_stat, default_arrow_stream_configuration_options, encode_off_runtime,
+    invoke_batch_array_async_callback, read_arrow_stream_configuration_options, spawn_arrow,
+    spawn_arrow_bool, spawn_arrow_offset, ArrowStreamHandle,
+    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
@@ -9,34 +11,37 @@ use crate::common::{
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key,
     stream::spawn_arrow_create, validate_sdk_ptr, validate_stream_ptr, write_invalid_argument,
-    write_success_result, zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
-    zerobus_arrow_get_default_config, zerobus_arrow_stream_close_async,
-    zerobus_arrow_stream_flush_async, zerobus_arrow_stream_ingest_batch_async,
-    zerobus_arrow_stream_wait_for_offset_async, zerobus_ffi_abi_version, zerobus_ffi_features,
-    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message, zerobus_free_headers,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
+    write_success_result, zerobus_alloc_binary_header_value, zerobus_alloc_cstring,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
+    zerobus_arrow_stream_ingest_batch_async, zerobus_arrow_stream_wait_for_offset_async,
+    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
     zerobus_sdk_builder_token_cache_enabled, zerobus_sdk_builder_token_refresh_buffer_ms,
     zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream,
     zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
     zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
     zerobus_sdk_free, zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
+    zerobus_sdk_recreate_arrow_stream_with_copy, zerobus_sdk_recreate_arrow_stream_with_copy_async,
     zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStream,
-    CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CRecord, CRecordArray,
-    CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CZerobusToken,
-    CallbackHeadersProvider, ZerobusError, ZEROBUS_ERROR_INVALID_ARGUMENT,
-    ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS,
-    ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
-    ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
-    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
-    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
-    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
+    CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CReconnectReason, CRecord,
+    CRecordArray, CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CStreamStat,
+    CStreamStatCallback, CStreamStatKind, CZerobusToken, CallbackHeadersProvider, ZerobusError,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
+    ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
+    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN,
+    ZEROBUS_STRUCT_LOG_RECORD, ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY,
+    ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_STREAM_STAT, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
     ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
@@ -45,11 +50,12 @@ use crate::{
     ZEROBUS_RECORD_TYPE_PROTO,
 };
 use databricks_zerobus_ingest_sdk::{
-    EncodedRecord, HeadersProvider, ZerobusArrowStream, ZerobusResult,
+    BatchStats, EncodedRecord, HeadersProvider, ReconnectReason, StreamStat, ZerobusArrowStream,
+    ZerobusResult,
 };
 use std::ffi::{CStr, CString};
 use std::ptr;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 #[test]
@@ -1947,13 +1953,11 @@ fn test_arrow_create_retries_fields_append_without_tail_padding() {
         std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries),
         previous_size + 4
     );
-    assert_eq!(
-        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
-            + std::mem::size_of::<u32>()
-    );
+    let old_end = std::mem::offset_of!(CArrowStreamConfigurationOptions, create_retries)
+        + std::mem::size_of::<u32>();
+    assert!(std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) >= old_end);
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(std::mem::size_of::<CArrowStreamConfigurationOptions>(), 104);
+    assert_eq!(old_end, 104);
 }
 
 #[test]
@@ -2193,6 +2197,169 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
     );
     assert!(stream.is_null());
     assert_create_invalid_argument(&mut result, "Unknown dictionary_handling 3");
+    zerobus_sdk_free(sdk);
+}
+
+// ========================================================================
+// Arrow stats callback tests
+// ========================================================================
+
+#[test]
+fn test_c_stream_stat_maps_core_variants_and_zeroes_unused_fields() {
+    let size = std::mem::size_of::<CStreamStat>();
+    let fields = |stat: CStreamStat| {
+        (
+            stat.struct_size,
+            stat.kind.0,
+            stat.offset,
+            stat.attempt,
+            stat.reserved0,
+            stat.records,
+            stat.approximate_wire_bytes,
+            stat.uncompressed_bytes,
+            stat.reason.0,
+        )
+    };
+    let sent_kind = CStreamStatKind::BATCH_SENT.0;
+    let acked_kind = CStreamStatKind::BATCH_ACKED.0;
+    let reconnect_kind = CStreamStatKind::RECONNECTED.0;
+    let none = CReconnectReason::NONE.0;
+    let transient_reason = CReconnectReason::TRANSIENT_FAILURE.0;
+    let rotation_reason = CReconnectReason::SERVER_ROTATION.0;
+    let sent = c_stream_stat(StreamStat::BatchSent {
+        offset: 7,
+        attempt: 2,
+        stats: BatchStats::new(3, 11, 13),
+    })
+    .unwrap();
+    assert_eq!(fields(sent), (size, sent_kind, 7, 2, 0, 3, 11, 13, none));
+    let acked = c_stream_stat(StreamStat::BatchAcked { offset: 9 }).unwrap();
+    assert_eq!(fields(acked), (size, acked_kind, 9, 0, 0, 0, 0, 0, none));
+    let transient = c_stream_stat(StreamStat::Reconnected {
+        reason: ReconnectReason::TransientFailure(ZerobusError::InvalidArgument("x".to_string())),
+    })
+    .unwrap();
+    assert_eq!(
+        fields(transient),
+        (size, reconnect_kind, 0, 0, 0, 0, 0, 0, transient_reason)
+    );
+    let rotation = c_stream_stat(StreamStat::Reconnected {
+        reason: ReconnectReason::ServerRotation,
+    })
+    .unwrap();
+    assert_eq!(
+        fields(rotation),
+        (size, reconnect_kind, 0, 0, 0, 0, 0, 0, rotation_reason)
+    );
+}
+
+#[test]
+fn test_arrow_options_read_unaligned() {
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(0, 0);
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    buf.0[1..1 + std::mem::size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+    let options = unsafe {
+        buf.0
+            .as_ptr()
+            .add(1)
+            .cast::<CArrowStreamConfigurationOptions>()
+    };
+    assert_ne!((options as usize) % std::mem::align_of::<usize>(), 0);
+    let read = unsafe { read_arrow_stream_configuration_options(options) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.struct_size, size);
+    assert!(read.stats_callback.is_none());
+    assert!(read.stats_user_data.is_null());
+}
+
+#[test]
+fn test_arrow_options_stats_size_rule_rejects_only_sizes_inside_pointer_fields() {
+    let defaults = default_arrow_config();
+    assert!(defaults.stats_callback.is_none());
+    assert!(defaults.stats_user_data.is_null());
+
+    let callback = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
+    let data = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
+    let data_end = data + std::mem::size_of::<*mut std::ffi::c_void>();
+    let full = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    for size in ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE..=full {
+        let inside_pointer = (callback < size && size < data) || (data < size && size < data_end);
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) };
+        if inside_pointer {
+            assert!(
+                matches!(read, Err(ZerobusError::InvalidArgument(_))),
+                "size {size}"
+            );
+        } else {
+            let read = read.unwrap().unwrap();
+            assert!(read.stats_callback.is_none(), "size {size} kept a callback");
+            assert!(read.stats_user_data.is_null(), "size {size} kept user data");
+        }
+    }
+}
+
+#[test]
+fn test_arrow_options_partial_size_reads_only_complete_stats_fields() {
+    extern "C" fn stats_probe(_stat: *const CStreamStat, _user_data: *mut std::ffi::c_void) {}
+    let probe: CStreamStatCallback = Some(stats_probe);
+    let callback = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
+    let data = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
+    let full = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+
+    static PROBE_USER_DATA: u8 = 0;
+    let user_data = &PROBE_USER_DATA as *const u8 as *mut std::ffi::c_void;
+    let read = |size| {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        buf.set(callback, probe);
+        buf.set(data, user_data);
+        buf.0[size..full].fill(0xAA);
+        unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+            .unwrap()
+            .unwrap()
+    };
+    let read_callback = |size| {
+        let options = read(size);
+        (
+            options.stats_callback.map(|f| f as usize),
+            options.stats_user_data,
+        )
+    };
+    assert_eq!(read_callback(callback), (None, ptr::null_mut()));
+    assert_eq!(
+        read_callback(data),
+        (probe.map(|f| f as usize), ptr::null_mut())
+    );
+    assert_eq!(read_callback(full), (probe.map(|f| f as usize), user_data));
+}
+
+#[test]
+fn test_create_arrow_stream_stats_size_inside_pointer_rejected() {
+    let sdk = build_unreachable_sdk();
+    let mut options = default_arrow_config();
+    options.struct_size =
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback) + 1;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, is_retryable, message) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!is_retryable, "a struct_size error must be permanent");
+    assert!(
+        message.contains("ends inside a stats pointer field"),
+        "unexpected message: {message}"
+    );
     zerobus_sdk_free(sdk);
 }
 
@@ -4662,7 +4829,79 @@ fn test_async_functions_reject_null_callbacks() {
     rejects_null_callback!(zerobus_arrow_stream_wait_for_offset_async(arrow_stream, 1));
     rejects_null_callback!(zerobus_arrow_stream_flush_async(arrow_stream));
     rejects_null_callback!(zerobus_arrow_stream_close_async(arrow_stream));
+    use crate::{
+        zerobus_arrow_stream_get_unacked_batches_async,
+        zerobus_sdk_create_arrow_stream_with_auth_async,
+    };
+    rejects_null_callback!(zerobus_arrow_stream_get_unacked_batches_async(arrow_stream));
+    // Rejecting the callback still frees the CStreamAuth user data.
+    let schema_bytes = one_field_schema_ipc_bytes();
+    rejects_null_callback!(zerobus_sdk_create_arrow_stream_with_auth_async(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        &stream_auth,
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 3);
     zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn arrow_get_unacked_batches_async_rejects_null_stream_without_callback() {
+    let (completions, receiver) = ArrowBatchArrayCompletions::new();
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_arrow_stream_get_unacked_batches_async(
+        ptr::null_mut(),
+        Some(record_arrow_batch_array),
+        completions.user_data(),
+        &mut result,
+    ));
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+    );
+    assert!(!result.error_message.is_null());
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }.to_bytes(),
+        b"Arrow stream pointer is null"
+    );
+    zerobus_free_error_message(result.error_message);
+    assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(completions.calls.load(Ordering::SeqCst), 0);
+}
+
+struct ArrowBatchArrayCompletions {
+    calls: AtomicUsize,
+    sender: mpsc::Sender<usize>,
+}
+
+impl ArrowBatchArrayCompletions {
+    fn new() -> (&'static Self, mpsc::Receiver<usize>) {
+        let (sender, receiver) = mpsc::channel();
+        // A late callback after a failed assert must not touch freed memory.
+        let completions = Box::leak(Box::new(Self {
+            calls: AtomicUsize::new(0),
+            sender,
+        }));
+        (completions, receiver)
+    }
+
+    fn user_data(&self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
+    }
+}
+
+extern "C" fn record_arrow_batch_array(
+    batches: CArrowBatchArray,
+    _result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let completions = unsafe { &*(user_data as *const ArrowBatchArrayCompletions) };
+    completions.calls.fetch_add(1, Ordering::SeqCst);
+    let _ = completions.sender.send(batches.count);
+    crate::zerobus_arrow_free_batch_array(batches);
 }
 
 #[test]
@@ -5038,7 +5277,7 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
-async fn panicking_create_future() -> ZerobusResult<Arc<ZerobusArrowStream>> {
+async fn panicking_create_future() -> ZerobusResult<ArrowStreamHandle> {
     panic!("arrow async create task boom");
 }
 
@@ -5126,6 +5365,28 @@ extern "C" fn record_create_panic(
     );
 }
 
+// Records an empty array as -1, so `assert_panic_outcome` checks it.
+extern "C" fn record_batch_array_panic(
+    batches: CArrowBatchArray,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let is_empty = batches.batches.is_null() && batches.lengths.is_null() && batches.count == 0;
+    record_panic_outcome(
+        user_data,
+        if is_empty { -1 } else { batches.count as i64 },
+        false,
+        result,
+    );
+}
+
+#[allow(clippy::result_large_err)]
+fn panicking_ipc_encoder(
+    _batches: Vec<databricks_zerobus_ingest_sdk::RecordBatch>,
+) -> ZerobusResult<Vec<Box<[u8]>>> {
+    panic!("arrow async ipc encode boom");
+}
+
 fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
     assert_eq!(outcome.int_value, -1);
     assert!(!outcome.bool_value);
@@ -5168,6 +5429,26 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the create callback");
     assert_panic_outcome(&outcome, "arrow async create task boom");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(receiver.try_recv().is_err(), "callback must run only once");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
+
+    // The unacked read encodes on a blocking thread; its panic must reach the
+    // task, so the callback gets PANIC and an empty array.
+    let (user_data, receiver) = panic_recorder();
+    let callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut std::ffi::c_void) =
+        record_batch_array_panic;
+    spawn_arrow(
+        encode_off_runtime(Vec::new(), panicking_ipc_encoder),
+        callback,
+        user_data,
+        Vec::new(),
+        invoke_batch_array_async_callback,
+    );
+    let outcome = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a panicking encoder must still invoke the batch array callback");
+    assert_panic_outcome(&outcome, "arrow async ipc encode boom");
     std::thread::sleep(Duration::from_millis(100));
     assert!(receiver.try_recv().is_err(), "callback must run only once");
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
@@ -5334,6 +5615,63 @@ fn test_zerobus_free_error_message_valid() {
     let msg = CString::new("Test error").unwrap().into_raw();
     zerobus_free_error_message(msg);
     // If we get here without crashing, test passed
+}
+
+#[test]
+fn test_alloc_binary_header_value_null_input() {
+    assert!(zerobus_alloc_binary_header_value(ptr::null(), 1).is_null());
+}
+
+// Both lengths fail the size checks before the helper reads `data`, so a 1-byte
+// buffer is enough.
+#[test]
+fn test_alloc_binary_header_value_rejects_overflowing_length() {
+    let byte = [0u8];
+    // The encoded length overflows usize.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), usize::MAX).is_null());
+    // The encoded length fits, but the reserve fails.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), isize::MAX as usize).is_null());
+}
+
+#[test]
+fn test_alloc_binary_header_value_encodes_and_frees() {
+    use base64::Engine as _;
+    let bytes = [0x00, 0x01, 0x02, 0xff];
+    for (data, len, expected) in [
+        (ptr::null(), 0, ""),
+        (bytes.as_ptr(), 0, ""),
+        (bytes.as_ptr(), 1, "AA=="),
+        (bytes.as_ptr(), 2, "AAE="),
+        (bytes.as_ptr(), 3, "AAEC"),
+        (bytes.as_ptr(), 4, "AAEC/w=="),
+    ] {
+        let value = zerobus_alloc_binary_header_value(data, len);
+        assert!(!value.is_null());
+        let encoded = unsafe { CStr::from_ptr(value) }.to_bytes();
+        assert_eq!(encoded, expected.as_bytes());
+        let input: &[u8] = if len == 0 { &[] } else { &bytes[..len] };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            input
+        );
+        let headers = crate::zerobus_alloc_header_array(1);
+        assert!(!headers.is_null());
+        unsafe {
+            headers.write(CHeader {
+                key: zerobus_alloc_cstring(b"x-test-bin".as_ptr(), 10),
+                value,
+            });
+        }
+        let mut out = CHeaders {
+            struct_size: std::mem::size_of::<CHeaders>(),
+            headers,
+            count: 1,
+            error_message: ptr::null_mut(),
+        };
+        zerobus_free_headers(&mut out);
+    }
 }
 
 // ========================================================================
@@ -6400,7 +6738,6 @@ fn test_default_config_has_no_ack_callback() {
 
 use databricks_zerobus_ingest_sdk::CallbackHandlerHarness;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::Arc;
 
 // Heap user_data each callback dereferences; a post-free call is a UAF ASan
 // catches, and `magic` detects a freed/garbage box. `block_ms` lets a callback
@@ -8170,6 +8507,14 @@ fn ffi_struct_size_matches_each_public_struct() {
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
         std::mem::size_of::<crate::logging::CLogRecord>()
     );
+    assert_eq!(
+        zerobus_ffi_struct_size(crate::ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS),
+        std::mem::size_of::<crate::proto_schema::CSchemaFetchOptions>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_STAT),
+        std::mem::size_of::<CStreamStat>()
+    );
 }
 
 #[test]
@@ -8453,6 +8798,303 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
         zerobus_free_error_message(result.error_message);
     }
     completions.assert_no_more(&receiver, 0);
+    zerobus_sdk_free(sdk);
+}
+
+/// What an async copy recreate with an injected copy function reported.
+struct InjectedCopyOutcome {
+    stream_is_null: bool,
+    success: bool,
+    is_retryable: bool,
+    error_code: i32,
+    copy_pending: bool,
+    connections: (u64, u64),
+    batches: (u64, u64),
+}
+
+// A copy that panics must still release the copy guard. If it did not, free
+// would wait for the copy forever. The source has one acknowledged batch and
+// one unacknowledged batch, so the copy step runs and panics.
+#[test]
+fn arrow_recreate_with_copy_panic_releases_copy_guard_so_free_returns() {
+    fn panicking_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        panic!("arrow copy boom");
+    }
+
+    let outcome = recreate_with_injected_copy(panicking_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
+    assert!(
+        !outcome.copy_pending,
+        "the copy guard must be released after the panic"
+    );
+}
+
+// A copy that fails stops the recreate before it opens a stream or sends a batch.
+#[test]
+fn arrow_recreate_with_copy_failure_sends_nothing() {
+    fn failing_copy(
+        _stream: &ZerobusArrowStream,
+        _batch: &databricks_zerobus_ingest_sdk::RecordBatch,
+    ) -> ZerobusResult<databricks_zerobus_ingest_sdk::RecordBatch> {
+        Err(ZerobusError::InvalidArgument(
+            "arrow copy failed".to_string(),
+        ))
+    }
+
+    let outcome = recreate_with_injected_copy(failing_copy);
+    assert!(outcome.stream_is_null && !outcome.success && !outcome.is_retryable);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.copy_pending, "the copy guard must be released");
+    assert_eq!(
+        outcome.connections.0, outcome.connections.1,
+        "no new connection"
+    );
+    assert_eq!(outcome.batches.0, outcome.batches.1, "no batch sent");
+}
+
+/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
+/// with `copy` in place of the real copy, then checks that free returns.
+fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc, StatsOwner};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+    use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
+    use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
+
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
+        }
+    }
+
+    fn ipc_bytes(batch: &arrow_array::RecordBatch) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut writer =
+            arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &batch.schema()).unwrap();
+        writer.write(batch).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+        bytes
+    }
+
+    let table = "catalog.schema.table";
+    let schema = std::sync::Arc::new(arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]));
+    let batch = |id: i64| {
+        arrow_array::RecordBatch::try_new(
+            std::sync::Arc::clone(&schema),
+            vec![std::sync::Arc::new(arrow_array::Int64Array::from(vec![id]))],
+        )
+        .unwrap()
+    };
+
+    let (server, url) = crate::common::RUNTIME
+        .block_on(start_mock_flight_server())
+        .unwrap();
+    crate::common::RUNTIME.block_on(server.inject_responses(
+        table,
+        vec![
+            MockFlightResponse::BatchAck {
+                ack_up_to_offset: 0,
+                delay_ms: 0,
+                ack_up_to_records: 1,
+            },
+            MockFlightResponse::Error {
+                status: tonic::Status::invalid_argument("terminal copy panic test failure"),
+                delay_ms: 0,
+            },
+        ],
+    ));
+
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success && !sdk.is_null(), "SDK build should succeed");
+
+    let table_c = CString::new(table).unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut opts = default_arrow_config();
+    opts.recovery = false;
+    let mut result = unwritten_result();
+    let stream = crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk,
+        table_c.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        no_headers,
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(!stream.is_null(), "stream create should succeed");
+
+    // Batch 0 is acknowledged; batch 1 stays unacknowledged after the failed flush.
+    for (id, expect_flush_ok) in [(0, true), (1, false)] {
+        let bytes = ipc_bytes(&batch(id));
+        let mut result = unwritten_result();
+        let offset = crate::zerobus_arrow_stream_ingest_batch(
+            stream,
+            bytes.as_ptr(),
+            bytes.len(),
+            &mut result,
+        );
+        assert_eq!(offset, id, "ingest offset");
+        let mut result = unwritten_result();
+        assert_eq!(
+            crate::zerobus_arrow_stream_flush(stream, &mut result),
+            expect_flush_ok
+        );
+        zerobus_free_error_message(result.error_message);
+    }
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_arrow_stream_close(stream, &mut result));
+    zerobus_free_error_message(result.error_message);
+
+    // Mark the source as C Data so the copy step runs for its one unacknowledged batch.
+    let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+    mark_arrow_stream_c_data_ingested(stream_ref);
+
+    let connections_before = server.connection_count();
+    let batches_before = crate::common::RUNTIME.block_on(server.get_batch_count());
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let source = unsafe { clone_arrow_stream_arc(stream) };
+    let sdk_arc = unsafe { clone_sdk_arc(sdk) };
+    let pending = unsafe { StatsOwner::share(stream) };
+    schedule_arrow_recreate_with_copy_async(
+        sdk_arc,
+        source,
+        pending,
+        record_arrow_create,
+        completions.user_data(),
+        copy,
+    );
+    // Hang guard only: the callback runs once the copy result reaches the task.
+    let (stream_is_null, success, is_retryable, error_code, _grpc_code) = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the copy result must reach the completion callback");
+    let outcome = InjectedCopyOutcome {
+        stream_is_null,
+        success,
+        is_retryable,
+        error_code,
+        copy_pending: c_data_copy_pending(stream_ref),
+        connections: (connections_before, server.connection_count()),
+        batches: (
+            batches_before,
+            crate::common::RUNTIME.block_on(server.get_batch_count()),
+        ),
+    };
+
+    // Free must return. The hang guard fails the test instead of blocking it.
+    let stream_addr = stream as usize;
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        crate::zerobus_arrow_stream_free(stream_addr as *mut CArrowStream);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("free must return after the copy");
+    zerobus_sdk_free(sdk);
+    outcome
+}
+
+#[test]
+fn arrow_recreate_with_copy_rejects_null_arguments() {
+    #[derive(Clone, Copy)]
+    enum BadArgument {
+        SyncNullSdk,
+        SyncNullStream,
+        AsyncNullSdk,
+        AsyncNullStream,
+        AsyncNullCallback,
+    }
+
+    let sdk = build_unreachable_sdk();
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    let cases = [
+        (BadArgument::SyncNullSdk, "SDK pointer is null"),
+        (BadArgument::SyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullSdk, "SDK pointer is null"),
+        (BadArgument::AsyncNullStream, "Arrow stream pointer is null"),
+        (BadArgument::AsyncNullCallback, "Callback must not be NULL"),
+    ];
+
+    for (case, expected) in cases {
+        let mut result = unwritten_result();
+        match case {
+            BadArgument::SyncNullSdk => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::SyncNullStream => {
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy(
+                    sdk,
+                    ptr::null_mut(),
+                    &mut result,
+                )
+                .is_null());
+            }
+            BadArgument::AsyncNullSdk
+            | BadArgument::AsyncNullStream
+            | BadArgument::AsyncNullCallback => {
+                let (sdk_ptr, callback): (
+                    *mut crate::CZerobusSdk,
+                    crate::stream::CreateArrowStreamAsyncCallback,
+                ) = match case {
+                    BadArgument::AsyncNullSdk => (ptr::null_mut(), Some(record_arrow_create)),
+                    BadArgument::AsyncNullStream => (sdk, Some(record_arrow_create)),
+                    BadArgument::AsyncNullCallback => (sdk, None),
+                    _ => unreachable!(),
+                };
+                assert!(!zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                    sdk_ptr,
+                    ptr::null_mut(),
+                    callback,
+                    completions.user_data(),
+                    &mut result,
+                ));
+            }
+        }
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected);
+        zerobus_free_error_message(result.error_message);
+    }
+
+    assert_eq!(
+        completions.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(receiver.try_recv().is_err());
     zerobus_sdk_free(sdk);
 }
 
@@ -9328,6 +9970,7 @@ mod stream_auth {
 
         let fixture = Fixture::new();
         let schema_bytes = one_field_schema_ipc_bytes();
+        let empty_table = CString::new("").unwrap();
 
         // A rejected auth is checked first: even with a null SDK, a null table,
         // a zero-size options struct and an empty schema, its error wins.
@@ -9405,6 +10048,7 @@ mod stream_auth {
         enum ArrowBad {
             NullSdk,
             NullTable,
+            EmptyTable,
             NullSchema,
             EmptySchema,
             BadIpcBytes,
@@ -9414,6 +10058,7 @@ mod stream_auth {
         let rows = [
             (ArrowBad::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER),
             (ArrowBad::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER),
+            (ArrowBad::EmptyTable, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
             (ArrowBad::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER),
             (ArrowBad::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
             (ArrowBad::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT),
@@ -9447,13 +10092,14 @@ mod stream_auth {
                 ArrowBad::NullSchema => (ptr::null(), ptr::null(), schema_bytes.len()),
                 ArrowBad::EmptySchema => (ptr::null(), schema_bytes.as_ptr(), 0),
                 ArrowBad::BadIpcBytes => (ptr::null(), BAD_DESCRIPTOR.as_ptr(), 3),
-                ArrowBad::NullSdk | ArrowBad::NullTable => {
+                ArrowBad::NullSdk | ArrowBad::NullTable | ArrowBad::EmptyTable => {
                     (ptr::null(), schema_bytes.as_ptr(), schema_bytes.len())
                 }
             };
             let (sdk, table) = match bad {
                 ArrowBad::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
                 ArrowBad::NullTable => (fixture.sdk, ptr::null()),
+                ArrowBad::EmptyTable => (fixture.sdk, empty_table.as_ptr()),
                 _ => (fixture.sdk, fixture.table.as_ptr()),
             };
             let mut result = presumed_success_result();
@@ -9468,14 +10114,195 @@ mod stream_auth {
             );
             assert!(stream.is_null(), "{what}");
             assert_eq!(result.error_code, code, "{what}");
-            let (success, retryable, _) = drain_result(&mut result);
+            let (success, retryable, message) = drain_result(&mut result);
             assert_eq!((success, retryable), (false, false), "{what}");
+            if matches!(bad, ArrowBad::EmptyTable) {
+                assert_eq!(
+                    message, "Invalid argument: table name is required: call .table().",
+                    "{what}"
+                );
+            }
             assert_eq!(
                 counts.callbacks.load(Ordering::SeqCst),
                 0,
                 "{what}: the headers callback must not run"
             );
             wait_for_count(&counts.frees, 1, format!("{what}: free_user_data once"));
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[test]
+    fn arrow_create_with_auth_async_checks_inputs_before_scheduling() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth_async;
+
+        #[derive(Debug)]
+        enum Case {
+            NullAuth,
+            #[cfg(feature = "pat-auth")]
+            Pat,
+            NullSdk,
+            NullTable,
+            EmptyTable,
+            NullSchema,
+            EmptySchema,
+            BadIpcBytes,
+            ZeroOptions,
+        }
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let empty_table = CString::new("").unwrap();
+        let mut zero_options = default_arrow_stream_configuration_options();
+        zero_options.struct_size = 0;
+        let rows = [
+            (Case::NullAuth, crate::ZEROBUS_ERROR_INVALID_POINTER, 0),
+            #[cfg(feature = "pat-auth")]
+            (Case::Pat, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::NullSdk, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::NullTable, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::EmptyTable, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::NullSchema, crate::ZEROBUS_ERROR_INVALID_POINTER, 1),
+            (Case::EmptySchema, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::BadIpcBytes, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+            (Case::ZeroOptions, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 1),
+        ];
+        let (completions, receiver) = ArrowCreateCompletions::new();
+        for (bad, code, expected_frees) in rows {
+            let what = format!("{bad:?}");
+            let (user_data, frees) = counted_user_data();
+            #[cfg(feature = "pat-auth")]
+            let kind = if matches!(bad, Case::Pat) {
+                Kind::PAT
+            } else {
+                Kind::HEADERS_PROVIDER
+            };
+            #[cfg(not(feature = "pat-auth"))]
+            let kind = Kind::HEADERS_PROVIDER;
+            let auth = base_auth(kind, user_data);
+            let auth_ptr: *const CStreamAuth = match bad {
+                Case::NullAuth => ptr::null(),
+                _ => &auth,
+            };
+            let (sdk, table) = match bad {
+                Case::NullSdk => (ptr::null_mut(), fixture.table.as_ptr()),
+                Case::NullTable => (fixture.sdk, ptr::null()),
+                Case::EmptyTable => (fixture.sdk, empty_table.as_ptr()),
+                _ => (fixture.sdk, fixture.table.as_ptr()),
+            };
+            let (schema_ptr, schema_len) = match bad {
+                Case::NullSchema => (ptr::null(), schema_bytes.len()),
+                Case::EmptySchema => (schema_bytes.as_ptr(), 0),
+                Case::BadIpcBytes => (BAD_DESCRIPTOR.as_ptr(), BAD_DESCRIPTOR.len()),
+                _ => (schema_bytes.as_ptr(), schema_bytes.len()),
+            };
+            let options: *const crate::CArrowStreamConfigurationOptions = match bad {
+                Case::ZeroOptions => &zero_options,
+                _ => ptr::null(),
+            };
+            let mut result = presumed_success_result();
+            assert!(
+                !zerobus_sdk_create_arrow_stream_with_auth_async(
+                    sdk,
+                    table,
+                    schema_ptr,
+                    schema_len,
+                    auth_ptr,
+                    options,
+                    Some(record_arrow_create),
+                    completions.user_data(),
+                    &mut result,
+                ),
+                "{what}"
+            );
+            assert_eq!(result.error_code, code, "{what}");
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false), "{what}");
+            #[cfg(feature = "pat-auth")]
+            if matches!(bad, Case::Pat) {
+                assert_eq!(
+                    message, "CStreamAuthKind_PAT is not supported for Arrow streams",
+                    "{what}"
+                );
+            }
+            if matches!(bad, Case::EmptyTable) {
+                assert_eq!(
+                    message, "Invalid argument: table name is required: call .table().",
+                    "{what}"
+                );
+            }
+            let _ = message;
+            if expected_frees == 1 {
+                wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
+            } else {
+                // Not taken: release the counter Arc here.
+                assert_eq!(frees.load(Ordering::SeqCst), 0, "{what}: no free");
+                drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+            }
+        }
+        completions.assert_no_more(&receiver, 0);
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    // Errors found after scheduling, including a panic in the create task,
+    // reach the callback exactly once and free the auth user data once.
+    #[test]
+    fn arrow_create_with_auth_async_reports_task_errors_and_panics_in_callback() {
+        use crate::zerobus_sdk_create_arrow_stream_with_auth_async;
+
+        let fixture = Fixture::new();
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let panic_table = CString::new("panic.test.create").unwrap();
+        let mut bad_compression = default_arrow_stream_configuration_options();
+        bad_compression.ipc_compression = 999;
+        let mut huge_inflight = default_arrow_stream_configuration_options();
+        huge_inflight.max_inflight_batches = u64::MAX;
+        for (what, table, options, code) in [
+            (
+                "bad compression",
+                fixture.table.as_ptr(),
+                &bad_compression,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+            (
+                "max_inflight_batches above the maximum",
+                fixture.table.as_ptr(),
+                &huge_inflight,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ),
+            (
+                "task panic",
+                panic_table.as_ptr(),
+                &default_arrow_stream_configuration_options(),
+                crate::ZEROBUS_ERROR_PANIC,
+            ),
+        ] {
+            let (user_data, frees) = counted_user_data();
+            let auth = base_auth(Kind::HEADERS_PROVIDER, user_data);
+            let (completions, receiver) = ArrowCreateCompletions::new();
+            let mut result = unwritten_result();
+            assert!(
+                zerobus_sdk_create_arrow_stream_with_auth_async(
+                    fixture.sdk,
+                    table,
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    &auth,
+                    options,
+                    Some(record_arrow_create),
+                    completions.user_data(),
+                    &mut result,
+                ),
+                "{what}"
+            );
+            assert!(result.success, "{what}: scheduling writes success");
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_NONE, "{what}");
+            let outcome = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{what}: callback should be invoked"));
+            assert_eq!(outcome, (true, false, false, code, -1), "{what}");
+            completions.assert_no_more(&receiver, 1);
+            wait_for_count(&frees, 1, format!("{what}: free_user_data once"));
         }
         zerobus_sdk_free(fixture.sdk);
     }
@@ -10262,4 +11089,403 @@ mod log_callback {
         assert_eq!(rec.target, "zerobus_ffi::a\u{fffd}b");
         assert_eq!(rec.message, "a\u{fffd}b l13 k=\"v\" n=7");
     }
+}
+
+#[derive(Debug)]
+struct SchemaFetchOutcome {
+    schema: usize,
+    success: bool,
+    code: i32,
+    retryable: bool,
+    message: String,
+}
+
+extern "C" fn schema_fetch_callback(
+    schema: *mut crate::CZerobusProtoSchema,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<SchemaFetchOutcome>>()) };
+    let result = unsafe { &*result };
+    let message = if result.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    sender
+        .send(SchemaFetchOutcome {
+            schema: schema as usize,
+            success: result.success,
+            code: result.error_code,
+            retryable: result.is_retryable,
+            message,
+        })
+        .unwrap();
+}
+
+// Set by schema_fetch_never_called. A panic there would be contained and only
+// logged, so the test reads this flag instead.
+static SCHEMA_FETCH_REJECTED_CALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn schema_fetch_never_called(
+    _: *mut crate::CZerobusProtoSchema,
+    _: *const CResult,
+    _: *mut std::ffi::c_void,
+) {
+    SCHEMA_FETCH_REJECTED_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn schema_fetch_options(timeout_ms: u32) -> crate::CSchemaFetchOptions {
+    crate::CSchemaFetchOptions {
+        struct_size: std::mem::size_of::<crate::CSchemaFetchOptions>(),
+        timeout_ms,
+        reserved0: 0,
+    }
+}
+
+#[repr(C)]
+struct LargerSchemaFetchOptions {
+    options: crate::CSchemaFetchOptions,
+    extra: u64,
+}
+
+fn larger_schema_fetch_options(timeout_ms: u32, extra: u64) -> LargerSchemaFetchOptions {
+    let mut options = schema_fetch_options(timeout_ms);
+    options.struct_size = std::mem::size_of::<LargerSchemaFetchOptions>();
+    LargerSchemaFetchOptions { options, extra }
+}
+
+#[test]
+fn test_proto_schema_fetch_rejects_inputs() {
+    let good = CString::new("value").unwrap();
+    let bad = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let inputs = [good.as_ptr(); 4];
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_proto_schema_fetch_async(
+        inputs[0],
+        inputs[1],
+        inputs[2],
+        inputs[3],
+        ptr::null(),
+        None,
+        ptr::null_mut(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+    assert!(!result.is_retryable);
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap(),
+        "Callback must not be NULL"
+    );
+    zerobus_free_error_message(result.error_message);
+
+    for index in 0..4 {
+        for (value, code) in [
+            (ptr::null(), ZEROBUS_ERROR_INVALID_POINTER),
+            (bad.as_ptr(), ZEROBUS_ERROR_INVALID_ARGUMENT),
+        ] {
+            let mut args = inputs;
+            args[index] = value;
+            let mut result = unwritten_result();
+            assert!(!crate::zerobus_proto_schema_fetch_async(
+                args[0],
+                args[1],
+                args[2],
+                args[3],
+                ptr::null(),
+                Some(schema_fetch_never_called),
+                ptr::null_mut(),
+                &mut result
+            ));
+            assert!(!result.success);
+            assert_eq!(result.error_code, code);
+            assert!(!result.is_retryable);
+            zerobus_free_error_message(result.error_message);
+        }
+    }
+    // A struct_size below the end of timeout_ms, a non-zero reserved0, and a
+    // larger struct with a non-zero unknown byte, are rejected before
+    // scheduling.
+    let mut too_small = schema_fetch_options(0);
+    too_small.struct_size = std::mem::size_of::<usize>();
+    let mut reserved = schema_fetch_options(0);
+    reserved.reserved0 = 7;
+    let larger = larger_schema_fetch_options(0, 1);
+    for (options, expected) in [
+        (
+            &too_small as *const crate::CSchemaFetchOptions,
+            format!(
+                "CSchemaFetchOptions.struct_size is {}; the minimum is {}",
+                std::mem::size_of::<usize>(),
+                std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms)
+                    + std::mem::size_of::<u32>()
+            ),
+        ),
+        (
+            &reserved as *const crate::CSchemaFetchOptions,
+            "CSchemaFetchOptions.reserved0 is 7; it must be 0".to_string(),
+        ),
+        (
+            &larger.options as *const crate::CSchemaFetchOptions,
+            "extra bytes are not zero".to_string(),
+        ),
+    ] {
+        let mut result = unwritten_result();
+        assert!(!crate::zerobus_proto_schema_fetch_async(
+            inputs[0],
+            inputs[1],
+            inputs[2],
+            inputs[3],
+            options,
+            Some(schema_fetch_never_called),
+            ptr::null_mut(),
+            &mut result
+        ));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(!result.is_retryable);
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(&expected), "{message}");
+        zerobus_free_error_message(result.error_message);
+    }
+    assert!(!SCHEMA_FETCH_REJECTED_CALLED.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+fn run_schema_fetch(
+    workspace: &str,
+    table: &str,
+    options: Option<crate::CSchemaFetchOptions>,
+) -> SchemaFetchOutcome {
+    let workspace = CString::new(workspace).unwrap();
+    let table = CString::new(table).unwrap();
+    let client = CString::new("fetch-client").unwrap();
+    let secret = CString::new("fetch-secret").unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let user_data = Box::into_raw(Box::new(sender)).cast();
+    let mut result = unwritten_result();
+    assert!(crate::zerobus_proto_schema_fetch_async(
+        workspace.as_ptr(),
+        table.as_ptr(),
+        client.as_ptr(),
+        secret.as_ptr(),
+        options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _),
+        Some(schema_fetch_callback),
+        user_data,
+        &mut result
+    ));
+    assert!(result.success);
+    let outcome = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(
+        receiver.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    outcome
+}
+
+#[test]
+fn test_proto_schema_fetch_invalid_table() {
+    let outcome = run_schema_fetch("http://127.0.0.1:1", "bad", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_TABLE_NAME);
+    assert!(!outcome.retryable);
+    assert_eq!(outcome.message, "Specified UC table name is invalid: Table name must have exactly 3 parts (catalog.schema.table), found 1 parts.");
+}
+
+#[test]
+fn test_proto_schema_fetch_unreachable() {
+    let outcome = run_schema_fetch(
+        "http://127.0.0.1:1",
+        "main.analytics.events",
+        Some(schema_fetch_options(u32::MAX)),
+    );
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    assert!(outcome.retryable);
+}
+
+#[test]
+fn test_proto_schema_fetch_non_https_endpoint() {
+    let outcome = run_schema_fetch("http://example.com", "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_UC_ENDPOINT);
+    assert!(!outcome.retryable);
+}
+
+#[test]
+fn schema_fetch_options_map_the_timeout() {
+    let default = Duration::from_secs(30);
+    let timeout = |options: Option<crate::CSchemaFetchOptions>| {
+        let ptr = options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _);
+        match unsafe { crate::proto_schema::schema_fetch_options(ptr) } {
+            Ok(options) => options.timeout,
+            Err(_) => panic!("options rejected"),
+        }
+    };
+    assert_eq!(timeout(None), default);
+    assert_eq!(timeout(Some(schema_fetch_options(0))), default);
+    assert_eq!(
+        timeout(Some(schema_fetch_options(100))),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        timeout(Some(schema_fetch_options(u32::MAX))),
+        Duration::from_millis(u64::from(u32::MAX))
+    );
+    // The smallest struct_size ends after timeout_ms; reserved0 is not read.
+    let mut smallest = schema_fetch_options(100);
+    smallest.struct_size =
+        std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms) + std::mem::size_of::<u32>();
+    smallest.reserved0 = 7;
+    assert_eq!(timeout(Some(smallest)), Duration::from_millis(100));
+    // A larger struct with a zero tail is accepted.
+    let larger = larger_schema_fetch_options(100, 0);
+    match unsafe { crate::proto_schema::schema_fetch_options(&larger.options) } {
+        Ok(options) => assert_eq!(options.timeout, Duration::from_millis(100)),
+        Err(_) => panic!("options rejected"),
+    }
+}
+
+// The core schema fetch tests use a loopback TCP listener for HTTP responses.
+fn schema_fetch_server(
+    schema_status: u16,
+    schema_body: String,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in [
+            (200, r#"{"access_token":"read-token"}"#.to_string()),
+            (schema_status, schema_body),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let count = stream.read(&mut buf).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (url, server)
+}
+
+#[test]
+fn test_proto_schema_fetch_success() {
+    let (url, server) =
+        schema_fetch_server(200, sample_uc_table_json().to_str().unwrap().to_owned());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert!(outcome.success, "{}", outcome.message);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_NONE);
+    assert!(!outcome.retryable);
+    let schema = outcome.schema as *mut crate::CZerobusProtoSchema;
+    assert!(!schema.is_null());
+    let mut len = 0;
+    let bytes = zerobus_proto_schema_descriptor_bytes(schema, &mut len);
+    assert!(!bytes.is_null());
+    let descriptor =
+        message_descriptor_from_bytes(unsafe { std::slice::from_raw_parts(bytes, len) });
+    let json = CString::new(r#"{"id":"42"}"#).unwrap();
+    let (mut data, mut size) = (ptr::null_mut(), 0);
+    let mut result = unwritten_result();
+    assert!(zerobus_proto_schema_encode_json(
+        schema,
+        json.as_ptr(),
+        &mut data,
+        &mut size,
+        &mut result
+    ));
+    let decoded = DynamicMessage::decode(descriptor, unsafe {
+        std::slice::from_raw_parts(data, size)
+    })
+    .unwrap();
+    assert_eq!(
+        decoded.get_field_by_name("id").unwrap().as_ref(),
+        &prost_reflect::Value::I64(42)
+    );
+    zerobus_free_proto_bytes(data, size);
+    zerobus_proto_schema_free(schema);
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /oidc/v1/token "));
+    // Basic base64("fetch-client:fetch-secret").
+    assert!(
+        requests[0].contains("Basic ZmV0Y2gtY2xpZW50OmZldGNoLXNlY3JldA=="),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[1].starts_with("GET /api/2.1/unity-catalog/tables/main.analytics.events "));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer read-token"));
+}
+
+#[test]
+fn test_proto_schema_fetch_unsupported_column_type() {
+    let body = r#"{"name": "t", "catalog_name": "c", "schema_name": "s",
+        "columns": [{"name": "x", "type_name": "GEOGRAPHY", "type_text": "geography",
+        "nullable": true, "position": 0}]}"#;
+    let (url, server) = schema_fetch_server(200, body.into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.retryable);
+    assert!(
+        outcome.message.to_ascii_lowercase().contains("geography"),
+        "{}",
+        outcome.message
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn test_proto_schema_fetch_schema_error() {
+    let (url, server) = schema_fetch_server(503, "unavailable".into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_SCHEMA_FETCH);
+    assert!(outcome.retryable);
+    assert!(outcome.message.contains("503"));
+    server.join().unwrap();
 }

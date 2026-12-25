@@ -119,8 +119,15 @@
       "Databricks.Zerobus.Ingest.Sdk": {
         "type": "Project",
         "dependencies": {
+          "Apache.Arrow": "[18.0.0, )",
           "Microsoft.Extensions.Logging.Abstractions": "[8.0.3, )"
         }
+      },
+      "Apache.Arrow": {
+        "type": "CentralTransitive",
+        "requested": "[18.0.0, )",
+        "resolved": "18.0.0",
+        "contentHash": "YaWKYdyPhTFCcrqT5F1KmIkNdKO7lQg+TAyg8sdQg8Xw3CE3jyjdixlOoTT36Af15O0z5CUIYfnkEzm9Lix+Hg=="
       },
       "Microsoft.Extensions.Logging.Abstractions": {
         "type": "CentralTransitive",

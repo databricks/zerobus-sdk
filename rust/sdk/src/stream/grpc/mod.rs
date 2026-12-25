@@ -175,6 +175,9 @@ pub struct ZerobusStream {
     /// Resolved message descriptor for building dynamic-proto records, supplied by
     /// the builder. `None` for JSON and compiled-proto streams.
     dynamic_message_descriptor: Option<MessageDescriptor>,
+    /// Orders admission of asynchronous FFI calls, not Rust SDK calls.
+    #[cfg(feature = "internal-arrow-c-data")]
+    ffi_admission: Arc<crate::internal::ffi_admission::Queue>,
     #[cfg(feature = "test-hooks")]
     receiver_teardown: Arc<tokio::sync::Notify>,
     #[cfg(feature = "test-hooks")]
@@ -429,6 +432,8 @@ impl ZerobusStream {
             callback_handler_task,
             callback_cancellation_token,
             dynamic_message_descriptor,
+            #[cfg(feature = "internal-arrow-c-data")]
+            ffi_admission: Arc::default(),
             #[cfg(feature = "test-hooks")]
             receiver_teardown,
             #[cfg(feature = "test-hooks")]
@@ -523,6 +528,18 @@ impl ZerobusStream {
     /// Convenience over [`message_descriptor`](Self::message_descriptor); same errors.
     pub fn new_record(&self) -> ZerobusResult<DynamicRecord> {
         Ok(DynamicRecord::new(self.message_descriptor()?))
+    }
+
+    /// Reserves the next FFI admission turn. Called when an async call is made.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_admission_ticket(&self) -> crate::internal::ffi_admission::Ticket {
+        crate::internal::ffi_admission::Ticket::issue(&self.ffi_admission)
+    }
+
+    /// Reserves a timed FFI admission turn. Its deadline counts from the call.
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::ffi_admission::TimedTicket {
+        crate::internal::ffi_admission::TimedTicket::issue(&self.ffi_admission)
     }
 }
 
