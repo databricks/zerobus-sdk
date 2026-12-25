@@ -52,6 +52,10 @@
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
   such as `() => stream.FlushAsync()` or pass `default` for the token.
+- The main package now depends on Apache.Arrow 18.0.0 or later, also for apps
+  that use only JSON or protobuf streams. A project that references Apache.Arrow
+  directly at a lower version fails restore with NU1605. Migration: raise the
+  direct Apache.Arrow reference to 18.0.0 or later.
 
 ### New Features and Improvements
 
@@ -193,8 +197,7 @@
   `IngestBatchAsync` take a `RecordBatch`, `GetUnackedBatches` and `GetUnackedBatchesAsync`
   return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
   Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
-  The main package now depends on Apache.Arrow, with a minimum version of 18.0.0. A project that
-  references Apache.Arrow directly at a lower version must raise it, or restore fails with NU1605.
+  This adds a dependency on Apache.Arrow 18.0.0 or later; see Breaking Changes.
 
 ### Deprecations
 
