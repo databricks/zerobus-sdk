@@ -68,13 +68,21 @@ after review.
 
 ### Automated review
 
-Members of the Zerobus team can ask for an automated review of any pull request. Write a comment with one of these commands on a line of its own:
+When enabled, `github-actions[bot]` reviews open, non-draft pull requests targeting
+`main`. Reviews are advisory. Maintainers decide whether to approve and resolve
+threads. You can still request a human review.
 
-- `/review` runs the next round: a first review, or a follow-up that checks the changes since the last round and answers replies on its threads.
+Organization members with write access can request a review on any eligible
+pull request, including one from a fork. Post one command on a line of its own.
+
+- `/review` starts a first review or checks changes and replies since the bot's last review.
 - `/review full` reviews the whole pull request again.
-- `/review stop` stops the automated review on the pull request until the next `/review`.
+- `/review stop` pauses reviews until the next explicit review request.
 
-The comment gets an 👀 reaction once the review is queued. Each review opens with a quote saying it is automated. When it can't approve because of something only the author can fix, such as merge conflicts or failing CI, the review says what to fix. When it waits for a maintainer before posting, a comment on the pull request says so, and you can ping them if it's urgent. Commands from anyone outside the team get one short reply and start nothing. Requesting a review from a team member still works as well.
+The bot reacts with 👀 to accepted commands. It ignores other requests.
+When both the author and the person triggering the event have the required
+access, the bot also reviews a pull request when it opens, reopens, or becomes
+ready for review. After pushing changes, use `/review` for another round.
 
 ## Signed Commits
 
