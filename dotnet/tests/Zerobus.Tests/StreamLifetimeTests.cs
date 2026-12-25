@@ -1,5 +1,6 @@
 #if DEBUG
 #pragma warning disable ZEROBUS0001 // Exercise both stream implementations.
+using System.Reflection;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
@@ -97,11 +98,18 @@ public class StreamLifetimeTests
         }
     }
 
-    [Test]
-    public async Task AlreadyClosed_PreservesStreamSpecificCloseBehavior(
-        [Values] bool arrow,
-        [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method,
-        [Values] bool failure)
+    private static IEnumerable<TestCaseData> AlreadyClosedCases()
+    {
+        foreach (var method in new[] { "Close", "CloseAsync", "Dispose", "DisposeAsync" })
+        {
+            yield return new TestCaseData(false, method, false);
+            yield return new TestCaseData(true, method, false);
+            yield return new TestCaseData(true, method, true);
+        }
+    }
+
+    [TestCaseSource(nameof(AlreadyClosedCases))]
+    public async Task AlreadyClosed_PreservesStreamSpecificCloseBehavior(bool arrow, string method, bool failure)
     {
         var closes = 0;
         var frees = 0;
@@ -158,6 +166,97 @@ public class StreamLifetimeTests
             ClearHooks();
         }
     }
+
+    [Test]
+    public void FinalizerDispose_FreesWithoutClosing([Values] bool arrow)
+    {
+        var frees = 0;
+        var syncCloses = 0;
+        var asyncCloses = 0;
+        CResult SyncClose(IntPtr _) { syncCloses++; return new CResult { Success = true }; }
+        CResult AsyncClose(IntPtr _) { asyncCloses++; return new CResult { Success = true }; }
+        void Free(IntPtr ptr) { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; }
+        if (arrow)
+        {
+            NativeArrowInterop.CloseForTest = SyncClose;
+            NativeArrowInterop.CloseAsyncForTest = AsyncClose;
+            NativeArrowInterop.IsClosedForTest = _ => false;
+            NativeArrowInterop.FreeStreamForTest = Free;
+        }
+        else
+        {
+            NativeInterop.StreamCloseForTest = SyncClose;
+            NativeInterop.StreamCloseAsyncForTest = AsyncClose;
+            NativeInterop.StreamIsClosedForTest = _ => false;
+            NativeInterop.StreamFreeForTest = Free;
+        }
+
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        try
+        {
+            LifetimeOf(stream).Dispose(false);
+            Assert.That(frees, Is.EqualTo(1));
+            Assert.That(syncCloses, Is.Zero);
+            Assert.That(asyncCloses, Is.Zero);
+        }
+        finally
+        {
+            ((IDisposable)stream).Dispose();
+            ClearHooks();
+        }
+    }
+
+    [Test]
+    public void DetachForRecreate_FreesOnceWithoutClosing()
+    {
+        var frees = 0;
+        var closes = 0;
+        var factories = 0;
+        NativeInterop.StreamIsClosedForTest = _ => true;
+        NativeInterop.StreamCloseForTest = _ => { closes++; return new CResult { Success = true }; };
+        NativeInterop.StreamCloseAsyncForTest = _ => { closes++; return new CResult { Success = true }; };
+        NativeInterop.StreamFreeForTest = ptr => { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; };
+        var stream = new ZerobusStream(FakeHandle);
+        var disposedStream = new ZerobusStream(FakeHandle);
+        var emptyStream = new ZerobusStream(IntPtr.Zero);
+        try
+        {
+            var lifetime = LifetimeOf(stream);
+            var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime)
+                .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
+            var replacement = new object();
+            var result = lifetime.DetachForRecreate(() =>
+            {
+                factories++;
+                Assert.That(lifetimeLock.IsWriteLockHeld, Is.True);
+                Assert.That(frees, Is.Zero);
+                return replacement;
+            });
+            Assert.That(result, Is.SameAs(replacement));
+            Assert.That(factories, Is.EqualTo(1));
+            Assert.That(frees, Is.EqualTo(1));
+            Assert.That(closes, Is.Zero);
+            var error = Assert.Throws<ObjectDisposedException>(() => lifetime.DetachForRecreate(() => { factories++; return replacement; }));
+            Assert.That(error!.ObjectName, Is.EqualTo(typeof(ZerobusStream).FullName));
+
+            disposedStream.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => LifetimeOf(disposedStream).DetachForRecreate(() => { factories++; return replacement; }));
+            Assert.That(LifetimeOf(emptyStream).DetachForRecreate(() => replacement), Is.SameAs(replacement));
+            Assert.That(factories, Is.EqualTo(1));
+            Assert.That(frees, Is.EqualTo(2));
+            Assert.That(closes, Is.Zero);
+        }
+        finally
+        {
+            stream.Dispose();
+            disposedStream.Dispose();
+            emptyStream.Dispose();
+            ClearHooks();
+        }
+    }
+
+    private static StreamLifetime LifetimeOf(object stream) => (StreamLifetime)stream.GetType()
+        .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
 
     private static void ClearHooks()
     {

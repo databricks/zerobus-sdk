@@ -19,6 +19,7 @@ internal sealed class StreamLifetime
     private readonly Action<IntPtr> _close;
     private readonly Func<IntPtr, Task> _closeAsync;
     private readonly Action<IntPtr> _free;
+    // Close an already-closed Arrow stream to report a stored background failure.
     private readonly bool _closeAlreadyClosed;
 
     internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
@@ -33,9 +34,6 @@ internal sealed class StreamLifetime
         _closeAlreadyClosed = closeAlreadyClosed;
     }
 
-    internal Task? PendingClose => Volatile.Read(ref _pendingClose);
-    internal IntPtr TakePointer() => Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-
     internal IntPtr GetNativePointerForCall()
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
@@ -44,9 +42,48 @@ internal sealed class StreamLifetime
         return ptr;
     }
 
+    /// <summary>
+    /// Checks disposal before cancellation, so a disposed stream throws at the call even
+    /// with an already-canceled token. The checks under the locks remain authoritative.
+    /// </summary>
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
 
-    internal Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
+    internal void Close()
+    {
+        ThrowIfDisposed();
+        StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
+    }
+
+    internal Task CloseAsync(CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return StartClose(cancellationToken);
+    }
+
+    /// <summary>
+    /// Shared async body: throws at the call when disposed, starts no native work for a
+    /// canceled token, and passes the token to the close wait and the result wait.
+    /// </summary>
+    internal Task<T> RunCancelableAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<T>(cancellationToken);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
+    }
+
+    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken)"/>
+    internal Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
+    }
+
+    private Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
     {
         TaskCompletionSource? completion = null;
         IntPtr ptr = IntPtr.Zero;
@@ -189,6 +226,12 @@ internal sealed class StreamLifetime
 
     internal void Dispose(bool disposing)
     {
+        DisposeCore(disposing);
+        if (disposing) GC.SuppressFinalize(_owner);
+    }
+
+    private void DisposeCore(bool disposing)
+    {
         if (!BeginDispose()) return;
 
         Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
@@ -220,7 +263,24 @@ internal sealed class StreamLifetime
     private bool NeedsClose(IntPtr ptr) =>
         (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
 
-    internal bool BeginDispose()
+    internal T DetachForRecreate<T>(Func<T> createReplacement)
+    {
+        ObjectDisposedException.ThrowIf(!BeginDispose(), _owner);
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null)
+        {
+            try { pending.GetAwaiter().GetResult(); } catch { }
+        }
+
+        using var handle = WithWriteLock();
+        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        var replacement = createReplacement();
+        if (oldPtr != IntPtr.Zero)
+            _free(oldPtr);
+        return replacement;
+    }
+
+    private bool BeginDispose()
     {
         _lifetimeLock.EnterWriteLock();
         try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
@@ -252,6 +312,10 @@ internal sealed class StreamLifetime
         return completion.Task;
     }
 
+    /// <summary>
+    /// Returns the task as-is when the token cannot cancel. The default path has no extra allocation.
+    /// Otherwise, cancellation stops the wait only; the native work continues.
+    /// </summary>
     private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken cancellationToken)
     {
         return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken) : task;
@@ -383,7 +447,7 @@ internal sealed class StreamLifetime
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal LockHandle WithWriteLock()
+    private LockHandle WithWriteLock()
     {
         _lifetimeLock.EnterWriteLock();
         _asyncOperationsDrained.Wait();

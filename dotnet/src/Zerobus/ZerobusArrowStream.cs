@@ -29,7 +29,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     internal ZerobusArrowStream(IntPtr ptr)
     {
-        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, NativeArrowInterop.FreeStream, true);
+        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, NativeArrowInterop.FreeStream, closeAlreadyClosed: true);
     }
 
     /// <summary>
@@ -138,24 +138,14 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
     /// </exception>
-    public void Close()
-    {
-        _lifetime.ThrowIfDisposed();
-        _lifetime.StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
-    }
+    public void Close() => _lifetime.Close();
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
-    public Task CloseAsync(CancellationToken cancellationToken = default)
-    {
-        _lifetime.ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled(cancellationToken);
-        return _lifetime.StartClose(cancellationToken);
-    }
+    public Task CloseAsync(CancellationToken cancellationToken = default) => _lifetime.CloseAsync(cancellationToken);
 
     /// <summary>
     /// Returns the unacknowledged batches of a closed or failed stream, each as a self-contained
@@ -184,11 +174,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
     /// canceled, or the stream failed in the background and was not closed, disposal reports
     /// that failure after freeing the stream.</remarks>
-    public void Dispose()
-    {
-        _lifetime.Dispose(true);
-        GC.SuppressFinalize(this);
-    }
+    public void Dispose() => _lifetime.Dispose(true);
 
     /// <inheritdoc cref="Dispose()" path="/summary"/>
     /// <remarks>Waits asynchronously for canceled async native operations. Otherwise as <see cref="Dispose()"/>.</remarks>
@@ -198,16 +184,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <summary>Frees leaked memory without close, which can block and invoke callbacks on native threads.</summary>
     ~ZerobusArrowStream()
     {
-        _lifetime.Dispose(false);
+        _lifetime?.Dispose(false);
     }
 
-    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
-    {
-        _lifetime.ThrowIfDisposed();
-        if (cancellationToken.IsCancellationRequested)
-            return Task.FromCanceled<T>(cancellationToken);
-        return _lifetime.WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
-    }
+    private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken) =>
+        _lifetime.RunCancelableAsync(call, cancellationToken);
 
     private Task RunAsync(Func<IntPtr, Task> call, CancellationToken token) =>
         RunAsync(async ptr => { await call(ptr).ConfigureAwait(false); return true; }, token);

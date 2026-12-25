@@ -1523,6 +1523,7 @@ internal static class NativeInterop
         if (StreamCloseAsyncForTest is { } test)
         {
             var result = test(streamPtr);
+            // This callback runs before CloseAsync returns; it does not test a suspended await.
             unsafe { callback(result.Success, (IntPtr)(&result), IntPtr.Zero); }
             scheduled = true;
         }

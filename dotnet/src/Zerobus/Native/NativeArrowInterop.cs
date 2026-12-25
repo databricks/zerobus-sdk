@@ -374,6 +374,7 @@ internal static class NativeArrowInterop
             if (CloseAsyncForTest is { } test)
             {
                 var testResult = test(stream);
+                // This callback runs before CloseAsync returns; it does not test a suspended await.
                 unsafe { callback(testResult.Success, (IntPtr)(&testResult), IntPtr.Zero); }
                 scheduled = true;
             }
