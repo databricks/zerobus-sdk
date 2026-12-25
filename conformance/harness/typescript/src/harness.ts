@@ -36,6 +36,8 @@ interface CreateStreamRequest {
   tablePath: string;
   fileDescriptorProtoBytes: Buffer;
   arrowSchemaIpc: Buffer;
+  jsonAsObject: boolean;
+  preencoded: boolean;
 }
 
 interface CreateStreamResponse {
@@ -46,11 +48,13 @@ interface CreateStreamResponse {
 interface IngestRecordRequest {
   streamId: string;
   recordJson: string;
+  recordBytes: Buffer;
 }
 
 interface IngestRecordsRequest {
   streamId: string;
   recordJson: string[];
+  recordBytes: Buffer[];
 }
 
 interface OffsetResponse {
@@ -88,6 +92,10 @@ interface StreamEntry {
   messageType: protobuf.Type | null;
   /** Only set for RECORD_FORMAT_ARROW. */
   arrowSchema: arrow.Schema | null;
+  /** RECORD_FORMAT_JSON: feed the SDK a parsed object (it serializes) instead of the string. */
+  jsonAsObject: boolean;
+  /** A pre-encoded (bytes-input) proto stream: ingest forwards recordBytes unchanged. */
+  preencoded: boolean;
 }
 
 /** Build a grpc-js error with a status code and a message (grpc-js reads `details`). */
@@ -187,8 +195,9 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
     if (entry.format === "RECORD_FORMAT_PROTO") {
       return records.protoMessageFromJson(entry.messageType!, recordJson);
     }
-    // RECORD_FORMAT_JSON: the SDK receives the record string unchanged and judges it.
-    return recordJson;
+    // RECORD_FORMAT_JSON: as an object the SDK serializes the parsed value itself; as a string
+    // it receives the record text unchanged and judges it.
+    return entry.jsonAsObject ? JSON.parse(recordJson) : recordJson;
   }
 
   /**
@@ -306,6 +315,8 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
           format,
           messageType,
           arrowSchema,
+          jsonAsObject: req.jsonAsObject === true,
+          preencoded: req.preencoded === true,
         });
         return { streamId };
       } catch (err) {
@@ -315,11 +326,22 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
 
     ingestRecord: unary<IngestRecordRequest, OffsetResponse>(async (req) => {
       const entry = entryFor(req.streamId);
+      if (entry.preencoded) {
+        // Pre-encoded proto bytes go to the SDK's byte-based ingest unchanged.
+        const stream = entry.stream as ZerobusStream;
+        const payload = Buffer.from(req.recordBytes);
+        return ingestResult(() => stream.ingestRecordOffset(payload as any));
+      }
       return ingestResult(prepareIngestOne(entry, req.recordJson));
     }),
 
     ingestRecords: unary<IngestRecordsRequest, OffsetResponse>(async (req) => {
       const entry = entryFor(req.streamId);
+      if (entry.preencoded) {
+        const stream = entry.stream as ZerobusStream;
+        const payloads = (req.recordBytes ?? []).map((b) => Buffer.from(b));
+        return ingestResult(() => stream.ingestRecordsOffset(payloads as any[]));
+      }
       return ingestResult(prepareIngestMany(entry, req.recordJson ?? []));
     }),
 

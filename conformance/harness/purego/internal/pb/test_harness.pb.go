@@ -200,8 +200,18 @@ type CreateStreamRequest struct {
 	FileDescriptorProtoBytes []byte `protobuf:"bytes,5,opt,name=file_descriptor_proto_bytes,json=fileDescriptorProtoBytes,proto3" json:"file_descriptor_proto_bytes,omitempty"` // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
 	AvroSchemaJson           string `protobuf:"bytes,6,opt,name=avro_schema_json,json=avroSchemaJson,proto3" json:"avro_schema_json,omitempty"`                                 // AVRO: Avro writer schema JSON
 	ArrowSchemaIpc           []byte `protobuf:"bytes,7,opt,name=arrow_schema_ipc,json=arrowSchemaIpc,proto3" json:"arrow_schema_ipc,omitempty"`                                 // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// JSON only: deliver each record to the SDK as a native object, so the SDK serializes it to
+	// JSON text itself. Default (false) sends the record_json string to the SDK's string ingest.
+	// Selects the SDK's object JSON ingest (Rust JsonValue, Python dict, TypeScript object); an
+	// SDK whose JSON path is string-only is gated out of these scenarios. Other formats ignore it.
+	JsonAsObject bool `protobuf:"varint,8,opt,name=json_as_object,json=jsonAsObject,proto3" json:"json_as_object,omitempty"`
+	// Pre-encoded (bytes-input) proto stream: the orchestrator sends each record's proto wire
+	// bytes in record_bytes and the harness forwards them to the SDK's byte-based ingest without
+	// encoding. When false (the default), a proto stream gets the record as record_json and the
+	// harness/SDK encodes it. Only meaningful for a PROTO/gRPC stream.
+	Preencoded    bool `protobuf:"varint,9,opt,name=preencoded,proto3" json:"preencoded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateStreamRequest) Reset() {
@@ -283,6 +293,20 @@ func (x *CreateStreamRequest) GetArrowSchemaIpc() []byte {
 	return nil
 }
 
+func (x *CreateStreamRequest) GetJsonAsObject() bool {
+	if x != nil {
+		return x.JsonAsObject
+	}
+	return false
+}
+
+func (x *CreateStreamRequest) GetPreencoded() bool {
+	if x != nil {
+		return x.Preencoded
+	}
+	return false
+}
+
 type CreateStreamResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	StreamId      string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"` // harness-local stream handle (unset when error is set)
@@ -342,13 +366,11 @@ type IngestRecordRequest struct {
 	// record type and submits it via the SDK.
 	// Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
 	RecordJson string `protobuf:"bytes,2,opt,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
-	// Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
-	// whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
-	// message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
-	// the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
-	// encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
-	// record_json otherwise -- not by checking which one is set, since record_bytes is empty for
-	// an all-default record (proto3 omits an empty bytes field).
+	// Pre-encoded record payload (proto wire bytes), supplied instead of record_json on a
+	// pre-encoded proto stream (CreateStreamRequest.preencoded). The orchestrator owns the
+	// encoding; the harness forwards these bytes to the SDK's byte-based ingest and never encodes.
+	// The stream's preencoded flag picks the field -- not a check of which one is set, since
+	// record_bytes is empty for an all-default record (proto3 omits an empty bytes field).
 	RecordBytes   []byte `protobuf:"bytes,3,opt,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -463,8 +485,8 @@ type IngestRecordsRequest struct {
 	// Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
 	RecordJson []string `protobuf:"bytes,2,rep,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
 	// Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
-	// record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
-	// The stream's format picks the field, not a check of which one is set.
+	// record_json on a pre-encoded proto stream (see IngestRecordRequest and
+	// CreateStreamRequest.preencoded). The stream's preencoded flag picks the field.
 	RecordBytes   [][]byte `protobuf:"bytes,3,rep,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -844,7 +866,7 @@ const file_test_harness_proto_rawDesc = "" +
 	"\x12test_harness.proto\x12\x1bzerobus.conformance.harness\"B\n" +
 	"\bSdkError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1c\n" +
-	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xf6\x02\n" +
+	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xbc\x03\n" +
 	"\x13CreateStreamRequest\x12A\n" +
 	"\bprotocol\x18\x01 \x01(\x0e2%.zerobus.conformance.harness.ProtocolR\bprotocol\x12A\n" +
 	"\x06format\x18\x02 \x01(\x0e2).zerobus.conformance.harness.RecordFormatR\x06format\x12'\n" +
@@ -853,7 +875,11 @@ const file_test_harness_proto_rawDesc = "" +
 	"table_path\x18\x04 \x01(\tR\ttablePath\x12=\n" +
 	"\x1bfile_descriptor_proto_bytes\x18\x05 \x01(\fR\x18fileDescriptorProtoBytes\x12(\n" +
 	"\x10avro_schema_json\x18\x06 \x01(\tR\x0eavroSchemaJson\x12(\n" +
-	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\"p\n" +
+	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\x12$\n" +
+	"\x0ejson_as_object\x18\b \x01(\bR\fjsonAsObject\x12\x1e\n" +
+	"\n" +
+	"preencoded\x18\t \x01(\bR\n" +
+	"preencoded\"p\n" +
 	"\x14CreateStreamResponse\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12;\n" +
 	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"v\n" +

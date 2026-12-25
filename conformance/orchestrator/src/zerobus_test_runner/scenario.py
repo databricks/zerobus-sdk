@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from zerobus_test_runner.capability import CAPABILITIES, TRANSPORTS, admits, valid_tuples
+from zerobus_test_runner.capability import CAPABILITIES, INPUT_MODES, TRANSPORTS, admits, valid_tuples
 from zerobus_test_runner.paths import SCHEMAS_DIR
 
 KNOWN_FORMATS = frozenset({"proto", "json", "avro", "arrow"})
@@ -22,6 +22,10 @@ KNOWN_FORMATS = frozenset({"proto", "json", "avro", "arrow"})
 # Mock observations that return bytes (everything else returns an int count/offset). Used to
 # type-check an expect() bound at record time so a mismatched literal can't TypeError at runtime.
 _BYTES_RESULT_QUERIES = frozenset({"captured_record_bytes"})
+
+# Mock observations that return a parsed JSON value (object/array/scalar), compared by value rather
+# than bytes, so a scenario can assert the value an SDK's JSON encoder produced.
+_JSON_RESULT_QUERIES = frozenset({"captured_record_json"})
 
 
 class ScenarioError(Exception):
@@ -130,6 +134,9 @@ class CreateStream:
     schema: str
     table: str
     out: StreamRef
+    # JSON only: open the stream so the harness feeds records to the SDK's object JSON ingest
+    # (the SDK serializes), not its string ingest. Ignored by other formats.
+    json_as_object: bool = False
 
 
 @dataclass(eq=False)
@@ -212,13 +219,20 @@ class Recorder:
             raise ScenarioError("expect(): pass exactly one of equals= or at_least=")
         bound = equals if equals is not None else at_least
         wants_bytes = target.query in _BYTES_RESULT_QUERIES
+        wants_json = target.query in _JSON_RESULT_QUERIES
         if not isinstance(bound, _Ref):  # a RecordRef/OffsetRef resolves to an int offset at runtime
-            if wants_bytes and not isinstance(bound, (bytes, bytearray)):
-                raise ScenarioError(f"expect(): {target.label} returns bytes; the bound must be bytes")
-            if not wants_bytes and not isinstance(bound, int):
+            if wants_bytes:
+                if not isinstance(bound, (bytes, bytearray)):
+                    raise ScenarioError(f"expect(): {target.label} returns bytes; the bound must be bytes")
+            elif wants_json:
+                try:
+                    json.dumps(bound)
+                except (TypeError, ValueError) as e:
+                    raise ScenarioError(f"expect(): {target.label} bound must be a JSON value: {e}") from e
+            elif not isinstance(bound, int):
                 raise ScenarioError(f"expect(): {target.label} returns an int; the bound must be an int")
-        if wants_bytes and at_least is not None:
-            raise ScenarioError(f"expect(): {target.label} returns bytes; at_least is not meaningful")
+        if (wants_bytes or wants_json) and at_least is not None:
+            raise ScenarioError(f"expect(): {target.label} is compared by equality; at_least is not meaningful")
         self.steps.append(Expect(target, equals, at_least))
 
     def expect_terminal_failure(self, stream: Any) -> None:
@@ -242,11 +256,13 @@ class _SdkRecorder:
     def __init__(self, rec: Recorder) -> None:
         self._r = rec
 
-    def create_stream(self, schema: str, table: str = "cat.schema.table") -> StreamRef:
+    def create_stream(self, schema: str, table: str = "cat.schema.table", *, json_as_object: bool = False) -> StreamRef:
         if not isinstance(schema, str) or not schema.strip():
             raise ScenarioError("create_stream(): schema must be a non-empty schema name")
+        if not isinstance(json_as_object, bool):
+            raise ScenarioError("create_stream(): json_as_object must be a bool")
         ref = StreamRef(self._r, len(self._r.steps))
-        self._r.steps.append(CreateStream(schema, table, ref))
+        self._r.steps.append(CreateStream(schema, table, ref, json_as_object=json_as_object))
         return ref
 
     def ingest(self, stream: StreamRef, record: dict) -> RecordRef:
@@ -342,18 +358,27 @@ class _MockRecorder:
     def ack_offset(self, stream: StreamRef) -> Target:
         return self._stream_target("ack_offset", stream, "mock.ack_offset", required=True)
 
-    def captured_record_bytes(self, stream: StreamRef, offset: Any) -> Target:
-        self._r._check_stream(stream, "captured_record_bytes()")
+    def _record_at_offset(self, query: str, label: str, stream: StreamRef, offset: Any) -> Target:
+        """A per-record observation keyed by (stream, offset). Shared by the bytes and JSON
+        accessors; offset is r.offset or a non-negative int on the same stream."""
+        self._r._check_stream(stream, f"{label}()")
         if isinstance(offset, RecordRef):
             offset = offset.offset
         if isinstance(offset, OffsetRef):
             if offset.owner is not self._r:
-                raise ScenarioError("captured_record_bytes(): offset ref belongs to another scenario")
+                raise ScenarioError(f"{label}(): offset ref belongs to another scenario")
             if offset.record.stream is not stream:
-                raise ScenarioError("captured_record_bytes(): offset belongs to a different stream")
+                raise ScenarioError(f"{label}(): offset belongs to a different stream")
         elif not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-            raise ScenarioError("captured_record_bytes(): offset must be r.offset or a non-negative int")
-        return Target("captured_record_bytes", {"stream_id": stream, "offset": offset}, "mock.captured_record_bytes")
+            raise ScenarioError(f"{label}(): offset must be r.offset or a non-negative int")
+        return Target(query, {"stream_id": stream, "offset": offset}, f"mock.{label}")
+
+    def captured_record_bytes(self, stream: StreamRef, offset: Any) -> Target:
+        return self._record_at_offset("captured_record_bytes", "captured_record_bytes", stream, offset)
+
+    def captured_record_json(self, stream: StreamRef, offset: Any) -> Target:
+        """The captured record parsed from JSON, compared by value (JSON text is not canonical)."""
+        return self._record_at_offset("captured_record_json", "captured_record_json", stream, offset)
 
 
 # --------------------------------------------------------------------------- scenario + registry
@@ -364,6 +389,7 @@ class Scenario:
     name: str
     fn: Callable[[Recorder], None]
     applies: Optional[Gate]
+    input_mode: str = "object"
     _recorder: Optional[Recorder] = None
 
     def recording(self) -> Recorder:
@@ -390,10 +416,15 @@ class Scenario:
 REGISTRY: dict[str, Scenario] = {}
 
 
-def scenario(applies: Optional[Gate] = None):
-    """Register a scenario function. Does not execute the body."""
+def scenario(applies: Optional[Gate] = None, input_mode: str = "object"):
+    """Register a scenario function. Does not execute the body.
+
+    input_mode "bytes" hands the SDK pre-encoded proto wire bytes instead of a structured record
+    (see capability.INPUT_MODES); it is proto-only and gate the scenario to proto/gRPC."""
     if applies is not None and not isinstance(applies, Gate):
         raise ScenarioError("scenario(applies=...) must be a Gate (e.g. formats('proto')) or None")
+    if input_mode not in INPUT_MODES:
+        raise ScenarioError(f"scenario(input_mode={input_mode!r}) must be one of {INPUT_MODES}")
 
     def decorate(fn: Callable[[Recorder], None]) -> Callable[[Recorder], None]:
         def origin(f: Callable) -> tuple:
@@ -404,7 +435,7 @@ def scenario(applies: Optional[Gate] = None):
         existing = REGISTRY.get(fn.__name__)
         if existing is not None and origin(existing.fn) != origin(fn):
             raise ScenarioError(f"duplicate scenario name '{fn.__name__}'")
-        REGISTRY[fn.__name__] = Scenario(fn.__name__, fn, applies)
+        REGISTRY[fn.__name__] = Scenario(fn.__name__, fn, applies, input_mode)
         return fn
 
     return decorate
@@ -418,7 +449,7 @@ def static_admitted_tuples(sc: Scenario) -> list[tuple]:
     out = []
     for sdk in CAPABILITIES:
         for transport, fmt in valid_tuples():
-            if admits(sdk, transport, fmt, sc.applies, KNOWN_FORMATS) is None:
+            if admits(sdk, transport, fmt, sc.applies, KNOWN_FORMATS, sc.input_mode) is None:
                 out.append((sdk, transport, fmt))
     return out
 
@@ -515,8 +546,8 @@ def validate(sc: Scenario) -> list[str]:
             stream_ref = t.args.get("stream_id")
             if stream_ref is not None:
                 bad_ref(stream_ref, StreamRef, idx, f"{t.label} stream")
-            if t.query == "captured_record_bytes" and admits_arrow:
-                problems.append(f"step {idx}: captured_record_bytes is gRPC-only; gate with transports=['grpc']")
+            if t.query in ("captured_record_bytes", "captured_record_json") and admits_arrow:
+                problems.append(f"step {idx}: {t.query} is gRPC-only; gate with transports=['grpc']")
             off = t.args.get("offset")
             if isinstance(off, OffsetRef):
                 bad_offset(off, idx, f"{t.label} offset")

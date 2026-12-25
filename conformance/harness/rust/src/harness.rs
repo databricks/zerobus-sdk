@@ -1,7 +1,6 @@
 //! `TestHarness` service: maps each contract RPC onto the Rust SDK.
 //!
-//! Supported: `GRPC` with `PROTO`/`AVRO`, and `ARROW_FLIGHT` with `ARROW`. `GRPC` with
-//! `JSON` is not implemented by this harness yet (see [`check_slice_supported`]).
+//! Supported: `GRPC` with `PROTO`/`JSON`/`AVRO`, and `ARROW_FLIGHT` with `ARROW`.
 //!
 //! Pure pass-through: each RPC calls the SDK method of the same meaning and reports its
 //! result. The harness adds no retries, timeouts, sleeps, or error rewriting.
@@ -18,8 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use databricks_zerobus_ingest_sdk::{
-    ArrowSchema, MessageDescriptor, OffsetId, StreamBuilder, ZerobusArrowStream, ZerobusError,
-    ZerobusSdk, ZerobusStream,
+    ArrowSchema, JsonString, JsonValue, MessageDescriptor, OffsetId, StreamBuilder,
+    ZerobusArrowStream, ZerobusError, ZerobusSdk, ZerobusStream,
 };
 use tokio::sync::{watch, RwLock};
 use tonic::{Request, Response, Status};
@@ -33,10 +32,12 @@ use crate::pb::{
 };
 use crate::records;
 
-/// The writer schema a gRPC stream's records are built against, by format.
+/// The writer schema a gRPC stream's records are built against, by format. JSON needs none;
+/// `as_object` picks the SDK's object JSON ingest (the SDK serializes) over its string ingest.
 enum RecordSchema {
     Proto(MessageDescriptor),
     Avro(records::AvroSchema),
+    Json { as_object: bool },
 }
 
 /// An open SDK stream. The gRPC (row) and Arrow Flight (columnar) streams are distinct
@@ -83,6 +84,22 @@ impl StreamKind {
                     .ingest_record_offset(records::avro_sdk_input(value))
                     .await
             }
+            StreamKind::Grpc {
+                stream,
+                schema: RecordSchema::Json { as_object },
+            } => {
+                // JSON: the SDK validates and encodes the record itself. As an object it
+                // serializes a parsed JSON value; as a string it takes the record text as-is.
+                if *as_object {
+                    let value = records::json_value_from_json(record_json)
+                        .map_err(Status::invalid_argument)?;
+                    stream.ingest_record_offset(JsonValue(value)).await
+                } else {
+                    stream
+                        .ingest_record_offset(JsonString(record_json.to_string()))
+                        .await
+                }
+            }
             StreamKind::Arrow { stream, schema } => {
                 let batch =
                     records::record_batch_from_json(schema, std::slice::from_ref(&record_json))
@@ -90,6 +107,42 @@ impl StreamKind {
                 stream.ingest_batch(batch).await
             }
         })
+    }
+
+    /// Queues one pre-encoded proto record; the SDK sends the bytes unchanged. Proto/gRPC only.
+    async fn ingest_one_bytes(
+        &self,
+        record_bytes: Vec<u8>,
+    ) -> Result<Result<OffsetId, ZerobusError>, Status> {
+        match self {
+            StreamKind::Grpc {
+                stream,
+                schema: RecordSchema::Proto(_),
+            } => Ok(stream
+                .ingest_record_offset(records::proto_bytes_input(record_bytes))
+                .await),
+            _ => Err(Status::invalid_argument(
+                "pre-encoded bytes ingest is only valid on a proto/gRPC stream",
+            )),
+        }
+    }
+
+    /// Queues a batch of pre-encoded proto records in one SDK call. Proto/gRPC only.
+    async fn ingest_all_bytes(
+        &self,
+        record_bytes: Vec<Vec<u8>>,
+    ) -> Result<Result<Option<OffsetId>, ZerobusError>, Status> {
+        match self {
+            StreamKind::Grpc {
+                stream,
+                schema: RecordSchema::Proto(_),
+            } => Ok(stream
+                .ingest_records_offset(record_bytes.into_iter().map(records::proto_bytes_input))
+                .await),
+            _ => Err(Status::invalid_argument(
+                "pre-encoded bytes ingest is only valid on a proto/gRPC stream",
+            )),
+        }
     }
 
     /// Queues a batch in one SDK call. `Ok(None)` is the SDK's answer for an empty batch.
@@ -121,6 +174,25 @@ impl StreamKind {
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(Status::invalid_argument)?;
                 stream.ingest_records_offset(batch).await
+            }
+            StreamKind::Grpc {
+                stream,
+                schema: RecordSchema::Json { as_object },
+            } => {
+                if *as_object {
+                    let batch = record_json
+                        .iter()
+                        .map(|json| records::json_value_from_json(json).map(JsonValue))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(Status::invalid_argument)?;
+                    stream.ingest_records_offset(batch).await
+                } else {
+                    let batch = record_json
+                        .iter()
+                        .map(|json| JsonString(json.clone()))
+                        .collect::<Vec<_>>();
+                    stream.ingest_records_offset(batch).await
+                }
             }
             StreamKind::Arrow { stream, schema } => {
                 let batch = records::record_batch_from_json(schema, record_json)
@@ -157,6 +229,9 @@ impl StreamKind {
 struct StreamEntry {
     _sdk: ZerobusSdk,
     kind: StreamKind,
+    /// A pre-encoded (bytes-input) proto stream: ingest forwards record_bytes to the SDK's
+    /// byte-based ingest instead of building a record from record_json.
+    preencoded: bool,
 }
 
 type StreamMap = HashMap<String, Arc<RwLock<StreamEntry>>>;
@@ -195,17 +270,15 @@ impl HarnessService {
     }
 }
 
-/// Reject the protocol/format combinations this harness does not accept. Only the GRPC +
-/// JSON arm is unimplemented harness work; the others are malformed orchestrator input.
+/// Reject the protocol/format combinations this harness does not accept. The remaining errors
+/// are malformed orchestrator input.
 #[allow(clippy::result_large_err)]
 fn check_slice_supported(protocol: Protocol, format: RecordFormat) -> Result<(), Status> {
     match (protocol, format) {
         (Protocol::Grpc, RecordFormat::Proto) => Ok(()),
         (Protocol::Grpc, RecordFormat::Avro) => Ok(()),
+        (Protocol::Grpc, RecordFormat::Json) => Ok(()),
         (Protocol::ArrowFlight, RecordFormat::Arrow) => Ok(()),
-        (Protocol::Grpc, RecordFormat::Json) => Err(Status::unimplemented(
-            "TODO(conformance): GRPC + JSON not implemented in the Rust harness yet",
-        )),
         (Protocol::Grpc, RecordFormat::Arrow) => Err(Status::invalid_argument(
             "GRPC + ARROW is not a valid pairing; ARROW rides ARROW_FLIGHT",
         )),
@@ -293,6 +366,21 @@ async fn open_stream(
         };
     }
 
+    if req.format() == RecordFormat::Json {
+        // JSON needs no schema: the SDK validates the record itself. json_as_object picks
+        // whether the harness feeds it a parsed object or the record string.
+        return Ok(stream_builder(sdk, &req.table_path)
+            .json()
+            .build()
+            .await
+            .map(|stream| StreamKind::Grpc {
+                stream,
+                schema: RecordSchema::Json {
+                    as_object: req.json_as_object,
+                },
+            }));
+    }
+
     // Resolve the full file before opening the SDK's dynamic proto stream.
     let proto = records::decode_descriptor(&req.file_descriptor_proto_bytes)
         .map_err(Status::invalid_argument)?;
@@ -340,7 +428,11 @@ impl TestHarness for HarnessService {
         );
         self.streams()?.insert(
             stream_id.clone(),
-            Arc::new(RwLock::new(StreamEntry { _sdk: sdk, kind })),
+            Arc::new(RwLock::new(StreamEntry {
+                _sdk: sdk,
+                kind,
+                preencoded: req.preencoded,
+            })),
         );
 
         Ok(Response::new(CreateStreamResponse {
@@ -358,7 +450,12 @@ impl TestHarness for HarnessService {
         let guard = entry.read().await;
 
         // Queue only: the SDK call returns once the record is enqueued, not acknowledged.
-        let (offset, error) = offset_parts(guard.kind.ingest_one(&req.record_json).await?);
+        let outcome = if guard.preencoded {
+            guard.kind.ingest_one_bytes(req.record_bytes).await?
+        } else {
+            guard.kind.ingest_one(&req.record_json).await?
+        };
+        let (offset, error) = offset_parts(outcome);
         Ok(Response::new(IngestRecordResponse { offset, error }))
     }
 
@@ -372,7 +469,12 @@ impl TestHarness for HarnessService {
 
         // One SDK batch call, which returns the single offset for the whole batch.
         // Queue only: no acks are awaited here.
-        let outcome = match guard.kind.ingest_all(&req.record_json).await? {
+        let batched = if guard.preencoded {
+            guard.kind.ingest_all_bytes(req.record_bytes).await?
+        } else {
+            guard.kind.ingest_all(&req.record_json).await?
+        };
+        let outcome = match batched {
             Ok(Some(offset)) => Ok(offset),
             // The SDK returns `None` only for an empty batch, which has no offset to report.
             Ok(None) => return Err(Status::invalid_argument("empty batch")),

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use arrow_array::{ArrayRef, Int64Array, LargeStringArray, StringArray};
 use arrow_ipc::reader::StreamReader;
 use databricks_zerobus_ingest_sdk::{
-    ArrowSchema, AvroRecord, DataType, DynamicMessage, MessageDescriptor, ProtoMessage, RecordBatch,
+    ArrowSchema, AvroRecord, DataType, DynamicMessage, MessageDescriptor, ProtoBytes, ProtoMessage,
+    RecordBatch,
 };
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DeserializeOptions};
@@ -50,6 +51,12 @@ fn parse_object(record_json: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// Parse `record_json` into a JSON object value for the SDK's object JSON ingest
+/// (`JsonValue`). The SDK serializes it to JSON text itself.
+pub fn json_value_from_json(record_json: &str) -> Result<Value, String> {
+    Ok(Value::Object(parse_object(record_json)?))
+}
+
 /// Parse a canonical protobuf-JSON object (`record_json`) into a `DynamicMessage`
 /// of `descriptor`. Unknown fields are rejected (prost-reflect's default), so a
 /// fixture typo fails loudly instead of being silently dropped.
@@ -69,6 +76,11 @@ pub fn record_from_json(
 /// Wrap a parsed record as SDK input. The SDK serializes it with its own encoder.
 pub fn sdk_input(message: DynamicMessage) -> ProtoMessage<DynamicMessage> {
     ProtoMessage(message)
+}
+
+/// Wrap pre-encoded proto wire bytes as SDK input; the SDK sends them unchanged.
+pub fn proto_bytes_input(bytes: Vec<u8>) -> ProtoBytes {
+    ProtoBytes(bytes)
 }
 
 /// Writer schema and its named definitions, prepared once per stream.
@@ -569,6 +581,15 @@ mod tests {
     fn non_object_is_rejected() {
         let desc = simple_record();
         assert!(record_from_json(&desc, "[1, 2]").is_err());
+    }
+
+    #[test]
+    fn json_value_parses_object_and_rejects_non_object() {
+        assert_eq!(
+            json_value_from_json(r#"{"id": 1}"#).unwrap(),
+            serde_json::json!({"id": 1})
+        );
+        assert!(json_value_from_json("[1, 2]").is_err());
     }
 
     const SIMPLE_RECORD_AVSC: &str = r#"{

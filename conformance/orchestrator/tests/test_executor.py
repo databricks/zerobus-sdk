@@ -14,9 +14,17 @@ PROTO_HEX = "0801120568656c6c6f"  # independent reference encoding of {"id":1,"m
 PLAN = Plan("rust", "grpc", "proto", Classification(None))
 
 
-def _run(body, harness, mock, fmt="proto", transport="grpc", sdk="rust"):
-    sc = Scenario("t", body, None)
-    ex = Executor(harness=harness, mock=mock, sdk=sdk, transport=transport, fmt=fmt, server_endpoint="127.0.0.1:1")
+def _run(body, harness, mock, fmt="proto", transport="grpc", sdk="rust", input_mode="object"):
+    sc = Scenario("t", body, None, input_mode)
+    ex = Executor(
+        harness=harness,
+        mock=mock,
+        sdk=sdk,
+        transport=transport,
+        fmt=fmt,
+        server_endpoint="127.0.0.1:1",
+        input_mode=input_mode,
+    )
     return asyncio.run(ex.run(sc.steps))
 
 
@@ -79,16 +87,17 @@ def test_offset_refs_resolve_to_harness_returned_offsets():
     assert ("captured_record_bytes", {"stream_id": "", "offset": 0}) in m.calls
 
 
-def test_dotnet_proto_sends_preencoded_bytes_not_json():
-    # .NET proto is a PREENCODED tuple: the orchestrator encodes the record and the harness
-    # forwards the bytes. The fake records the raw bytes, which must equal the reference encoding.
+def test_bytes_input_sends_preencoded_bytes_not_json():
+    # A bytes-input scenario: the orchestrator encodes each record and the harness forwards the
+    # bytes to the SDK's byte-based ingest (.NET's only proto path). The fake records the raw
+    # bytes, which must equal the reference encoding.
     def body(s):
         st = s.sdk.create_stream(schema="simple_record")
         s.sdk.ingest(st, {"id": 1, "message": "hello"})
         s.sdk.ingest_many(st, [{"id": 2, "message": "a"}, {"id": 3, "message": "b"}])
 
     h = FakeHarness()
-    _run(body, h, FakeMock(), sdk="dotnet")
+    _run(body, h, FakeMock(), sdk="dotnet", input_mode="bytes")
     assert [c[0] for c in h.calls] == ["create_stream", "ingest_record", "ingest_records", "close_stream"]
     assert h.calls[1] == ("ingest_record", "stream-A", bytes.fromhex(PROTO_HEX))
     # Batch carries one pre-encoded byte string per record.

@@ -77,7 +77,7 @@ def expand(
         for f in fmts:
             if not pinned and not is_valid(t, f):
                 continue
-            plans.append(Plan(sdk, t, f, classify(sdk, t, f, sc.applies, schema_formats)))
+            plans.append(Plan(sdk, t, f, classify(sdk, t, f, sc.applies, schema_formats, sc.input_mode)))
     return plans
 
 
@@ -89,7 +89,7 @@ def guard_rail_error(sc: Scenario, sdk: str, results: list[RunResult], unrestric
     """
     if not unrestricted or any(r.state is State.ERROR for r in results):
         return None
-    admitted = [t for t in static_admitted_tuples(sc) if t[0] == sdk and is_wired(*t)]
+    admitted = [t for t in static_admitted_tuples(sc) if t[0] == sdk and is_wired(*t, sc.input_mode)]
     if admitted and not any(r.state in (State.PASS, State.FAIL) for r in results):
         return (
             f"guard-rail: scenario '{sc.name}' admits {len(admitted)} wired tuple(s) for {sdk} "
@@ -162,6 +162,7 @@ async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str
         transport=plan.transport,
         fmt=plan.fmt,
         server_endpoint=server_endpoint,
+        input_mode=sc.input_mode,
     )
     try:
         await mock.reset()

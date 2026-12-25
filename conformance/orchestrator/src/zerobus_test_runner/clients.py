@@ -7,8 +7,9 @@ ERROR. An error the SDK under test reported is returned in-band as an SdkFault, 
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import grpc
 
@@ -84,6 +85,8 @@ class HarnessClient:
         file_descriptor_proto_bytes: bytes = b"",
         avro_schema_json: str = "",
         arrow_schema_ipc: bytes = b"",
+        json_as_object: bool = False,
+        preencoded: bool = False,
     ) -> tuple[str, Optional[SdkFault]]:
         req = harness_pb.CreateStreamRequest(
             # Enum values are prefixed (PROTOCOL_GRPC, RECORD_FORMAT_PROTO); Value() rejects an unknown name.
@@ -94,6 +97,8 @@ class HarnessClient:
             file_descriptor_proto_bytes=file_descriptor_proto_bytes,
             avro_schema_json=avro_schema_json,
             arrow_schema_ipc=arrow_schema_ipc,
+            json_as_object=json_as_object,
+            preencoded=preencoded,
         )
         resp = await self._call(self._stub.CreateStream(req, timeout=self._t), "harness.CreateStream")
         return resp.stream_id, _fault(resp)
@@ -202,6 +207,13 @@ class MockAdminClient:
                 return None
             raise MockError(f"mock.GetCapturedRecordBytes failed: {e.code().name}: {e.details()}") from e
         return resp.record_bytes
+
+    async def captured_record_json(self, stream_id: str, offset: int) -> Any:
+        """The record captured at an offset, parsed from the JSON text the SDK sent, or None if the
+        mock captured nothing there. Lets a scenario assert the value the SDK's JSON encoder produced
+        without a byte-for-byte match (JSON text is not canonical across SDKs)."""
+        raw = await self.captured_record_bytes(stream_id, offset)
+        return None if raw is None else json.loads(raw)
 
     async def inject_stream_error(self, after_offset: int = -1, retryable: bool = True) -> None:
         req = admin_pb.InjectStreamErrorRequest(after_offset=after_offset, retryable=retryable)

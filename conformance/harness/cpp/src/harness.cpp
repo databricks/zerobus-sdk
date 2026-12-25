@@ -25,10 +25,7 @@ grpc::Status CheckSliceSupported(pb::Protocol protocol, pb::RecordFormat format)
     return grpc::Status::OK;
   }
   if (protocol == pb::PROTOCOL_GRPC && format == pb::RECORD_FORMAT_JSON) {
-    // The C++ SDK has ingest_json_record(); wiring it needs the JSON golden
-    // convention settled first (the Rust harness also returns UNIMPLEMENTED).
-    return grpc::Status(grpc::StatusCode::UNIMPLEMENTED,
-                        "TODO(conformance): GRPC + JSON not implemented in the C++ harness yet");
+    return grpc::Status::OK;
   }
   if (protocol == pb::PROTOCOL_GRPC && format == pb::RECORD_FORMAT_AVRO) {
     return grpc::Status(grpc::StatusCode::UNIMPLEMENTED,
@@ -66,7 +63,9 @@ void LogLine(const std::string& line) {
 struct HarnessService::StreamEntry {
   std::unique_ptr<zerobus::Sdk> sdk;
   std::unique_ptr<zerobus::Stream> stream;
+  // null for a JSON stream: the SDK takes the record string as-is, so there is nothing to build.
   std::unique_ptr<RecordSchema> schema;
+  bool is_json = false;
   // The SDK's Stream is not thread-safe, so every RPC on this stream holds mu.
   std::mutex mu;
 };
@@ -110,10 +109,14 @@ grpc::Status HarnessService::CreateStream(grpc::ServerContext*,
           " table=" + request->table_path());
 
   auto entry = std::make_shared<StreamEntry>();
+  entry->is_json = request->format() == pb::RECORD_FORMAT_JSON;
   std::string error;
-  entry->schema = RecordSchema::FromFileDescriptorProto(request->file_descriptor_proto_bytes(), &error);
-  if (!entry->schema) {
-    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+  if (!entry->is_json) {
+    // JSON needs no schema: the SDK takes the record string as-is.
+    entry->schema = RecordSchema::FromFileDescriptorProto(request->file_descriptor_proto_bytes(), &error);
+    if (!entry->schema) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+    }
   }
   try {
     // The mock is a local plaintext server that checks no credentials, so the
@@ -128,10 +131,16 @@ grpc::Status HarnessService::CreateStream(grpc::ServerContext*,
 
     zerobus::TableProperties table;
     table.table_name = request->table_path();
-    const std::string descriptor = entry->schema->DescriptorProtoBytes();
-    table.descriptor_proto.assign(descriptor.begin(), descriptor.end());
+    zerobus::StreamOptions options;
+    if (entry->is_json) {
+      // JSON stream: leave descriptor_proto empty; record_type selects the wire format.
+      options.record_type = zerobus::RecordType::Json;
+    } else {
+      const std::string descriptor = entry->schema->DescriptorProtoBytes();
+      table.descriptor_proto.assign(descriptor.begin(), descriptor.end());
+    }
     entry->stream = std::make_unique<zerobus::Stream>(entry->sdk->create_stream(
-        table, std::make_shared<NoAuthHeadersProvider>()));
+        table, std::make_shared<NoAuthHeadersProvider>(), options));
   } catch (const zerobus::ZerobusException& e) {
     // stream_id stays unset when the error is set.
     SetSdkError(response->mutable_error(), e);
@@ -154,13 +163,16 @@ grpc::Status HarnessService::IngestRecord(grpc::ServerContext*,
                                           const pb::IngestRecordRequest* request,
                                           pb::IngestRecordResponse* response) {
   return WithStream(request->stream_id(), response, [&](StreamEntry& entry) {
-    std::string error;
-    std::vector<std::uint8_t> proto_bytes;
-    if (!entry.schema->EncodeJsonRecord(request->record_json(), &proto_bytes, &error)) {
-      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+    // Queue only: returns once the SDK has enqueued the record, not once it is acknowledged.
+    if (entry.is_json) {
+      // The SDK validates and encodes the record string itself.
+      response->set_offset(entry.stream->ingest_json_record(request->record_json()));
+      return grpc::Status::OK;
     }
-    // Queue only: returns once the SDK has enqueued the record, not once it is
-    // acknowledged.
+    // The C++ SDK's proto ingest takes only pre-encoded wire bytes, so the orchestrator encodes the
+    // record and sends it in record_bytes; the harness forwards those bytes and never encodes.
+    const std::string& bytes = request->record_bytes();
+    std::vector<std::uint8_t> proto_bytes(bytes.begin(), bytes.end());
     response->set_offset(entry.stream->ingest_proto_record(proto_bytes));
     return grpc::Status::OK;
   });
@@ -170,22 +182,27 @@ grpc::Status HarnessService::IngestRecords(grpc::ServerContext*,
                                            const pb::IngestRecordsRequest* request,
                                            pb::IngestRecordsResponse* response) {
   return WithStream(request->stream_id(), response, [&](StreamEntry& entry) {
-    if (request->record_json_size() == 0) {
-      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-                          "record_json must contain at least one record");
-    }
-    // The SDK's batch ingest takes every record's protobuf bytes in one call, so
-    // the fixtures are converted first. A record the harness cannot convert fails
-    // the call before the SDK sees any of the batch.
-    std::vector<std::vector<std::uint8_t>> encoded;
-    encoded.reserve(static_cast<std::size_t>(request->record_json_size()));
-    for (const std::string& record_json : request->record_json()) {
-      std::string error;
-      std::vector<std::uint8_t> proto_bytes;
-      if (!entry.schema->EncodeJsonRecord(record_json, &proto_bytes, &error)) {
-        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+    if (entry.is_json) {
+      // JSON batch: the SDK takes the record strings as-is.
+      if (request->record_json_size() == 0) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "record_json must contain at least one record");
       }
-      encoded.push_back(std::move(proto_bytes));
+      std::vector<std::string> records(request->record_json().begin(),
+                                       request->record_json().end());
+      response->set_offset(entry.stream->ingest_json_records(records));
+      return grpc::Status::OK;
+    }
+    // The C++ SDK's proto batch ingest takes every record's pre-encoded wire bytes in one call; the
+    // orchestrator supplies them in record_bytes and the harness forwards them unchanged.
+    if (request->record_bytes_size() == 0) {
+      return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                          "record_bytes must contain at least one record");
+    }
+    std::vector<std::vector<std::uint8_t>> encoded;
+    encoded.reserve(static_cast<std::size_t>(request->record_bytes_size()));
+    for (const std::string& bytes : request->record_bytes()) {
+      encoded.emplace_back(bytes.begin(), bytes.end());
     }
     // Queue only, as in IngestRecord. The SDK returns one offset for the whole batch.
     response->set_offset(entry.stream->ingest_proto_records(encoded));
