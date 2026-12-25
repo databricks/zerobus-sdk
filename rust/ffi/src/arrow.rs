@@ -1614,8 +1614,10 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// this call. If that wait runs out, close publishes anyway, so every earlier async
 /// ingest that has not yet queued its batch (still waiting for its turn or for capacity)
 /// fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is still
-/// running: close interrupts it and reports its trigger, typically
-/// `ZEROBUS_ERROR_CONNECTION_TIMEOUT`, even if the covered batches are durable. Otherwise
+/// running: close interrupts it and reports the error that started it, such as
+/// `ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
+/// `ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
+/// batches are durable. Otherwise
 /// close succeeds only if the batches it covers are acknowledged by the deadline, and
 /// else reports the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can
 /// add up to 500 ms after the budget before the callback runs.
