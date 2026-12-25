@@ -15,7 +15,8 @@ namespace Databricks.Zerobus.Native;
 /// </summary>
 /// <remarks>
 /// The factory is process-wide. Setters serialize the swap and restore the old
-/// registration on failure. Each callback reads one immutable registration.
+/// registration on failure. Each callback reads one registration: an immutable
+/// factory and logger cache, plus a count of managed logs.
 /// See the README logging section for delivery and lifetime rules.
 /// </remarks>
 internal static unsafe class NativeLogBridge
@@ -49,7 +50,8 @@ internal static unsafe class NativeLogBridge
     private static bool s_inProbe;
 
     /// <summary>
-    /// True while a trampoline runs on this thread. Logging providers must not
+    /// True while a native log trampoline or a managed callback-failure log runs
+    /// on this thread. Logging providers must not
     /// call <see cref="SetLoggerFactory"/> from a callback; the native set
     /// cannot keep its "the old callback is not called again" promise for the
     /// call that is still running.
@@ -58,8 +60,9 @@ internal static unsafe class NativeLogBridge
     private static bool s_inCallback;
 
     /// <summary>
-    /// One immutable registration: the factory and a logger cache keyed by
-    /// native target. A new registration on every set clears the cache.
+    /// One registration: an immutable factory and logger cache keyed by native
+    /// target, plus a count of managed logs. A new registration on every set
+    /// clears the cache.
     /// </summary>
     private sealed class Registration
     {
