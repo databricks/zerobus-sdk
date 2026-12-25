@@ -929,6 +929,9 @@ await stream.FlushAsync(); // One flush for all queued batches.
   Offsets can be assigned in a different order than the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
+- To send the unacknowledged batches again, create a new stream and call `IngestIpcBatch` for each
+  batch, then resume at the `IngestIpcBatch` call that threw: that batch was never queued. Batches
+  that reached the server before the failure can be written twice by the replay.
 
 #### `ArrowStreamConfigurationOptions`
 
