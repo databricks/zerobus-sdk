@@ -82,6 +82,10 @@
 
 ### Breaking Changes
 
+- A source build with the `avro` feature (`npm run build:avro` or `npm run build:all`) now needs
+  Rust 1.89 (was 1.88), because `avro` pulls `apache-avro` 0.23 (edition 2024, Rust 1.89). The
+  published packages and a default `npm run build` (no `avro`) are unchanged.
+
 ### Deprecations
 
 ### API Changes

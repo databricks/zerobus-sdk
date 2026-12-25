@@ -187,6 +187,11 @@
 
 ### Breaking Changes
 
+- Building from source now needs Rust 1.89 (was 1.88). The wrapper always compiles the Rust SDK
+  with the `avro` feature, which pulls `apache-avro` 0.23 (edition 2024, Rust 1.89). This affects a
+  source build only — `pip install` from a prebuilt wheel, and the published wheels, are unchanged;
+  an sdist fallback build on Rust 1.88 now fails.
+
 ### Deprecations
 
 ### API Changes

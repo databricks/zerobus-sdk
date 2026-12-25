@@ -101,7 +101,7 @@ impl FormatConfig {
                     record_type: RecordType::Avro,
                     descriptor_proto: None,
                     message_descriptor: None,
-                    avro_schema: Some(Arc::new(AvroSchema { json, parsed })),
+                    avro_schema: Some(Arc::new(AvroSchema::new(json, parsed))),
                 });
             }
         };
