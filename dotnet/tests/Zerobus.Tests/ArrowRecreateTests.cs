@@ -112,7 +112,7 @@ public class ArrowRecreateTests
         {
             var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
             Func<IntPtr, Task<long>> start = _ => completion.Task;
-            var pending = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, CancellationToken.None])!;
+            var pending = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, CancellationToken.None, null])!;
             var recreate = sdk.RecreateStreamAsync(stream, cts.Token);
             Assert.That(recreate.IsCompleted, Is.False);
             cts.Cancel();
