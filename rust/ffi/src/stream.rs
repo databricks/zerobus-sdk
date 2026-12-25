@@ -24,8 +24,6 @@ use std::os::raw::{c_char, c_void};
 use std::ptr;
 use std::sync::Arc;
 
-use futures::FutureExt;
-
 // Builder option application helpers
 
 fn apply_c_stream_options<'a>(
@@ -330,32 +328,6 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-/// Runs an async task to completion, catching a panic inside it.
-///
-/// A panicked task would otherwise die silently and never invoke the caller's
-/// completion callback. A caught panic surfaces as a non-retryable
-/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
-/// the completion callback exactly once in the task's failure shape.
-///
-/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
-/// and only the error result is used.
-async fn catch_task_panic<R>(
-    task: impl std::future::Future<Output = R>,
-    on_panic: impl FnOnce(CResult) -> R,
-) -> R {
-    match std::panic::AssertUnwindSafe(task).catch_unwind().await {
-        Ok(result) => result,
-        Err(payload) => {
-            let message = crate::common::panic_message(payload.as_ref());
-            tracing::error!(
-                panic = %message,
-                "async task panicked; contained at FFI boundary"
-            );
-            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
-        }
-    }
-}
-
 /// Runs an async create to completion, catching a panic inside it. See
 /// [`catch_task_panic`].
 async fn catch_create_panic<T>(
@@ -370,22 +342,7 @@ fn invoke_create_stream_async_callback<T>(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
-    let callback_result = result;
-    let callback_result_ptr = &callback_result as *const CResult;
-
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        callback(stream, callback_result_ptr, user_data)
-    }))
-    .is_err()
-    {
-        tracing::error!("async create_stream callback panicked; contained at FFI boundary");
-    }
-
-    if !callback_result.error_message.is_null() {
-        unsafe {
-            let _ = CString::from_raw(callback_result.error_message);
-        }
-    }
+    invoke_owned_async_callback("create_stream", callback, stream, result, user_data);
 }
 
 pub(crate) fn invoke_offset_async_callback(
@@ -3226,13 +3183,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 
 /// Schedules an Arrow Flight stream create using `auth`. Takes the same inputs as
 /// `zerobus_sdk_create_arrow_stream_with_auth`. PAT auth is not supported and
-/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL,
-/// non-UTF-8 or empty table name, missing or unparseable schema bytes, or an
-/// options struct that fails its size or field checks also returns false without
-/// a callback. A table name that is not a valid header value, a schema that the
-/// create rejects, and option values that the stream builder checks, such as
-/// `max_inflight_batches` above its maximum, fail in the callback with the same
-/// error as the synchronous create.
+/// returns false with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. These also
+/// return false without a callback: a NULL, non-UTF-8 or empty table name; missing
+/// or unparseable schema bytes; and an options struct with a bad `struct_size`,
+/// nonzero bytes past the fields this library knows, a bool field that is not 0 or
+/// 1, or a nonzero `reserved0`. These fail in the callback with the same error as
+/// the synchronous create: a table name that is not a valid header value, a schema
+/// that the create rejects, an unknown `ipc_compression` or `dictionary_handling`,
+/// and option values that the stream builder checks, such as `max_inflight_batches`
+/// above its maximum.
 /// Returns true once the create is scheduled; then calls `callback`
 /// exactly once on an SDK runtime thread, possibly before return, including when
 /// the create task panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC`

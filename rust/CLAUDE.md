@@ -50,7 +50,7 @@ Off by default unless noted; these constraints aren't visible in `Cargo.toml`:
 - `test-hooks` — test-only; not in shipped artifacts (but a whole-workspace `cargo build` enables it via the tests crate).
 - `testing` — test utils; the FFI crate enables it, so testing-gated items reach native artifacts.
 
-**MSRV:** declared `1.70` is stale/unenforced — the default graph needs ~1.83, and `arrow-flight`/`avro` need 1.88. Not CI-gated; check before changing.
+**MSRV:** declared `1.70` is stale/unenforced — the default graph needs ~1.83, `arrow-flight` needs 1.88, and `avro` needs 1.89 (apache-avro 0.23). Not CI-gated; check before changing.
 
 ## Errors, lifecycle, performance
 

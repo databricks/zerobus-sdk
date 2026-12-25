@@ -15,15 +15,19 @@ import json
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+import grpc
+
 from zerobus_test_runner.capability import needs_preencoded
 from zerobus_test_runner.clients import DEFAULT_RPC_TIMEOUT_S, SdkFault
 from zerobus_test_runner.data.schemas import load_schema
+from zerobus_test_runner.errors import HarnessError
 from zerobus_test_runner.proto_encode import ProtoEncoder
 from zerobus_test_runner.scenario import (
     AwaitWrite,
     Close,
     CreateStream,
     Expect,
+    ExpectIngestRejected,
     ExpectTerminalFailure,
     Flush,
     Ingest,
@@ -62,6 +66,8 @@ class Executor:
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
         self._terminal_expected: set[int] = set()
+        self._rejection_expected: set[int] = set()  # streams with an expect_ingest_rejected
+        self._ingest_rejected: dict[int, str] = {}  # StreamRef.index -> message of the refused ingest
         self._faults: dict[int, SdkFault] = {}  # StreamRef.index -> the SDK fault seen
         self._create_failed: set[int] = set()  # streams whose create_stream itself faulted
         self._checks: list[Check] = []
@@ -75,6 +81,7 @@ class Executor:
         """Execute all steps in order. Assertion misses become checks; infra faults raise."""
         steps = list(steps)
         self._terminal_expected = {s.stream.index for s in steps if isinstance(s, ExpectTerminalFailure)}
+        self._rejection_expected = {s.stream.index for s in steps if isinstance(s, ExpectIngestRejected)}
         try:
             for step in steps:
                 await self._exec(step)
@@ -109,12 +116,19 @@ class Executor:
                 if self._dead(step.stream.index):
                     return
                 enc = self._encoders.get(step.stream.index)
-                if enc is not None:
-                    off, fault = await self._h.ingest_record(
-                        self._stream(step.stream), record_bytes=enc.encode(step.record)
-                    )
-                else:
-                    off, fault = await self._h.ingest_record(self._stream(step.stream), self._json(step.record))
+                try:
+                    if enc is not None:
+                        off, fault = await self._h.ingest_record(
+                            self._stream(step.stream), record_bytes=enc.encode(step.record)
+                        )
+                    else:
+                        off, fault = await self._h.ingest_record(self._stream(step.stream), self._json(step.record))
+                except HarnessError as e:
+                    if self._absorb_conversion_rejection(step.stream.index, e):
+                        return
+                    raise
+                if self._absorb_inband_rejection(step.stream.index, fault):
+                    return
                 if self._record_fault(step.stream.index, fault):
                     return
                 self._offsets[id(step.out)] = off
@@ -122,13 +136,20 @@ class Executor:
                 if self._dead(step.stream.index):
                     return
                 enc = self._encoders.get(step.stream.index)
-                if enc is not None:
-                    offset, fault = await self._h.ingest_records(
-                        self._stream(step.stream), records_bytes=[enc.encode(r) for r in step.records]
-                    )
-                else:
-                    payloads = [self._json(r) for r in step.records]
-                    offset, fault = await self._h.ingest_records(self._stream(step.stream), payloads)
+                try:
+                    if enc is not None:
+                        offset, fault = await self._h.ingest_records(
+                            self._stream(step.stream), records_bytes=[enc.encode(r) for r in step.records]
+                        )
+                    else:
+                        payloads = [self._json(r) for r in step.records]
+                        offset, fault = await self._h.ingest_records(self._stream(step.stream), payloads)
+                except HarnessError as e:
+                    if self._absorb_conversion_rejection(step.stream.index, e):
+                        return
+                    raise
+                if self._absorb_inband_rejection(step.stream.index, fault):
+                    return
                 if self._record_fault(step.stream.index, fault):
                     return
                 self._offsets[id(step.out)] = offset
@@ -161,6 +182,16 @@ class Executor:
                         actual=fault.message if fault else "no terminal error",
                     )
                 )
+            case ExpectIngestRejected():
+                idx = step.stream.index
+                msg = self._ingest_rejected.get(idx)
+                self._checks.append(
+                    Check(
+                        f"stream@{idx} ingest rejected (record refused)",
+                        passed=msg is not None,
+                        actual=msg if msg is not None else "record was accepted, not rejected",
+                    )
+                )
             case Expect():
                 await self._expect(step)
             case _:
@@ -168,6 +199,25 @@ class Executor:
 
     def _dead(self, idx: int) -> bool:
         return idx in self._faults
+
+    def _absorb_conversion_rejection(self, idx: int, err: HarnessError) -> bool:
+        """A harness INVALID_ARGUMENT on an ingest means the SDK or harness could not convert the
+        value (e.g. a lone surrogate). On a rejection-expecting stream that is the asserted outcome,
+        not an ERROR: record it; the stream stays usable. Any other status, or an unexpected stream,
+        still raises."""
+        if idx in self._rejection_expected and err.code == grpc.StatusCode.INVALID_ARGUMENT:
+            self._ingest_rejected.setdefault(idx, str(err))
+            return True
+        return False
+
+    def _absorb_inband_rejection(self, idx: int, fault: Optional[SdkFault]) -> bool:
+        """An in-band non-retryable SDK error on a rejection-expecting stream: the SDK refused this
+        record. Record it but keep the stream usable (per expect_ingest_rejected), so an SDK that
+        broke the whole stream fails on the later flush/close instead of passing here."""
+        if idx in self._rejection_expected and fault is not None and not fault.retryable:
+            self._ingest_rejected.setdefault(idx, fault.message)
+            return True
+        return False
 
     def _record_fault(self, idx: int, fault: Optional[SdkFault]) -> bool:
         """Record an SDK fault on a stream. Returns True if one was present (the stream is

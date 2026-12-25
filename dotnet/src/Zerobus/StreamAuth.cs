@@ -37,15 +37,9 @@ public abstract class StreamAuth
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(clientSecret);
-        RejectNul(clientId, nameof(clientId));
-        RejectNul(clientSecret, nameof(clientSecret));
+        ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
+        ZerobusSdk.ThrowIfHasNul(clientSecret, nameof(clientSecret));
         return new OAuthCredentials(clientId, clientSecret);
-    }
-
-    private static void RejectNul(string value, string parameter)
-    {
-        if (value.Contains('\0'))
-            throw new ArgumentException("Value must not contain a NUL character.", parameter);
     }
 
     /// <summary>
@@ -76,7 +70,7 @@ public abstract class StreamAuth
     public static StreamAuth PersonalAccessToken(string token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(token);
-        RejectNul(token, nameof(token));
+        ZerobusSdk.ThrowIfHasNul(token, nameof(token));
         return new PersonalAccessTokenAuth(token);
     }
 
@@ -141,7 +135,7 @@ public abstract class StreamAuth
     {
         ArgumentNullException.ThrowIfNull(idpTokenSupplier);
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
-        RejectNul(clientId, nameof(clientId));
+        ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
         return new FederatedAuth(idpTokenSupplier, clientId);
     }
 

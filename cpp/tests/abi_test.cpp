@@ -56,6 +56,8 @@ int main() {
   expect_size(ZEROBUS_STRUCT_IDP_TOKEN, sizeof(CIdpToken), "CIdpToken");
   expect_size(ZEROBUS_STRUCT_STREAM_AUTH, sizeof(CStreamAuth), "CStreamAuth");
   expect_size(ZEROBUS_STRUCT_LOG_RECORD, sizeof(CLogRecord), "CLogRecord");
+  expect_size(ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS, sizeof(CSchemaFetchOptions),
+              "CSchemaFetchOptions");
 
   // The SDK builder's load-time check: the expected version passes; another
   // version throws a non-retryable exception that names both versions.

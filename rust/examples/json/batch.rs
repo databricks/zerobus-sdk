@@ -196,5 +196,14 @@ async fn ingest_with_offset_api(stream: &mut ZerobusStream) -> Result<(), Box<dy
 
     stream.flush().await?;
     println!("All offset-API batches acknowledged");
+
+    let stats = stream.stats();
+    println!(
+        "Stream stats: {} records in flight, last acked offset {:?}, {} reconnects",
+        stats.records_in_flight, stats.last_acked_offset, stats.reconnects
+    );
+    if let Some(error) = &stats.last_error {
+        println!("Last stream error: {}", error.message);
+    }
     Ok(())
 }

@@ -37,11 +37,17 @@ Example:
     >>> stream.close()
 """
 
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
-from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.auth import (
+    FederatedToken,
+    OAuthCredentials,
+    PersonalAccessToken,
+    _require_non_empty_token,
+)
+from zerobus.sdk.shared.config import UnaryClientOptions
 from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
@@ -474,6 +480,60 @@ class ZerobusSdk:
             rust_stream = self._inner.create_stream(client_id, client_secret, table_properties, options)
         return ZerobusStream(rust_stream, avro_encoder=avro_encoder)
 
+    def create_unary_client(
+        self,
+        table_name: str,
+        auth: Union[OAuthCredentials, PersonalAccessToken, FederatedToken, _core.HeadersProvider],
+        options: Optional[UnaryClientOptions] = None,
+    ) -> "UnaryClient":
+        """
+        Create a unary client that ingests JSON records into one table without
+        opening a stream.
+
+        Each ``ingest_records`` call sends its batch in one request and returns once
+        the server confirms the records are durable. Creating the client sends
+        nothing; the connection opens on the first call.
+
+        Args:
+            table_name: Fully qualified table name (catalog.schema.table).
+            auth: How the client authenticates; required. One of
+                :class:`OAuthCredentials`, :class:`PersonalAccessToken` (Private
+                Preview), :class:`FederatedToken`, or a :class:`HeadersProvider`
+                instance, whose ``get_headers()`` is called before every call attempt.
+                An exception raised by ``get_headers()`` is not retried; the call
+                raises ``NonRetriableException``.
+            options: Optional :class:`UnaryClientOptions`.
+
+        Returns:
+            A :class:`UnaryClient`.
+
+        Raises:
+            ValueError: ``table_name`` is not a string or is empty or whitespace-only,
+                ``auth`` is not one of the types above, or an option is out of range
+                (see :class:`UnaryClientOptions`).
+            NonRetriableException: The endpoint cannot be parsed. Credentials are
+                first used on the first call.
+        """
+        _require_non_empty_token(table_name, name="table_name")
+        if isinstance(auth, OAuthCredentials):
+            return self._inner.create_unary_client(
+                table_name, options, client_id=auth.client_id, client_secret=auth.client_secret
+            )
+        if isinstance(auth, PersonalAccessToken):
+            return self._inner.create_unary_client(table_name, options, personal_access_token=auth.token)
+        if isinstance(auth, FederatedToken):
+            # A fresh native supplier per client, as in create_stream; the client keeps
+            # the strong reference to its callback holder.
+            native_supplier = _core.IdpSupplier(auth.idp_token_supplier, False, auth._cache_identity)
+            return self._inner.create_unary_client(
+                table_name, options, idp_supplier=native_supplier, databricks_client_id=auth.databricks_client_id
+            )
+        if isinstance(auth, _core.HeadersProvider):
+            return self._inner.create_unary_client(table_name, options, headers_provider=auth)
+        raise ValueError(
+            "auth must be an OAuthCredentials, PersonalAccessToken, FederatedToken or HeadersProvider instance"
+        )
+
     def persistent_stream_builder(self) -> PersistentStreamBuilder:
         """
         Start building a persistent (Eos) stream.
@@ -512,6 +572,8 @@ def get_token(
 
 # Direct re-exports
 RecordAcknowledgment = _core.sync.RecordAcknowledgment
+UnaryClient = _core.sync.UnaryClient
+UnaryIngestResult = _core.UnaryIngestResult
 
 # Re-export common types for convenience
 HeadersProvider = _core.HeadersProvider
@@ -531,6 +593,9 @@ __all__ = [
     "RecordAcknowledgment",
     "TableProperties",
     "StreamConfigurationOptions",
+    "UnaryClient",
+    "UnaryClientOptions",
+    "UnaryIngestResult",
     "RecordType",
     "AckCallback",
     "HeadersProvider",

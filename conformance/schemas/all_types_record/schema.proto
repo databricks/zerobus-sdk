@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package zerobus.conformance.fixtures;
+
+// One column per Delta column type the Protobuf format can express, for the value-edge scenarios.
+// The STRUCT type is nested inside the record: the SDK receives only this message's descriptor.
+message AllTypesRecord {
+  int32 int_col = 1;              // INTEGER
+  int32 short_col = 2;            // SHORT
+  int32 byte_col = 3;            // BYTE / TINYINT
+  int64 long_col = 4;            // LONG
+  float float_col = 5;          // FLOAT
+  double double_col = 6;        // DOUBLE
+  string decimal_col = 7;       // DECIMAL(p,s) -- decimal text, e.g. "123.45"
+  bool bool_col = 8;            // BOOLEAN
+  string string_col = 9;        // STRING
+  bytes binary_col = 10;        // BINARY
+  int32 date_col = 11;          // DATE -- days since epoch
+  int64 timestamp_col = 12;     // TIMESTAMP -- epoch micros
+  int64 timestamp_ntz_col = 13; // TIMESTAMP_NTZ -- epoch micros
+  repeated int64 array_col = 14;        // ARRAY<LONG>
+  map<string, int64> map_col = 15;      // MAP<STRING, LONG>
+  Nested struct_col = 16;               // STRUCT<a: LONG, b: STRING>
+  string variant_col = 17;              // VARIANT -- JSON-encoded string
+
+  message Nested {
+    int64 a = 1;
+    string b = 2;
+  }
+}
