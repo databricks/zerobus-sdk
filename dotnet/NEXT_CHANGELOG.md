@@ -60,6 +60,10 @@
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
+- On a JSON or protobuf stream, `FlushTimeout` now also covers the time an
+  `FlushAsync` waits for earlier async calls, so a flush queued behind a
+  slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
+  async flush queues behind slow async calls.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
@@ -273,11 +277,8 @@
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async
   ingest that succeeded, even if its task has not completed. Tasks can complete in
-  a different order. `FlushTimeout` now also covers the flush's wait for its turn,
-  so a flush queued behind a slow earlier call can time out sooner. Calls that
-  overlap have no defined order. Synchronous calls are unchanged and are not
-  ordered with async calls.
-  Migration: raise `FlushTimeout` if an async flush queues behind slow async calls.
+  a different order. Calls that overlap have no defined order. Synchronous calls
+  are unchanged and are not ordered with async calls.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
