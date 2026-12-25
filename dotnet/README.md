@@ -873,7 +873,8 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
   the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
   fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
-  unacknowledged batches.
+  unacknowledged batches. Batches that reached the server before the failure can be written twice
+  by the replay.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.

@@ -30,6 +30,21 @@ public class ArrowBatchTests
         .Append("id", false, c => c.Int64(b => b.AppendRange(ids)))
         .Build();
 
+    private static RecordBatch DecimalScaleMismatchBatch()
+    {
+        var columnType = new Decimal128Type(10, 0);
+        var schema = new Schema.Builder().Field(new Field("amount", new Decimal128Type(10, 2), true)).Build();
+        var amount = new Decimal128Array.Builder(columnType).Append(42m).Build();
+        return new RecordBatch(schema, new IArrowArray[] { amount }, 1);
+    }
+
+    private static void AssertInvalidBatch(ZerobusException? exception)
+    {
+        Assert.That(exception, Is.Not.Null);
+        Assert.That(exception!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(exception.IsRetryable, Is.False);
+    }
+
     // A column type that the IPC writer cannot serialize.
     internal static RecordBatch UnwritableBatch()
     {
@@ -129,6 +144,88 @@ public class ArrowBatchTests
         Assert.That(((TimestampArray)back.Column(2)).GetTimestamp(0), Is.EqualTo(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero)));
         Assert.That(((BooleanArray)back.Column(3)).GetValue(1), Is.False);
         Assert.That(((Decimal128Array)back.Column(4)).GetValue(0), Is.EqualTo(12.34m));
+    }
+
+    [Test]
+    public void IngestBatch_DecimalScaleMismatch_IsNonRetryableInvalidArgument()
+    {
+        using var batch = DecimalScaleMismatchBatch();
+
+        // Direct serialization is safe to check without a native stream and protects the regression test.
+        var serializationEx = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+        AssertInvalidBatch(serializationEx);
+        Assert.That(serializationEx!.Message, Does.Contain("Column 0 ('amount')"));
+        Assert.That(serializationEx.Message, Does.Contain("Decimal128(10, 0)"));
+        Assert.That(serializationEx.Message, Does.Contain("Decimal128(10, 2)"));
+
+        using var syncStream = new ZerobusArrowStream(IntPtr.Zero);
+        var syncEx = Assert.Throws<ZerobusException>(() => syncStream.IngestBatch(batch));
+        AssertInvalidBatch(syncEx);
+        Assert.That(syncEx!.Message, Is.EqualTo(serializationEx.Message));
+
+        using var asyncStream = new ZerobusArrowStream(IntPtr.Zero);
+        var task = asyncStream.IngestBatchAsync(batch);
+        Assert.That(task.IsFaulted, Is.True);
+        var asyncEx = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+        AssertInvalidBatch(asyncEx);
+        Assert.That(asyncEx!.Message, Is.EqualTo(serializationEx.Message));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsColumnCountMismatch()
+    {
+        var schema = new Schema.Builder()
+            .Field(new Field("id", Int64Type.Default, false))
+            .Field(new Field("name", StringType.Default, true))
+            .Build();
+        var ids = new Int64Array.Builder().Append(1).Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { ids }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.Message, Does.Contain("1 columns"));
+        Assert.That(ex.Message, Does.Contain("2 fields"));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsNestedListTypeMismatch()
+    {
+        var columnType = new ListType(Int32Type.Default);
+        var schema = new Schema.Builder()
+            .Field(new Field("items", new ListType(Int64Type.Default), false))
+            .Build();
+        var values = new Int32Array.Builder().Append(7).Build();
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange([0, 1]).Build();
+        var items = new ListArray(columnType, 1, offsets, values, ArrowBuffer.Empty, 0, 0);
+        using var batch = new RecordBatch(schema, new IArrowArray[] { items }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.Message, Does.Contain("Column 0 ('items')"));
+        Assert.That(ex.Message, Does.Contain("List<int32>"));
+        Assert.That(ex.Message, Does.Contain("List<int64>"));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_RejectsTimestampUnitMismatch()
+    {
+        var columnType = new TimestampType(TimeUnit.Microsecond, "UTC");
+        var schema = new Schema.Builder()
+            .Field(new Field("created", new TimestampType(TimeUnit.Nanosecond, "UTC"), true))
+            .Build();
+        var created = new TimestampArray.Builder(columnType)
+            .Append(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero))
+            .Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { created }, 1);
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
+
+        AssertInvalidBatch(ex);
+        Assert.That(ex!.Message, Does.Contain("Column 0 ('created')"));
+        Assert.That(ex.Message, Does.Contain("Timestamp(Microsecond, UTC)"));
+        Assert.That(ex.Message, Does.Contain("Timestamp(Nanosecond, UTC)"));
     }
 
     [Test]

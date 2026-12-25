@@ -36,6 +36,7 @@ internal static class ArrowIpc
     /// </summary>
     internal static ArraySegment<byte> SerializeBatch(RecordBatch batch)
     {
+        ValidateBatchSchema(batch);
         using var stream = new MemoryStream(EstimateBatchBytes(batch));
         WriteBatch(stream, batch);
         // Reuse the internal buffer; ToArray() would copy the payload a second time.
@@ -45,6 +46,7 @@ internal static class ArrowIpc
     // The caller returns the buffer after the synchronous native call has finished decoding it.
     internal static PooledBufferStream SerializeBatchPooled(RecordBatch batch, ArrayPool<byte>? pool = null)
     {
+        ValidateBatchSchema(batch);
         var estimate = EstimateBatchBytes(batch);
         var stream = new PooledBufferStream(estimate == 0 ? 4096 : estimate, pool ?? ArrayPool<byte>.Shared);
         try
@@ -60,6 +62,106 @@ internal static class ArrowIpc
             throw;
         }
     }
+
+    private static void ValidateBatchSchema(RecordBatch batch)
+    {
+        var fields = batch.Schema.FieldsList;
+        if (batch.ColumnCount != fields.Count)
+        {
+            throw InvalidBatch(
+                $"Record batch has {batch.ColumnCount} columns, but its schema has {fields.Count} fields.");
+        }
+
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var columnType = batch.Column(i).Data.DataType;
+            var field = fields[i];
+            if (!ArrowTypesEqual(columnType, field.DataType))
+            {
+                throw InvalidBatch(
+                    $"Column {i} ('{field.Name}') has type {FormatDataType(columnType)}, " +
+                    $"but the schema field has {FormatDataType(field.DataType)}.");
+            }
+        }
+    }
+
+    // Apache.Arrow 18 data types use reference equality. Compare every type parameter that affects
+    // the IPC schema, including nested child types, before the writer pairs buffers with that schema.
+    private static bool ArrowTypesEqual(IArrowType left, IArrowType right)
+    {
+        if (left.TypeId != right.TypeId) return false;
+        return (left, right) switch
+        {
+            (Decimal32Type a, Decimal32Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal64Type a, Decimal64Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal128Type a, Decimal128Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal256Type a, Decimal256Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (TimestampType a, TimestampType b) => a.Unit == b.Unit &&
+                string.Equals(a.Timezone, b.Timezone, StringComparison.Ordinal),
+            (Time32Type a, Time32Type b) => a.Unit == b.Unit,
+            (Time64Type a, Time64Type b) => a.Unit == b.Unit,
+            (DurationType a, DurationType b) => a.Unit == b.Unit,
+            (Date32Type a, Date32Type b) => a.Unit == b.Unit,
+            (Date64Type a, Date64Type b) => a.Unit == b.Unit,
+            (IntervalType a, IntervalType b) => a.Unit == b.Unit,
+            (FixedSizeBinaryType a, FixedSizeBinaryType b) => a.ByteWidth == b.ByteWidth,
+            (FixedSizeListType a, FixedSizeListType b) => a.ListSize == b.ListSize &&
+                ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
+            (ListType a, ListType b) => ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
+            (LargeListType a, LargeListType b) => ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
+            (ListViewType a, ListViewType b) => ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
+            (MapType a, MapType b) => a.KeySorted == b.KeySorted &&
+                ArrowTypesEqual(a.KeyField.DataType, b.KeyField.DataType) &&
+                ArrowTypesEqual(a.ValueField.DataType, b.ValueField.DataType),
+            (StructType a, StructType b) => FieldsHaveSameTypes(a.Fields, b.Fields),
+            (UnionType a, UnionType b) => a.Mode == b.Mode && a.TypeIds.SequenceEqual(b.TypeIds) &&
+                FieldsHaveSameTypes(a.Fields, b.Fields),
+            (DictionaryType a, DictionaryType b) => a.Ordered == b.Ordered &&
+                ArrowTypesEqual(a.IndexType, b.IndexType) && ArrowTypesEqual(a.ValueType, b.ValueType),
+            _ => true,
+        };
+    }
+
+    private static bool FieldsHaveSameTypes(IReadOnlyList<Field> left, IReadOnlyList<Field> right)
+    {
+        if (left.Count != right.Count) return false;
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (!ArrowTypesEqual(left[i].DataType, right[i].DataType)) return false;
+        }
+        return true;
+    }
+
+    private static string FormatDataType(IArrowType type) => type switch
+    {
+        Decimal32Type value => $"Decimal32({value.Precision}, {value.Scale})",
+        Decimal64Type value => $"Decimal64({value.Precision}, {value.Scale})",
+        Decimal128Type value => $"Decimal128({value.Precision}, {value.Scale})",
+        Decimal256Type value => $"Decimal256({value.Precision}, {value.Scale})",
+        TimestampType value => $"Timestamp({value.Unit}, {value.Timezone ?? "null"})",
+        Time32Type value => $"Time32({value.Unit})",
+        Time64Type value => $"Time64({value.Unit})",
+        DurationType value => $"Duration({value.Unit})",
+        Date32Type value => $"Date32({value.Unit})",
+        Date64Type value => $"Date64({value.Unit})",
+        IntervalType value => $"Interval({value.Unit})",
+        FixedSizeBinaryType value => $"FixedSizeBinary({value.ByteWidth})",
+        FixedSizeListType value => $"FixedSizeList({value.ListSize}, {FormatDataType(value.ValueDataType)})",
+        ListType value => $"List<{FormatDataType(value.ValueDataType)}>",
+        LargeListType value => $"LargeList<{FormatDataType(value.ValueDataType)}>",
+        ListViewType value => $"ListView<{FormatDataType(value.ValueDataType)}>",
+        MapType value => $"Map<{FormatDataType(value.KeyField.DataType)}, {FormatDataType(value.ValueField.DataType)}, keysSorted: {value.KeySorted}>",
+        StructType value => $"Struct<{FormatFields(value.Fields)}>",
+        UnionType value => $"Union({value.Mode}, [{string.Join(", ", value.TypeIds)}], {FormatFields(value.Fields)})",
+        DictionaryType value => $"Dictionary<{FormatDataType(value.IndexType)}, {FormatDataType(value.ValueType)}>",
+        _ => type.Name,
+    };
+
+    private static string FormatFields(IReadOnlyList<Field> fields) =>
+        string.Join(", ", fields.Select(field => FormatDataType(field.DataType)));
+
+    private static ZerobusException InvalidBatch(string message) =>
+        new ZerobusException(message, isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
 
     private static void WriteBatch(Stream stream, RecordBatch batch)
     {
@@ -135,15 +237,25 @@ internal static class ArrowIpc
         var typeId = data.DataType.TypeId;
         var isBinary = typeId is ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.LargeBinary or ArrowTypeId.LargeString;
         var isList = typeId is ArrowTypeId.List or ArrowTypeId.Map or ArrowTypeId.LargeList;
+        var offsetSize = typeId is ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList ? 8 : 4;
         long childRows = -1;
         if (isBinary || isList)
         {
-            var offsetSize = typeId is ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList ? 8 : 4;
             if (buffers.Length < 2 || buffers[1].Length < (rows + 1) * offsetSize) return false;
             var offsets = buffers[1].Span;
-            long first = offsetSize == 4 ? BinaryPrimitives.ReadInt32LittleEndian(offsets) : BinaryPrimitives.ReadInt64LittleEndian(offsets);
             var lastOffset = (int)(rows * offsetSize);
-            long last = offsetSize == 4 ? BinaryPrimitives.ReadInt32LittleEndian(offsets.Slice(lastOffset)) : BinaryPrimitives.ReadInt64LittleEndian(offsets.Slice(lastOffset));
+            long first;
+            long last;
+            if (offsetSize == 4)
+            {
+                first = BinaryPrimitives.ReadInt32LittleEndian(offsets);
+                last = BinaryPrimitives.ReadInt32LittleEndian(offsets.Slice(lastOffset));
+            }
+            else
+            {
+                first = BinaryPrimitives.ReadInt64LittleEndian(offsets);
+                last = BinaryPrimitives.ReadInt64LittleEndian(offsets.Slice(lastOffset));
+            }
             if (first != 0 || last < 0 || last > int.MaxValue) return false;
             if (isBinary && (buffers.Length < 3 || buffers[2].Length > Padded(last))) return false;
             if (isList)
