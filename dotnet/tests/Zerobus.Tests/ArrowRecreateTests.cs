@@ -243,7 +243,7 @@ public class ArrowRecreateTests
         lifetimeLock.EnterWriteLock();
         try
         {
-            // Without the check before the lock, each call blocks in EnterReadLock.
+            // Without the check before the lock, each call blocks on the lifetime lock.
             foreach (var call in new Func<Task>[]
             {
                 () => stream.FlushAsync(), () => Task.Run(stream.Flush),
