@@ -50,6 +50,22 @@
   `arrow_schema_from_uc_schema_with_options` leave out top-level columns that have a
   column `DEFAULT` value, so the server can fill the default for them. The default is
   `false`, so existing callers see no change; it may become `true` in a future release.
+- Added `stats()` to `ZerobusStream`, `ZerobusArrowStream` and `PersistentStream`. It returns a
+  `StreamStats` snapshot of records in flight, the last acknowledged offset, the number of
+  successful automatic reconnects, and the most recent error (`LastStreamError`). The accessor
+  reads atomic counters and does not wait on the stream's tasks. Multiplexed streams do not
+  expose these counters. `LastStreamError::grpc_code()` and `retry_delay()` return the gRPC status
+  code and the server's `RetryInfo` delay of the last error, as `None` when the error has none.
+  `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any
+  error. A server close that ends a stream with recovery off is recorded, rotations included.
+  A `close()` whose flush times out is not recorded, and after a terminal failure `last_error`
+  keeps the terminal cause. The retry delay is the server's hint, not the SDK's wait. For a
+  server `InvalidArgument` that ends a gRPC
+  stream, `last_error.error` keeps the original status while the terminal error that `flush`
+  returns is `InvalidArgument`.
+  `stats_reader()` returns a `StreamStatsReader`, a cloneable handle that
+  reads the same counters without borrowing the stream, for callers that cannot hold the stream.
+  `LastStreamError` carries the typed `ZerobusError` in its `error` field, alongside the message.
 
 ### Bug Fixes
 
@@ -80,6 +96,9 @@
   kill the process later if it overcommits memory. In-flight batches allocate nothing up
   front. A multiplexed Arrow stream checks each lane's share of `max_inflight_batches` in
   `validate()`, before any lane opens.
+- Fixed an Arrow Flight `close()` that could fail with `Supervisor task panicked before close
+  finalization` when it was called during a graceful server rotation that read an error or the
+  end of the stream. The close now ends on the rotation error.
 
 ### Documentation
 
@@ -117,3 +136,6 @@
 - Added `PersistentStreamBuilder::offset_id_seed` (`eos` feature) and the
   `offset_id_seed` field of `CreatePersistentStreamRequest` in
   `zerobus_service.proto`.
+- Added `StreamStats`, `LastStreamError` and `StreamStatsReader`, and `stats()` and
+  `stats_reader()` on `ZerobusStream`, `ZerobusArrowStream` and `PersistentStream`.
+- Added `ZerobusError::grpc_status()`, and made `GrpcStatus::retry_delay()` public.
