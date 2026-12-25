@@ -150,6 +150,38 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task TlsClientIdentityFiles_ValidFiles_CreateSucceeds()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("tls_identity_files_valid"),
+        ]);
+        var (certPem, keyPem) = CreateSelfSignedPem();
+        var certFile = Path.GetTempFileName();
+        var keyFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(certFile, certPem);
+            File.WriteAllText(keyFile, keyPem);
+            using var sdk = ZerobusSdk.CreateBuilder()
+                .Endpoint(fixture.ServerUrl)
+                .UnityCatalogUrl("https://mock-uc.com")
+                .TlsClientIdentityFiles(certFile, keyFile)
+                .Build();
+
+            await using var stream = sdk.CreateProtoStream(CreateTableProperties(), Auth(), CreateDefaultOptions());
+
+            Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.EqualTo(1));
+        }
+        finally
+        {
+            File.Delete(certFile);
+            File.Delete(keyFile);
+        }
+    }
+
+    [Test]
     public async Task DisableTlsAfterTlsSetters_ConnectsWithoutTls()
     {
         await using var fixture = await MockServerFixture.StartAsync();
