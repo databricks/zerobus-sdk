@@ -92,6 +92,45 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void RecordBatch_Serialize_ZeroStartStringSlice_DoesNotPreSizeFromParent()
+    {
+        var value = new string('a', 32 * 1024);
+        using var batch = new RecordBatch.Builder()
+            .Append("name", false, c => c.String(b => b.AppendRange(Enumerable.Repeat(value, 20))))
+            .Build();
+
+        var whole = ArrowIpc.SerializeBatch(batch);
+        Assert.That(whole.Array!.Length, Is.LessThan(whole.Count + 4096));
+
+        using var slice = batch.Slice(0, 1);
+        var sliced = ArrowIpc.SerializeBatch(slice);
+        Assert.That(sliced.Array!.Length, Is.LessThan(128 * 1024));
+        using var back = ArrowIpc.DeserializeBatch(sliced.ToArray());
+        Assert.That(((StringArray)back!.Column(0)).GetString(0), Is.EqualTo(value));
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_ZeroStartListSlice_DoesNotPreSizeFromParent()
+    {
+        var offsets = new ArrowBuffer.Builder<int>().AppendRange(Enumerable.Range(0, 20)).Append(100_000).Build();
+        var values = new Int64Array.Builder().AppendRange(Enumerable.Range(0, 100_000).Select(i => (long)i)).Build();
+        var type = new ListType(Int64Type.Default);
+        var list = new ListArray(type, 20, offsets, values, ArrowBuffer.Empty, 0, 0);
+        var schema = new Schema.Builder().Field(new Field("items", type, nullable: false)).Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { list }, 20);
+
+        var whole = ArrowIpc.SerializeBatch(batch);
+        Assert.That(whole.Array!.Length, Is.LessThan(whole.Count + 4096));
+
+        using var slice = batch.Slice(0, 1);
+        var sliced = ArrowIpc.SerializeBatch(slice);
+        Assert.That(sliced.Array!.Length, Is.LessThan(64 * 1024));
+        using var back = ArrowIpc.DeserializeBatch(sliced.ToArray());
+        var items = (ListArray)back!.Column(0);
+        Assert.That(((Int64Array)items.GetSlicedValues(0)).ToArray(), Is.EqualTo(new long[] { 0 }));
+    }
+
+    [Test]
     public void RecordBatch_DictionaryColumn_RoundTripsAfterReaderIsDisposed()
     {
         var dictionaryType = new DictionaryType(Int32Type.Default, StringType.Default, ordered: false);
@@ -203,7 +242,7 @@ public class ArrowBatchTests
     }
 
     [Test]
-    public async Task IngestBatch_UnwritableBatch_ReportsInvalidArgumentWithCause()
+    public void IngestBatch_UnwritableBatch_ReportsInvalidArgumentWithCause()
     {
         using var stream = new ZerobusArrowStream(IntPtr.Zero);
         var batch = UnwritableBatch();

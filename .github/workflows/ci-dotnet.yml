@@ -170,6 +170,6 @@ jobs:
         working-directory: dotnet/examples/JsonHeadersProvider
         run: dotnet build
 
-      - name: Test Arrow IPC example builds
-        working-directory: dotnet/examples/ArrowIpc
+      - name: Test Arrow batch example builds
+        working-directory: dotnet/examples/ArrowBatch
         run: dotnet build

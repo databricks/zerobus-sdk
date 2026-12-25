@@ -82,8 +82,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
     /// The SDK writes the batch to a new buffer before this method returns, so the caller can reuse or
-    /// dispose the batch at once. The limits in <see cref="IngestIpcBatchAsync"/> apply: await the
-    /// tasks, or flush, every N batches, and await the tasks before you flush.
+    /// dispose the batch at once. The limits in <see cref="IngestIpcBatchAsync"/> apply: await each
+    /// group of N ingest tasks, then flush.
     /// </para>
     /// </remarks>
     /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata).</param>
@@ -97,8 +97,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
-    /// If the token is canceled before the native call starts, no native work starts. After that,
-    /// cancellation stops the wait only; the batch may still be queued, so a retry can send it twice.
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
+    /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
     {
@@ -142,8 +142,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/> error describes the stream, not the batch; keep the batch.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">
-    /// If the token is canceled before the native call starts, no native work starts. After that,
-    /// cancellation stops the wait only; the batch may still be queued, so a retry can send it twice.
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
+    /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
         RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
@@ -306,7 +306,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
-    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes, or recreate the stream.
+    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes and send them on a new stream with
+    /// <see cref="IngestIpcBatch"/>.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
@@ -339,13 +340,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
                 try { batch = ArrowIpc.DeserializeBatch(ipcBatches[i]); }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
-                    throw ZerobusException.WithCause(
+                    throw new ZerobusException(
                         $"An unacknowledged Arrow IPC stream could not be read: {e.Message}",
-                        isRetryable: false, ZerobusErrorCode.InvalidArgument, e);
+                        isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null, e);
                 }
-                batches[i] = batch ?? throw ZerobusException.WithCause(
+                batches[i] = batch ?? throw new ZerobusException(
                     "An unacknowledged Arrow IPC stream holds no record batch.",
-                    isRetryable: false, ZerobusErrorCode.InvalidArgument);
+                    isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
             }
             return batches;
         }

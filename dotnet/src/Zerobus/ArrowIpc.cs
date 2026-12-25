@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
@@ -108,12 +109,35 @@ internal static class ArrowIpc
         };
         if (sizedBuffer == -1) return false;
         if (sizedBuffer is { } bytes && buffers.Length > 1 && buffers[1].Length > Padded(bytes)) return false;
-        var childRows = data.DataType switch
+        var typeId = data.DataType.TypeId;
+        var isBinary = typeId is ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.LargeBinary or ArrowTypeId.LargeString;
+        var isList = typeId is ArrowTypeId.List or ArrowTypeId.Map or ArrowTypeId.LargeList;
+        long childRows = -1;
+        if (isBinary || isList)
         {
-            StructType => rows,
-            FixedSizeListType list => rows * list.ListSize,
-            _ => -1L,
-        };
+            var offsetSize = typeId is ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList ? 8 : 4;
+            if (buffers.Length < 2 || buffers[1].Length < (rows + 1) * offsetSize) return false;
+            var offsets = buffers[1].Span;
+            long first = offsetSize == 4 ? BinaryPrimitives.ReadInt32LittleEndian(offsets) : BinaryPrimitives.ReadInt64LittleEndian(offsets);
+            var lastOffset = (int)(rows * offsetSize);
+            long last = offsetSize == 4 ? BinaryPrimitives.ReadInt32LittleEndian(offsets.Slice(lastOffset)) : BinaryPrimitives.ReadInt64LittleEndian(offsets.Slice(lastOffset));
+            if (first != 0 || last < 0 || last > int.MaxValue) return false;
+            if (isBinary && (buffers.Length < 3 || buffers[2].Length > Padded(last))) return false;
+            if (isList)
+            {
+                if (data.Children is null || data.Children.Length != 1) return false;
+                childRows = last;
+            }
+        }
+        else
+        {
+            childRows = data.DataType switch
+            {
+                StructType => rows,
+                FixedSizeListType list => rows * list.ListSize,
+                _ => -1L,
+            };
+        }
         if (childRows < 0 || data.Children is null) return true;
         foreach (var child in data.Children)
         {
@@ -131,9 +155,9 @@ internal static class ArrowIpc
         e is not (ArgumentNullException or ObjectDisposedException or OperationCanceledException or OutOfMemoryException);
 
     private static ZerobusException WriterFailure(string what, Exception e) =>
-        ZerobusException.WithCause(
+        new ZerobusException(
             $"The Arrow {what} could not be written as Arrow IPC: {e.Message}",
-            isRetryable: false, ZerobusErrorCode.InvalidArgument, e);
+            isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null, e);
 
     /// <summary>Reads the schema from an IPC stream.</summary>
     internal static Schema DeserializeSchema(ReadOnlyMemory<byte> ipc)

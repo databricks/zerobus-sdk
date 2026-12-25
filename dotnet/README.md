@@ -875,7 +875,7 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
   fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
   unacknowledged batches.
 
-See [`examples/ArrowIpc`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowIpc)
+See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
 
 #### `ArrowStreamConfigurationOptions`
@@ -1181,7 +1181,7 @@ dotnet/
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
-    ├── ArrowIpc/                              # Arrow RecordBatch ingestion (Beta)
+    ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

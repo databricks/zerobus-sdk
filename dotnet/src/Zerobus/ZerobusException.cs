@@ -21,12 +21,8 @@ public sealed class ZerobusException : Exception
     {
     }
 
-    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode)
-        : this(message, isRetryable, errorCode, grpcCode, innerException: null)
-    {
-    }
-
-    private ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode, Exception? innerException)
+    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode errorCode, int? grpcCode,
+        Exception? innerException = null)
         : base(FormatMessage(message, isRetryable), innerException)
     {
         IsRetryable = isRetryable;
@@ -35,13 +31,6 @@ public sealed class ZerobusException : Exception
         // The native side reports -1 for no status.
         GrpcCode = grpcCode >= 0 ? grpcCode : null;
     }
-
-    /// <summary>
-    /// Creates an exception with an optional <paramref name="cause"/>. A factory, not a constructor:
-    /// a fourth <c>Exception</c> parameter would make <c>null</c> arguments ambiguous with the existing constructor.
-    /// </summary>
-    internal static ZerobusException WithCause(string message, bool isRetryable, ZerobusErrorCode errorCode, Exception? cause = null) =>
-        new(message, isRetryable, errorCode, grpcCode: null, cause);
 
     /// <summary>
     /// The kind of error. Exceptions created with the public constructor use
