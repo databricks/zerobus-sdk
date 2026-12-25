@@ -172,8 +172,8 @@ impl ZerobusSdkBuilder {
     /// or a printable character — e.g. a newline or other control byte) is
     /// rejected by [`build`](Self::build) with
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument).
-    /// `build` also fails if a producer id is set and the application name is
-    /// not ASCII, because the server drops a non-ASCII `user-agent`.
+    /// The application name must be ASCII, because the server
+    /// drops a non-ASCII `user-agent`.
     /// A `user-agent` from a headers provider must be ASCII: the SDK does
     /// not check it, and the server drops a non-ASCII `user-agent`.
     ///
@@ -381,8 +381,8 @@ impl ZerobusSdkBuilder {
         };
 
         // The server drops the whole `user-agent` header when it holds a
-        // non-ASCII byte, so a producer id must not be paired with one. The
-        // SDK prefix appears first in the header, so check it first.
+        // non-ASCII byte. Reject non-ASCII application names regardless
+        // of whether a producer id is set.
         if producer_id.is_some() {
             for (field, value) in [
                 ("sdk_identifier", Some(sdk_prefix)),
@@ -395,6 +395,10 @@ impl ZerobusSdkBuilder {
                     )));
                 }
             }
+        } else if let Some(bad) = application_name.and_then(|v| v.bytes().find(|b| !b.is_ascii())) {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "application_name contains the non-ASCII byte 0x{bad:02x}; it must be ASCII"
+            )));
         }
 
         let mut sdk_identifier = sdk_prefix.to_string();
@@ -871,26 +875,6 @@ mod tests {
 
     #[test]
     fn test_producer_id_rejects_non_ascii_user_agent_parts() {
-        // Without a producer id a non-ASCII application name still builds.
-        let sdk = ZerobusSdkBuilder::new()
-            .endpoint("https://workspace.zerobus.databricks.com")
-            .application_name("café/1.0")
-            .build()
-            .expect("should build");
-
-        let expected = format!("{} café/1.0", crate::DEFAULT_SDK_IDENTIFIER);
-        assert_eq!(&*sdk.sdk_identifier, expected);
-
-        // A blank producer id means none is set, so the name may stay non-ASCII.
-        let sdk = ZerobusSdkBuilder::new()
-            .endpoint("https://workspace.zerobus.databricks.com")
-            .producer_id("  ")
-            .application_name("café/1.0")
-            .build()
-            .expect("should build");
-
-        assert_eq!(&*sdk.sdk_identifier, expected);
-
         // With a producer id, the error names the first UTF-8 byte of `é`.
         let result = ZerobusSdkBuilder::new()
             .endpoint("https://workspace.zerobus.databricks.com")
@@ -919,6 +903,27 @@ mod tests {
                  producer_id is set, because the server drops a non-ASCII user-agent"
             ),
             other => panic!("expected InvalidArgument, got {:?}", other.err()),
+        }
+    }
+
+    #[test]
+    fn test_application_name_rejects_non_ascii() {
+        for producer_id in [None, Some("  ")] {
+            let mut builder = ZerobusSdkBuilder::new()
+                .endpoint("https://workspace.zerobus.databricks.com")
+                .application_name("café/1.0");
+
+            if let Some(id) = producer_id {
+                builder = builder.producer_id(id);
+            }
+
+            match builder.build() {
+                Err(ZerobusError::InvalidArgument(msg)) => assert_eq!(
+                    msg,
+                    "application_name contains the non-ASCII byte 0xc3; it must be ASCII"
+                ),
+                _ => panic!("expected InvalidArgument"),
+            }
         }
     }
 }

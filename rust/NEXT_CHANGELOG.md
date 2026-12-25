@@ -68,6 +68,9 @@
   `LastStreamError` carries the typed `ZerobusError` in its `error` field, alongside the message.
 
 ### Bug Fixes
+- `ZerobusSdkBuilder::build()` now rejects non-ASCII application names
+  even without a producer ID. Use an ASCII application name or omit it
+  ([#1220](https://github.com/databricks/zerobus-sdk/issues/1220)).
 
 - `flush()` and `wait_for_offset()` no longer return a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
