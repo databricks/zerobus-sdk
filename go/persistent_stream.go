@@ -9,7 +9,8 @@ import (
 // the stream's identity and committed offset, so a stream survives a process
 // restart.
 //
-// Beta: this API can change in a minor release.
+// In development: this API can change in a minor release. The Rust core
+// persistent API it wraps is also in development.
 //
 // Save StreamID() and reconnect with ResumePersistentStream, even from a new
 // process. The resumed stream numbers its offsets from ResumeWatermark()+1.

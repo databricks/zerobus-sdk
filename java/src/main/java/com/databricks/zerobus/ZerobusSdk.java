@@ -250,7 +250,8 @@ public class ZerobusSdk implements AutoCloseable {
    * Returns a fluent {@link PersistentStreamBuilder} for creating or resuming a persistent (Eos)
    * stream on this SDK.
    *
-   * <p><b>Beta:</b> the persistent stream API in the Rust core can change in a minor release.
+   * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+   * release.
    *
    * <p>A persistent stream records its identity and committed offset on the server. Save its stream
    * ID and call {@code resume(streamId)} to reconnect to the same stream after a restart.

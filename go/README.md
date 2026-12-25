@@ -24,7 +24,7 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview)
   - [Custom Authentication](#custom-authentication)
   - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
-- [Persistent Streams (Beta)](#persistent-streams-beta)
+- [Persistent Streams (in development)](#persistent-streams-in-development)
   - [Create, save the stream ID, and resume](#create-save-the-stream-id-and-resume)
 - [Usage Guide](#usage-guide)
   - [1. Initialize the SDK](#1-initialize-the-sdk)
@@ -630,11 +630,11 @@ if err := stream.Flush(); err != nil {
 
 See [`examples/json/federated`](examples/json/federated) for a runnable example.
 
-## Persistent Streams (Beta)
+## Persistent Streams (in development)
 
 A persistent stream (Eos) is a durable stream. The server records its identity and its committed offset. A stream can survive a process restart. Use `CreatePersistentStream` to open a new stream, and `ResumePersistentStream` to reconnect to it.
 
-Persistent streams are Beta. The API can change in a minor release. Use them for evaluation, not for production workloads that cannot tolerate an API change.
+Persistent streams are in development. The API can change in a minor release. Use them for evaluation, not for production workloads that cannot tolerate an API change.
 
 Only JSON and Protocol Buffer records are supported. Avro is not supported.
 
@@ -1100,7 +1100,7 @@ if err := stream.Close(); err != nil {
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
 | `RecordType` | `int` | Proto | Record type: `RecordTypeProto` or `RecordTypeJson` |
 | `StreamPausedMaxWaitTimeMs` | `*uint64` | nil | Max time to wait during graceful close when server sends pause signal (`nil` = wait full server duration, `0` = immediate, `x` = min(x, server_duration)) |
-| `OffsetIDSeed` | `*int64` | nil | Offset of the first record of a new persistent stream, from 0 to 2^62. Only `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider` accept it; other calls return an error. See [Persistent Streams](#persistent-streams-beta). |
+| `OffsetIDSeed` | `*int64` | nil | Offset of the first record of a new persistent stream, from 0 to 2^62. Only `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider` accept it; other calls return an error. See [Persistent Streams](#persistent-streams-in-development). |
 
 To retry the first open without reconnects, start from
 `DefaultStreamConfigurationOptions()` and set `Recovery = false` and
@@ -1759,7 +1759,7 @@ Always use `defer stream.Close()` to ensure cleanup even if errors occur.
 
 ### `ZerobusPersistentStream`
 
-A durable stream (Eos). Beta: the API can change in a minor release. Open one with `ZerobusSdk.CreatePersistentStream`, `CreatePersistentStreamWithHeadersProvider`, `ResumePersistentStream`, or `ResumePersistentStreamWithHeadersProvider`.
+A durable stream (Eos). In development: the API can change in a minor release. Open one with `ZerobusSdk.CreatePersistentStream`, `CreatePersistentStreamWithHeadersProvider`, `ResumePersistentStream`, or `ResumePersistentStreamWithHeadersProvider`.
 
 | Method | Description |
 |--------|-------------|

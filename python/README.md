@@ -547,7 +547,8 @@ personal access token (Private Preview), or a custom headers provider. They do n
 support Avro or external-IdP federation. The SDK cannot refresh a PAT; once it expires,
 call `resume(stream_id)` on a new builder that has a fresh token.
 
-> **Beta.** The persistent stream API can change in a minor release.
+> **Experimental.** The persistent stream API in the Rust core is in development. It can
+> change in a minor release.
 
 ```python
 import os

@@ -24,7 +24,7 @@ page:
 cargo build -p zerobus-ffi --release --features pat-auth
 ```
 
-The persistent stream entry points (Beta, see
+The persistent stream entry points (in development, see
 [Persistent streams](#persistent-streams)) are compiled only with the `eos`
 feature. It is off by default. The Go SDK build turns it on:
 
@@ -272,7 +272,7 @@ cargo build -p zerobus-ffi --release --target x86_64-pc-windows-gnu
 
 ### Persistent streams
 
-**Beta:** the persistent stream API can change in a minor release.
+**In development:** the persistent stream API can change in a minor release.
 
 A persistent (Eos) stream keeps its identity and committed offset on the
 server, so you can resume it after a restart. The entry points are exported

@@ -1,6 +1,6 @@
 //! Persistent (Eos) stream FFI surface.
 //!
-//! Beta: the persistent stream API in the Rust core can change in a minor release.
+//! In development: the persistent stream API in the Rust core can change.
 //!
 //! A persistent stream has its own handle, because the core's `PersistentStream`
 //! is a separate type from `ZerobusStream`. The stream ID and the resume

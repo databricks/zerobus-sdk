@@ -8,7 +8,8 @@ import java.util.Optional;
 /**
  * Persistent (Eos) stream for ingesting Protocol Buffer records into a table.
  *
- * <p><b>Beta:</b> the persistent stream API in the Rust core can change in a minor release.
+ * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+ * release.
  *
  * <p>The server records the identity and the committed offset of a persistent stream, so you can
  * resume it after a restart. Create or resume instances using {@link

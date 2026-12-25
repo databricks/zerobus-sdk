@@ -1,6 +1,6 @@
 //! JNI bindings for persistent (Eos) streams.
 //!
-//! Beta: the persistent stream API in the Rust core can change in a minor release.
+//! In development: the persistent stream API in the Rust core can change.
 //!
 //! A persistent stream has its own native handle, because the core's
 //! `PersistentStream` is a separate type from `ZerobusStream`. The Java side is

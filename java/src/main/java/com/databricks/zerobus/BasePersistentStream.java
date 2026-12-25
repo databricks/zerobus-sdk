@@ -12,7 +12,8 @@ import org.slf4j.LoggerFactory;
  * <p>This class is not intended to be used directly. Use {@link ZerobusPersistentJsonStream} for
  * JSON ingestion or {@link ZerobusPersistentProtoStream} for Protocol Buffer ingestion.
  *
- * <p><b>Beta:</b> the persistent stream API in the Rust core can change in a minor release.
+ * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+ * release.
  *
  * <h3>Stream identity and resume</h3>
  *

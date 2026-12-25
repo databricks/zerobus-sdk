@@ -15,7 +15,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
   - [Protocol Buffers Examples](#protocol-buffers-examples)
   - [JSON Examples](#json-examples)
   - [Arrow Flight Examples](#arrow-flight-examples)
-- [Persistent Streams (Beta)](#persistent-streams-beta)
+- [Persistent Streams (In Development)](#persistent-streams-in-development)
 - [Authentication](#authentication)
   - [External-IdP federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
   - [Personal access token (Private Preview)](#personal-access-token-private-preview)
@@ -42,7 +42,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - **JSON support**: Ingest JSON records without Protocol Buffer schemas
 - **Arrow Flight**: Columnar ingestion of Apache Arrow `VectorSchemaRoot` batches
 - **Avro** *(Beta)*: Ingest Avro record objects (need Java 11+) or pre-encoded datums (see [Avro Examples](#avro-examples))
-- **Persistent streams** *(Beta)*: Resume a stream by its stream ID after a restart (see [Persistent Streams](#persistent-streams-beta))
+- **Persistent streams** *(In Development)*: Resume a stream by its stream ID after a restart (see [Persistent Streams](#persistent-streams-in-development))
 - **Offset-based API**: Low-overhead alternative to CompletableFuture for high throughput
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
 - **Custom authentication**: Supply request headers with `HeadersProvider`
@@ -809,7 +809,7 @@ though metadata such as `avro.java.string` or docs is ignored.
 
 ---
 
-## Persistent Streams (Beta)
+## Persistent Streams (In Development)
 
 A persistent (Eos) stream records its identity and committed offset on the server. After a
 restart, you resume the same stream by its stream ID.
@@ -817,7 +817,8 @@ restart, you resume the same stream by its stream ID.
 Persistent streams support JSON and Protocol Buffer records. They authenticate with OAuth or a
 custom `HeadersProvider`. They do not support Arrow Flight, Avro, or external-IdP federation.
 
-> **Beta.** The persistent stream API can change in a minor release.
+> **In development.** The persistent stream API in the Rust core is in development. It can
+> change in a minor release.
 
 ```java
 PersistentStreamBuilder.PersistentJsonStreamBuilder builder = sdk.persistentStreamBuilder()
@@ -1556,7 +1557,7 @@ Returns a fluent [`StreamBuilder`](#streambuilder) for creating JSON, Protocol B
 ```java
 PersistentStreamBuilder persistentStreamBuilder()
 ```
-Returns a [`PersistentStreamBuilder`](#persistentstreambuilder-beta) for creating or resuming a persistent stream. _Beta._ See [Persistent Streams](#persistent-streams-beta).
+Returns a [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) for creating or resuming a persistent stream. _In development._ See [Persistent Streams](#persistent-streams-in-development).
 
 ```java
 <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
@@ -1874,9 +1875,9 @@ Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the st
 
 ---
 
-### PersistentStreamBuilder (Beta)
+### PersistentStreamBuilder (In Development)
 
-Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`, and also has a setter of its own, `offsetIdSeed`. See [Persistent Streams](#persistent-streams-beta).
+Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`, and also has a setter of its own, `offsetIdSeed`. See [Persistent Streams](#persistent-streams-in-development).
 
 ```java
 PersistentStreamBuilder table(String tableName)
@@ -1909,9 +1910,9 @@ CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.res
 
 ---
 
-### ZerobusPersistentJsonStream / ZerobusPersistentProtoStream (Beta)
+### ZerobusPersistentJsonStream / ZerobusPersistentProtoStream (In Development)
 
-Persistent streams for JSON and Protocol Buffer ingestion. Use [`PersistentStreamBuilder`](#persistentstreambuilder-beta) to create or resume instances.
+Persistent streams for JSON and Protocol Buffer ingestion. Use [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) to create or resume instances.
 
 **Ingestion:** the same `ingestRecordOffset()` and `ingestRecordsOffset()` overloads as [`ZerobusJsonStream`](#zerobusjsonstream) and [`ZerobusProtoStream`](#zerobusprotostream).
 

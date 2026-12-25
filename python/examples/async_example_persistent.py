@@ -11,7 +11,7 @@ server committed. Delivery into Delta stays exactly-once.
 Persistent streams support JSON and protobuf records. Authentication uses OAuth or a custom
 headers provider.
 
-Persistent streams are Beta: the API can change in a minor release.
+The API is experimental because the persistent stream API in the Rust core is in development.
 """
 
 import asyncio

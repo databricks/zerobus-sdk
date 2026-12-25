@@ -200,7 +200,7 @@ Creates a persistent (Eos) stream, or resumes one when `ZEROBUS_PERSISTENT_STREA
 
 Set `ZEROBUS_OFFSET_ID_SEED` on the first run to start the new stream at that offset instead of 0. The SDK applies the seed only to the create, so a resume does not use it. Keep the variable set to the same value on later runs: the example uses it to find where its records end, so it must match the seed the stream was created with. An empty value counts as unset.
 
-Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-beta) in the SDK README.
+Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-in-development) in the SDK README.
 
 ## Using JSON Libraries
 

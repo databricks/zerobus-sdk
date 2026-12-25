@@ -17,7 +17,7 @@ default = []
 # Exports `zerobus_sdk_create_stream_with_pat[_async]`; `zerobus.h` declares
 # them under `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
 pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
-# Persistent (Eos) streams (Beta; the API can change in a minor
+# Persistent (Eos) streams (in development; the API can change in a minor
 # release). Exports `CZerobusPersistentStream` and the `zerobus_*persistent_stream*`
 # functions; `zerobus.h` declares them under `ZEROBUS_EOS`. No new dependencies
 # or toolchain floor. The Go SDK build paths turn it on.

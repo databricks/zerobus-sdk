@@ -33,10 +33,10 @@
 - Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams. PAT is
   not supported for Arrow streams.
 - Added `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
-  (`eos`, Beta). PAT requires the `pat-auth` feature; federated
+  (`eos`, in development). PAT requires the `pat-auth` feature; federated
   authentication is not supported.
 - Configure up to n first-open retries separately from reconnect retries for gRPC,
-  Arrow, and persistent (Beta) streams. Unset preserves existing behavior; zero
+  Arrow, and persistent (in development) streams. Unset preserves existing behavior; zero
   fails fast. For gRPC, `zerobus_sdk_recreate_stream` is also a first open and reuses the
   stream's saved options. A persistent `build` or `resume` uses the same limit. Before this option, turning off first-open retries meant setting the
   recovery retry count to 0 (which also removes reconnect retries) or disabling
@@ -103,7 +103,7 @@
   written, at most the supplied size. The minimum is the end of `is_retryable`,
   which must be 0 or 1; a non-zero `reserved0` byte within the returned size
   also fails the call.
-- Added persistent (Eos) streams (Beta): `zerobus_sdk_create_persistent_stream`
+- Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
   and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
   non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
   functions ingest (single and batch), flush, wait for an offset, close, free, and read
@@ -247,8 +247,6 @@
   frees or closes the stream.
 
 ### Documentation
-
-- Persistent streams are now in Beta. The API can still change in a minor release.
 
 - Documented that the SDK frees the contents a headers provider callback puts
   in `CHeaders`, and which allocation helpers its array and strings must use.

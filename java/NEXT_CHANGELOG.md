@@ -35,7 +35,7 @@
   producer id is set and the application name is not ASCII. A `user-agent` from
   a headers provider must be ASCII: the SDK does not check it, and the server
   drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
-- Added `PersistentStreamBuilder.offsetIdSeed(long)` (persistent streams, Beta),
+- Added `PersistentStreamBuilder.offsetIdSeed(long)` (persistent streams, in development),
   which sets the offset of the first record of a new stream. Without it the stream starts at 0,
   as before. The seed must be from 0 to 2^62; the setter throws `IllegalArgumentException`
   otherwise. A stream created with a seed above 0 reports `seed - 1` from
@@ -51,7 +51,7 @@
   attempt and does not retry an authentication rejection, while reconnects still follow
   `recovery` and `recoveryRetries`. Use it to fail fast without
   turning off reconnects. A stream opened by `recreateStream` or
-  `recreateArrowStream` is a first open too. `PersistentStreamBuilder` (Beta)
+  `recreateArrowStream` is a first open too. `PersistentStreamBuilder` (in development)
   has `createRetries` too, which covers both `build()` and `resume()`. A retry of a
   persistent `build()` is not idempotent: the create request carries no client-supplied ID, so
   a lost response can leave an orphaned stream. A retry of `resume()` is safe. Use
@@ -99,8 +99,6 @@
 
 ### Documentation
 
-- Persistent streams are now in Beta. The API can still change in a minor release.
-
 - Added `examples/avro/README.md`, documenting the pre-encoded `byte[]` datum contract (a bare
   Avro binary datum written with the writer schema — not a container file, single-object, or
   Confluent-framed) and that union branch selection for an untagged scalar is
@@ -122,7 +120,7 @@
 ### API Changes
 
 - New public API: `ZerobusSdkBuilder.producerId(String)`.
-- New public API: `PersistentStreamBuilder.offsetIdSeed(long)` (Beta).
+- New public API: `PersistentStreamBuilder.offsetIdSeed(long)` (in development).
 - New public API: `StreamBuilder.createRetries(int)`,
   `PersistentStreamBuilder.createRetries(int)`, `setCreateRetries(int)` on the stream and Arrow
   options builders, and `createRetries()` returning `OptionalInt` on both option classes. Unset

@@ -18,7 +18,8 @@ import com.databricks.zerobus.*;
  * with.
  *
  * <p>Persistent streams support JSON and protobuf records. Authentication uses OAuth or a custom
- * headers provider. Persistent streams are Beta: the API can change in a minor release.
+ * headers provider. The API is in development because the persistent stream API in the Rust core
+ * is in development.
  *
  * <p>Run with: {@code java -cp <classpath> com.databricks.zerobus.examples.json.PersistentStreamExample}
  */
