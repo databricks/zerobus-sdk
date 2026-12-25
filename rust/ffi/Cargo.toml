@@ -39,6 +39,8 @@ base64.workspace = true
 bytes.workspace = true
 futures.workspace = true
 libc.workspace = true
+# Checks a TLS domain name with the parser the core uses.
+rustls-pki-types.workspace = true
 
 # Dynamic protobuf: build a descriptor pool from a UC-derived DescriptorProto
 # and encode JSON records into protobuf bytes (UC schema -> proto path for
@@ -55,6 +57,7 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 [dev-dependencies]
 zerobus-test-support = { path = "../test-support" }
 tonic.workspace = true
+rcgen = "0.13"
 tokio = { workspace = true, features = ["net"] }
 tokio-stream = { workspace = true, features = ["net"] }
 arrow-array = { workspace = true, features = ["ffi"] }

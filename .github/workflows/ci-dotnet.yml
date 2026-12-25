@@ -158,6 +158,10 @@ jobs:
         working-directory: dotnet/examples/ProtoSingle
         run: dotnet build
 
+      - name: Test Proto dynamic example builds
+        working-directory: dotnet/examples/ProtoDynamic
+        run: dotnet build
+
       - name: Test JSON PAT example builds
         working-directory: dotnet/examples/JsonPat
         run: dotnet build
