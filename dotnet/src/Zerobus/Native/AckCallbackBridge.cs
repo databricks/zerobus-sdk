@@ -94,19 +94,19 @@ internal sealed unsafe class AckCallbackRegistration
         }
     }
 
+    // Runs inside [UnmanagedCallersOnly] entry points, so no exception may leave it: not from
+    // building the message, the logger bridge (including its type initializer), or a trace
+    // listener.
     private static void ReportFailure(string method, long offset, Exception ex)
     {
-        var message = $"Zerobus: IAckCallback.{method} threw for offset {offset}.";
-        if (NativeLogBridge.TryLogManagedCallbackFailure(message, ex))
-            return;
-
         try
         {
-            Trace.TraceError($"{message} {ex}");
+            var message = $"Zerobus: IAckCallback.{method} threw for offset {offset}.";
+            if (!NativeLogBridge.TryLogManagedCallbackFailure(message, ex))
+                Trace.TraceError($"{message} {ex}");
         }
         catch
         {
-            // A failing trace listener must not unwind either.
         }
     }
 }
