@@ -10,8 +10,8 @@ use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    arrow_stream_has_ingested_c_data, capture_arrow_recreate_source,
-    recreate_arrow_stream_from_source,
+    arrow_stream_has_ingested_c_data, capture_arrow_recreate_source, flush_grpc_stream_ordered,
+    grpc_admission_ticket, grpc_admission_ticket_timed, recreate_arrow_stream_from_source,
 };
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream, ZerobusError,
@@ -1651,6 +1651,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
 
 /// Ingest a protobuf record on a background task and report the assigned offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the record is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1684,15 +1690,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
 
         let data_vec = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc
                         .ingest_record_offset(EncodedRecord::Proto(data_vec))
-                        .await
-                    {
+                        .await;
+                    drop(admission);
+                    match outcome {
                         Ok(offset) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -1768,6 +1777,12 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
 
 /// Ingest a JSON record on a background task and report the assigned offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the record is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1798,15 +1813,18 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc
                         .ingest_record_offset(EncodedRecord::Json(json_str))
-                        .await
-                    {
+                        .await;
+                    drop(admission);
+                    match outcome {
                         Ok(offset) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -1910,6 +1928,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 /// Ingest a batch of protobuf records on a background task and report the batch
 /// submission offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the batch is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1968,13 +1992,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
                     let payloads: Vec<EncodedRecord> =
                         records_vec.into_iter().map(EncodedRecord::Proto).collect();
-                    match stream_arc.ingest_records_offset(payloads).await {
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc.ingest_records_offset(payloads).await;
+                    drop(admission);
+                    match outcome {
                         Ok(Some(offset)) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -2088,6 +2116,12 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
 /// Ingest a batch of JSON records on a background task and report the batch
 /// submission offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the batch is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2150,13 +2184,17 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
                     let payloads: Vec<EncodedRecord> =
                         json_vec.into_iter().map(EncodedRecord::Json).collect();
-                    match stream_arc.ingest_records_offset(payloads).await {
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc.ingest_records_offset(payloads).await;
+                    drop(admission);
+                    match outcome {
                         Ok(Some(offset)) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -2447,6 +2485,9 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
 
 /// Wait for an offset on a background task and report completion via callback.
 ///
+/// The wait takes no turn: it waits only for the acknowledgment, within its own
+/// `flush_timeout_ms`, so an acknowledged offset succeeds at once.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2501,7 +2542,8 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
     })
 }
 
-/// Flush all pending records
+/// Flush all pending records. Not ordered with async calls: wait for their callbacks
+/// first.
 ///
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
@@ -2532,6 +2574,15 @@ pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut
 
 /// Flush all pending records on a background task and report completion via callback.
 ///
+/// Sequential async ingest and flush calls are admitted in submission order (see
+/// `zerobus_stream_ingest_proto_record_async`). The flush covers every earlier async
+/// ingest that succeeded, even if its callback has not run. The wait for those ingests
+/// and the acknowledgment wait share one `flush_timeout_ms` budget, counted from this
+/// call. If the budget runs out before the flush gets its turn, the flush covers nothing
+/// and fails with the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable), or with
+/// the stream's own error if the stream has failed. Synchronous calls are not ordered
+/// with async calls.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2553,12 +2604,13 @@ pub extern "C" fn zerobus_stream_flush_async(
         }
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket_timed(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc.flush().await {
+                    match flush_grpc_stream_ordered(&stream_arc, ticket).await {
                         Ok(_) => invoke_bool_async_callback(
                             callback,
                             true,
@@ -2763,6 +2815,9 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 /// should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
 /// Do not call `zerobus_stream_free`, or any other function on this handle,
 /// while close is running. The close is running until its callback fires.
+///
+/// Close takes no turn, so it is not ordered with earlier async calls. Wait for their
+/// callbacks first.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
