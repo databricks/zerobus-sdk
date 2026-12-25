@@ -23,7 +23,8 @@ public class ArrowRecreateTests
         stream.Dispose();
         Assert.Throws<ObjectDisposedException>(() => sdk.RecreateStream(stream));
         sdk.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => sdk.RecreateStream(stream));
+        using var live = new ZerobusArrowStream(IntPtr.Zero);
+        Assert.Throws<ObjectDisposedException>(() => sdk.RecreateStream(live));
     }
 
     [Test]

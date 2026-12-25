@@ -47,6 +47,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>Waits while a close is pending.</remarks>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    /// <exception cref="ZerobusException">A recreate has claimed the stream (InvalidState).</exception>
     public bool IsClosed() => WithReadLock(NativeArrowInterop.IsClosed);
 
     /// <summary>

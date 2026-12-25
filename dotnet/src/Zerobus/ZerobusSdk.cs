@@ -1653,7 +1653,13 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
     }
 
-    /// <inheritdoc cref="RecreateStream(ZerobusArrowStream)" path="/*[not(self::exception or self::returns or self::param)]"/>
+    /// <inheritdoc cref="RecreateStream(ZerobusArrowStream)" path="/summary"/>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
+    /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
+    /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
     /// <returns>A task that completes with the replacement stream.</returns>
@@ -1661,7 +1667,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports disposal before scheduling or handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
     /// <exception cref="ZerobusException">The returned task reports an operation failure, or another recreate is running.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
-    /// <exception cref="OperationCanceledException">Canceled before scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. After scheduling, cancellation is ignored.</exception>
+    /// <exception cref="OperationCanceledException">Canceled before scheduling, including while waiting for the source to close: no recreate starts, so a retry is safe. A retry right after a cancel can fail with InvalidState until running sync calls on the source return. After scheduling, cancellation is ignored.</exception>
     public Task<ZerobusArrowStream> RecreateStreamAsync(ZerobusArrowStream stream, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
