@@ -85,6 +85,11 @@
   keep using it, and later streams and attempts use the new one. Arrow Flight
   streams already opened a new connection on every attempt.
 
+- Avro (`avro` feature, Beta): minimal-width two's-complement `decimal` bytes are now accepted.
+  An `AvroValue::Bytes` (or `AvroValue::Decimal`) shorter than the declared precision needs now
+  encodes correctly; it was rejected before. This comes from upgrading the `apache-avro`
+  dependency from 0.22 to 0.23, whose `decimal` check counts digits rather than byte length.
+
 - `max_inflight_requests` above 576,460,752,303,423,487 on 64-bit targets and
   `max_inflight_batches` above 2,305,843,009,213,693,951 on 64-bit targets (both lower on
   32-bit targets: 268,435,455 and 536,870,911) now fail stream creation with a
@@ -112,6 +117,8 @@
 
 ### Internal Changes
 
+- Added an internal submit-order queue and ordered flush and close for native async Arrow calls.
+
 - Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal
   cause. It is backed by two internal getters, `ZerobusStream::published_error()` and the
   Arrow stream's `terminal_error()`, that return the cause if the stream failed on its own.
@@ -127,6 +134,33 @@
   snapshot for native bindings.
 
 ### Breaking Changes
+
+- Avro (`avro` feature, Beta): the encode path now rejects, and corrects, apache-avro coercions
+  that silently diverged from the Avro spec and other Zerobus SDKs. This is a broader encode
+  correctness fix, not only a `decimal` change.
+  - A string written to a `decimal` field now fails with a non-retryable `AvroEncodingError`
+    instead of being stored as its code points (the unscaled integer), which silently corrupted
+    the value. Migration: pass the unscaled value as `AvroValue::Decimal` or `AvroValue::Bytes`
+    (minimal-width two's-complement bytes are accepted).
+  - A top-level non-ASCII string default on a `bytes`/`fixed` field now encodes to the same bytes
+    as an explicit value — Avro maps code points 0-255 to byte values — where apache-avro wrote it
+    as UTF-8. Migration: a consumer of a record that omitted such a field now reads the spec bytes
+    (for example a `"ÿ"` default on a `bytes` field is one byte `0xFF`, not the two UTF-8 bytes
+    `0xC3 0xBF`).
+  - `AvroValue` is re-exported from `apache-avro`, so it is now the 0.23 `Value`. If you build
+    values through your own direct `apache-avro` dependency, move it to 0.23, or use
+    `databricks_zerobus_ingest_sdk::AvroValue`, or the types will not match at `AvroRecord(value)`.
+  - The `avro` feature now requires Rust 1.89 (was 1.88) and pulls an edition-2024 dependency
+    (`apache-avro` 0.23). The floor applies only when `avro` is enabled; the base crate keeps its
+    lower MSRV.
+
+  These corrections apply to a plain field and a nullable field (a union with one non-null branch).
+  A value on a union with more than one non-null branch is unchanged: `resolve` picks the branch
+  from the value's kind, not the `AvroValue::Union` tag, so pass the exact typed value there. An
+  omitted field's default still binds to the union's first branch, so a top-level non-ASCII string
+  default is materialized when that branch is `bytes` or `fixed`. A string default nested inside a
+  composite (record/array/map) default is left to `resolve`, so a nested `bytes`/`fixed` string
+  default keeps apache-avro's UTF-8 bytes.
 
 ### Deprecations
 

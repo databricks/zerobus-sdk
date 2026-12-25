@@ -12,9 +12,10 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
-    enqueue_validated_arrow_batch, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
-    prepare_arrow_ipc_batch,
+    abort_arrow_stream_and_wait, arrow_admission_ticket, arrow_admission_ticket_timed,
+    arrow_stream_has_ingested_c_data, close_arrow_stream, close_arrow_stream_ordered,
+    enqueue_validated_arrow_batch, flush_arrow_stream_ordered, ingest_arrow_ipc_batch_slice,
+    mark_arrow_stream_c_data_ingested, prepare_arrow_ipc_batch,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, ReconnectReason,
@@ -395,7 +396,8 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
     Ok(Some(read))
 }
 
-/// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
+/// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`
+/// or passed to an `ArrowBatchArrayAsyncCallback`.
 /// Must be freed with `zerobus_arrow_free_batch_array`.
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
@@ -552,6 +554,28 @@ impl Deref for ArrowStreamHandle {
     }
 }
 
+/// Callback for `zerobus_arrow_stream_get_unacked_batches_async`.
+///
+/// On success the recipient owns `batches` and frees it with
+/// `zerobus_arrow_free_batch_array`. On failure `batches` is empty. `result` and
+/// its error message are valid only during the callback. The callback runs on an
+/// SDK runtime thread and must not unwind. Blocking FFI calls, such as flush,
+/// close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this
+/// thread; hand that work to another thread.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
+/// task.
+pub type ArrowBatchArrayAsyncCallback = Option<
+    extern "C" fn(batches: CArrowBatchArray, result: *const CResult, user_data: *mut c_void),
+>;
+
+const EMPTY_ARROW_BATCH_ARRAY: CArrowBatchArray = CArrowBatchArray {
+    batches: ptr::null_mut(),
+    lengths: ptr::null_mut(),
+    count: 0,
+};
+
 // ---- Arrow pointer validation helpers ----
 
 pub(crate) fn validate_arrow_stream_ptr<'a>(
@@ -570,6 +594,41 @@ pub(crate) fn validate_arrow_stream_ptr<'a>(
 pub(crate) unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ArrowStreamHandle> {
     Arc::increment_strong_count(stream as *const ArrowStreamHandle);
     Arc::from_raw(stream as *const ArrowStreamHandle)
+}
+
+/// Sources whose async recreate is still copying C Data batches, by stream address.
+static PENDING_C_DATA_COPIES: StdMutex<Vec<usize>> = StdMutex::new(Vec::new());
+
+fn pending_c_data_copies() -> std::sync::MutexGuard<'static, Vec<usize>> {
+    PENDING_C_DATA_COPIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Stops free from dropping a source's unacknowledged batches until the copy ends.
+/// The holder must retain an Arc to the source until this guard is dropped.
+pub(crate) struct CDataCopyGuard(usize);
+
+impl CDataCopyGuard {
+    pub(crate) fn new(stream: &ZerobusArrowStream) -> Self {
+        let key = stream as *const ZerobusArrowStream as usize;
+        pending_c_data_copies().push(key);
+        Self(key)
+    }
+}
+
+impl Drop for CDataCopyGuard {
+    fn drop(&mut self) {
+        let mut pending = pending_c_data_copies();
+        if let Some(index) = pending.iter().position(|key| *key == self.0) {
+            pending.swap_remove(index);
+        }
+    }
+}
+
+pub(crate) fn c_data_copy_pending(stream: &ZerobusArrowStream) -> bool {
+    let key = stream as *const ZerobusArrowStream as usize;
+    pending_c_data_copies().contains(&key)
 }
 
 // ---- Arrow IPC helpers ----
@@ -603,6 +662,18 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
     Ok(buf)
 }
 
+/// Copies a batch into SDK-owned buffers through Arrow IPC.
+///
+/// Each call writes its own IPC stream, so a dictionary used by several batches is
+/// copied once per batch.
+pub(crate) fn copy_record_batch_through_ipc(
+    stream: &ZerobusArrowStream,
+    batch: &RecordBatch,
+) -> ZerobusResult<RecordBatch> {
+    let bytes = record_batch_to_ipc_bytes(batch)?;
+    prepare_arrow_ipc_batch(stream, &bytes)
+}
+
 pub(crate) fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
@@ -631,13 +702,20 @@ pub(crate) async fn build_arrow_stream_from_parts(
     table_name: String,
     schema: Arc<ArrowSchema>,
     auth: StreamCreateAuth,
-    options: Option<&CArrowStreamConfigurationOptions>,
+    options: Option<CArrowStreamConfigurationOptions>,
 ) -> ZerobusResult<ArrowStreamHandle> {
-    let stats = StatsOwner::new(options);
+    // Test-only hook: a create for this table name panics inside the guarded
+    // future, so a test can prove the completion callback still runs.
+    #[cfg(test)]
+    if table_name == "panic.test.create" {
+        panic!("test-injected async create panic");
+    }
+
+    let stats = StatsOwner::new(options.as_ref());
     let mut builder = auth
         .apply_to_builder(sdk_ref.stream_builder().table(table_name))
         .arrow(schema);
-    if let Some(options) = options {
+    if let Some(options) = options.as_ref() {
         builder = apply_c_arrow_stream_options(builder, options)?;
     }
     let stream = stats.apply(builder).build_arrow().await?;
@@ -708,7 +786,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                     client_id: client_id_str,
                     client_secret: client_secret_str,
                 },
-                arrow_options.as_ref(),
+                arrow_options,
             )
             .await
             .map_err(CResult::error)?;
@@ -804,7 +882,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 table_name_str,
                 schema,
                 StreamCreateAuth::HeadersProvider { headers_provider },
-                arrow_options.as_ref(),
+                arrow_options,
             )
             .await
             .map_err(CResult::error)?;
@@ -892,7 +970,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 table_name_str,
                 schema,
                 StreamCreateAuth::Federated(auth),
-                arrow_options.as_ref(),
+                arrow_options,
             )
             .await
             .map_err(CResult::error)?;
@@ -932,6 +1010,10 @@ fn abort_and_drop_arrow_stream(stream: Arc<ArrowStreamHandle>) {
             .expect("Arrow stream must remain owned during shutdown");
         RUNTIME.block_on(async {
             let shutdown = async {
+                // The abort drops unacknowledged batches; a pending recreate copy needs them.
+                while c_data_copy_pending(stream_ref) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 abort_arrow_stream_and_wait(stream_ref).await;
                 // Pending operations release their batches before their stream reference.
                 // This wait keeps the release fence while a pending operation still holds
@@ -1004,11 +1086,13 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ArrowStreamHandle>) {
 /// Frees an Arrow Flight stream instance. Free does not flush, and it drops
 /// unacknowledged batches for both stream kinds.
 ///
-/// To keep the data: wait until every ingest callback has run, then call
-/// `zerobus_arrow_stream_close` or wait for a successful
-/// `zerobus_arrow_stream_close_async` callback, then free. If close fails, read
-/// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a
-/// callback.
+/// To keep the data: call `zerobus_arrow_stream_close` after every ingest callback has
+/// run, or wait for a successful `zerobus_arrow_stream_close_async` callback. A successful
+/// async close covers every earlier async ingest that succeeded. Check each ingest callback:
+/// a failed ingest is not kept. Wait for callbacks of ingests that may still be starting on
+/// other threads. Then free the stream. If close fails, read
+/// `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
+/// call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
 ///
 /// IPC-only streams: free does not block except while the last handle waits for
 /// a running stats callback. Pending async operations still run, and the
@@ -1020,7 +1104,9 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ArrowStreamHandle>) {
 ///
 /// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
 /// until background shutdown completes, every Flight request body reaches EOF or is dropped,
-/// and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+/// and all retained foreign owners are released. Unacknowledged batches are dropped after
+/// a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them. Free
+/// does not wait for that recreate's connection, authentication, or replay. Other pending
 /// async operations fail, except an ingest that already queued its batch: it still reports its
 /// offset. Each async completion callback runs once and can run after free returns.
 /// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
@@ -1323,7 +1409,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
 }
 
 /// Flushes pending batches and waits for their acknowledgment. Only ingests that
-/// have an offset when the call starts are covered.
+/// have an offset when the call starts are covered. Not ordered with async calls; wait
+/// for their ingest callbacks first.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush(
     stream: *mut CArrowStream,
@@ -1354,10 +1441,11 @@ pub extern "C" fn zerobus_arrow_stream_flush(
 }
 
 /// Gracefully closes the stream, flushing pending batches first. Only ingests
-/// that have an offset when the call starts are covered. Call close only after
+/// that have an offset when the call starts are covered. Not ordered with async calls;
+/// wait for their ingest callbacks first. Call close only after
 /// every other call on this handle has returned, and every async call after its
 /// callback has run. On failure, unacknowledged batches stay readable with
-/// `zerobus_arrow_stream_get_unacked_batches` until free.
+/// `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close(
     stream: *mut CArrowStream,
@@ -1396,91 +1484,67 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
     stream: *mut CArrowStream,
     result: *mut CResult,
 ) -> CArrowBatchArray {
-    ffi_guard(
-        result,
-        CArrowBatchArray {
-            batches: ptr::null_mut(),
-            lengths: ptr::null_mut(),
-            count: 0,
-        },
-        move || {
-            let empty = CArrowBatchArray {
-                batches: ptr::null_mut(),
-                lengths: ptr::null_mut(),
-                count: 0,
-            };
-
-            let stream_ref = match validate_arrow_stream_ptr(stream) {
-                Ok(s) => s,
-                Err(msg) => {
-                    write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                    return empty;
-                }
-            };
-
-            let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
-
-            match batches_res {
-                Ok(batches) => {
-                    if batches.is_empty() {
-                        write_success_result(result);
-                        return empty;
-                    }
-
-                    let count = batches.len();
-
-                    // Convert to owning boxes first. If `record_batch_to_ipc_bytes`
-                    // returns an error — or panics and `ffi_guard` unwinds — every
-                    // already-converted batch is freed automatically when `owned`
-                    // drops. (A `Vec<*mut u8>` of raw pointers would not: dropping it
-                    // leaks the slices those pointers own.)
-                    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(count);
-                    for batch in &batches {
-                        match record_batch_to_ipc_bytes(batch) {
-                            Ok(bytes) => owned.push(bytes.into_boxed_slice()),
-                            Err(e) => {
-                                // `owned` drops here, freeing already-converted batches.
-                                write_result(result, CResult::error(e));
-                                return empty;
-                            }
-                        }
-                    }
-
-                    // The fallible/panic-prone work is done. Everything below is
-                    // infallible — pre-sized pushes, `Box::into_raw`, and
-                    // `into_boxed_slice` on len==capacity vecs never panic — so no
-                    // batch can leak between taking raw ownership and returning.
-                    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
-                    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
-                    for bytes in owned {
-                        batch_lens.push(bytes.len());
-                        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
-                    }
-
-                    // into_boxed_slice() shrinks to fit, guaranteeing capacity == len
-                    // so the corresponding Box::from_raw in free_batch_array is sound.
-                    let ptrs_box = batch_ptrs.into_boxed_slice();
-                    let lens_box = batch_lens.into_boxed_slice();
-                    let ptrs_ptr = Box::into_raw(ptrs_box) as *mut *mut u8;
-                    let lens_ptr = Box::into_raw(lens_box) as *mut usize;
-
-                    write_success_result(result);
-                    CArrowBatchArray {
-                        batches: ptrs_ptr,
-                        lengths: lens_ptr,
-                        count,
-                    }
-                }
-                Err(err) => {
-                    write_result(result, CResult::error(err));
-                    empty
-                }
+    ffi_guard(result, EMPTY_ARROW_BATCH_ARRAY, move || {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return EMPTY_ARROW_BATCH_ARRAY;
             }
-        },
-    )
+        };
+
+        let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
+
+        match batches_res
+            .and_then(|batches| arrow_batches_to_ipc(batches).map(ipc_batches_to_c_array))
+        {
+            Ok(array) => {
+                write_success_result(result);
+                array
+            }
+            Err(err) => {
+                write_result(result, CResult::error(err));
+                EMPTY_ARROW_BATCH_ARRAY
+            }
+        }
+    })
 }
 
-/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`.
+// Encodes each batch as its own IPC stream. On an error or a panic, the batches
+// already encoded drop with `owned`.
+#[allow(clippy::result_large_err)]
+fn arrow_batches_to_ipc(batches: Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>> {
+    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(batches.len());
+    for batch in &batches {
+        owned.push(record_batch_to_ipc_bytes(batch)?.into_boxed_slice());
+    }
+    Ok(owned)
+}
+
+// Infallible: pre-sized pushes, `Box::into_raw`, and `into_boxed_slice` on
+// len == capacity vecs never panic, so no batch can leak between taking raw
+// ownership and returning. `into_boxed_slice` guarantees capacity == len, so the
+// matching `Box::from_raw` in `zerobus_arrow_free_batch_array` is sound.
+fn ipc_batches_to_c_array(owned: Vec<Box<[u8]>>) -> CArrowBatchArray {
+    if owned.is_empty() {
+        return EMPTY_ARROW_BATCH_ARRAY;
+    }
+    let count = owned.len();
+    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
+    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
+    for bytes in owned {
+        batch_lens.push(bytes.len());
+        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
+    }
+    CArrowBatchArray {
+        batches: Box::into_raw(batch_ptrs.into_boxed_slice()) as *mut *mut u8,
+        lengths: Box::into_raw(batch_lens.into_boxed_slice()) as *mut usize,
+        count,
+    }
+}
+
+/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`
+/// or passed to an `ArrowBatchArrayAsyncCallback`.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_free_batch_array(array: CArrowBatchArray) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1619,9 +1683,11 @@ pub(crate) fn spawn_arrow_bool(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made. The callback offset means the batch is queued, not durable;
-/// see `zerobus_arrow_stream_free` for how to keep the data.
+/// Sequential async ingest, flush and close calls on this stream are admitted in
+/// submission order: a call is ordered after every such call on the same stream that
+/// returned before it started, on any thread. Callbacks may run in a different order.
+/// The callback offset means the batch is queued, not durable; see
+/// `zerobus_arrow_stream_free` for how to keep the data.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1668,8 +1734,14 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
             }
         };
         write_success_result(result);
+        let ticket = arrow_admission_ticket(&stream);
         spawn_arrow_offset(
-            async move { enqueue_validated_arrow_batch(stream.as_ref(), batch).await },
+            async move {
+                let admission = ticket.wait().await;
+                let outcome = enqueue_validated_arrow_batch(stream.as_ref(), batch).await;
+                drop(admission);
+                outcome
+            },
             callback,
             user_data,
         );
@@ -1692,9 +1764,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
-/// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made. The callback offset means the batch is queued, not durable;
-/// see `zerobus_arrow_stream_free` for how to keep the data.
+/// Sequential async ingest, flush and close calls on this stream are admitted in
+/// submission order: a call is ordered after every such call on the same stream that
+/// returned before it started, on any thread. Callbacks may run in a different order.
+/// The callback offset means the batch is queued, not durable; see
+/// `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     stream: *mut CArrowStream,
@@ -1749,8 +1823,14 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
             let batch = batch.expect("successful C Data import returns a batch");
             let stream = stream_owner.expect("successful C Data import has a stream owner");
             write_success_result(result);
+            let ticket = arrow_admission_ticket(&stream);
             spawn_arrow_offset(
-                async move { stream.ingest_batch(batch).await },
+                async move {
+                    let admission = ticket.wait().await;
+                    let outcome = stream.ingest_batch(batch).await;
+                    drop(admission);
+                    outcome
+                },
                 callback,
                 user_data,
             );
@@ -1764,6 +1844,10 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+/// The wait does not take a turn after earlier async calls, so an acknowledged offset
+/// succeeds at once, and the wait does not block later calls. Callbacks may run out of
+/// order. If the offset is not acknowledged within `flush_timeout_ms`, the callback
+/// reports a timeout (`ZEROBUS_ERROR_STREAM_CLOSED`).
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1801,8 +1885,14 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Calls run concurrently. Covers only ingests that already have an offset when this
-/// operation starts; an earlier ingest call may not be included.
+/// Covers all earlier sequentially submitted async ingests that succeed, even if
+/// their callbacks have not run. Callbacks may run in a different order.
+/// The wait for earlier calls and the acknowledgment wait share one `flush_timeout_ms`,
+/// counted from this call. When it runs out, the callback reports the flush timeout
+/// (`ZEROBUS_ERROR_STREAM_CLOSED`, the same error as a flush that misses its
+/// acknowledgments). If the budget runs out before the flush's turn, the flush covers
+/// nothing and fails with the flush timeout, or with the stream's own error if the
+/// stream has failed.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1825,7 +1915,12 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
-        spawn_arrow_bool(async move { stream.flush().await }, callback, user_data);
+        let ticket = arrow_admission_ticket_timed(&stream);
+        spawn_arrow_bool(
+            async move { flush_arrow_stream_ordered(&stream, ticket).await },
+            callback,
+            user_data,
+        );
         true
     })
 }
@@ -1835,12 +1930,23 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
-/// Calls run concurrently. Covers only ingests that already have an offset when this
-/// operation starts; an earlier ingest call may not be included.
-/// Call close only after every other call on this handle has returned or called
-/// back: a wait or flush still running when close starts fails, so use the close
-/// result instead. On failure, unacknowledged batches stay readable with
-/// `zerobus_arrow_stream_get_unacked_batches` until free.
+/// Covers all earlier sequentially submitted async ingests that succeed, even if
+/// their callbacks have not run. Callbacks may run in a different order.
+/// The wait for earlier calls and the close share one `flush_timeout_ms`, counted from
+/// this call. If that wait runs out, close publishes anyway, so every earlier async
+/// ingest that has not yet queued its batch (still waiting for its turn or for capacity)
+/// fails with `ZEROBUS_ERROR_INVALID_STATE`. The usual cause is a recovery that is still
+/// running: close interrupts it and reports the error that started it, such as
+/// `ZEROBUS_ERROR_STREAM_CLOSED` after a server ack timeout or
+/// `ZEROBUS_ERROR_CONNECTION_TIMEOUT` after a reconnect timed out, even if the covered
+/// batches are durable. Otherwise close succeeds only if the batches it covers are
+/// acknowledged by the deadline, and else reports the flush timeout
+/// (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the
+/// budget before the callback runs.
+/// A wait or flush still running when close starts can fail; use the close result
+/// instead. Do not race synchronous calls with this close. On failure,
+/// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
+/// or its async form until free.
 ///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
@@ -1863,8 +1969,9 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
+        let ticket = arrow_admission_ticket_timed(&stream);
         spawn_arrow_bool(
-            async move { close_arrow_stream(&stream).await },
+            async move { close_arrow_stream_ordered(&stream, ticket).await },
             callback,
             user_data,
         );
@@ -2004,5 +2111,90 @@ mod stats_gate_tests {
         free.join().unwrap();
         exporter.record(StreamStat::BatchAcked { offset: 2 });
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Schedules a read of the unacknowledged batches of a closed or failed stream.
+///
+/// The callback receives the same array as `zerobus_arrow_stream_get_unacked_batches`
+/// and owns it. Unlike that call, this one does not block, so it may be called
+/// from an SDK callback. Returns false without a callback on validation failure.
+/// An open stream fails in the callback with non-retryable
+/// `ZEROBUS_ERROR_INVALID_STATE` and an empty array. Otherwise the callback runs
+/// once on an SDK runtime thread, possibly before return, including when the task
+/// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+/// `user_data` must remain valid until the callback returns. Do not free the stream
+/// before the callback runs: free drops the unacknowledged batches. The callback
+/// may free the stream.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
+    stream: *mut CArrowStream,
+    callback: ArrowBatchArrayAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow(
+            async move {
+                let batches = stream.get_unacked_batches().await?;
+                // The batches drop in the encoder, before this task drops
+                // `stream`, as C Data free requires.
+                encode_off_runtime(batches, arrow_batches_to_ipc).await
+            },
+            callback,
+            user_data,
+            Vec::new(),
+            invoke_batch_array_async_callback,
+        );
+        true
+    })
+}
+
+// IPC encoding is CPU work, so `encode` runs off the runtime workers and drops
+// `batches` there. A panic in `encode` resumes on the calling task, so
+// `spawn_arrow` reports it as `ZEROBUS_ERROR_PANIC`.
+pub(crate) async fn encode_off_runtime(
+    batches: Vec<RecordBatch>,
+    encode: fn(Vec<RecordBatch>) -> ZerobusResult<Vec<Box<[u8]>>>,
+) -> ZerobusResult<Vec<Box<[u8]>>> {
+    match tokio::task::spawn_blocking(move || encode(batches)).await {
+        Ok(batches) => batches,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(_) => unreachable!("the static FFI runtime is never dropped"),
+    }
+}
+
+pub(crate) fn invoke_batch_array_async_callback(
+    callback: extern "C" fn(CArrowBatchArray, *const CResult, *mut c_void),
+    batches: Vec<Box<[u8]>>,
+    result: CResult,
+    user_data: *mut c_void,
+) {
+    let batches = std::mem::ManuallyDrop::new(ipc_batches_to_c_array(batches));
+    let callback_result = result;
+    let panicked = catch_unwind(AssertUnwindSafe(|| unsafe {
+        callback(std::ptr::read(&*batches), &callback_result, user_data)
+    }))
+    .is_err();
+    if panicked {
+        error!("async Arrow batch array callback panicked; contained at FFI boundary");
+        zerobus_arrow_free_batch_array(std::mem::ManuallyDrop::into_inner(batches));
+    }
+    if !callback_result.error_message.is_null() {
+        crate::stream::zerobus_free_error_message(callback_result.error_message);
     }
 }

@@ -1,6 +1,7 @@
 //! Shared FFI types and helpers used across the FFI surface modules.
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use databricks_zerobus_ingest_sdk::{
     AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
 };
@@ -712,9 +713,10 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
 /// A single header key-value pair for C FFI.
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
-/// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
-/// Values for keys ending in `-bin` must be standard base64 text, padded or
-/// unpadded. The SDK decodes them; raw binary values are not supported.
+/// Allocate `key` and text `value` with `zerobus_alloc_cstring`. The SDK frees
+/// them. Values for keys ending in `-bin` must be standard base64 text, padded
+/// or unpadded. Use `zerobus_alloc_binary_header_value` to encode raw bytes for
+/// these values. The SDK decodes them; raw binary in `value` is not supported.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
@@ -901,6 +903,60 @@ pub(crate) unsafe fn read_stream_auth(
             STREAM_AUTH_UNKNOWN_FIELDS
         }
     })
+}
+
+/// Runs an async task to completion, catching a panic inside it.
+///
+/// A panicked task would otherwise die silently and never invoke the caller's
+/// completion callback. A caught panic surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` error result, handed to `on_panic` so it can invoke
+/// the completion callback exactly once in the task's failure shape.
+///
+/// `AssertUnwindSafe` is sound here: on a caught panic the task is abandoned
+/// and only the error result is used.
+pub(crate) async fn catch_task_panic<R>(
+    task: impl std::future::Future<Output = R>,
+    on_panic: impl FnOnce(CResult) -> R,
+) -> R {
+    match futures::FutureExt::catch_unwind(AssertUnwindSafe(task)).await {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            tracing::error!(
+                panic = %message,
+                "async task panicked; contained at FFI boundary"
+            );
+            on_panic(CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
+        }
+    }
+}
+
+/// Calls a completion callback that receives an owned handle, contains a panic
+/// in it, and then frees the result's error message. `label` names the
+/// operation in the panic log.
+pub(crate) fn invoke_owned_async_callback<T>(
+    label: &'static str,
+    callback: extern "C" fn(*mut T, *const CResult, *mut std::ffi::c_void),
+    handle: *mut T,
+    result: CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let callback_result = result;
+    let callback_result_ptr = &callback_result as *const CResult;
+
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        callback(handle, callback_result_ptr, user_data)
+    }))
+    .is_err()
+    {
+        tracing::error!("async {label} callback panicked; contained at FFI boundary");
+    }
+
+    if !callback_result.error_message.is_null() {
+        unsafe {
+            let _ = CString::from_raw(callback_result.error_message);
+        }
+    }
 }
 
 /// Function pointer type for async stream creation completion.
@@ -1190,6 +1246,59 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
         Ok(s) => s.into_raw(),
         Err(_) => ptr::null_mut(),
     }
+}
+
+/// Encode `len` bytes from `data` as standard, padded base64 in a NUL-terminated
+/// C string for a headers callback to store in `CHeader.value` for a `-bin` key.
+/// Input bytes can contain NUL and non-UTF-8 values. The SDK decodes the value
+/// only under a key that ends in `-bin`; under other keys it is sent as base64 text.
+///
+/// `data` must point to `len` readable bytes. A null `data` with `len` greater
+/// than 0 returns null. A `len` of 0 yields an empty string, even for null `data`.
+/// Returns null on allocation failure or if the encoded length overflows. On null,
+/// do not store it: a null value fails the call with a non-retryable error. Set
+/// `CHeaders.error_message` instead, for example with
+/// `zerobus_alloc_retryable_error_message`, and return.
+///
+/// Allocated as a Rust `CString`, like `zerobus_alloc_cstring`. Ownership moves to
+/// the SDK when the callback stores the value in the `CHeaders` it returns; the SDK
+/// frees it with `zerobus_free_headers` after the callback. Do not free it or use it
+/// after that. To drop a value that is never returned, store it in a `CHeader` of an
+/// array from `zerobus_alloc_header_array`, in a `CHeaders` whose `struct_size` is
+/// `sizeof(CHeaders)`, and free that `CHeaders` with `zerobus_free_headers`.
+/// Thread-safe: can be called from any thread.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_binary_header_value(data: *const u8, len: usize) -> *mut c_char {
+    ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
+        if len > 0 && data.is_null() {
+            return ptr::null_mut();
+        }
+        let Some(encoded_len) = base64::encoded_len(len, true) else {
+            return ptr::null_mut();
+        };
+        let Some(capacity) = encoded_len.checked_add(1) else {
+            return ptr::null_mut();
+        };
+        // Reserve the terminator too, so CString::new needs no further growth.
+        let mut encoded = Vec::new();
+        if encoded.try_reserve_exact(capacity).is_err() {
+            return ptr::null_mut();
+        }
+        encoded.resize(encoded_len, 0);
+        let bytes = if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        if STANDARD.encode_slice(bytes, &mut encoded).is_err() {
+            return ptr::null_mut();
+        }
+        match CString::new(encoded) {
+            Ok(value) => value.into_raw(),
+            // Base64 has no NUL, but keep this path non-panicking.
+            Err(_) => ptr::null_mut(),
+        }
+    })
 }
 
 /// Prefix marking a headers-callback error message as retryable. Written by

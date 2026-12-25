@@ -49,6 +49,8 @@ pub const ZEROBUS_STRUCT_IDP_TOKEN: i32 = 10;
 pub const ZEROBUS_STRUCT_STREAM_AUTH: i32 = 11;
 /// `CLogRecord`.
 pub const ZEROBUS_STRUCT_LOG_RECORD: i32 = 12;
+/// `CSchemaFetchOptions`.
+pub const ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS: i32 = 13;
 /// `CStreamStat`.
 pub const ZEROBUS_STRUCT_STREAM_STAT: i32 = 14;
 
@@ -111,6 +113,9 @@ pub extern "C" fn zerobus_ffi_struct_size(kind: i32) -> usize {
         ZEROBUS_STRUCT_IDP_TOKEN => std::mem::size_of::<CIdpToken>(),
         ZEROBUS_STRUCT_STREAM_AUTH => std::mem::size_of::<CStreamAuth>(),
         ZEROBUS_STRUCT_LOG_RECORD => std::mem::size_of::<CLogRecord>(),
+        ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS => {
+            std::mem::size_of::<crate::proto_schema::CSchemaFetchOptions>()
+        }
         ZEROBUS_STRUCT_STREAM_STAT => std::mem::size_of::<CStreamStat>(),
         _ => 0,
     }
