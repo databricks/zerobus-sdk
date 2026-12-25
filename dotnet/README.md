@@ -76,8 +76,13 @@ sealed class AckLogger : IAckCallback
 }
 ```
 
-- Callbacks run on an SDK thread, in offset order per stream, one at a time. Keep them short:
-  a slow callback delays later callbacks of that stream.
+- Callbacks run on an SDK thread, in offset order per stream, one at a time. Keep them short.
+  A slow callback delays later callbacks of that stream. The threads are shared by every
+  stream in the process, so a slow callback also delays other streams' sends, acks, `Flush`
+  and `Close`. When all threads are busy, it can also stop the `CallbackMaxWaitTime` timer
+  from firing. Acks queue behind a slow callback with no bound; `MaxInflightRequests` does
+  not limit them, so memory grows while ingest outpaces the callback. Hand slow work to your
+  own queue, such as a `Channel<long>`.
 - Do not call the owning stream from a callback. Do not call a synchronous SDK method from a
   callback, on any stream. Hand that work to another thread. Do not wait in a callback for
   anything the closing or disposing thread holds. Dispose waits for a callback that is already
@@ -95,7 +100,8 @@ sealed class AckLogger : IAckCallback
 - Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open
   stream, close or dispose runs queued callbacks, within `CallbackMaxWaitTime`. The default is
   5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
-  is not stopped when the bound expires.
+  is not stopped when the bound expires. Queued calls can still start after close returns,
+  until the stream is disposed.
 - Known limit: for a failed (closed) stream, dispose and recreate free the native stream without
   closing it. Queued `OnAck` and `OnError` calls can both be lost. Check the flush or ingest result.
 
@@ -864,12 +870,15 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 
 `CloseAsync`, `Dispose` and `DisposeAsync` wait for running async native operations.
 `CloseAsync` and `DisposeAsync` also block the caller thread until running sync calls return.
+`Dispose` and `DisposeAsync` also block the caller thread until a running ack callback returns,
+even when close already returned at `CallbackMaxWaitTime`.
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
 (about ten minutes with the default timeout), plus close overhead. With an ack callback, close
 also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
 `Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
-blocking. If every wait for a close was canceled and that close fails, disposal frees the
+blocking. Its final free still blocks the caller thread until a running ack callback returns.
+If every wait for a close was canceled and that close fails, disposal frees the
 stream and then reports the failure.
 
 A create canceled after scheduling disposes any stream delivered later.

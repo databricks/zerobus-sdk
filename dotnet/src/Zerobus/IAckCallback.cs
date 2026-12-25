@@ -15,7 +15,14 @@ namespace Databricks.Zerobus;
 /// failure, <see cref="OnError"/> runs for each pending ingest submission; one batch is one
 /// submission. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays those records,
 /// so an error does not always mean that the records were lost. Keep the
-/// callbacks short. A slow callback delays later callbacks of that stream.
+/// callbacks short. A slow callback delays later callbacks of that stream. The threads are shared
+/// by every stream in the process, so a slow callback also delays other streams' sends, acks,
+/// <c>Flush</c> and <c>Close</c>. When all threads are busy, it can also stop the
+/// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> timer from firing. Acks queue
+/// behind a slow callback without a bound, and
+/// <see cref="StreamConfigurationOptions.MaxInflightRequests"/> does not limit them, so memory
+/// grows while ingest outpaces the callback. Hand slow work to your own queue, such as a
+/// <c>Channel&lt;long&gt;</c>.
 /// One instance that serves more than one stream, as with a reused options object or a
 /// recreated stream, can be called by those streams at the same time, so it must be thread-safe.
 /// </para>

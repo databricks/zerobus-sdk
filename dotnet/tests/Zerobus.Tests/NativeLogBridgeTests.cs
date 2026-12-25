@@ -26,6 +26,55 @@ public class NativeLogBridgeTests
         Assert.That(factory.Entries, Is.EqualTo(new[] { ("Databricks.Zerobus", LogLevel.Error, message) }));
     });
 
+    [Test]
+    public void ManagedCallbackFailure_SetterWaitsForInFlightLogAndOldFactoryGetsNoLaterLogs() => WithCleanup(() =>
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var factory = new StubLoggerFactory { OnLog = _ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(10)); } };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var exception = new InvalidOperationException("callback failure");
+        try
+        {
+            var log = Task.Run(() => NativeLogBridge.TryLogManagedCallbackFailure("in flight", exception));
+            Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+            var setter = Task.Run(() => ZerobusSdk.SetLoggerFactory(null));
+            Assert.That(setter.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
+                "SetLoggerFactory returned while a managed log was inside the old factory.");
+
+            release.Set();
+            Assert.That(setter.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(log.Result, Is.True);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.That(NativeLogBridge.TryLogManagedCallbackFailure("after return", exception), Is.False);
+        Assert.That(factory.Entries.Select(e => e.Message), Is.EqualTo(new[] { "in flight" }));
+    });
+
+    [Test]
+    public void ManagedCallbackFailure_SetterFromProviderThrowsAndDoesNotDeadlock() => WithCleanup(() =>
+    {
+        Exception? captured = null;
+        var factory = new StubLoggerFactory
+        {
+            OnLog = _ =>
+            {
+                try { ZerobusSdk.SetLoggerFactory(null); }
+                catch (Exception ex) { captured = ex; }
+            },
+        };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var logged = NativeLogBridge.TryLogManagedCallbackFailure("reentry", new InvalidOperationException());
+        Assert.That(logged, Is.True);
+        Assert.That(captured, Is.TypeOf<InvalidOperationException>());
+        Assert.That(factory.Entries.Count, Is.EqualTo(1));
+    });
+
     [TestCase(1, LogLevel.Error)]
     [TestCase(2, LogLevel.Warning)]
     [TestCase(3, LogLevel.Information)]

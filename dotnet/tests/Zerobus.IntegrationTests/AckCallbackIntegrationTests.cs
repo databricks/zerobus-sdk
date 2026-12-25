@@ -182,6 +182,63 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task FailedAsyncCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.Unavailable, "create unavailable")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var (create, weakCallback) = StartAsyncCreate(sdk, CancellationToken.None);
+
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await create);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        await AssertCollectedAsync(weakCallback, "The failed async create did not release the callback registration.");
+    }
+
+    [Test]
+    public async Task CanceledAsyncCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.CreateStreamResponse("ack_create_canceled", delayMs: 2000)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+        var (create, weakCallback) = StartAsyncCreate(sdk, cts.Token);
+        await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the native create must reach the server");
+        cts.Cancel();
+
+        Assert.CatchAsync<OperationCanceledException>(async () => await create);
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0,
+            "the stream delivered to the canceled create must be disposed");
+        await AssertCollectedAsync(weakCallback, "The canceled async create did not release the callback registration.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Task<JsonZerobusStream> Create, WeakReference Callback) StartAsyncCreate(
+        ZerobusSdk sdk, CancellationToken cancellationToken)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var create = sdk.CreateJsonStreamAsync(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options, cancellationToken);
+        return (create, weakCallback);
+    }
+
+    // Hang guard only: collects until the callback is gone, with a generous deadline.
+    private static async Task AssertCollectedAsync(WeakReference weakCallback, string becauseMessage)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (weakCallback.IsAlive && DateTime.UtcNow < deadline)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(20);
+        }
+        Assert.That(weakCallback.IsAlive, Is.False, becauseMessage);
+    }
+
+    [Test]
     public async Task OnError_ReportsFailedOffsetWithCoreText()
     {
         await using var fixture = await MockServerFixture.StartAsync();
