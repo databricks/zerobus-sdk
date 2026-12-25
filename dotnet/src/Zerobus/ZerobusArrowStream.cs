@@ -306,7 +306,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch,
-    /// then resume at the call that threw. Batches stored before the failure can be written twice.
+    /// then resume at the <see cref="IngestIpcBatch"/> call that threw; do not resend a canceled
+    /// <see cref="IngestIpcBatchAsync"/>, whose batch may already be queued. Batches stored before
+    /// the failure can be written twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -330,9 +332,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
-    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes and send them on a new stream with
-    /// <see cref="IngestIpcBatch"/>. Batches that reached the server before the failure can be
-    /// written twice by the replay.
+    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, create
+    /// a new stream and call <see cref="IngestIpcBatch"/> for each, then resume at the
+    /// <see cref="IngestIpcBatch"/> call that threw; do not resend a canceled
+    /// <see cref="IngestIpcBatchAsync"/>, whose batch may already be queued. Batches that reached
+    /// the server before the failure can be written twice by the replay.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
