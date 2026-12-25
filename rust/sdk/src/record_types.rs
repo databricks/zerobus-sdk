@@ -196,6 +196,12 @@ impl<T: serde::Serialize> From<JsonValue<T>> for EncodedRecord {
 /// can represent any Avro type, including unions, `fixed`, `decimal`, and logical types.
 /// For data you have already encoded, use [`AvroBytes`](crate::AvroBytes).
 ///
+/// A `decimal` field takes the unscaled value as `AvroValue::Decimal` or `AvroValue::Bytes`
+/// (minimal-width two's-complement bytes are accepted). On a plain or nullable `decimal` field a
+/// string is rejected, because the Avro library would otherwise store its code points as the
+/// unscaled integer and silently corrupt the value; in a multi-branch union the value is left to
+/// the library (see below).
+///
 /// For a multi-branch union, which branch an untagged value is written to is implementation-defined
 /// and can differ across SDKs; the branch follows the inner variant (e.g. `AvroValue::Int` vs
 /// `AvroValue::Long`), so pick the variant you want. A record value goes to the first record

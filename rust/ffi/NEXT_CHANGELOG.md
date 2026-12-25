@@ -9,6 +9,10 @@
 
 ### New Features and Improvements
 
+- Added TLS setters to the SDK builder: CA certificates and a client identity
+  (PEM bytes or files), the TLS domain name, and turning off the system CA
+  certificates ([#1130](https://github.com/databricks/zerobus-sdk/issues/1130)).
+  Certificate files are read again on each connect.
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system
@@ -25,6 +29,9 @@
   stream type exposes them, the unacknowledged records are available through
   the retrieval calls, so nothing is silently re-sent.
 
+- Added `zerobus_proto_schema_fetch_async` to fetch a Unity Catalog table
+  schema with OAuth client credentials and build a `CZerobusProtoSchema`, so a C
+  caller no longer makes the table request itself.
 - Added `CStreamAuth` to select stream authentication in one struct. PAT
   authentication requires the `pat-auth` feature.
 - Added `zerobus_sdk_create_stream_with_auth` and
@@ -170,6 +177,13 @@
   once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
   callback always runs exactly once instead of leaving the caller waiting
   forever.
+- When a stream creation or recovery attempt times out on a connection that had
+  already opened a stream before the attempt started, the next attempt now uses a
+  new connection. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `recovery_timeout_ms` and stream creation failed after all retries. A connection
+  that is still being set up, or that only came up during the attempt, is kept,
+  so a slow dial can finish on a later attempt.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
@@ -359,6 +373,18 @@
 
 ### API Changes
 
+- Added `zerobus_proto_schema_fetch_async`, `ProtoSchemaFetchAsyncCallback`,
+  `CSchemaFetchOptions`, and `ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS` (13) for
+  `zerobus_ffi_struct_size`. The function fetches a Unity Catalog table schema
+  with OAuth client credentials and passes an owned `CZerobusProtoSchema` to the
+  callback.
+- Added `zerobus_sdk_builder_tls_ca_certificate_pem`,
+  `zerobus_sdk_builder_tls_ca_certificate_file`,
+  `zerobus_sdk_builder_tls_client_identity_pem`,
+  `zerobus_sdk_builder_tls_client_identity_files`,
+  `zerobus_sdk_builder_tls_domain_name`, and
+  `zerobus_sdk_builder_tls_without_native_roots`. They are additive and keep ABI
+  version 5.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is

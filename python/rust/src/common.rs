@@ -56,7 +56,7 @@ impl RecordType {
         self.value == other.value
     }
 
-    fn __repr__(&self) -> String {
+    pub(crate) fn __repr__(&self) -> String {
         match self.value {
             0 => "RecordType.UNSPECIFIED".to_string(),
             1 => "RecordType.PROTO".to_string(),

@@ -2954,6 +2954,548 @@ fn test_builder_disable_tls_for_plain_http() {
     zerobus_sdk_free(sdk);
 }
 
+fn new_tls_builder(endpoint: &str) -> *mut crate::CZerobusSdkBuilder {
+    let endpoint = CString::new(endpoint).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    builder
+}
+
+/// Runs one TLS setter and checks that it succeeds.
+fn tls_set(call: impl FnOnce(&mut CResult) -> bool) {
+    let mut result = unwritten_result();
+    assert!(call(&mut result));
+    assert!(result.success);
+}
+
+/// Turns the system CA certificates off and checks the mock's `localhost` name.
+fn tls_roots_off_localhost(builder: *mut crate::CZerobusSdkBuilder) {
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    let domain = CString::new("localhost").unwrap();
+    tls_set(|r| crate::zerobus_sdk_builder_tls_domain_name(builder, domain.as_ptr(), r));
+}
+
+/// Trusts only `ca_pem` for the mock's `localhost` certificate.
+fn tls_trust_only(builder: *mut crate::CZerobusSdkBuilder, ca_pem: &[u8]) {
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, ca_pem.as_ptr(), ca_pem.len(), r)
+    });
+    tls_roots_off_localhost(builder);
+}
+
+/// Builds the SDK and creates one JSON stream. Frees both and returns the
+/// create result; the caller frees a failure message.
+fn tls_connect(builder: *mut crate::CZerobusSdkBuilder) -> CResult {
+    let mut result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success, "SDK build failed");
+    assert!(!sdk.is_null());
+    let table = CString::new("main.default.tls_test").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_create_retries = true;
+    options.create_retries = 0;
+    let mut result = unwritten_result();
+    let stream = crate::zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        ptr::null_mut(),
+        None,
+        &options,
+        &mut result,
+    );
+    assert_eq!(stream.is_null(), !result.success);
+    if !stream.is_null() {
+        zerobus_stream_free(stream);
+    }
+    zerobus_sdk_free(sdk);
+    result
+}
+
+fn assert_tls_connects(builder: *mut crate::CZerobusSdkBuilder, why: &str) {
+    assert!(tls_connect(builder).success, "{why}");
+}
+
+fn assert_tls_connect_fails(builder: *mut crate::CZerobusSdkBuilder, code: i32, retryable: bool) {
+    let result = tls_connect(builder);
+    assert!(!result.success);
+    assert_eq!(result.error_code, code);
+    assert_eq!(result.is_retryable, retryable);
+    zerobus_free_error_message(result.error_message);
+}
+
+fn assert_tls_validation_error(result: &mut CResult, error_code: i32, expected_message: &str) {
+    assert!(!result.success);
+    assert!(!result.is_retryable);
+    assert_eq!(result.error_code, error_code);
+    let message = unsafe { CStr::from_ptr(result.error_message) }.to_bytes();
+    assert_eq!(message, expected_message.as_bytes());
+    zerobus_free_error_message(result.error_message);
+    result.error_message = ptr::null_mut();
+}
+
+#[test]
+fn test_tls_http_endpoint_stays_plaintext_with_ca_pem() {
+    let (_server, endpoint, _task) = start_ffi_mock_server();
+    let ca = rcgen::generate_simple_self_signed(vec!["ca".to_string()])
+        .unwrap()
+        .cert
+        .pem();
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, ca.as_bytes());
+    assert_tls_connects(
+        builder,
+        "an http:// endpoint stays plaintext with TLS settings",
+    );
+}
+
+#[test]
+fn test_tls_http_endpoint_rejects_missing_ca_file() {
+    let (_server, endpoint, _task) = start_ffi_mock_server();
+    let missing = CString::new("/nonexistent/ca.pem").unwrap();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, missing.as_ptr(), r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+}
+
+struct TlsTempFile(std::path::PathBuf);
+
+impl TlsTempFile {
+    fn new(label: &str, contents: &[u8]) -> Self {
+        static NEXT_FILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "zerobus-ffi-tls-{}-{}-{label}.pem",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&path, contents).unwrap();
+        Self(path)
+    }
+
+    fn c_path(&self) -> CString {
+        CString::new(self.0.to_str().unwrap()).unwrap()
+    }
+}
+
+impl Drop for TlsTempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn test_tls_builder_setters_reject_null_builder() {
+    let bytes = [1u8];
+    let text = CString::new("x").unwrap();
+    let cases: [(&str, Box<dyn Fn(&mut CResult) -> bool + '_>); 6] = [
+        (
+            "CA PEM",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+                    ptr::null_mut(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "CA file",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_file(
+                    ptr::null_mut(),
+                    text.as_ptr(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "client identity PEM",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(
+                    ptr::null_mut(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "client identity files",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_client_identity_files(
+                    ptr::null_mut(),
+                    text.as_ptr(),
+                    text.as_ptr(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "domain name",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_domain_name(ptr::null_mut(), text.as_ptr(), result)
+            }),
+        ),
+        (
+            "native roots",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_without_native_roots(ptr::null_mut(), result)
+            }),
+        ),
+    ];
+    for (name, call) in cases {
+        let mut result = presumed_success_result();
+        assert!(!call(&mut result), "{name} accepted a null builder");
+        assert_tls_validation_error(
+            &mut result,
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Builder pointer is null",
+        );
+    }
+}
+
+#[test]
+fn test_tls_builder_validation_errors_keep_prior_settings() {
+    type BytesSetter = fn(*mut crate::CZerobusSdkBuilder, *const u8, usize, &mut CResult) -> bool;
+    type StrSetter = fn(*mut crate::CZerobusSdkBuilder, *const c_char, &mut CResult) -> bool;
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let (cert, key) = (client.cert.pem(), client.key_pair.serialize_pem());
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_mtls_server(
+            cert.as_bytes(),
+        ))
+        .unwrap();
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_pem(
+            builder,
+            cert.as_ptr(),
+            cert.len(),
+            key.as_ptr(),
+            key.len(),
+            r,
+        )
+    });
+    let check = |call: &dyn Fn(&mut CResult) -> bool, code, message: &str| {
+        let mut result = presumed_success_result();
+        assert!(!call(&mut result), "accepted: {message}");
+        assert_tls_validation_error(&mut result, code, message);
+    };
+    let pointer = crate::ZEROBUS_ERROR_INVALID_POINTER;
+    let invalid = crate::ZEROBUS_ERROR_INVALID_ARGUMENT;
+
+    // PEM inputs: a NULL pointer, then zero length. The other PEM argument of
+    // the identity call is valid.
+    let pem = [0u8];
+    let bytes_setters: [(BytesSetter, &str, &str); 3] = [
+        (
+            |b, p, n, r| crate::zerobus_sdk_builder_tls_ca_certificate_pem(b, p, n, r),
+            "TLS CA certificate PEM must not be empty",
+            "Invalid argument: TLS CA certificate PEM pointer is null.",
+        ),
+        (
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, p, n, [0u8].as_ptr(), 1, r)
+            },
+            "TLS client certificate PEM must not be empty",
+            "Invalid argument: TLS client certificate PEM pointer is null.",
+        ),
+        (
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, [0u8].as_ptr(), 1, p, n, r)
+            },
+            "TLS client key PEM must not be empty",
+            "Invalid argument: TLS client key PEM pointer is null.",
+        ),
+    ];
+    for (set, empty_message, null_message) in bytes_setters {
+        check(&|r| set(builder, ptr::null(), 1, r), pointer, null_message);
+        check(
+            &|r| set(builder, pem.as_ptr(), 0, r),
+            invalid,
+            empty_message,
+        );
+    }
+
+    // String inputs: NULL, empty and non-UTF-8. The other path of the identity
+    // call is valid.
+    let empty = CString::new("").unwrap();
+    let bad_utf8 = CString::from_vec_with_nul(vec![0xff, 0]).unwrap();
+    let str_setters: [(StrSetter, &str, &str, &str); 4] = [
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_ca_certificate_file(b, p, r),
+            "TLS CA certificate path must not be empty",
+            "Invalid argument: TLS CA certificate path pointer is null.",
+            "Invalid argument: TLS CA certificate path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, p, c"x".as_ptr(), r),
+            "TLS client certificate path must not be empty",
+            "Invalid argument: TLS client certificate path pointer is null.",
+            "Invalid argument: TLS client certificate path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, c"x".as_ptr(), p, r),
+            "TLS client key path must not be empty",
+            "Invalid argument: TLS client key path pointer is null.",
+            "Invalid argument: TLS client key path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_domain_name(b, p, r),
+            "TLS domain name must not be empty",
+            "Invalid argument: TLS domain name pointer is null.",
+            "Invalid argument: TLS domain name is not valid UTF-8.",
+        ),
+    ];
+    for (set, empty_message, null_message, utf8_message) in str_setters {
+        check(&|r| set(builder, ptr::null(), r), pointer, null_message);
+        check(&|r| set(builder, empty.as_ptr(), r), invalid, empty_message);
+        check(
+            &|r| set(builder, bad_utf8.as_ptr(), r),
+            invalid,
+            utf8_message,
+        );
+    }
+    let url = CString::new("https://localhost:443").unwrap();
+    check(
+        &|r| crate::zerobus_sdk_builder_tls_domain_name(builder, url.as_ptr(), r),
+        invalid,
+        "TLS domain name \"https://localhost:443\" is not a DNS name or an IP address: invalid dns name",
+    );
+
+    // A rejected setter must not change the CA, the roots, the domain name or
+    // the identity: any stored value would make this connect fail.
+    assert_tls_connects(builder, "a rejected TLS setter changed the builder");
+}
+
+#[test]
+fn test_tls_ca_pem_appends_and_system_roots_do_not_trust_mock_cert() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let other_ca = rcgen::generate_simple_self_signed(vec!["other".to_string()])
+        .unwrap()
+        .cert
+        .pem();
+    let no_cert = b"not a PEM certificate";
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    // A later CA adds to the first one, and CA data with no certificate is
+    // ignored while another CA is usable.
+    for pem in [other_ca.as_bytes(), no_cert.as_slice()] {
+        tls_set(|r| {
+            crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, pem.as_ptr(), pem.len(), r)
+        });
+    }
+    assert_tls_connects(builder, "the first CA should stay trusted");
+
+    assert_tls_connect_fails(
+        new_tls_builder(&endpoint),
+        crate::ZEROBUS_ERROR_CREATE_STREAM,
+        true,
+    );
+}
+
+#[test]
+fn test_tls_ca_file_trusts_the_mock_certificate() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let ca_file = TlsTempFile::new("ca", &ca_pem);
+    let ca_path = ca_file.c_path();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, ca_path.as_ptr(), r));
+    // No domain name override: the endpoint host is checked.
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connects(builder, "the CA file should trust the mock certificate");
+}
+
+#[test]
+fn test_tls_mtls_identity_pem_files_and_missing_identity() {
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let client_cert = client.cert.pem();
+    let client_key = client.key_pair.serialize_pem();
+    let (_server, endpoint, server_ca) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_mtls_server(
+            client_cert.as_bytes(),
+        ))
+        .unwrap();
+
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CREATE_STREAM, true);
+
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_pem(
+            builder,
+            client_cert.as_ptr(),
+            client_cert.len(),
+            client_key.as_ptr(),
+            client_key.len(),
+            r,
+        )
+    });
+    assert_tls_connects(builder, "the identity PEM should satisfy the mock server");
+
+    let cert_file = TlsTempFile::new("client-cert", client_cert.as_bytes());
+    let key_file = TlsTempFile::new("client-key", client_key.as_bytes());
+    let (cert_path, key_path) = (cert_file.c_path(), key_file.c_path());
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_files(
+            builder,
+            cert_path.as_ptr(),
+            key_path.as_ptr(),
+            r,
+        )
+    });
+    assert_tls_connects(builder, "the identity files should satisfy the mock server");
+}
+
+#[test]
+fn test_tls_domain_name_replaces_and_must_match_mock_certificate() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let wrong = CString::new("wrong.example").unwrap();
+    let builder = new_tls_builder(&endpoint);
+    // `localhost` matches the mock; the later wrong name replaces it.
+    tls_trust_only(builder, &ca_pem);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_domain_name(builder, wrong.as_ptr(), r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CREATE_STREAM, true);
+}
+
+#[test]
+fn test_tls_connect_errors_follow_the_core_classes() {
+    let (_server, endpoint, _ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let bad_pem = b"not a PEM certificate";
+
+    // System roots off and no CA at all.
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+
+    // CA PEM data with no certificate leaves no trusted CA.
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+            builder,
+            bad_pem.as_ptr(),
+            bad_pem.len(),
+            r,
+        )
+    });
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+
+    // The same content from a file is retryable: a rotation may be in progress.
+    let bad_file = TlsTempFile::new("bad-ca", bad_pem);
+    let bad_path = bad_file.c_path();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, bad_path.as_ptr(), r));
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CHANNEL_CREATION, true);
+}
+
+#[test]
+fn test_tls_setters_and_disable_tls_use_last_call() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let client_cert = client.cert.pem();
+    let client_key = client.key_pair.serialize_pem();
+    let ca_file = TlsTempFile::new("ca", &ca_pem);
+    let cert_file = TlsTempFile::new("client-cert", client_cert.as_bytes());
+    let key_file = TlsTempFile::new("client-key", client_key.as_bytes());
+    let (ca_path, cert_path, key_path) = (ca_file.c_path(), cert_file.c_path(), key_file.c_path());
+    let domain = CString::new("localhost").unwrap();
+
+    // disable_tls after the TLS setters: a plaintext channel cannot reach the
+    // TLS mock.
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    zerobus_sdk_builder_disable_tls(builder);
+    let result = tls_connect(builder);
+    assert!(!result.success, "disable_tls after a TLS setter should win");
+    zerobus_free_error_message(result.error_message);
+
+    // Each TLS setter after disable_tls turns TLS on again with the earlier
+    // settings. The values repeat or add to what tls_trust_only set.
+    type Setter<'a> = Box<dyn Fn(*mut crate::CZerobusSdkBuilder, &mut CResult) -> bool + 'a>;
+    let setters: [(&str, Setter); 6] = [
+        (
+            "CA PEM",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+                    b,
+                    ca_pem.as_ptr(),
+                    ca_pem.len(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "CA file",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_file(b, ca_path.as_ptr(), r)
+            }),
+        ),
+        (
+            "identity PEM",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(
+                    b,
+                    client_cert.as_ptr(),
+                    client_cert.len(),
+                    client_key.as_ptr(),
+                    client_key.len(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "identity files",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_files(
+                    b,
+                    cert_path.as_ptr(),
+                    key_path.as_ptr(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "domain name",
+            Box::new(|b, r| crate::zerobus_sdk_builder_tls_domain_name(b, domain.as_ptr(), r)),
+        ),
+        (
+            "without native roots",
+            Box::new(|b, r| crate::zerobus_sdk_builder_tls_without_native_roots(b, r)),
+        ),
+    ];
+    for (name, set) in setters {
+        let builder = new_tls_builder(&endpoint);
+        tls_trust_only(builder, &ca_pem);
+        zerobus_sdk_builder_disable_tls(builder);
+        tls_set(|r| set(builder, r));
+        assert_tls_connects(builder, name);
+    }
+}
+
 #[test]
 fn test_create_stream_retryable_error_sets_retryable_flag() {
     // Build an SDK that points to an unreachable local endpoint so stream
@@ -7743,6 +8285,10 @@ fn ffi_struct_size_matches_each_public_struct() {
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_LOG_RECORD),
         std::mem::size_of::<crate::logging::CLogRecord>()
     );
+    assert_eq!(
+        zerobus_ffi_struct_size(crate::ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS),
+        std::mem::size_of::<crate::proto_schema::CSchemaFetchOptions>()
+    );
 }
 
 #[test]
@@ -10020,4 +10566,403 @@ mod log_callback {
         assert_eq!(rec.target, "zerobus_ffi::a\u{fffd}b");
         assert_eq!(rec.message, "a\u{fffd}b l13 k=\"v\" n=7");
     }
+}
+
+#[derive(Debug)]
+struct SchemaFetchOutcome {
+    schema: usize,
+    success: bool,
+    code: i32,
+    retryable: bool,
+    message: String,
+}
+
+extern "C" fn schema_fetch_callback(
+    schema: *mut crate::CZerobusProtoSchema,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<SchemaFetchOutcome>>()) };
+    let result = unsafe { &*result };
+    let message = if result.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    sender
+        .send(SchemaFetchOutcome {
+            schema: schema as usize,
+            success: result.success,
+            code: result.error_code,
+            retryable: result.is_retryable,
+            message,
+        })
+        .unwrap();
+}
+
+// Set by schema_fetch_never_called. A panic there would be contained and only
+// logged, so the test reads this flag instead.
+static SCHEMA_FETCH_REJECTED_CALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn schema_fetch_never_called(
+    _: *mut crate::CZerobusProtoSchema,
+    _: *const CResult,
+    _: *mut std::ffi::c_void,
+) {
+    SCHEMA_FETCH_REJECTED_CALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn schema_fetch_options(timeout_ms: u32) -> crate::CSchemaFetchOptions {
+    crate::CSchemaFetchOptions {
+        struct_size: std::mem::size_of::<crate::CSchemaFetchOptions>(),
+        timeout_ms,
+        reserved0: 0,
+    }
+}
+
+#[repr(C)]
+struct LargerSchemaFetchOptions {
+    options: crate::CSchemaFetchOptions,
+    extra: u64,
+}
+
+fn larger_schema_fetch_options(timeout_ms: u32, extra: u64) -> LargerSchemaFetchOptions {
+    let mut options = schema_fetch_options(timeout_ms);
+    options.struct_size = std::mem::size_of::<LargerSchemaFetchOptions>();
+    LargerSchemaFetchOptions { options, extra }
+}
+
+#[test]
+fn test_proto_schema_fetch_rejects_inputs() {
+    let good = CString::new("value").unwrap();
+    let bad = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let inputs = [good.as_ptr(); 4];
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_proto_schema_fetch_async(
+        inputs[0],
+        inputs[1],
+        inputs[2],
+        inputs[3],
+        ptr::null(),
+        None,
+        ptr::null_mut(),
+        &mut result
+    ));
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+    assert!(!result.is_retryable);
+    assert_eq!(
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap(),
+        "Callback must not be NULL"
+    );
+    zerobus_free_error_message(result.error_message);
+
+    for index in 0..4 {
+        for (value, code) in [
+            (ptr::null(), ZEROBUS_ERROR_INVALID_POINTER),
+            (bad.as_ptr(), ZEROBUS_ERROR_INVALID_ARGUMENT),
+        ] {
+            let mut args = inputs;
+            args[index] = value;
+            let mut result = unwritten_result();
+            assert!(!crate::zerobus_proto_schema_fetch_async(
+                args[0],
+                args[1],
+                args[2],
+                args[3],
+                ptr::null(),
+                Some(schema_fetch_never_called),
+                ptr::null_mut(),
+                &mut result
+            ));
+            assert!(!result.success);
+            assert_eq!(result.error_code, code);
+            assert!(!result.is_retryable);
+            zerobus_free_error_message(result.error_message);
+        }
+    }
+    // A struct_size below the end of timeout_ms, a non-zero reserved0, and a
+    // larger struct with a non-zero unknown byte, are rejected before
+    // scheduling.
+    let mut too_small = schema_fetch_options(0);
+    too_small.struct_size = std::mem::size_of::<usize>();
+    let mut reserved = schema_fetch_options(0);
+    reserved.reserved0 = 7;
+    let larger = larger_schema_fetch_options(0, 1);
+    for (options, expected) in [
+        (
+            &too_small as *const crate::CSchemaFetchOptions,
+            format!(
+                "CSchemaFetchOptions.struct_size is {}; the minimum is {}",
+                std::mem::size_of::<usize>(),
+                std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms)
+                    + std::mem::size_of::<u32>()
+            ),
+        ),
+        (
+            &reserved as *const crate::CSchemaFetchOptions,
+            "CSchemaFetchOptions.reserved0 is 7; it must be 0".to_string(),
+        ),
+        (
+            &larger.options as *const crate::CSchemaFetchOptions,
+            "extra bytes are not zero".to_string(),
+        ),
+    ] {
+        let mut result = unwritten_result();
+        assert!(!crate::zerobus_proto_schema_fetch_async(
+            inputs[0],
+            inputs[1],
+            inputs[2],
+            inputs[3],
+            options,
+            Some(schema_fetch_never_called),
+            ptr::null_mut(),
+            &mut result
+        ));
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(!result.is_retryable);
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(message.contains(&expected), "{message}");
+        zerobus_free_error_message(result.error_message);
+    }
+    assert!(!SCHEMA_FETCH_REJECTED_CALLED.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+fn run_schema_fetch(
+    workspace: &str,
+    table: &str,
+    options: Option<crate::CSchemaFetchOptions>,
+) -> SchemaFetchOutcome {
+    let workspace = CString::new(workspace).unwrap();
+    let table = CString::new(table).unwrap();
+    let client = CString::new("fetch-client").unwrap();
+    let secret = CString::new("fetch-secret").unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let user_data = Box::into_raw(Box::new(sender)).cast();
+    let mut result = unwritten_result();
+    assert!(crate::zerobus_proto_schema_fetch_async(
+        workspace.as_ptr(),
+        table.as_ptr(),
+        client.as_ptr(),
+        secret.as_ptr(),
+        options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _),
+        Some(schema_fetch_callback),
+        user_data,
+        &mut result
+    ));
+    assert!(result.success);
+    let outcome = receiver.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(
+        receiver.recv_timeout(Duration::from_secs(30)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    outcome
+}
+
+#[test]
+fn test_proto_schema_fetch_invalid_table() {
+    let outcome = run_schema_fetch("http://127.0.0.1:1", "bad", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_TABLE_NAME);
+    assert!(!outcome.retryable);
+    assert_eq!(outcome.message, "Specified UC table name is invalid: Table name must have exactly 3 parts (catalog.schema.table), found 1 parts.");
+}
+
+#[test]
+fn test_proto_schema_fetch_unreachable() {
+    let outcome = run_schema_fetch(
+        "http://127.0.0.1:1",
+        "main.analytics.events",
+        Some(schema_fetch_options(u32::MAX)),
+    );
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    assert!(outcome.retryable);
+}
+
+#[test]
+fn test_proto_schema_fetch_non_https_endpoint() {
+    let outcome = run_schema_fetch("http://example.com", "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_INVALID_UC_ENDPOINT);
+    assert!(!outcome.retryable);
+}
+
+#[test]
+fn schema_fetch_options_map_the_timeout() {
+    let default = Duration::from_secs(30);
+    let timeout = |options: Option<crate::CSchemaFetchOptions>| {
+        let ptr = options
+            .as_ref()
+            .map_or(ptr::null(), |options| options as *const _);
+        match unsafe { crate::proto_schema::schema_fetch_options(ptr) } {
+            Ok(options) => options.timeout,
+            Err(_) => panic!("options rejected"),
+        }
+    };
+    assert_eq!(timeout(None), default);
+    assert_eq!(timeout(Some(schema_fetch_options(0))), default);
+    assert_eq!(
+        timeout(Some(schema_fetch_options(100))),
+        Duration::from_millis(100)
+    );
+    assert_eq!(
+        timeout(Some(schema_fetch_options(u32::MAX))),
+        Duration::from_millis(u64::from(u32::MAX))
+    );
+    // The smallest struct_size ends after timeout_ms; reserved0 is not read.
+    let mut smallest = schema_fetch_options(100);
+    smallest.struct_size =
+        std::mem::offset_of!(crate::CSchemaFetchOptions, timeout_ms) + std::mem::size_of::<u32>();
+    smallest.reserved0 = 7;
+    assert_eq!(timeout(Some(smallest)), Duration::from_millis(100));
+    // A larger struct with a zero tail is accepted.
+    let larger = larger_schema_fetch_options(100, 0);
+    match unsafe { crate::proto_schema::schema_fetch_options(&larger.options) } {
+        Ok(options) => assert_eq!(options.timeout, Duration::from_millis(100)),
+        Err(_) => panic!("options rejected"),
+    }
+}
+
+// The core schema fetch tests use a loopback TCP listener for HTTP responses.
+fn schema_fetch_server(
+    schema_status: u16,
+    schema_body: String,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in [
+            (200, r#"{"access_token":"read-token"}"#.to_string()),
+            (schema_status, schema_body),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(30)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let count = stream.read(&mut buf).unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|s| s.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8(request).unwrap());
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (url, server)
+}
+
+#[test]
+fn test_proto_schema_fetch_success() {
+    let (url, server) =
+        schema_fetch_server(200, sample_uc_table_json().to_str().unwrap().to_owned());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert!(outcome.success, "{}", outcome.message);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_NONE);
+    assert!(!outcome.retryable);
+    let schema = outcome.schema as *mut crate::CZerobusProtoSchema;
+    assert!(!schema.is_null());
+    let mut len = 0;
+    let bytes = zerobus_proto_schema_descriptor_bytes(schema, &mut len);
+    assert!(!bytes.is_null());
+    let descriptor =
+        message_descriptor_from_bytes(unsafe { std::slice::from_raw_parts(bytes, len) });
+    let json = CString::new(r#"{"id":"42"}"#).unwrap();
+    let (mut data, mut size) = (ptr::null_mut(), 0);
+    let mut result = unwritten_result();
+    assert!(zerobus_proto_schema_encode_json(
+        schema,
+        json.as_ptr(),
+        &mut data,
+        &mut size,
+        &mut result
+    ));
+    let decoded = DynamicMessage::decode(descriptor, unsafe {
+        std::slice::from_raw_parts(data, size)
+    })
+    .unwrap();
+    assert_eq!(
+        decoded.get_field_by_name("id").unwrap().as_ref(),
+        &prost_reflect::Value::I64(42)
+    );
+    zerobus_free_proto_bytes(data, size);
+    zerobus_proto_schema_free(schema);
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("POST /oidc/v1/token "));
+    // Basic base64("fetch-client:fetch-secret").
+    assert!(
+        requests[0].contains("Basic ZmV0Y2gtY2xpZW50OmZldGNoLXNlY3JldA=="),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[1].starts_with("GET /api/2.1/unity-catalog/tables/main.analytics.events "));
+    assert!(requests[1]
+        .to_ascii_lowercase()
+        .contains("authorization: bearer read-token"));
+}
+
+#[test]
+fn test_proto_schema_fetch_unsupported_column_type() {
+    let body = r#"{"name": "t", "catalog_name": "c", "schema_name": "s",
+        "columns": [{"name": "x", "type_name": "GEOGRAPHY", "type_text": "geography",
+        "nullable": true, "position": 0}]}"#;
+    let (url, server) = schema_fetch_server(200, body.into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(!outcome.retryable);
+    assert!(
+        outcome.message.to_ascii_lowercase().contains("geography"),
+        "{}",
+        outcome.message
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn test_proto_schema_fetch_schema_error() {
+    let (url, server) = schema_fetch_server(503, "unavailable".into());
+    let outcome = run_schema_fetch(&url, "main.analytics.events", None);
+    assert_eq!(outcome.schema, 0);
+    assert!(!outcome.success);
+    assert_eq!(outcome.code, crate::ZEROBUS_ERROR_SCHEMA_FETCH);
+    assert!(outcome.retryable);
+    assert!(outcome.message.contains("503"));
+    server.join().unwrap();
 }

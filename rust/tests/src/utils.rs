@@ -200,6 +200,35 @@ impl HeadersProvider for HangingInvalidationHeadersProvider {
     }
 }
 
+/// A headers provider whose next fetch after [`stall_next`](Self::stall_next) never
+/// completes. It signals `stalled` when that fetch starts.
+#[derive(Default)]
+pub struct StallingHeadersProvider {
+    stall_next: std::sync::atomic::AtomicBool,
+    pub stalled: Arc<tokio::sync::Notify>,
+}
+
+impl StallingHeadersProvider {
+    pub fn stall_next(&self) {
+        self.stall_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl HeadersProvider for StallingHeadersProvider {
+    async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        if self
+            .stall_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.stalled.notify_one();
+            std::future::pending::<()>().await;
+        }
+        TestHeadersProvider::default().get_headers().await
+    }
+}
+
 /// Helper function to create a simple descriptor proto for testing.
 pub fn create_test_descriptor_proto() -> Option<prost_types::DescriptorProto> {
     Some(prost_types::DescriptorProto {

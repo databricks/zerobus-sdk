@@ -384,6 +384,7 @@ internal static class FfiStructKind
     internal const int LogRecord = 12;
     internal const int ArrowStreamConfigurationOptions = 7;
     internal const int ArrowBatchArray = 8;
+    internal const int SchemaFetchOptions = 13;
 }
 
 /// <summary>
@@ -940,6 +941,26 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
     public static extern void SdkBuilderFree(IntPtr builder);
+
+    // --- Dynamic protobuf schema ---
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_from_uc_json")]
+    internal static extern IntPtr ProtoSchemaFromUcJson(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_descriptor_bytes")]
+    internal static extern IntPtr ProtoSchemaDescriptorBytes(IntPtr schema, out nuint length);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_encode_json")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool ProtoSchemaEncodeJson(IntPtr schema,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string json, out IntPtr data, out nuint length, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_proto_bytes")]
+    internal static extern void FreeProtoBytes(IntPtr data, nuint length);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_free")]
+    internal static extern void ProtoSchemaFree(IntPtr schema);
 
     // --- OAuth token ---
 

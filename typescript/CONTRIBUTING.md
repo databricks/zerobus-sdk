@@ -10,7 +10,7 @@ This document covers TypeScript-specific development setup and workflow.
 
 - Git
 - Node.js >= 16 - [Download Node.js](https://nodejs.org/)
-- Rust toolchain (1.70+; 1.88+ for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
+- Rust toolchain (1.70+; 1.89+ for the Avro feature, 1.88+ for VARIANT) - [Install Rust](https://rustup.rs/)
 
 ### Setting Up Your Development Environment
 
