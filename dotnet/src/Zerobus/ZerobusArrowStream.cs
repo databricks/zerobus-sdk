@@ -71,8 +71,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
-        var ipc = ArrowIpc.SerializeBatch(batch);
-        return IngestIpcBatch(ipc.AsSpan());
+        using var ipc = ArrowIpc.SerializeBatchPooled(batch);
+        return IngestIpcBatch(ipc.WrittenBytes.AsSpan());
     }
 
     /// <summary>

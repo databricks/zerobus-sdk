@@ -868,7 +868,7 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
   or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
   ingest tasks before you flush.
 - `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
-  `IngestIpcBatchAsync` calls. Each pending call keeps its batch bytes in memory, so await
+  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
   each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
   the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close

@@ -1,4 +1,6 @@
+using System.Buffers;
 using Apache.Arrow;
+using Apache.Arrow.Ipc;
 using Apache.Arrow.Types;
 using NUnit.Framework;
 
@@ -33,6 +35,78 @@ public class ArrowBatchTests
     {
         var schema = new Schema.Builder().Field(new Field("x", new UnsupportedType(), true)).Build();
         return new RecordBatch(schema, new IArrowArray[] { new NullArray(1) }, 1);
+    }
+
+    [Test]
+    public void PooledBufferStream_GrowsAndWritesTheSameBytesAsMemoryStream()
+    {
+        var pool = new CountingPool();
+        using var stream = new PooledBufferStream(1, pool);
+        using var expected = new MemoryStream();
+        var bytes = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+
+        foreach (var (offset, count) in new[] { (0, 1), (1, 3), (4, 12), (16, 48), (64, 192) })
+        {
+            stream.Write(bytes, offset, count);
+            expected.Write(bytes, offset, count);
+            Assert.That(stream.Length, Is.EqualTo(expected.Length));
+            Assert.That(stream.Position, Is.EqualTo(expected.Position));
+        }
+        stream.WriteByte(42);
+        expected.WriteByte(42);
+        stream.Flush();
+
+        Assert.That(stream.WrittenBytes.ToArray(), Is.EqualTo(expected.ToArray()));
+        Assert.That(stream.Length, Is.EqualTo(expected.Length));
+        Assert.That(stream.Position, Is.EqualTo(expected.Position));
+        Assert.That(pool.Rented.Count, Is.GreaterThanOrEqualTo(4));
+        Assert.That(pool.Returned.Count, Is.EqualTo(pool.Rented.Count - 1));
+        stream.Dispose();
+        Assert.That(pool.Returned, Is.EquivalentTo(pool.Rented));
+    }
+
+    [Test]
+    public void RecordBatch_PooledSerialization_MatchesFreshBufferAndReturnsRental()
+    {
+        var pool = new CountingPool();
+        using var batch = TestBatch();
+        var expected = ArrowIpc.SerializeBatch(batch);
+
+        using (var stream = ArrowIpc.SerializeBatchPooled(batch, pool))
+        {
+            Assert.That(stream.WrittenBytes.ToArray(), Is.EqualTo(expected.ToArray()));
+            Assert.That(pool.Returned.Count, Is.EqualTo(pool.Rented.Count - 1));
+        }
+        Assert.That(pool.Returned, Is.EquivalentTo(pool.Rented));
+    }
+
+    [Test]
+    public void RecordBatch_PooledSerialization_WriterFailureDropsRental()
+    {
+        var pool = new CountingPool();
+        using var batch = UnwritableBatch();
+
+        var ex = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatchPooled(batch, pool));
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.InnerException, Is.InstanceOf<NotSupportedException>());
+        Assert.That(pool.Rented.Count, Is.EqualTo(1));
+        Assert.That(pool.Returned, Is.Empty);
+    }
+
+    private sealed class CountingPool : ArrayPool<byte>
+    {
+        internal List<byte[]> Rented { get; } = new();
+        internal List<byte[]> Returned { get; } = new();
+
+        public override byte[] Rent(int minimumLength)
+        {
+            var buffer = new byte[minimumLength];
+            Rented.Add(buffer);
+            return buffer;
+        }
+
+        public override void Return(byte[] array, bool clearArray = false) => Returned.Add(array);
     }
 
     [Test]
@@ -209,7 +283,8 @@ public class ArrowBatchTests
         var props = new ArrowTableProperties("c.s.t", TestSchema);
 
         Assert.That(props.TableName, Is.EqualTo("c.s.t"));
-        var back = ArrowIpc.DeserializeSchema(props.SchemaIpc);
+        using var reader = new ArrowStreamReader(props.SchemaIpc);
+        var back = reader.Schema;
         Assert.That(back.FieldsList.Select(f => f.Name), Is.EqualTo(TestSchema.FieldsList.Select(f => f.Name)));
         Assert.That(back.FieldsList.Select(f => f.DataType.TypeId), Is.EqualTo(TestSchema.FieldsList.Select(f => f.DataType.TypeId)));
     }

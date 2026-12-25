@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
@@ -35,7 +36,33 @@ internal static class ArrowIpc
     /// </summary>
     internal static ArraySegment<byte> SerializeBatch(RecordBatch batch)
     {
-        var stream = new MemoryStream(EstimateBatchBytes(batch));
+        using var stream = new MemoryStream(EstimateBatchBytes(batch));
+        WriteBatch(stream, batch);
+        // Reuse the internal buffer; ToArray() would copy the payload a second time.
+        return new ArraySegment<byte>(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+
+    // The caller returns the buffer after the synchronous native call has finished decoding it.
+    internal static PooledBufferStream SerializeBatchPooled(RecordBatch batch, ArrayPool<byte>? pool = null)
+    {
+        var estimate = EstimateBatchBytes(batch);
+        var stream = new PooledBufferStream(estimate == 0 ? 4096 : estimate, pool ?? ArrayPool<byte>.Shared);
+        try
+        {
+            WriteBatch(stream, batch);
+            return stream;
+        }
+        catch
+        {
+            // Do not reuse a buffer after a writer failure.
+            stream.Abandon();
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void WriteBatch(Stream stream, RecordBatch batch)
+    {
         try
         {
             using var writer = new ArrowStreamWriter(stream, batch.Schema, leaveOpen: true);
@@ -46,10 +73,6 @@ internal static class ArrowIpc
         {
             throw WriterFailure("record batch", e);
         }
-        // Reuse the internal buffer; ToArray() would copy the payload a second time.
-        return stream.TryGetBuffer(out var segment)
-            ? new ArraySegment<byte>(segment.Array!, 0, (int)stream.Length)
-            : new ArraySegment<byte>(stream.ToArray());
     }
 
     // Pre-sizes the stream to the buffers' total size, so the writer does not regrow and copy the
@@ -158,13 +181,6 @@ internal static class ArrowIpc
         new ZerobusException(
             $"The Arrow {what} could not be written as Arrow IPC: {e.Message}",
             isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null, e);
-
-    /// <summary>Reads the schema from an IPC stream.</summary>
-    internal static Schema DeserializeSchema(ReadOnlyMemory<byte> ipc)
-    {
-        using var reader = new ArrowStreamReader(ipc);
-        return reader.Schema;
-    }
 
     /// <summary>Reads the first batch from an IPC stream. Returns null when it has none.</summary>
     internal static RecordBatch? DeserializeBatch(byte[] ipc)
