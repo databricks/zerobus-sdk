@@ -1796,8 +1796,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
         ArgumentNullException.ThrowIfNull(auth);
-        if (tableProperties.TableName.Contains('\0'))
-            throw new ArgumentException("TableName must not contain a NUL character.", nameof(tableProperties));
+        ThrowIfHasNul(tableProperties.TableName, nameof(tableProperties), "TableName");
 
         if (tableProperties.SchemaIpc.IsEmpty)
             throw new ArgumentException("Arrow streams require a non-empty SchemaIpc.", nameof(tableProperties));

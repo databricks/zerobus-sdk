@@ -152,7 +152,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Arrow IPC stream (schema and one batch).
     /// </summary>
     /// <remarks>
-    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch.
+    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch,
+    /// then resume at the call that threw. Batches stored before the failure can be written twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
