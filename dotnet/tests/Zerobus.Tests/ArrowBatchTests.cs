@@ -665,6 +665,7 @@ public class ArrowBatchTests
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await task);
             // The canceled wait never reached the native call, so the rented buffer came back.
+            Assert.That(pool.Rented, Is.Not.Empty);
             Assert.That(pool.Returned, Is.EqualTo(pool.Rented));
         }
         finally
