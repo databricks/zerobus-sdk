@@ -65,6 +65,13 @@
 
 ### Bug Fixes
 
+- When a stream creation or recovery attempt times out on a connection that had
+  already opened a stream before the attempt started, the next attempt now uses a
+  new connection. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `recoveryTimeoutMs` and stream creation failed after all retries. A connection
+  that is still being set up, or that only came up during the attempt, is kept,
+  so a slow dial can finish on a later attempt.
 - Behavior change (no API change): when a non-persistent stream fails on its own,
   `ingestRecordOffset()`, `ingestRecordsOffset()`, Arrow `ingestBatch()`, the deprecated
   `ingestRecord()`, and the replay inside `recreateStream()` / `recreateArrowStream()`, now
@@ -107,6 +114,11 @@
 - The current native ABI version also covers the `createRetries()` read on stream option objects.
 
 ### Breaking Changes
+
+- Building `libzerobus_jni` from source now needs Rust 1.89, up from 1.88. The
+  JNI build turns on the SDK's `avro` feature, which depends on apache-avro
+  0.23. Published JARs and their bundled native libraries are unchanged; this
+  affects only a local build of the native library.
 
 ### Deprecations
 

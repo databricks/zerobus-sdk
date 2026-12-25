@@ -63,6 +63,28 @@ class TestNativeBindingSignatures(unittest.TestCase):
     def test_sync_create_stream_pat_options_optional(self):
         self._assert_optional(core.sync.ZerobusSdk.create_stream_pat, "options")
 
+    def test_sync_create_unary_client_options_optional(self):
+        self._assert_optional(core.sync.ZerobusSdk.create_unary_client, "options")
+
+    def test_async_create_unary_client_options_optional(self):
+        self._assert_optional(core.aio.ZerobusSdk.create_unary_client, "options")
+
+    def test_unary_client_options_keywords(self):
+        # Python 3.9 cannot derive a Signature from a PyO3 builtin type. Calling
+        # the constructor verifies that every documented keyword binds.
+        options = core.UnaryClientOptions(
+            recovery=False,
+            recovery_retries=1,
+            recovery_backoff_ms=2,
+            server_lack_of_ack_timeout_ms=3,
+            max_ingest_payload_bytes=4,
+            record_type=core.RecordType.JSON,
+        )
+        self.assertEqual(options.max_ingest_payload_bytes, 4)
+        # Keyword-only, so a new option can be added in any position.
+        with self.assertRaises(TypeError):
+            core.UnaryClientOptions(False)
+
     def test_async_create_stream_pat_options_optional(self):
         self._assert_optional(core.aio.ZerobusSdk.create_stream_pat, "options")
 

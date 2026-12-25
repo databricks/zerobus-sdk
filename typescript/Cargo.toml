@@ -55,7 +55,7 @@ arrow-flight = [
     "dep:arrow-schema",
     "dep:arrow-ipc"
 ]
-# Avro record format. Enable with: npm run build:avro (pulls apache-avro 0.22, needs Rust 1.88).
+# Avro record format. Enable with: npm run build:avro (pulls apache-avro 0.23, needs Rust 1.89).
 avro = ["databricks-zerobus-ingest-sdk/avro"]
 # VARIANT JSON encoding for Arrow Flight. Enable with: npm run build:variant (pulls
 # parquet-variant 60.0, needs Rust 1.88).

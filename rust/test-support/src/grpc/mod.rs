@@ -63,7 +63,7 @@ impl MockResponseGate {
         self.entered.notified().await;
     }
 
-    async fn wait(&self) {
+    pub(crate) async fn wait(&self) {
         self.entered.notify_one();
         self.semaphore
             .acquire()
@@ -79,6 +79,11 @@ impl MockResponseGate {
 pub enum MockResponse {
     /// Successful create stream response
     CreateStream { stream_id: String, delay_ms: u64 },
+    /// Takes its place in the script, then never answers the create request, like a
+    /// connection that stopped responding. The next create request gets the next response.
+    /// Signals [`delayed_setup_armed`](MockZerobusServer::delayed_setup_armed) once it stalls.
+    #[allow(dead_code)]
+    StalledCreateStream,
     /// Successful record acknowledgment
     RecordAck {
         ack_up_to_offset: i64,
@@ -106,6 +111,16 @@ pub enum MockResponse {
     /// Error response
     #[allow(dead_code)]
     Error { status: Status, delay_ms: u64 },
+    /// Ends the response stream with no status, as a server closing it cleanly.
+    #[allow(dead_code)]
+    EndStream { delay_ms: u64 },
+    /// Acknowledges the offset, then holds the response stream until `gate` is released
+    /// and ends it with no status.
+    #[allow(dead_code)]
+    GatedAckThenEnd {
+        ack_up_to_offset: i64,
+        gate: Arc<MockResponseGate>,
+    },
     /// Error response released explicitly by a test.
     #[allow(dead_code)]
     GatedError {
@@ -223,7 +238,8 @@ pub struct MockZerobusServer {
     write_count: Arc<Mutex<u64>>,
     /// Track response index across multiple connection attempts
     response_indices: Arc<Mutex<HashMap<String, usize>>>,
-    /// Observation that a delayed setup response registered its timer.
+    /// Observation that a delayed setup response registered its timer, or that a
+    /// create request stalled.
     delayed_setup_armed: Arc<Notify>,
     /// Distinct TCP peers used to open logical streams.
     connection_addresses: Arc<Mutex<HashSet<SocketAddr>>>,
@@ -237,6 +253,12 @@ pub struct MockZerobusServer {
     ingest_record_requests: Arc<Mutex<Vec<IngestRecordRequest>>>,
     /// Delay before the server acknowledges what it received once the client half-closes.
     half_close_ack_delay_ms: Arc<Mutex<Option<u64>>>,
+    /// Gate that holds the server's end of stream after the client half-closes.
+    half_close_hold: Arc<Mutex<Option<Arc<MockResponseGate>>>>,
+    /// Close signal duration, in seconds, sent after the client half-closes and before the end.
+    half_close_close_signal: Arc<Mutex<Option<i64>>>,
+    /// Status that ends the response stream after the client half-closes, instead of a clean end.
+    half_close_end_status: Arc<Mutex<Option<Status>>>,
     /// Durable offset retained across persistent-stream connections.
     persistent_offsets: Arc<Mutex<HashMap<String, Option<i64>>>>,
     /// Record configuration retained and validated when a stream resumes.
@@ -272,6 +294,9 @@ impl MockZerobusServer {
             auth_headers: Arc::new(Mutex::new(Vec::new())),
             ingest_record_requests: Arc::new(Mutex::new(Vec::new())),
             half_close_ack_delay_ms: Arc::new(Mutex::new(None)),
+            half_close_hold: Arc::new(Mutex::new(None)),
+            half_close_close_signal: Arc::new(Mutex::new(None)),
+            half_close_end_status: Arc::new(Mutex::new(None)),
             persistent_offsets: Arc::new(Mutex::new(HashMap::new())),
             persistent_configs: Arc::new(Mutex::new(HashMap::new())),
             persistent_open_fault: Arc::new(Mutex::new(None)),
@@ -295,6 +320,9 @@ impl MockZerobusServer {
             auth_headers: Arc::clone(&self.auth_headers),
             ingest_record_requests: Arc::clone(&self.ingest_record_requests),
             half_close_ack_delay_ms: Arc::clone(&self.half_close_ack_delay_ms),
+            half_close_hold: Arc::clone(&self.half_close_hold),
+            half_close_close_signal: Arc::clone(&self.half_close_close_signal),
+            half_close_end_status: Arc::clone(&self.half_close_end_status),
             persistent_offsets: Arc::clone(&self.persistent_offsets),
             persistent_configs: Arc::clone(&self.persistent_configs),
             persistent_open_fault: Arc::clone(&self.persistent_open_fault),
@@ -305,7 +333,7 @@ impl MockZerobusServer {
     }
 
     /// Returns a notification that fires immediately before the mock waits on a
-    /// scripted delayed setup response.
+    /// scripted delayed setup response, or stalls a create request.
     #[allow(dead_code)]
     pub fn delayed_setup_armed(&self) -> Arc<Notify> {
         Arc::clone(&self.delayed_setup_armed)
@@ -316,6 +344,21 @@ impl MockZerobusServer {
     #[allow(dead_code)]
     pub async fn ack_on_half_close(&self, delay_ms: u64) {
         *self.half_close_ack_delay_ms.lock().await = Some(delay_ms);
+    }
+
+    /// Scripts the steps after the client half-closes: `hold` delays the server's end of stream
+    /// until it is released, `close_signal_seconds` sends a close signal before the end, and
+    /// `end_status` ends the stream with that status instead of cleanly.
+    #[allow(dead_code)]
+    pub async fn script_half_close(
+        &self,
+        hold: Option<Arc<MockResponseGate>>,
+        close_signal_seconds: Option<i64>,
+        end_status: Option<Status>,
+    ) {
+        *self.half_close_hold.lock().await = hold;
+        *self.half_close_close_signal.lock().await = close_signal_seconds;
+        *self.half_close_end_status.lock().await = end_status;
     }
 
     /// Inject responses for a specific stream (identified by table name for simplicity)
@@ -482,6 +525,9 @@ impl MockZerobusServer {
         self.auth_headers.lock().await.clear();
         self.ingest_record_requests.lock().await.clear();
         *self.half_close_ack_delay_ms.lock().await = None;
+        *self.half_close_hold.lock().await = None;
+        *self.half_close_close_signal.lock().await = None;
+        *self.half_close_end_status.lock().await = None;
         self.persistent_offsets.lock().await.clear();
         self.persistent_configs.lock().await.clear();
         *self.persistent_open_fault.lock().await = None;
@@ -815,7 +861,39 @@ async fn handle_mock_response(
             sent.notify_waiters();
             (false, current_index + 1)
         }
-        MockResponse::CreateStream { .. } => (true, current_index + 1),
+        MockResponse::EndStream { delay_ms } => {
+            if *delay_ms > 0 {
+                sleep(Duration::from_millis(*delay_ms)).await;
+            }
+            (false, current_index + 1)
+        }
+        MockResponse::GatedAckThenEnd {
+            ack_up_to_offset,
+            gate,
+        } => {
+            if offset == Some(*ack_up_to_offset) {
+                let response = EphemeralStreamResponse {
+                    payload: Some(ResponsePayload::IngestRecordResponse(
+                        IngestRecordResponse {
+                            durability_ack_up_to_offset: Some(*ack_up_to_offset),
+                        },
+                    )),
+                };
+                if tx.send(Ok(response)).await.is_err() {
+                    return (false, current_index);
+                }
+                tokio::select! {
+                    _ = gate.wait() => {}
+                    _ = tx.closed() => return (false, current_index),
+                }
+                (false, current_index + 1)
+            } else {
+                (true, current_index)
+            }
+        }
+        MockResponse::CreateStream { .. } | MockResponse::StalledCreateStream => {
+            (true, current_index + 1)
+        }
     }
 }
 

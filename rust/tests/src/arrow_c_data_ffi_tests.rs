@@ -1615,21 +1615,24 @@ mod ffi_async_tests {
     };
     use tonic::Status;
     use zerobus_ffi::{
-        zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
-        zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch_async,
+        zerobus_arrow_free_batch_array, zerobus_arrow_stream_close_async,
+        zerobus_arrow_stream_flush_async, zerobus_arrow_stream_free,
+        zerobus_arrow_stream_get_unacked_batches_async, zerobus_arrow_stream_ingest_batch_async,
         zerobus_arrow_stream_ingest_c_data_async, zerobus_arrow_stream_is_closed,
-        zerobus_arrow_stream_wait_for_offset_async, zerobus_free_error_message, zerobus_sdk_free,
-        zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async, CArrowStream,
-        CResult, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
-        ZEROBUS_ERROR_INVALID_STATE, ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        zerobus_arrow_stream_wait_for_offset_async, zerobus_free_error_message,
+        zerobus_sdk_create_arrow_stream_with_auth_async, zerobus_sdk_free,
+        zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
+        CArrowBatchArray, CArrowStream, CResult, CStreamAuth, CStreamAuthKind,
+        ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_INVALID_STATE,
+        ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
     };
 
     use super::ffi_c_data_lifetime_tests::{
-        batch_ipc_bytes, bin_header_callback, close_ffi_stream, create_ffi_stream,
+        batch_ipc_bytes, bin_header_callback, build_ffi_sdk, close_ffi_stream, create_ffi_stream,
         create_ffi_stream_with, create_ffi_stream_with_user_data, default_arrow_options,
         empty_headers, exported_counting_batch, flush_ffi_stream, free_counter, free_ffi_handles,
-        ingest_ffi_batch, ingest_ffi_ipc_batch, wait_for_release_count, CountedBatch,
-        TestBarrierGuard,
+        ingest_ffi_batch, ingest_ffi_ipc_batch, schema_ipc_bytes, wait_for_release_count,
+        CountedBatch, TestBarrierGuard,
     };
     use super::{
         create_test_arrow_schema, create_test_record_batch, start_mock_flight_server,
@@ -3806,6 +3809,231 @@ mod ffi_async_tests {
         assert!(flushed);
         batch.assert_releases(1, 1);
         free_sdk(sdk).await;
+        Ok(())
+    }
+
+    /// Schedules `zerobus_sdk_create_arrow_stream_with_auth_async` with a
+    /// headers-provider auth and returns the recorder of its callback.
+    fn schedule_create_with_auth_recorded(
+        sdk: usize,
+        schema: &arrow_schema::Schema,
+        options: &zerobus_ffi::CArrowStreamConfigurationOptions,
+    ) -> Recorder {
+        let recorder = Recorder::new();
+        let table = std::ffi::CString::new(TABLE_NAME).unwrap();
+        let schema_bytes = schema_ipc_bytes(schema);
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+        auth.headers_callback = Some(empty_headers);
+        let mut result = async_scheduling_result();
+        assert!(zerobus_sdk_create_arrow_stream_with_auth_async(
+            sdk as *mut _,
+            table.as_ptr(),
+            schema_bytes.as_ptr(),
+            schema_bytes.len(),
+            &auth,
+            options,
+            Some(record_arrow_create_outcome),
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    #[tokio::test]
+    async fn ffi_async_create_with_auth_returns_stream_that_ingests(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (server, url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let mut result = async_scheduling_result();
+        let sdk = build_ffi_sdk(url, &mut result).map_err(|e| e.0)?;
+
+        let mut create =
+            schedule_create_with_auth_recorded(sdk, schema.as_ref(), &default_arrow_options());
+        let outcome = next_outcome(&mut create.receiver).await;
+        assert!(outcome.success && !outcome.is_retryable);
+        assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
+        let ArrowAsyncValue::Stream(stream) = outcome.value else {
+            panic!("expected a stream")
+        };
+        assert_ne!(stream, 0);
+        assert_callback_count(&create.calls, 1, "create").await;
+
+        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+        assert_eq!(
+            ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?,
+            0
+        );
+        flush_ffi_stream(stream).await?;
+        close_ffi_stream(stream).await?;
+        assert_eq!(server.get_batch_count().await, 1);
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    /// What an unacked-batch callback saw. The callback frees the array, and
+    /// the stream when set.
+    struct UnackedRead {
+        success: bool,
+        error_code: i32,
+        is_retryable: bool,
+        null_pointers: bool,
+        copies: Vec<Vec<u8>>,
+    }
+
+    struct UnackedReadState {
+        free_stream: Option<usize>,
+        sender: tokio::sync::mpsc::UnboundedSender<UnackedRead>,
+    }
+
+    extern "C" fn record_unacked_batches(
+        batches: CArrowBatchArray,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        // One callback per schedule, so it takes the boxed state back.
+        let state = unsafe { Box::from_raw(user_data as *mut UnackedReadState) };
+        let result = unsafe { &*result };
+        let copies = (0..batches.count)
+            .map(|i| unsafe {
+                std::slice::from_raw_parts(*batches.batches.add(i), *batches.lengths.add(i))
+                    .to_vec()
+            })
+            .collect();
+        let null_pointers = batches.batches.is_null() && batches.lengths.is_null();
+        zerobus_arrow_free_batch_array(batches);
+        if let Some(stream) = state.free_stream {
+            zerobus_arrow_stream_free(stream as *mut _);
+        }
+        let _ = state.sender.send(UnackedRead {
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+            null_pointers,
+            copies,
+        });
+    }
+
+    fn decode_ipc_batch(bytes: &[u8]) -> RecordBatch {
+        let mut reader =
+            arrow_ipc::reader::StreamReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+        let batch = reader.next().expect("one batch").unwrap();
+        assert!(reader.next().is_none(), "exactly one batch per IPC stream");
+        batch
+    }
+
+    #[tokio::test]
+    async fn ffi_async_unacked_batches_after_failure_returns_ipc_and_callback_frees_stream(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for c_data in [false, true] {
+            let (server, url) = start_mock_flight_server().await?;
+            server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::Error {
+                        status: Status::invalid_argument("invalid batch"),
+                        delay_ms: 0,
+                    }],
+                )
+                .await;
+            let schema = create_test_arrow_schema();
+            let mut options = default_arrow_options();
+            options.recovery = false;
+            let (sdk, stream) =
+                create_ffi_stream_with(url, Arc::clone(&schema), empty_headers, options)
+                    .await
+                    .map_err(|e| e.0)?;
+            // Read while the stream is still open, before any ingest can fail it.
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let user_data = Box::into_raw(Box::new(UnackedReadState {
+                free_stream: None,
+                sender,
+            }));
+            let mut result = async_scheduling_result();
+            assert!(zerobus_arrow_stream_get_unacked_batches_async(
+                stream as *mut _,
+                Some(record_unacked_batches),
+                user_data.cast(),
+                &mut result,
+            ));
+            assert_scheduled(&result);
+            let read = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+                .await
+                .expect("the unacked-batch callback must run")
+                .expect("callback signal");
+            assert_eq!(
+                (read.success, read.is_retryable, read.error_code),
+                (false, false, ZEROBUS_ERROR_INVALID_STATE),
+                "c_data={c_data}"
+            );
+            assert!(
+                read.copies.is_empty() && read.null_pointers,
+                "c_data={c_data}"
+            );
+
+            let first_batch =
+                create_test_record_batch(Arc::clone(&schema), vec![7], vec![Some("seven")]);
+            let second_batch =
+                create_test_record_batch(schema, vec![8, 9], vec![Some("eight"), Some("nine")]);
+            let mut second_counted = c_data.then(|| {
+                CountedBatch::new(
+                    second_batch.clone(),
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                )
+            });
+            let gate = ingest_and_hold(stream, batch_ipc_bytes(&first_batch)).await?;
+            if let Some(second_counted) = second_counted.as_mut() {
+                let mut second_ingest = schedule_ingest_c_data_recorded(stream, second_counted);
+                expect_offset_ok(&mut second_ingest.receiver, 1).await;
+            } else {
+                assert_eq!(
+                    ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&second_batch)).await?,
+                    1
+                );
+            }
+            drop(gate);
+
+            assert!(close_ffi_stream(stream).await.is_err(), "c_data={c_data}");
+
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let user_data = Box::into_raw(Box::new(UnackedReadState {
+                free_stream: Some(stream),
+                sender,
+            }));
+            let mut result = async_scheduling_result();
+            assert!(zerobus_arrow_stream_get_unacked_batches_async(
+                stream as *mut _,
+                Some(record_unacked_batches),
+                user_data.cast(),
+                &mut result,
+            ));
+            assert_scheduled(&result);
+            let read = tokio::time::timeout(Duration::from_secs(20), receiver.recv())
+                .await
+                .expect("the unacked-batch callback must run and free its stream")
+                .expect("callback signal");
+            assert!(read.success, "c_data={c_data}");
+            assert_eq!(read.error_code, ZEROBUS_ERROR_NONE);
+            assert_eq!(read.copies.len(), 2, "c_data={c_data}");
+            assert_eq!(
+                decode_ipc_batch(&read.copies[0]),
+                first_batch,
+                "first batch, c_data={c_data}"
+            );
+            assert_eq!(
+                decode_ipc_batch(&read.copies[1]),
+                second_batch,
+                "second batch, c_data={c_data}"
+            );
+            if let Some(counted) = second_counted {
+                // Freeing a C Data stream releases the imported buffers.
+                counted.wait_for_array_release(1).await;
+            }
+            free_sdk(sdk).await;
+        }
         Ok(())
     }
 }

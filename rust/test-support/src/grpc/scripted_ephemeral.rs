@@ -162,6 +162,17 @@ impl ScriptedPolicy {
                     let _ = tx.send(Err(status.clone())).await;
                     return false;
                 }
+                MockResponse::StalledCreateStream => {
+                    info!("Stalling the create request at index {}", idx);
+                    self.server
+                        .response_indices
+                        .lock()
+                        .await
+                        .insert(self.table_name.clone(), idx + 1);
+                    self.server.delayed_setup_armed.notify_one();
+                    tx.closed().await;
+                    return false;
+                }
                 _ => {}
             }
         }
@@ -207,6 +218,25 @@ impl ResponsePolicy for ScriptedPolicy {
                 false
             }
             StreamEvent::HalfClose => {
+                let hold = self.server.half_close_hold.lock().await.clone();
+                if let Some(gate) = hold {
+                    tokio::select! {
+                        _ = gate.wait() => {}
+                        _ = tx.closed() => return false,
+                    }
+                }
+                let close_signal = *self.server.half_close_close_signal.lock().await;
+                if let Some(duration_seconds) = close_signal {
+                    let response = EphemeralStreamResponse {
+                        payload: Some(ResponsePayload::CloseStreamSignal(CloseStreamSignal {
+                            duration: Some(ProtobufDuration {
+                                seconds: duration_seconds,
+                                nanos: 0,
+                            }),
+                        })),
+                    };
+                    let _ = tx.send(Ok(response)).await;
+                }
                 let delay = *self.server.half_close_ack_delay_ms.lock().await;
                 if let (Some(delay_ms), Some(offset)) = (delay, self.last_offset) {
                     if delay_ms > 0 {
@@ -224,6 +254,10 @@ impl ResponsePolicy for ScriptedPolicy {
                         )),
                     };
                     let _ = tx.send(Ok(response)).await;
+                }
+                let end_status = self.server.half_close_end_status.lock().await.clone();
+                if let Some(status) = end_status {
+                    let _ = tx.send(Err(status)).await;
                 }
                 false
             }

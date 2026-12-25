@@ -173,8 +173,14 @@ impl GrpcStatus {
         }
     }
 
-    /// The delay the server asked for before a retry, from its `RetryInfo`.
-    pub(crate) fn retry_delay(&self) -> Option<Duration> {
+    /// Returns the delay the server asked for before a retry, from the
+    /// `google.rpc.RetryInfo` detail of the status, or `None` when the server
+    /// sent none. Any status can carry it.
+    ///
+    /// This is the server's hint. It does not authorize a retry and does not
+    /// report how long the SDK waited: the SDK honors it only for
+    /// `ResourceExhausted`, and its backoff and jitter can lengthen the wait.
+    pub fn retry_delay(&self) -> Option<Duration> {
         self.retry_delay
     }
 
