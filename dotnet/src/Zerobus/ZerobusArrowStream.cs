@@ -231,7 +231,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// To send them again, use <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, or create
     /// a new stream and call <see cref="IngestIpcBatch"/> for each batch. Use one path, not both,
-    /// or the batches are sent twice.
+    /// or the batches are sent twice. Then resume at the call that threw. Batches stored before the
+    /// failure can be written twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
