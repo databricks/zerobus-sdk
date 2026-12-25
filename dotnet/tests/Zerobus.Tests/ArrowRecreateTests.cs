@@ -244,7 +244,11 @@ public class ArrowRecreateTests
         try
         {
             // Without the check before the lock, each call blocks in EnterReadLock.
-            foreach (var call in new Func<Task>[] { () => stream.FlushAsync(), () => Task.Run(stream.Flush) })
+            foreach (var call in new Func<Task>[]
+            {
+                () => stream.FlushAsync(), () => Task.Run(stream.Flush),
+                () => stream.CloseAsync(), () => Task.Run(stream.Close),
+            })
             {
                 var task = Task.Run(call);
                 var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(10)));

@@ -157,7 +157,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     public void Close()
     {
-        ThrowIfDisposed();
+        ThrowIfClaimed();
         StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
     }
 
@@ -171,6 +171,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
+        // Before the write lock, so a claimed stream does not block the caller thread.
+        if (Volatile.Read(ref _recreateClaimed) != 0)
+            return Task.FromException(ClaimedError());
         return StartClose(cancellationToken);
     }
 
