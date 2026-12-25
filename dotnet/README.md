@@ -866,8 +866,8 @@ replacement.Flush();
 already have re-sent batches, so a retry can send them twice. Use either recreation or
 manual replay with `GetUnackedIpcBatches`, not both. While the source is claimed,
 another recreate and other calls on the source, including close, fail with
-`InvalidState`. Close and dispose can wait for a running synchronous recreate. Dispose
-waits for an async recreate's native work before freeing the source. If disposal starts
+`InvalidState`. Dispose can wait for a running synchronous recreate. Dispose waits
+for an async recreate's native work before freeing the source. If disposal starts
 before handoff, recreate fails with `ObjectDisposedException`; replay may already have
 written batches, so sending them again can duplicate them. If an async recreate is
 canceled while it waits for running sync calls, a retry can report `InvalidState` until
