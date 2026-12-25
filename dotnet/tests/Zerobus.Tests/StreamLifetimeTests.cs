@@ -256,6 +256,23 @@ public class StreamLifetimeTests
         }
     }
 
+    [Test]
+    public void DisposeAsync_FreesOnlyAfterAsyncCloseEnds()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => false, _ => { },
+            _ => gate.Task, _ => frees++, closeAlreadyClosed: false);
+
+        var dispose = lifetime.DisposeAsync().AsTask();
+        Assert.That(dispose.IsCompleted, Is.False);
+        Assert.That(frees, Is.Zero);
+
+        gate.SetException(new ZerobusException("close failed", isRetryable: false));
+        Assert.ThrowsAsync<ZerobusException>(async () => await dispose);
+        Assert.That(frees, Is.EqualTo(1));
+    }
+
     private static StreamLifetime LifetimeOf(object stream) => (StreamLifetime)stream.GetType()
         .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
 
