@@ -479,6 +479,27 @@ internal static partial class NativeMethods
     /// </summary>
     internal const uint ExpectedFfiAbiVersion = 5;
 
+    /// <summary>
+    /// The FFI version that added the exports this SDK names in its
+    /// EntryPointNotFound messages, such as zerobus_set_log_callback and
+    /// zerobus_stream_get_stats.
+    /// </summary>
+    internal const string RequiredFfiVersion = "2.0.0";
+
+    /// <summary>
+    /// Maps a missing export (an older native library on the search path) to a
+    /// non-retryable <see cref="ZerobusException"/> that names the export, the
+    /// feature that needs it and <see cref="RequiredFfiVersion"/>. Same pattern
+    /// as <see cref="CheckAbiVersion"/>.
+    /// </summary>
+    internal static ZerobusException RequiresNewerFfi(
+        string export, string feature, EntryPointNotFoundException exception) =>
+        new(
+            $"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {feature} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false,
+            ZerobusErrorCode.InvalidArgument,
+            null);
+
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 
     static NativeMethods()

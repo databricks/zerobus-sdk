@@ -24,7 +24,9 @@ public sealed class StreamStats
 
     /// <summary>
     /// Offset of the most recently acknowledged batch; <c>null</c> before the first
-    /// acknowledgment. Never decreases.
+    /// acknowledgment. Never decreases. Uses the same offsets that
+    /// <see cref="ZerobusStream.IngestRecord(string)"/>, <see cref="ZerobusStream.IngestRecords(string[])"/>
+    /// and their byte-array overloads return and that <see cref="ZerobusStream.WaitForOffset(long)"/> takes.
     /// </summary>
     public long? LastAckedOffset { get; }
 
@@ -33,9 +35,14 @@ public sealed class StreamStats
 
     /// <summary>
     /// The most recent error the stream recorded, kept after a successful recovery;
-    /// <c>null</c> when there is none.
+    /// <c>null</c> when there is none. After a terminal failure it keeps the terminal
+    /// cause.
     /// </summary>
     public LastStreamError? LastError { get; }
+
+    /// <inheritdoc/>
+    public override string ToString() =>
+        $"StreamStats {{ RecordsInFlight = {RecordsInFlight}, LastAckedOffset = {LastAckedOffset?.ToString() ?? "null"}, Reconnects = {Reconnects}, LastError = {(LastError is null ? "null" : LastError.ToString())} }}";
 }
 
 /// <summary>
@@ -52,7 +59,10 @@ public sealed class LastStreamError
         GrpcCode = grpcCode;
     }
 
-    /// <summary>The error message. Use <see cref="ErrorCode"/> to tell errors apart; do not parse this text.</summary>
+    /// <summary>
+    /// The error message. It is the same text as <see cref="ZerobusException.RawMessage"/>.
+    /// Use <see cref="ErrorCode"/> to tell errors apart; do not parse this text.
+    /// </summary>
     public string Message { get; }
 
     /// <summary>Whether the error is retryable, as in <see cref="ZerobusException.IsRetryable"/>.</summary>
@@ -61,9 +71,24 @@ public sealed class LastStreamError
     /// <summary>When the stream recorded the error.</summary>
     public DateTimeOffset Timestamp { get; }
 
-    /// <summary>The kind of error, as in <see cref="ZerobusException.ErrorCode"/>.</summary>
+    /// <summary>
+    /// The kind of error, as in <see cref="ZerobusException.ErrorCode"/>. This is the
+    /// stored error. It can differ from the code the failing call threw. For example,
+    /// when a server InvalidArgument status ends the stream, <see cref="ZerobusStream.Flush"/>
+    /// throws with <see cref="ZerobusErrorCode.InvalidArgument"/> and no gRPC code, while
+    /// this property is <see cref="ZerobusErrorCode.StreamClosed"/> and <see cref="GrpcCode"/>
+    /// is 3.
+    /// </summary>
     public ZerobusErrorCode ErrorCode { get; }
 
-    /// <summary>The gRPC status code (0–16) of the error; <c>null</c> when the error has none.</summary>
+    /// <summary>
+    /// The gRPC status code (0–16) of the stored error; <c>null</c> when the error has
+    /// none. This is the stored error. It can differ from the code the failing call
+    /// threw; see <see cref="ErrorCode"/>.
+    /// </summary>
     public int? GrpcCode { get; }
+
+    /// <inheritdoc/>
+    public override string ToString() =>
+        $"LastStreamError {{ ErrorCode = {ErrorCode}, GrpcCode = {GrpcCode?.ToString() ?? "null"}, IsRetryable = {IsRetryable}, Timestamp = {Timestamp.ToString("O")}, Message = {Message} }}";
 }

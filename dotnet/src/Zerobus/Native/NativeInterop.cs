@@ -1385,7 +1385,7 @@ internal static class NativeInterop
         }
         catch (EntryPointNotFoundException ex)
         {
-            throw StatsRequireNewerFfi(ex);
+            throw NativeMethods.RequiresNewerFfi("zerobus_stream_get_stats", "GetStats", ex);
         }
         if (!success)
             ThrowIfFailed(ref result);
@@ -1393,12 +1393,6 @@ internal static class NativeInterop
         return ToStreamStats(ref native);
     }
 
-    internal static ZerobusException StatsRequireNewerFfi(EntryPointNotFoundException exception) =>
-        new(
-            $"The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: {exception.Message}. GetStats needs zerobus-ffi {NativeLogBridge.RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
-            isRetryable: false,
-            ZerobusErrorCode.InvalidArgument,
-            null);
 
     // Frees LastErrorMessage and clears it, so the struct holds no native memory after the call.
     internal static StreamStats ToStreamStats(ref CStreamStats native)
@@ -1423,7 +1417,7 @@ internal static class NativeInterop
             lastError = new LastStreamError(
                 message ?? string.Empty,
                 native.LastErrorRetryable,
-                DateTimeOffset.FromUnixTimeMilliseconds(native.LastErrorTimestampMs),
+                DateTimeOffset.FromUnixTimeMilliseconds(Math.Min(native.LastErrorTimestampMs, (long)MaxUnixTimeMs)),
                 ToErrorCode(native.LastErrorCode),
                 native.LastErrorGrpcCode < 0 ? null : native.LastErrorGrpcCode);
         }

@@ -48,3 +48,13 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
 Console.WriteLine("Batch successfully acknowledged!");
+
+// Read a snapshot of the stream counters.
+var stats = stream.GetStats();
+Console.WriteLine(
+    $"Stream stats: {stats.RecordsInFlight} records in flight, "
+    + $"last acked offset {stats.LastAckedOffset?.ToString() ?? "none"}, {stats.Reconnects} reconnects");
+if (stats.LastError is { } error)
+{
+    Console.WriteLine($"Last stream error: {error.Message}");
+}

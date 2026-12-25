@@ -26,9 +26,6 @@ internal static unsafe class NativeLogBridge
     /// <summary>Root category for FFI targets (zerobus_ffi) and for unknown targets.</summary>
     internal const string NativeCategory = "Databricks.Zerobus.Native";
 
-    /// <summary>The FFI version that added zerobus_set_log_callback.</summary>
-    internal const string RequiredFfiVersion = "2.0.0";
-
     private const string CoreTargetPrefix = "databricks_zerobus_ingest_sdk::";
     private const string NativeTargetPrefix = "zerobus_ffi::";
 
@@ -136,7 +133,8 @@ internal static unsafe class NativeLogBridge
             catch (EntryPointNotFoundException ex)
             {
                 Volatile.Write(ref s_registration, old);
-                throw LogCallbackRequiresNewerFfi(ex);
+                throw NativeMethods.RequiresNewerFfi(
+                    "zerobus_set_log_callback", "zerobus_set_log_callback", ex);
             }
             catch
             {
@@ -212,19 +210,6 @@ internal static unsafe class NativeLogBridge
         _ = NativeMethods.SetLogCallback(callback, minLevel, IntPtr.Zero, IntPtr.Zero, ref result);
         return result;
     }
-
-    /// <summary>
-    /// Maps a missing zerobus_set_log_callback export (an older native library
-    /// on the search path) to a non-retryable <see cref="ZerobusException"/> that
-    /// names the FFI version needed. Same pattern as
-    /// <see cref="NativeMethods.CheckAbiVersion"/>.
-    /// </summary>
-    internal static ZerobusException LogCallbackRequiresNewerFfi(EntryPointNotFoundException exception) =>
-        new(
-            $"The loaded zerobus_ffi native library does not export zerobus_set_log_callback: {exception.Message}. zerobus_set_log_callback needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
-            isRetryable: false,
-            ZerobusErrorCode.InvalidArgument,
-            null);
 
     /// <summary>
     /// Picks the most verbose level enabled on either root category

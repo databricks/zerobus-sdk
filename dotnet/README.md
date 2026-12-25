@@ -512,7 +512,7 @@ pipeline. Process-wide. See [Logging](#logging).
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
 Typed stream wrappers expose only the matching ingest overloads while preserving the
-same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`).
+same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`, `GetStats`).
 
 #### `JsonZerobusStream.IngestRecord`
 
@@ -607,8 +607,9 @@ catch (ZerobusException)
 Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
 `LastAckedOffset` (`null` before the first acknowledgment), `Reconnects`, and
 `LastError` (`null` when there is none). It does not wait for the server and does
-not consume data. It works after `Close()` until the stream is disposed. Each field
-is read separately, so a snapshot taken during ingest can mix values from slightly
+not consume data. It works after `Close()` until the stream is disposed. While a
+`Close()` is pending, `GetStats` waits until it ends. Each field is read
+separately, so a snapshot taken during ingest can mix values from slightly
 different moments. This API is Beta and can change in a minor release.
 
 ```csharp
@@ -624,13 +625,14 @@ if (stats.LastError is { } error)
 
 #### `Close` / `Dispose` / `DisposeAsync`
 
-`Close()` gracefully closes the stream (flushes first) but keeps the stream
-readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
-return without error once a caller has received the close result. If that close failed
-before the native close ran and the stream is still open, a later close tries again.
-Callers already waiting for that close still receive its failure. Other stream calls
-wait for a pending close. On successful recreation with `RecreateStream(stream)`, the
-original stream object is disposed and no longer usable.
+`Close()` gracefully closes the stream (flushes first) but keeps the stream readable
+for recovery and inspection (`GetUnackedRecords`, `GetStats`, `RecreateStream`).
+Later close calls return without error once a caller has received the close result.
+If that close failed before the native close ran and the stream is still open, a
+later close tries again. Callers already waiting for that close still receive its
+failure. Other stream calls wait for a pending close. On successful recreation with
+`RecreateStream(stream)`, the original stream object is disposed and no longer
+usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
 

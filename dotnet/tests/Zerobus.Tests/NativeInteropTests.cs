@@ -381,7 +381,7 @@ public class NativeInteropTests
     }
 
     [Test]
-    public unsafe void ToStreamStats_MapsFieldsAndFreesMessage()
+    public unsafe void ToStreamStats_CopiesFieldsAndTakesMessage()
     {
         var text = "stream failed"u8;
         IntPtr message;
@@ -429,6 +429,61 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ToStreamStats_PresentZeroValues_ReportZeroNotMissing()
+    {
+        var native = new CStreamStats
+        {
+            HasLastAckedOffset = true,
+            LastAckedOffset = 0,
+            HasLastError = true,
+            LastErrorCode = 0,
+            LastErrorGrpcCode = 0,
+        };
+
+        var stats = NativeInterop.ToStreamStats(ref native);
+
+        Assert.That(stats.LastAckedOffset, Is.EqualTo(0));
+        Assert.That(stats.LastError, Is.Not.Null);
+        Assert.That(stats.LastError!.GrpcCode, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void ToStreamStats_SaturatedTimestamp_ClampsToMaxValue()
+    {
+        var native = new CStreamStats { HasLastError = true, LastErrorCode = 8, LastErrorTimestampMs = long.MaxValue };
+
+        var stats = NativeInterop.ToStreamStats(ref native);
+
+        Assert.That(stats.LastError!.Timestamp,
+            Is.EqualTo(DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())));
+    }
+
+    [Test]
+    public void StreamStats_ToString_PrintsFields()
+    {
+        var native = new CStreamStats
+        {
+            RecordsInFlight = 1,
+            HasLastAckedOffset = true,
+            LastAckedOffset = 2,
+            Reconnects = 3,
+            HasLastError = true,
+            LastErrorCode = 8,
+            LastErrorGrpcCode = 14,
+            LastErrorTimestampMs = 1_700_000_000_123,
+        };
+
+        var stats = NativeInterop.ToStreamStats(ref native);
+
+        var text = stats.ToString();
+        Assert.That(text, Does.Contain("RecordsInFlight = 1"));
+        Assert.That(text, Does.Contain("LastAckedOffset = 2"));
+        Assert.That(text, Does.Contain("Reconnects = 3"));
+        Assert.That(text, Does.Contain("StreamClosed"));
+        Assert.That(stats.LastError!.ToString(), Does.Contain("GrpcCode = 14"));
+    }
+
+    [Test]
     public void ToStreamStats_ErrorWithoutGrpcStatus_ReportsNullGrpcCode()
     {
         var native = new CStreamStats { HasLastError = true, LastErrorCode = 13, LastErrorGrpcCode = -1 };
@@ -450,9 +505,10 @@ public class NativeInteropTests
     }
 
     [Test]
-    public void StatsRequireNewerFfi_NamesExportAndVersion()
+    public void RequiresNewerFfi_NamesExportFeatureAndVersion()
     {
-        var ex = NativeInterop.StatsRequireNewerFfi(new EntryPointNotFoundException("missing"));
+        var ex = NativeMethods.RequiresNewerFfi(
+            "zerobus_stream_get_stats", "GetStats", new EntryPointNotFoundException("missing"));
 
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.IsRetryable, Is.False);
