@@ -880,9 +880,12 @@ An already-canceled token starts no native work, so it is safe to retry. Except 
 recreate, cancellation after scheduling stops the wait only. The native operation
 continues. A canceled ingest may still become durable. Do not retry it, or you may
 write the record twice. A `FlushAsync` called after an async ingest returned, even
-after its wait was canceled, covers that ingest, or fails when its `FlushTimeout`
-ends. A sync `Flush()`, or a call that overlaps the ingest, may not include it.
-A later wait or flush can confirm a canceled wait or flush.
+after its wait was canceled, covers that ingest if the native side accepted it, or
+fails when its `FlushTimeout` ends. A rejected ingest, such as an oversized record,
+is not queued, and a canceled wait hides its error, so a successful flush does not
+show that a canceled ingest was written. A sync `Flush()`, or a call that overlaps
+the ingest, may not include it. A later wait or flush can confirm a canceled wait or
+flush.
 After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
 If close fails, a later close reports the failure only if no caller has received it,
 and tries again if that close failed before the native close ran and the stream is
