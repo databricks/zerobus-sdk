@@ -10,6 +10,10 @@ ERROR state. Author mistakes raise ScenarioError (see scenario.py) and never run
 class InfraError(RuntimeError):
     """A build, process, or timeout fault. Maps to the ERROR state, never an assertion FAIL."""
 
+    def __init__(self, message: str, code=None):
+        super().__init__(message)
+        self.code = code
+
 
 class HarnessError(InfraError):
     """The harness process failed an RPC (gRPC status), as opposed to the SDK reporting

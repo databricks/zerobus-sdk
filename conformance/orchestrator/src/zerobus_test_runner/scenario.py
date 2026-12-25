@@ -186,6 +186,14 @@ class ExpectTerminalFailure:
     stream: StreamRef
 
 
+@dataclass(eq=False)
+class ExpectIngestRejected:
+    """Validation: an ingest is refused and the record never queues (e.g. an unencodable value).
+    Unlike ExpectTerminalFailure, the stream stays usable."""
+
+    stream: StreamRef
+
+
 # --------------------------------------------------------------------------- recorder
 
 
@@ -217,6 +225,12 @@ class Recorder:
         """Assert the stream fails terminally (pair with inject_stream_error(retryable=False))."""
         self._check_stream(stream, "expect_terminal_failure()")
         self.steps.append(ExpectTerminalFailure(stream))
+
+    def expect_ingest_rejected(self, stream: Any) -> None:
+        """Assert an ingest is refused and the record never queues -- in-band (a non-retryable SDK
+        error) or by the harness refusing to convert it. Record-level: the stream stays usable."""
+        self._check_stream(stream, "expect_ingest_rejected()")
+        self.steps.append(ExpectIngestRejected(stream))
 
     def _check_stream(self, stream: Any, what: str) -> StreamRef:
         if not isinstance(stream, StreamRef) or stream.owner is not self:
@@ -420,6 +434,7 @@ def validate(sc: Scenario) -> list[str]:
 
     produced: set[int] = set()
     closed: set[int] = set()
+    ingested: set[int] = set()
     n_create = 0
     n_expect = 0
     n_terminal_failure = 0
@@ -460,12 +475,14 @@ def validate(sc: Scenario) -> list[str]:
             if not bad_ref(step.stream, StreamRef, idx, "ingest stream"):
                 if id(step.stream) in closed:
                     problems.append(f"step {idx}: ingest after close")
+                ingested.add(id(step.stream))
             produced.add(id(step.out))
         elif isinstance(step, IngestMany):
             has_ingest_many = True
             if not bad_ref(step.stream, StreamRef, idx, "ingest_many stream"):
                 if id(step.stream) in closed:
                     problems.append(f"step {idx}: ingest_many after close")
+                ingested.add(id(step.stream))
             produced.add(id(step.out))
         elif isinstance(step, Flush):
             if not bad_ref(step.stream, StreamRef, idx, "flush stream"):
@@ -487,6 +504,11 @@ def validate(sc: Scenario) -> list[str]:
             n_expect += 1
             n_terminal_failure += 1
             bad_ref(step.stream, StreamRef, idx, "expect_terminal_failure stream")
+        elif isinstance(step, ExpectIngestRejected):
+            n_expect += 1
+            if not bad_ref(step.stream, StreamRef, idx, "expect_ingest_rejected stream"):
+                if id(step.stream) not in ingested:
+                    problems.append(f"step {idx}: expect_ingest_rejected needs an ingest on the stream first")
         elif isinstance(step, Expect):
             n_expect += 1
             t = step.target
@@ -540,13 +562,21 @@ def validate(sc: Scenario) -> list[str]:
 
 
 def load_scenarios(directory: Path) -> dict[str, Scenario]:
-    """Import every scenario .py (registration only, bodies not run); return those defined in the directory."""
+    """Import every scenario .py (registration only, bodies not run); return those defined in the
+    directory. Walks subfolders, so scenarios can be grouped by domain (e.g. encoding/, ingest/)."""
     if not directory.is_dir():
         raise ScenarioError(f"scenarios directory not found: {directory}")
-    for path in sorted(directory.glob("*.py")):
-        if path.name.startswith("_"):
+    dir_resolved = directory.resolve()
+    for path in sorted(directory.rglob("*.py")):
+        rel = path.relative_to(dir_resolved)
+        # Skip a private file or anything under a private/cache dir (_helpers/, __pycache__/).
+        if any(part.startswith("_") for part in rel.parts):
             continue
-        spec = importlib.util.spec_from_file_location(f"conformance_scenarios.{path.stem}", path)
+        # Name the module from its path relative to the scenarios dir, so two files with the same
+        # stem in different folders do not collide in sys.modules (e.g. encoding/edges.py vs
+        # errors/edges.py).
+        mod_name = "conformance_scenarios." + ".".join(rel.with_suffix("").parts)
+        spec = importlib.util.spec_from_file_location(mod_name, path)
         if spec is None or spec.loader is None:
             raise ScenarioError(f"cannot import scenario file {path}")
         module = importlib.util.module_from_spec(spec)
@@ -561,7 +591,6 @@ def load_scenarios(directory: Path) -> dict[str, Scenario]:
         except Exception as e:
             sys.modules.pop(spec.name, None)
             raise ScenarioError(f"error importing {path}: {e!r}") from e
-    dir_resolved = directory.resolve()
     return {
         name: sc
         for name, sc in REGISTRY.items()

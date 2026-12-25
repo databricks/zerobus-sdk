@@ -79,6 +79,11 @@ impl MockResponseGate {
 pub enum MockResponse {
     /// Successful create stream response
     CreateStream { stream_id: String, delay_ms: u64 },
+    /// Takes its place in the script, then never answers the create request, like a
+    /// connection that stopped responding. The next create request gets the next response.
+    /// Signals [`delayed_setup_armed`](MockZerobusServer::delayed_setup_armed) once it stalls.
+    #[allow(dead_code)]
+    StalledCreateStream,
     /// Successful record acknowledgment
     RecordAck {
         ack_up_to_offset: i64,
@@ -223,7 +228,8 @@ pub struct MockZerobusServer {
     write_count: Arc<Mutex<u64>>,
     /// Track response index across multiple connection attempts
     response_indices: Arc<Mutex<HashMap<String, usize>>>,
-    /// Observation that a delayed setup response registered its timer.
+    /// Observation that a delayed setup response registered its timer, or that a
+    /// create request stalled.
     delayed_setup_armed: Arc<Notify>,
     /// Distinct TCP peers used to open logical streams.
     connection_addresses: Arc<Mutex<HashSet<SocketAddr>>>,
@@ -305,7 +311,7 @@ impl MockZerobusServer {
     }
 
     /// Returns a notification that fires immediately before the mock waits on a
-    /// scripted delayed setup response.
+    /// scripted delayed setup response, or stalls a create request.
     #[allow(dead_code)]
     pub fn delayed_setup_armed(&self) -> Arc<Notify> {
         Arc::clone(&self.delayed_setup_armed)
@@ -815,7 +821,9 @@ async fn handle_mock_response(
             sent.notify_waiters();
             (false, current_index + 1)
         }
-        MockResponse::CreateStream { .. } => (true, current_index + 1),
+        MockResponse::CreateStream { .. } | MockResponse::StalledCreateStream => {
+            (true, current_index + 1)
+        }
     }
 }
 

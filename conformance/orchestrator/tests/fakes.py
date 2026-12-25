@@ -14,17 +14,25 @@ class FakeHarness:
     """
 
     def __init__(
-        self, *, fail_on: str = "", sdk_fault_on: str = "", retryable: bool = False, message: str = "sdk error (fake)"
+        self,
+        *,
+        fail_on: str = "",
+        fail_code=None,
+        sdk_fault_on: str = "",
+        retryable: bool = False,
+        message: str = "sdk error (fake)",
     ):
         self.calls: list = []
         self._fail_on = fail_on
+        self._fail_code = fail_code
         self._sdk_fault_on = sdk_fault_on
         self._fault = SdkFault(message, retryable)
         self._next_offset = 0
 
     def _check(self, name):
         if self._fail_on == name:
-            raise HarnessError(f"harness.{name} failed: UNAVAILABLE (fake)")
+            code = self._fail_code.name if self._fail_code is not None else "UNAVAILABLE"
+            raise HarnessError(f"harness.{name} failed: {code} (fake)", code=self._fail_code)
 
     def _fault_for(self, name):
         return self._fault if self._sdk_fault_on == name else None

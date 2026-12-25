@@ -55,7 +55,7 @@ async def _call(coro, what: str, err_cls):
     try:
         return await coro
     except grpc.aio.AioRpcError as e:
-        raise err_cls(f"{what} failed: {e.code().name}: {e.details()}") from e
+        raise err_cls(f"{what} failed: {e.code().name}: {e.details()}", code=e.code()) from e
 
 
 class HarnessClient:

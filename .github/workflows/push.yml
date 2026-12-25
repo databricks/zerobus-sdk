@@ -118,6 +118,7 @@ jobs:
               - '.github/scripts/retry-lnk1105.sh'
             orchestrator:
               - 'conformance/orchestrator/**'
+              - 'conformance/scenarios/**'
               - 'conformance/schemas/**'
               - 'conformance/harness/proto/**'
               - 'conformance/mock_server/proto/**'
