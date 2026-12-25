@@ -261,6 +261,11 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS 13
 
 /**
+ * `CStreamStat`.
+ */
+#define ZEROBUS_STRUCT_STREAM_STAT 14
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -317,6 +322,94 @@ typedef struct CZerobusSdk {
 } CZerobusSdk;
 
 /**
+ * Arrow stream statistic kind (Beta).
+ */
+typedef int32_t CStreamStatKind;
+/**
+ * A batch was encoded and handed to the transport; this does not confirm
+ * delivery.
+ */
+#define CStreamStatKind_BATCH_SENT 1
+/**
+ * A batch was acknowledged.
+ */
+#define CStreamStatKind_BATCH_ACKED 2
+/**
+ * A stream reconnected.
+ */
+#define CStreamStatKind_RECONNECTED 3
+
+/**
+ * Reason for a stream reconnect (Beta).
+ */
+typedef int32_t CReconnectReason;
+/**
+ * No reconnect reason applies, or the reason has no C value.
+ */
+#define CReconnectReason_NONE 0
+/**
+ * A transient failure triggered recovery.
+ */
+#define CReconnectReason_TRANSIENT_FAILURE 1
+/**
+ * The server requested a rotation.
+ */
+#define CReconnectReason_SERVER_ROTATION 2
+
+/**
+ * Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
+ * callback. `BATCH_SENT` can be missing when a transmission is cancelled before
+ * its final frame or its IPC stats cannot be read. The first `BATCH_SENT` for an
+ * offset can have attempt > 0, and `BATCH_ACKED` can have no `BATCH_SENT`.
+ */
+typedef struct CStreamStat {
+  /**
+   * Size of this record. Read only complete fields within this size.
+   */
+  uintptr_t struct_size;
+  /**
+   * One of the `CStreamStatKind_*` values. Ignore unknown values.
+   */
+  CStreamStatKind kind;
+  /**
+   * One of the `CReconnectReason_*` values for a reconnect event. Ignore unknown values.
+   */
+  CReconnectReason reason;
+  /**
+   * Batch offset for sent and acknowledged events.
+   */
+  int64_t offset;
+  /**
+   * Transmission attempt: 0 for the first send, greater than 0 for a retry.
+   */
+  uint32_t attempt;
+  /**
+   * Always 0.
+   */
+  uint32_t reserved0;
+  /**
+   * Rows in this transmission; a retry can contain only a batch suffix.
+   */
+  uint64_t records;
+  /**
+   * Encoded FlightData payload bytes, excluding transport framing and schema.
+   * Counts payload handed to the transport, which can be dropped before it
+   * is sent. With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size
+   * after gRPC compression.
+   */
+  uint64_t approximate_wire_bytes;
+  /**
+   * IPC buffer bytes before compression, excluding metadata and padding.
+   */
+  uint64_t uncompressed_bytes;
+} CStreamStat;
+
+/**
+ * Receives an Arrow stream statistic and the caller's user data (Beta).
+ */
+typedef void (*CStreamStatCallback)(const struct CStreamStat *stat, void *user_data);
+
+/**
  * Configuration options for Arrow Flight streams.
  *
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
@@ -325,9 +418,10 @@ typedef struct CZerobusSdk {
  * only appended. An appended field must start at or after the previous
  * `sizeof`. A `struct_size` smaller than the end of
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
- * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
- * with a non-retryable error. Older sizes get defaults for fields they do not
- * cover. Every `bool` field must hold 0 or 1.
+ * bytes, a size inside a stats pointer field, or a larger struct with non-zero
+ * unknown bytes fails stream creation with a non-retryable error. Older sizes
+ * get defaults for fields they do not cover. Every `bool` field must hold 0 or
+ * 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -380,8 +474,7 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   int32_t dictionary_handling;
   /**
-   * Must be 0; another value fails stream creation with a non-retryable
-   * error. Ends the struct at its last field, with no tail padding.
+   * Must be 0; another value fails stream creation with a non-retryable error.
    */
   uint32_t reserved0;
   /**
@@ -399,6 +492,30 @@ typedef struct CArrowStreamConfigurationOptions {
    * recovery_backoff_ms sets; both apply even with recovery disabled.
    */
   uint32_t create_retries;
+  /**
+   * Optional stats callback (Beta); NULL disables it. It runs inline on the
+   * stream IO task and can run concurrently.
+   * Return at once; do not block, call SDK functions, or unwind. A slow callback
+   * delays acknowledgments, flush and wait. Without a callback, no
+   * callback-specific accounting runs. With one, each batch allocates an
+   * atomic counter, and each send locks an encoder slot. Each data frame
+   * parses an IPC header and locks the slot; the first frame per send attempt
+   * also increments the counter. An acknowledgment that completes batches
+   * allocates an offsets vector and dispatches each event. Each callback
+   * enters and leaves a mutex gate. With gRPC compression, extra frame
+   * tracking and locking measure compressed sizes.
+   */
+  CStreamStatCallback stats_callback;
+  /**
+   * Thread-safe data passed to the callback. Keep it valid until a failed create
+   * reports its error, or until the last free of this stream and every stream
+   * recreated from it returns and every scheduled recreate has reported its result.
+   * A pending recreate counts as a stream until it completes. The last of these
+   * frees waits for running callbacks; do not hold a lock they need. No
+   * callback starts after the last free and all scheduled recreates have
+   * completed.
+   */
+  void *stats_user_data;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -1125,20 +1242,21 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * `zerobus_arrow_stream_get_unacked_batches` before free, not from inside a callback, or
  * call `zerobus_arrow_stream_get_unacked_batches_async` and free in its callback.
  *
- * IPC-only streams: free does not block. Pending async operations still run, and the
+ * IPC-only streams: free does not block except while the last handle waits for
+ * a running stats callback. Pending async operations still run, and the
  * stream runs with them, headers-provider and token callbacks included, until the last
  * one completes. Without a `free_user_data` hook, nothing tells the caller when
  * `user_data` is safe to free. To free it, pass a `free_user_data` hook: it runs only
  * after the last headers-provider or token callback has returned.
- * Each callback runs once and can run after free returns.
+ * Each async completion callback runs once and can run after free returns.
  *
  * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
- * and all retained foreign owners are released. Unacknowledged batches are dropped, after
- * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them.
- * Free does not wait for that recreate's connection, authentication, or replay. Other
- * pending async operations fail, except an ingest that already queued its batch: it still
- * reports its offset. Each callback runs once and can run after free returns.
+ * and all retained foreign owners are released. Unacknowledged batches are dropped after
+ * a pending `zerobus_sdk_recreate_arrow_stream_with_copy_async` finishes copying them. Free
+ * does not wait for that recreate's connection, authentication, or replay. Other pending
+ * async operations fail, except an ingest that already queued its batch: it still reports its
+ * offset. Each async completion callback runs once and can run after free returns.
  * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
  * continuing to wait; it does not return on a timeout.
  * When the calling restrictions below are respected, no C Data release callback for that
@@ -2354,6 +2472,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
@@ -2380,6 +2501,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.

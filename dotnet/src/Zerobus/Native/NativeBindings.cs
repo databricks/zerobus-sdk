@@ -123,7 +123,7 @@ internal struct CStreamConfigurationOptions
 
 /// <summary>
 /// Arrow Flight stream options. Matches <c>CArrowStreamConfigurationOptions</c> in zerobus.h
-/// (104 bytes on 64-bit targets). Set <see cref="StructSize"/>, then fill the struct from
+/// (120 bytes on 64-bit targets). Set <see cref="StructSize"/>, then fill the struct from
 /// <c>zerobus_arrow_get_default_config</c>.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -156,6 +156,11 @@ internal struct CArrowStreamConfigurationOptions
     public bool HasCreateRetries;
 
     public uint CreateRetries;
+
+    // Optional stats callback (CStreamStatCallback) and its user data.
+    // Kept null for .NET for now; present so the mirror matches the native layout.
+    public IntPtr StatsCallback;
+    public IntPtr StatsUserData;
 }
 
 /// <summary>
@@ -385,6 +390,7 @@ internal static class FfiStructKind
     internal const int ArrowStreamConfigurationOptions = 7;
     internal const int ArrowBatchArray = 8;
     internal const int SchemaFetchOptions = 13;
+    internal const int StreamStat = 14;
 }
 
 /// <summary>

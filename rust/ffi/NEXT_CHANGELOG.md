@@ -70,6 +70,9 @@
   blocking, also from a callback. PAT is not supported for Arrow streams.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
+- Added an Arrow stream stats callback (Beta) that reports batches handed to
+  the transport, acknowledgments and automatic reconnects. Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for the event's size query.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -428,6 +431,13 @@
   for `zerobus_ffi_struct_size`, and `zerobus_set_log_callback`. Its optional
   `free_user_data` hook releases owned data after the last delivery or when
   registration fails.
+- Added the `stats_callback` and `stats_user_data` fields of
+  `CArrowStreamConfigurationOptions`, `CStreamStatCallback`, `CStreamStat`,
+  `CStreamStatKind`, and `CReconnectReason` (Beta). Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for `zerobus_ffi_struct_size`. The `zerobus.h`
+  change is additive. An Arrow options `struct_size` that ends inside a stats pointer
+  field fails stream creation with non-retryable
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is

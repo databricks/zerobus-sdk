@@ -163,6 +163,8 @@
   fields in `CStreamConfigurationOptions` and `dictionary_handling` in
   `CArrowStreamConfigurationOptions` keep their FFI defaults. No API or
   behavior change.
+- Builds against the Arrow options struct grown by the native stats callback
+  fields, left unset. No API or behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes

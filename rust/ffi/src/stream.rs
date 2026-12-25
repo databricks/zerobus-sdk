@@ -3,7 +3,8 @@
 use crate::arrow::{
     build_arrow_stream_from_parts, clone_arrow_stream_arc, copy_record_batch_through_ipc,
     ipc_bytes_to_schema, read_arrow_stream_configuration_options, spawn_arrow,
-    validate_arrow_stream_ptr, CArrowStream, CArrowStreamConfigurationOptions, CDataCopyGuard,
+    validate_arrow_stream_ptr, ArrowStreamHandle, CArrowStream, CArrowStreamConfigurationOptions,
+    CDataCopyGuard, StatsOwner,
 };
 use crate::common::*;
 use crate::federated::{
@@ -3029,16 +3030,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
                 read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
             }?;
             drop(auth_owner);
-            let stream = build_arrow_stream_from_parts(
-                &sdk_ref,
-                table_name,
-                schema,
-                auth,
-                arrow_options.as_ref(),
-            )
-            .await
-            .map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            let stream =
+                build_arrow_stream_from_parts(&sdk_ref, table_name, schema, auth, arrow_options)
+                    .await
+                    .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
         match res {
             Ok(stream) => {
@@ -3073,19 +3069,17 @@ pub type CreateArrowStreamAsyncCallback = Option<
 // spawn_arrow drops the completed future before invoking the callback, so the
 // callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
-    future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
+    future: impl Future<Output = ZerobusResult<ArrowStreamHandle>> + Send + 'static,
     callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     fn invoke(
         callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
-        stream: Option<Arc<ZerobusArrowStream>>,
+        stream: Option<ArrowStreamHandle>,
         result: CResult,
         user_data: *mut c_void,
     ) {
-        let stream = stream.map_or(ptr::null_mut(), |stream| {
-            Arc::into_raw(stream) as *mut CArrowStream
-        });
+        let stream = stream.map_or(ptr::null_mut(), |stream| stream.into_raw());
         invoke_create_stream_async_callback(callback, stream, result, user_data);
     }
     spawn_arrow(
@@ -3145,10 +3139,11 @@ async fn checked_arrow_recreate(
 
 pub(crate) async fn checked_arrow_recreate_with_copy_async(
     sdk: &ZerobusSdk,
-    stream: Arc<ZerobusArrowStream>,
+    stream: Arc<ArrowStreamHandle>,
     copy_guard: CDataCopyGuard,
+    pending: StatsOwner,
     copy: CopyBatchFn,
-) -> ZerobusResult<ZerobusArrowStream> {
+) -> ZerobusResult<ArrowStreamHandle> {
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
     if arrow_stream_has_ingested_c_data(&stream) {
@@ -3175,14 +3170,16 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     }
     let source = capture_arrow_recreate_source(&stream);
     drop(stream);
-    recreate_arrow_stream_from_source(sdk, source, batches).await
+    let recreated = recreate_arrow_stream_from_source(sdk, source, batches).await?;
+    Ok(ArrowStreamHandle::new(recreated, pending))
 }
 
 /// Schedules the copying recreate on the runtime. The pending copy holds a guard
 /// so free waits for it before it drops the source's unacknowledged batches.
 pub(crate) fn schedule_arrow_recreate_with_copy_async(
     sdk: Arc<ZerobusSdk>,
-    stream: Arc<ZerobusArrowStream>,
+    stream: Arc<ArrowStreamHandle>,
+    pending: StatsOwner,
     callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
     copy: CopyBatchFn,
@@ -3190,9 +3187,7 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
     let copy_guard = CDataCopyGuard::new(&stream);
     spawn_arrow_create(
         async move {
-            checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, copy)
-                .await
-                .map(Arc::new)
+            checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, pending, copy).await
         },
         callback,
         user_data,
@@ -3211,6 +3206,9 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
 /// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
+/// The recreated stream uses the same stats callback and user data; its offsets
+/// and attempts start over, events carry no stream id, and recreation emits no
+/// `RECONNECTED` event.
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
@@ -3228,6 +3226,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let stream_ptr = stream;
         let stream = match validate_arrow_stream_ptr(stream) {
             Ok(stream) => stream,
             Err(msg) => {
@@ -3235,6 +3234,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         let outcome = RUNTIME.block_on(checked_arrow_recreate(
             &sdk,
             stream,
@@ -3242,10 +3242,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
         ));
         match outcome {
             Ok(stream) => {
+                let handle = ArrowStreamHandle::new(stream, pending);
                 write_success_result(result);
-                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+                handle.into_raw()
             }
             Err(err) => {
+                drop(pending);
                 write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
@@ -3270,6 +3272,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
+/// The recreated stream uses the same stats callback and user data; its offsets
+/// and attempts start over, events carry no stream id, and recreation emits no
+/// `RECONNECTED` event.
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
@@ -3319,13 +3324,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             );
             return false;
         }
+        // Free releases the gate even if a stream Arc is alive; take the share first.
+        let pending = unsafe { StatsOwner::share(stream) };
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
             async move {
-                checked_arrow_recreate(&sdk, &stream, ArrowRecreateMode::Reject)
-                    .await
-                    .map(Arc::new)
+                let recreated =
+                    checked_arrow_recreate(&sdk, &stream, ArrowRecreateMode::Reject).await?;
+                Ok(ArrowStreamHandle::new(recreated, pending))
             },
             callback,
             user_data,
@@ -3369,13 +3376,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
                 return ptr::null_mut();
             }
         };
-        let stream = match validate_arrow_stream_ptr(stream) {
-            Ok(_) => unsafe { clone_arrow_stream_arc(stream) },
+        let stream_ptr = stream;
+        let stream = match validate_arrow_stream_ptr(stream_ptr) {
+            Ok(_) => unsafe { clone_arrow_stream_arc(stream_ptr) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         // No copy guard here: the caller must not race this call with source free.
         let outcome = RUNTIME.block_on(checked_arrow_recreate(
             &sdk,
@@ -3385,9 +3394,10 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
         match outcome {
             Ok(stream) => {
                 write_success_result(result);
-                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+                ArrowStreamHandle::new(stream, pending).into_raw()
             }
             Err(err) => {
+                drop(pending);
                 write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
@@ -3449,17 +3459,20 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy_async(
                 return false;
             }
         };
-        let stream = match validate_arrow_stream_ptr(stream) {
-            Ok(_) => unsafe { clone_arrow_stream_arc(stream) },
+        let stream_ptr = stream;
+        let stream = match validate_arrow_stream_ptr(stream_ptr) {
+            Ok(_) => unsafe { clone_arrow_stream_arc(stream_ptr) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         write_success_result(result);
         schedule_arrow_recreate_with_copy_async(
             sdk,
             stream,
+            pending,
             callback,
             user_data,
             copy_record_batch_through_ipc,
@@ -3541,15 +3554,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth_async(
         write_success_result(result);
         spawn_arrow_create(
             async move {
-                build_arrow_stream_from_parts(
-                    &sdk_ref,
-                    table_name,
-                    schema,
-                    auth,
-                    arrow_options.as_ref(),
-                )
-                .await
-                .map(Arc::new)
+                build_arrow_stream_from_parts(&sdk_ref, table_name, schema, auth, arrow_options)
+                    .await
             },
             callback,
             user_data,

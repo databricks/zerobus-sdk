@@ -5,7 +5,8 @@
 
 use crate::{
     CArrowBatchArray, CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CLogRecord,
-    CRecord, CRecordArray, CResult, CStreamAuth, CStreamConfigurationOptions, CZerobusToken,
+    CRecord, CRecordArray, CResult, CStreamAuth, CStreamConfigurationOptions, CStreamStat,
+    CZerobusToken,
 };
 use std::os::raw::c_char;
 
@@ -50,6 +51,8 @@ pub const ZEROBUS_STRUCT_STREAM_AUTH: i32 = 11;
 pub const ZEROBUS_STRUCT_LOG_RECORD: i32 = 12;
 /// `CSchemaFetchOptions`.
 pub const ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS: i32 = 13;
+/// `CStreamStat`.
+pub const ZEROBUS_STRUCT_STREAM_STAT: i32 = 14;
 
 /// Returns the library version as a static NUL-terminated string. The caller
 /// must not free it. Safe to call from any thread, before any other call.
@@ -113,6 +116,7 @@ pub extern "C" fn zerobus_ffi_struct_size(kind: i32) -> usize {
         ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS => {
             std::mem::size_of::<crate::proto_schema::CSchemaFetchOptions>()
         }
+        ZEROBUS_STRUCT_STREAM_STAT => std::mem::size_of::<CStreamStat>(),
         _ => 0,
     }
 }
