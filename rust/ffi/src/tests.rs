@@ -10,15 +10,16 @@ use crate::common::{
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key,
     stream::spawn_arrow_create, validate_sdk_ptr, validate_stream_ptr, write_invalid_argument,
-    write_success_result, zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
-    zerobus_arrow_get_default_config, zerobus_arrow_stream_close_async,
-    zerobus_arrow_stream_flush_async, zerobus_arrow_stream_ingest_batch_async,
-    zerobus_arrow_stream_wait_for_offset_async, zerobus_ffi_abi_version, zerobus_ffi_features,
-    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message, zerobus_free_headers,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
+    write_success_result, zerobus_alloc_binary_header_value, zerobus_alloc_cstring,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
+    zerobus_arrow_stream_ingest_batch_async, zerobus_arrow_stream_wait_for_offset_async,
+    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
     zerobus_sdk_builder_token_cache_enabled, zerobus_sdk_builder_token_refresh_buffer_ms,
     zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream,
     zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
@@ -5449,6 +5450,63 @@ fn test_zerobus_free_error_message_valid() {
     let msg = CString::new("Test error").unwrap().into_raw();
     zerobus_free_error_message(msg);
     // If we get here without crashing, test passed
+}
+
+#[test]
+fn test_alloc_binary_header_value_null_input() {
+    assert!(zerobus_alloc_binary_header_value(ptr::null(), 1).is_null());
+}
+
+// Both lengths fail the size checks before the helper reads `data`, so a 1-byte
+// buffer is enough.
+#[test]
+fn test_alloc_binary_header_value_rejects_overflowing_length() {
+    let byte = [0u8];
+    // The encoded length overflows usize.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), usize::MAX).is_null());
+    // The encoded length fits, but the reserve fails.
+    assert!(zerobus_alloc_binary_header_value(byte.as_ptr(), isize::MAX as usize).is_null());
+}
+
+#[test]
+fn test_alloc_binary_header_value_encodes_and_frees() {
+    use base64::Engine as _;
+    let bytes = [0x00, 0x01, 0x02, 0xff];
+    for (data, len, expected) in [
+        (ptr::null(), 0, ""),
+        (bytes.as_ptr(), 0, ""),
+        (bytes.as_ptr(), 1, "AA=="),
+        (bytes.as_ptr(), 2, "AAE="),
+        (bytes.as_ptr(), 3, "AAEC"),
+        (bytes.as_ptr(), 4, "AAEC/w=="),
+    ] {
+        let value = zerobus_alloc_binary_header_value(data, len);
+        assert!(!value.is_null());
+        let encoded = unsafe { CStr::from_ptr(value) }.to_bytes();
+        assert_eq!(encoded, expected.as_bytes());
+        let input: &[u8] = if len == 0 { &[] } else { &bytes[..len] };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            input
+        );
+        let headers = crate::zerobus_alloc_header_array(1);
+        assert!(!headers.is_null());
+        unsafe {
+            headers.write(CHeader {
+                key: zerobus_alloc_cstring(b"x-test-bin".as_ptr(), 10),
+                value,
+            });
+        }
+        let mut out = CHeaders {
+            struct_size: std::mem::size_of::<CHeaders>(),
+            headers,
+            count: 1,
+            error_message: ptr::null_mut(),
+        };
+        zerobus_free_headers(&mut out);
+    }
 }
 
 // ========================================================================

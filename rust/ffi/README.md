@@ -459,10 +459,20 @@ discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
 `struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
 layout: a new field requires a new struct and new functions. Values of keys
 ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
-decodes it. Raw binary is not supported.
+decodes it. Use `zerobus_alloc_binary_header_value(data, len)` to encode raw
+bytes for `CHeader.value`. The helper returns padded base64, including for bytes
+with NUL or non-UTF-8 values. The SDK decodes the value only under a key that
+ends in `-bin`; under other keys it is sent as base64 text. A zero length
+returns an empty string, even for NULL data. NULL data with a nonzero length,
+allocation failure, or length overflow returns NULL. Do not store a NULL value,
+which fails the call with a non-retryable error; set `error_message` instead, as
+in the example below. The SDK frees the result with `zerobus_free_headers`,
+like a value from `zerobus_alloc_cstring`. Raw binary in `CHeader.value` is not
+supported.
 
 This callback returns an empty header set. A real provider can allocate an array
-and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.
+with `zerobus_alloc_header_array`, its strings with `zerobus_alloc_cstring`, and
+`-bin` values with `zerobus_alloc_binary_header_value`.
 
 ```c
 #include <stddef.h>
@@ -478,6 +488,40 @@ static void empty_headers(void *user_data, CHeaders *out) {
     out->count = 0;
     out->error_message = NULL;
     out->struct_size = written;
+}
+```
+
+This callback returns one `-bin` header with raw bytes. On an allocation failure
+it reports a temporary error; the SDK frees the partly filled array with it.
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include "zerobus.h"
+
+static void binary_headers(void *user_data, CHeaders *out) {
+    static const uint8_t trace[] = {0x00, 0xff, 0x0d, 0x0a};
+    static const char key[] = "x-trace-bin";
+    static const char oom[] = "out of memory";
+    (void)user_data;
+    if (out == NULL) return;
+    uintptr_t written = offsetof(CHeaders, error_message) + sizeof(out->error_message);
+    if (out->struct_size < written) return;
+    out->struct_size = written;
+    CHeader *headers = zerobus_alloc_header_array(1);
+    if (headers == NULL) {
+        out->error_message = zerobus_alloc_retryable_error_message(
+            (const uint8_t *)oom, sizeof(oom) - 1);
+        return;
+    }
+    out->headers = headers;
+    out->count = 1;
+    headers[0].key = zerobus_alloc_cstring((const uint8_t *)key, sizeof(key) - 1);
+    headers[0].value = zerobus_alloc_binary_header_value(trace, sizeof(trace));
+    if (headers[0].key == NULL || headers[0].value == NULL) {
+        out->error_message = zerobus_alloc_retryable_error_message(
+            (const uint8_t *)oom, sizeof(oom) - 1);
+    }
 }
 ```
 

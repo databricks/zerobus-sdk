@@ -385,6 +385,9 @@
   `zerobus_sdk_builder_tls_domain_name`, and
   `zerobus_sdk_builder_tls_without_native_roots`. They are additive and keep ABI
   version 5.
+- Added `zerobus_alloc_binary_header_value` to encode raw bytes as padded
+  standard base64 for a `CHeader.value` with a `-bin` key. The SDK frees the
+  result with `zerobus_free_headers`, like a value from `zerobus_alloc_cstring`.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
