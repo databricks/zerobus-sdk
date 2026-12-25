@@ -250,7 +250,7 @@ internal static class ArrowIpc
         MapType value => $"Map<{FormatDataType(value.KeyField.DataType)}, {FormatDataType(value.ValueField.DataType)}, keysSorted: {value.KeySorted}>",
         StructType value => $"Struct<{FormatFields(value.Fields)}>",
         UnionType value => $"Union({value.Mode}, [{string.Join(", ", value.TypeIds)}], {FormatFields(value.Fields)})",
-        DictionaryType value => $"Dictionary<{FormatDataType(value.IndexType)}, {FormatDataType(value.ValueType)}>",
+        DictionaryType value => $"Dictionary<{FormatDataType(value.IndexType)}, {FormatDataType(value.ValueType)}, ordered: {value.Ordered}>",
         _ => type.Name,
     };
 
