@@ -310,15 +310,27 @@ pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> b
     stream.has_ingested_c_data()
 }
 
-/// Recreates an Arrow stream from a snapshot already checked by a binding.
+/// Configuration captured from an Arrow stream for a binding's recreate operation.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
-pub async fn recreate_arrow_stream_from_batches(
+pub struct ArrowRecreateSource(crate::sdk::ArrowRecreateSource);
+
+/// Captures the source configuration without retaining the stream.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub fn capture_arrow_recreate_source(stream: &crate::ZerobusArrowStream) -> ArrowRecreateSource {
+    ArrowRecreateSource(crate::sdk::ArrowRecreateSource::capture(stream))
+}
+
+/// Recreates an Arrow stream from captured configuration and checked batches.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn recreate_arrow_stream_from_source(
     sdk: &crate::ZerobusSdk,
-    stream: &crate::ZerobusArrowStream,
+    source: ArrowRecreateSource,
     batches: Vec<crate::RecordBatch>,
 ) -> crate::ZerobusResult<crate::ZerobusArrowStream> {
-    sdk.recreate_arrow_stream_from_batches(stream, batches)
+    sdk.recreate_arrow_stream_from_source(source.0, batches)
         .await
 }
 

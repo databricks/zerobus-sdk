@@ -1622,9 +1622,11 @@ mod ffi_async_tests {
         zerobus_arrow_stream_wait_for_offset_async, zerobus_free_error_message,
         zerobus_sdk_create_arrow_stream_with_auth_async, zerobus_sdk_free,
         zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
-        CArrowBatchArray, CArrowStream, CResult, CStreamAuth, CStreamAuthKind,
-        ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_INVALID_STATE,
-        ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        zerobus_sdk_recreate_arrow_stream_with_copy,
+        zerobus_sdk_recreate_arrow_stream_with_copy_async, CArrowBatchArray, CArrowStream, CResult,
+        CStreamAuth, CStreamAuthKind, ZEROBUS_ERROR_INVALID_ARGUMENT,
+        ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_INVALID_STATE, ZEROBUS_ERROR_NONE,
+        ZEROBUS_ERROR_STREAM_CLOSED,
     };
 
     use super::ffi_c_data_lifetime_tests::{
@@ -2086,7 +2088,7 @@ mod ffi_async_tests {
     async fn ffi_recreate_rejects_c_data_source_and_open_sync_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
         const ERROR_MESSAGE: &str =
-            "Invalid argument: Cannot recreate an Arrow stream that imported C Data.";
+            "Invalid argument: Cannot recreate an Arrow stream that imported C Data; use zerobus_sdk_recreate_arrow_stream_with_copy or zerobus_sdk_recreate_arrow_stream_with_copy_async.";
 
         let (server, url) = start_mock_flight_server().await?;
         let schema = create_test_arrow_schema();
@@ -2103,6 +2105,7 @@ mod ffi_async_tests {
         flush_ffi_stream(stream).await?;
         wait_for_release_count(array_releases.as_ref(), 1).await;
 
+        let mut copy_recorder = None;
         for closed in [false, true] {
             if closed {
                 close_ffi_stream(stream).await?;
@@ -2112,6 +2115,46 @@ mod ffi_async_tests {
                 array_releases.load(Ordering::SeqCst),
                 schema_releases.load(Ordering::SeqCst),
             );
+            if !closed {
+                let (new_stream, success, code) = tokio::task::spawn_blocking(move || {
+                    let mut result = async_scheduling_result();
+                    let new_stream = zerobus_sdk_recreate_arrow_stream_with_copy(
+                        sdk as *mut _,
+                        stream as *mut _,
+                        &mut result,
+                    );
+                    let code = result.error_code;
+                    let success = result.success;
+                    take_arrow_error_message(&mut result);
+                    (new_stream as usize, success, code)
+                })
+                .await?;
+                assert_eq!(
+                    (new_stream, success, code),
+                    (0, false, ZEROBUS_ERROR_INVALID_STATE)
+                );
+
+                let mut recorder = Recorder::new();
+                let mut result = async_scheduling_result();
+                assert!(zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                    sdk as *mut _,
+                    stream as *mut _,
+                    Some(record_arrow_create_outcome),
+                    recorder.user_data,
+                    &mut result,
+                ));
+                assert_scheduled(&result);
+                let outcome = expect_once(
+                    &mut recorder.receiver,
+                    ArrowAsyncValue::Stream(0),
+                    false,
+                    ZEROBUS_ERROR_INVALID_STATE,
+                )
+                .await;
+                assert!(!outcome.is_retryable);
+                assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+                copy_recorder = Some(recorder);
+            }
             let sync_result = recreate_sync(sdk, stream).await;
             assert_eq!(
                 (sync_result.0, sync_result.1, sync_result.2),
@@ -2152,7 +2195,203 @@ mod ffi_async_tests {
                 )
             );
         }
-        free_ffi_handles(sdk, stream).await;
+        let mut free_done = free_stream_on_thread(stream);
+        wait_free(
+            &mut free_done,
+            "source free must release the recreate guard",
+        )
+        .await;
+        let mut recorder = copy_recorder.expect("open-source callback must be tested");
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+        assert!(recorder.receiver.try_recv().is_err());
+        free_sdk(sdk).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_recreate_with_copy_replays_c_data_sync_async_and_ipc(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (use_c_data, asynchronous) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let (server, url) = start_mock_flight_server().await?;
+            server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                            ack_up_to_records: 1,
+                        },
+                        MockFlightResponse::Error {
+                            status: Status::invalid_argument("terminal recreate copy test failure"),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let schema = create_test_arrow_schema();
+            let mut options = default_arrow_options();
+            options.recovery = false;
+            let (sdk, source) =
+                create_ffi_stream_with(url, Arc::clone(&schema), empty_headers, options)
+                    .await
+                    .map_err(|e| e.0)?;
+
+            let first =
+                create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("acknowledged")]);
+            if use_c_data {
+                let (array, schema_ffi) = exported_counting_batch(
+                    first,
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                );
+                assert_eq!(ingest_ffi_batch(source, array, schema_ffi).await?, 0);
+            } else {
+                ingest_ffi_ipc_batch(source, batch_ipc_bytes(&first)).await?;
+            }
+            flush_ffi_stream(source).await?;
+
+            let unacked = create_test_record_batch(
+                Arc::clone(&schema),
+                vec![2],
+                vec![Some("unacknowledged")],
+            );
+            let unacked_releases = Arc::new(AtomicUsize::new(0));
+            let unacked_schema_releases = Arc::new(AtomicUsize::new(0));
+            if use_c_data {
+                let (array, schema_ffi) = exported_counting_batch(
+                    unacked,
+                    Arc::clone(&unacked_releases),
+                    Arc::clone(&unacked_schema_releases),
+                );
+                assert_eq!(ingest_ffi_batch(source, array, schema_ffi).await?, 1);
+            } else {
+                ingest_ffi_ipc_batch(source, batch_ipc_bytes(&unacked)).await?;
+            }
+            assert!(flush_ffi_stream(source).await.is_err());
+            assert!(close_ffi_stream(source).await.is_err());
+
+            // Freeze the mock's delayed ACK until after the foreign source is freed.
+            server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::BatchAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 3_600_000,
+                        ack_up_to_records: 1,
+                    }],
+                )
+                .await;
+            let ack_armed = server.delayed_ack_armed();
+            tokio::time::pause();
+            let recreated = crate::utils::run_with_paused_time_watchdog_timeout(
+                async {
+                    let recreated = if asynchronous {
+                        let mut recorder = Recorder::new();
+                        let mut result = async_scheduling_result();
+                        assert!(zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                            sdk as *mut _,
+                            source as *mut _,
+                            Some(record_arrow_create_outcome),
+                            recorder.user_data,
+                            &mut result,
+                        ));
+                        assert_scheduled(&result);
+
+                        // Free may start as soon as scheduling returns. The recreate
+                        // task retains the source until its IPC copy is complete.
+                        free_stream_on_thread(source)
+                            .recv()
+                            .await
+                            .expect("source free thread failed");
+
+                        let outcome = recorder
+                            .receiver
+                            .recv()
+                            .await
+                            .expect("recreate callback did not send an outcome");
+                        assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+                        assert!(outcome.success && !outcome.is_retryable);
+                        assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
+                        let ArrowAsyncValue::Stream(stream) = outcome.value else {
+                            panic!("expected recreated stream")
+                        };
+                        stream
+                    } else {
+                        let (stream, success, retryable, code, message) =
+                            tokio::task::spawn_blocking(move || {
+                                let mut result = async_scheduling_result();
+                                let stream = zerobus_sdk_recreate_arrow_stream_with_copy(
+                                    sdk as *mut _,
+                                    source as *mut _,
+                                    &mut result,
+                                );
+                                let message = take_arrow_error_message(&mut result);
+                                (
+                                    stream as usize,
+                                    result.success,
+                                    result.is_retryable,
+                                    result.error_code,
+                                    message,
+                                )
+                            })
+                            .await?;
+                        assert!(success, "{message:?}");
+                        assert!(!retryable);
+                        assert_eq!(code, ZEROBUS_ERROR_NONE);
+                        assert_ne!(stream, 0);
+                        free_stream_on_thread(source)
+                            .recv()
+                            .await
+                            .expect("source free thread failed");
+                        stream
+                    };
+
+                    ack_armed.notified().await;
+                    if use_c_data {
+                        assert_eq!(
+                            unacked_releases.load(Ordering::SeqCst),
+                            1,
+                            "free must release the source while the replacement awaits its ACK"
+                        );
+                        assert_eq!(unacked_schema_releases.load(Ordering::SeqCst), 1);
+                    }
+                    tokio::time::advance(Duration::from_secs(3600)).await;
+                    Ok::<_, Box<dyn std::error::Error>>(recreated)
+                },
+                Duration::from_secs(20),
+            )
+            .await?;
+            tokio::time::resume();
+            flush_ffi_stream(recreated).await?;
+            let received: Vec<_> = server
+                .get_decoded_utf8_columns()
+                .await
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            assert_eq!(
+                received
+                    .iter()
+                    .filter(|value| *value == "acknowledged")
+                    .count(),
+                1,
+                "source should deliver the acknowledged batch once"
+            );
+            assert_eq!(
+                received
+                    .iter()
+                    .filter(|value| *value == "unacknowledged")
+                    .count(),
+                2,
+                "source and recreate should deliver the unacknowledged batch"
+            );
+            close_ffi_stream(recreated).await?;
+            free_ffi_handles(sdk, recreated).await;
+        }
         Ok(())
     }
 
@@ -2193,6 +2432,80 @@ mod ffi_async_tests {
 
     extern "C" fn free_recreate_header_gate(user_data: *mut c_void) {
         drop(unsafe { Arc::from_raw(user_data as *const RecreateHeaderGate) });
+    }
+
+    #[tokio::test]
+    async fn ffi_async_copy_source_free_finishes_before_recreate_auth(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (server, url) = start_mock_flight_server().await?;
+        server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::Error {
+                    status: Status::invalid_argument("source failure"),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let (reached, reached_rx) = mpsc::sync_channel(1);
+        let gate = Arc::new(RecreateHeaderGate {
+            calls: AtomicUsize::new(0),
+            reached,
+            released: (Mutex::new(false), Condvar::new()),
+        });
+        let _gate_guard = RecreateHeaderGateGuard(Arc::clone(&gate));
+        let mut options = default_arrow_options();
+        options.recovery = false;
+        let (sdk, source) = create_ffi_stream_with_user_data(
+            url,
+            Arc::clone(&schema),
+            gated_recreate_headers,
+            Arc::into_raw(Arc::clone(&gate)) as usize,
+            free_recreate_header_gate,
+            options,
+        )
+        .await
+        .map_err(|error| error.0)?;
+        let releases = Arc::new(AtomicUsize::new(0));
+        let batch = create_test_record_batch(schema, vec![1], vec![Some("replayed")]);
+        let (array, ffi_schema) =
+            exported_counting_batch(batch, Arc::clone(&releases), Arc::new(AtomicUsize::new(0)));
+        ingest_ffi_batch(source, array, ffi_schema).await?;
+        assert!(flush_ffi_stream(source).await.is_err());
+        assert!(close_ffi_stream(source).await.is_err());
+
+        let mut recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_sdk_recreate_arrow_stream_with_copy_async(
+            sdk as *mut _,
+            source as *mut _,
+            Some(record_arrow_create_outcome),
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        tokio::task::spawn_blocking(move || reached_rx.recv_timeout(Duration::from_secs(5)))
+            .await??;
+        let mut free_done = free_stream_on_thread(source);
+        wait_free(
+            &mut free_done,
+            "source free must not wait for recreate auth",
+        )
+        .await;
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(recorder.calls.load(Ordering::SeqCst), 0);
+        gate.release();
+        let outcome = next_outcome(&mut recorder.receiver).await;
+        assert!(outcome.success && !outcome.is_retryable);
+        let ArrowAsyncValue::Stream(recreated) = outcome.value else {
+            panic!("expected recreated stream")
+        };
+        assert_ne!(recreated, 0);
+        flush_ffi_stream(recreated).await?;
+        close_ffi_stream(recreated).await?;
+        free_ffi_handles(sdk, recreated).await;
+        Ok(())
     }
 
     #[tokio::test]
