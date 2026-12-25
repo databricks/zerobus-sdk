@@ -86,7 +86,8 @@ sealed class AckLogger : IAckCallback
 - Do not call the owning stream from a callback. Do not call a synchronous SDK method from a
   callback, on any stream. Hand that work to another thread. Do not wait in a callback for
   anything the closing or disposing thread holds. Dispose waits for a callback that is already
-  running; a callback can still run after close returns.
+  running; a callback can still run after close returns. `RecreateStream` does not wait for a
+  running callback of the source stream.
 - An exception thrown by a callback is caught, reported through the configured SDK logger when
   set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
 - The SDK keeps the callback alive until the stream is disposed. A callback that references its
@@ -94,7 +95,9 @@ sealed class AckLogger : IAckCallback
   that serves more than one stream, as with a reused options object or a recreated stream, can
   be called by those streams at the same time. Make it thread-safe.
 - `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
-  from 0. On a stream failure, `OnError` runs for each pending ingest submission; one batch is
+  from 0, and callbacks of the source stream can still run after `RecreateStream` returns, so an
+  offset alone does not say which stream it belongs to. Use `Flush` or `WaitForOffset` on the
+  replacement to confirm its records. On a stream failure, `OnError` runs for each pending ingest submission; one batch is
   one submission. `RecreateStream` replays those records, so an `OnError` does not always mean
   the records were lost.
 - Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open

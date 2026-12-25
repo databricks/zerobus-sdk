@@ -11,8 +11,12 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// The SDK calls these methods on one of its runtime threads, in offset order per stream, one
-/// call at a time per stream. A recreated stream starts its offsets again at zero. On a stream
-/// failure, <see cref="OnError"/> runs for each pending ingest submission; one batch is one
+/// call at a time per stream. A recreated stream starts its offsets again at zero, and callbacks
+/// of the source stream can still run after
+/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> returns, so an offset alone does not
+/// say which stream it belongs to. Call <see cref="TypedZerobusStream.Flush()"/> or
+/// <see cref="TypedZerobusStream.WaitForOffset(long)"/> on the replacement to confirm its records.
+/// On a stream failure, <see cref="OnError"/> runs for each pending ingest submission; one batch is one
 /// submission. <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> replays those records,
 /// so an error does not always mean that the records were lost. Keep the
 /// callbacks short. A slow callback delays later callbacks of that stream. The threads are shared
@@ -35,6 +39,7 @@ namespace Databricks.Zerobus;
 /// callback, on any stream. Hand that work to another thread. Do not wait for anything that the
 /// thread closing or disposing the stream holds: dispose and the finalizer wait for a running
 /// callback, so either can block them. A running callback can still run after close returns.
+/// Recreating a stream does not wait for a running callback of the source stream.
 /// </para>
 /// <para>
 /// An exception thrown by a callback is caught by the SDK, reported through the configured SDK
