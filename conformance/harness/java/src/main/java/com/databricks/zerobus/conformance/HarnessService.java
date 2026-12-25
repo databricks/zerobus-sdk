@@ -5,8 +5,10 @@ import com.databricks.zerobus.HeadersProvider;
 import com.databricks.zerobus.NonRetriableException;
 import com.databricks.zerobus.ZerobusArrowStream;
 import com.databricks.zerobus.ZerobusException;
+import com.databricks.zerobus.ZerobusJsonStream;
 import com.databricks.zerobus.ZerobusProtoStream;
 import com.databricks.zerobus.ZerobusSdk;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.InvalidProtocolBufferException;
@@ -46,6 +48,7 @@ import zerobus.conformance.harness.TestHarnessOuterClass.IngestRecordsRequest;
 import zerobus.conformance.harness.TestHarnessOuterClass.IngestRecordsResponse;
 import zerobus.conformance.harness.TestHarnessOuterClass.Protocol;
 import zerobus.conformance.harness.TestHarnessOuterClass.RecordFormat;
+import zerobus.conformance.harness.TestHarnessOuterClass.Unwired;
 import zerobus.conformance.harness.TestHarnessOuterClass.SdkError;
 
 /**
@@ -89,6 +92,11 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
     final ZerobusSdk sdk;
     /** Serializes all SDK calls on this stream (the Java SDK is not thread-safe). */
     final Object lock = new Object();
+    /**
+     * A pre-encoded proto stream: ingest forwards record_bytes to the SDK's byte-based ingest
+     * unchanged, not record_json. Only a proto stream sets it.
+     */
+    boolean preencoded;
 
     StreamEntry(ZerobusSdk sdk) {
       this.sdk = sdk;
@@ -99,6 +107,20 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
 
     /** Queues a batch through the SDK's batch ingest. An empty batch gets no offset. */
     abstract Optional<Long> ingestBatch(List<String> recordJsons) throws ZerobusException;
+
+    /** Queues one pre-encoded proto record. Only a proto stream supports this. */
+    long ingestBytes(ByteString payload) throws ZerobusException {
+      throw Status.INVALID_ARGUMENT
+          .withDescription("pre-encoded bytes ingest is only valid on a proto/gRPC stream")
+          .asRuntimeException();
+    }
+
+    /** Queues a batch of pre-encoded proto records. Only a proto stream supports this. */
+    Optional<Long> ingestBytesBatch(List<ByteString> payloads) throws ZerobusException {
+      throw Status.INVALID_ARGUMENT
+          .withDescription("pre-encoded bytes ingest is only valid on a proto/gRPC stream")
+          .asRuntimeException();
+    }
 
     abstract void waitForOffset(long offset) throws ZerobusException;
 
@@ -153,6 +175,21 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
       return stream.ingestRecordsOffset(messages);
     }
 
+    @Override
+    long ingestBytes(ByteString payload) throws ZerobusException {
+      // The SDK sends the pre-encoded proto bytes unchanged (ZerobusProtoStream's byte[] overload).
+      return stream.ingestRecordOffset(payload.toByteArray());
+    }
+
+    @Override
+    Optional<Long> ingestBytesBatch(List<ByteString> payloads) throws ZerobusException {
+      List<byte[]> encoded = new ArrayList<>(payloads.size());
+      for (ByteString payload : payloads) {
+        encoded.add(payload.toByteArray());
+      }
+      return stream.ingestRecordsOffset(encoded);
+    }
+
     private Message toMessage(String recordJson) {
       try {
         return Records.toMessage(descriptor, recordJson);
@@ -163,6 +200,42 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
       } catch (RuntimeException e) {
         throw new HarnessFault(e);
       }
+    }
+
+    @Override
+    void waitForOffset(long offset) throws ZerobusException {
+      stream.waitForOffset(offset);
+    }
+
+    @Override
+    void flush() throws ZerobusException {
+      stream.flush();
+    }
+
+    @Override
+    void closeStream() throws ZerobusException {
+      stream.close();
+    }
+  }
+
+  /** {@code PROTOCOL_GRPC} + {@code RECORD_FORMAT_JSON}: the SDK ingests the record string as-is. */
+  static final class JsonStreamEntry extends StreamEntry {
+    final ZerobusJsonStream stream;
+
+    JsonStreamEntry(ZerobusSdk sdk, ZerobusJsonStream stream) {
+      super(sdk);
+      this.stream = stream;
+    }
+
+    @Override
+    long ingest(String recordJson) throws ZerobusException {
+      // Queue only. The SDK validates and encodes the record string itself.
+      return stream.ingestRecordOffset(recordJson);
+    }
+
+    @Override
+    Optional<Long> ingestBatch(List<String> recordJsons) throws ZerobusException {
+      return stream.ingestRecordsOffset(recordJsons);
     }
 
     @Override
@@ -301,14 +374,34 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
     try {
       checkSliceSupported(req.getProtocol(), req.getFormat());
 
+      // Fail closed on an object-encoding mode the harness does not wire: the Java JSON path
+      // ingests the record string as-is (no native-object path). Proto object encoding is wired
+      // (protoOpener). Answer Unwired; the orchestrator checks it against its capability table.
+      if (req.getFormat() == RecordFormat.RECORD_FORMAT_JSON && req.getJsonAsObject()) {
+        out.onNext(
+            CreateStreamResponse.newBuilder()
+                .setUnwired(
+                    Unwired.newBuilder()
+                        .setReason("Java JSON ingest takes the record string as-is, no native-object path"))
+                .build());
+        out.onCompleted();
+        return;
+      }
+
       logger.info(
           "CreateStream protocol={} endpoint={} table={}",
           req.getProtocol(),
           req.getServerEndpoint(),
           req.getTablePath());
       // Harness-side schema decoding runs first. A failure here is a harness fault (gRPC status).
-      StreamOpener opener =
-          req.getProtocol() == Protocol.PROTOCOL_ARROW_FLIGHT ? arrowOpener(req) : protoOpener(req);
+      StreamOpener opener;
+      if (req.getProtocol() == Protocol.PROTOCOL_ARROW_FLIGHT) {
+        opener = arrowOpener(req);
+      } else if (req.getFormat() == RecordFormat.RECORD_FORMAT_JSON) {
+        opener = jsonOpener(req);
+      } else {
+        opener = protoOpener(req);
+      }
 
       // From here on the calls are the SDK's: anything it throws is its rejection, sent in-band.
       // Building the test SDK is harness setup, not the action under test: a failure (e.g. a JNI
@@ -359,16 +452,33 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
   private static StreamOpener protoOpener(CreateStreamRequest req)
       throws InvalidProtocolBufferException, DescriptorValidationException {
     Descriptor descriptor = Records.messageDescriptor(req.getFileDescriptorProtoBytes());
+    return sdk -> {
+      ProtoStreamEntry entry =
+          new ProtoStreamEntry(
+              sdk,
+              awaitStream(
+                  sdk.streamBuilder()
+                      .table(req.getTablePath())
+                      .headersProvider(NO_AUTH_HEADERS)
+                      .compiledProto(descriptor.toProto())
+                      .build()),
+              descriptor);
+      entry.preencoded = req.getPreencoded();
+      return entry;
+    };
+  }
+
+  /** The returned opener opens the gRPC JSON stream; the SDK takes the record string as-is. */
+  private static StreamOpener jsonOpener(CreateStreamRequest req) {
     return sdk ->
-        new ProtoStreamEntry(
+        new JsonStreamEntry(
             sdk,
             awaitStream(
                 sdk.streamBuilder()
                     .table(req.getTablePath())
                     .headersProvider(NO_AUTH_HEADERS)
-                    .compiledProto(descriptor.toProto())
-                    .build()),
-            descriptor);
+                    .json()
+                    .build()));
   }
 
   /** Decodes the Arrow schema from IPC; the returned opener opens the Arrow Flight stream. */
@@ -437,7 +547,10 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
   public void ingestRecord(IngestRecordRequest req, StreamObserver<IngestRecordResponse> out) {
     try {
       StreamEntry entry = lookup(req.getStreamId());
-      SdkReply<Long> reply = callLocked(entry, () -> entry.ingest(req.getRecordJson()));
+      SdkReply<Long> reply =
+          callLocked(
+              entry,
+              () -> entry.preencoded ? entry.ingestBytes(req.getRecordBytes()) : entry.ingest(req.getRecordJson()));
       IngestRecordResponse.Builder response = IngestRecordResponse.newBuilder();
       if (reply.error != null) {
         response.setError(reply.error);
@@ -461,7 +574,12 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
     try {
       StreamEntry entry = lookup(req.getStreamId());
       SdkReply<Optional<Long>> reply =
-          callLocked(entry, () -> entry.ingestBatch(req.getRecordJsonList()));
+          callLocked(
+              entry,
+              () ->
+                  entry.preencoded
+                      ? entry.ingestBytesBatch(req.getRecordBytesList())
+                      : entry.ingestBatch(req.getRecordJsonList()));
       IngestRecordsResponse.Builder response = IngestRecordsResponse.newBuilder();
       if (reply.error != null) {
         response.setError(reply.error);
@@ -593,10 +711,7 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
       return;
     }
     if (protocol == Protocol.PROTOCOL_GRPC && format == RecordFormat.RECORD_FORMAT_JSON) {
-      // Valid pairing. The SDK has ZerobusJsonStream; this harness has no JSON stream path yet.
-      throw Status.UNIMPLEMENTED
-          .withDescription("GRPC + JSON is not implemented in the Java harness yet")
-          .asRuntimeException();
+      return;
     }
     if (protocol == Protocol.PROTOCOL_GRPC && format == RecordFormat.RECORD_FORMAT_AVRO) {
       // Valid pairing. The SDK has ZerobusAvroStream; this harness has no Avro stream path yet.

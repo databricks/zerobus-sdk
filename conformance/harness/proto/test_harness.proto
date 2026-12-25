@@ -6,6 +6,13 @@ syntax = "proto3";
 // Error model: every RPC returns OK. When the SDK under test rejects an action, the
 // response's SdkError is set; otherwise it is absent. A non-OK gRPC status means the
 // harness process itself failed, which the orchestrator treats as an infra error.
+//
+// CreateStream has a fourth outcome, Unwired: the harness wires no code path for the
+// requested (format, mode) on this SDK -- json_as_object on a string-only SDK, or an
+// object proto stream on a bytes-only SDK. It differs from SdkError (the SDK rejects a
+// valid request) and from a crash. A harness MUST answer Unwired for a mode it does not
+// wire, and MUST NOT take another path. The orchestrator checks the answer against its
+// capability table.
 package zerobus.conformance.harness;
 
 service TestHarness {
@@ -60,11 +67,27 @@ message CreateStreamRequest {
   bytes file_descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
   string avro_schema_json = 6;       // AVRO: Avro writer schema JSON
   bytes arrow_schema_ipc = 7;        // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
+  // JSON only: deliver each record to the SDK as a native object (Rust JsonValue, Python dict,
+  // TypeScript object), so the SDK serializes it. Default (false) sends the record_json string to
+  // the SDK's string ingest. A string-only SDK answers Unwired. Other formats ignore it.
+  bool json_as_object = 8;
+  // Pre-encoded proto stream: the orchestrator sends each record's proto wire bytes in
+  // record_bytes and the harness forwards them to the SDK's byte-based ingest. Default (false)
+  // sends the record as record_json for the harness/SDK to encode. PROTO/gRPC only.
+  bool preencoded = 9;
+}
+
+// The harness wires no code path for the requested (format, mode) on this SDK. Presence (like
+// SdkError) marks the outcome; reason is free text for logs, since the orchestrator knows the
+// mode it requested. Set it instead of taking another path.
+message Unwired {
+  string reason = 1;
 }
 
 message CreateStreamResponse {
-  string stream_id = 1;  // harness-local stream handle (unset when error is set)
+  string stream_id = 1;  // harness-local stream handle (unset when error or unwired is set)
   SdkError error = 2;
+  Unwired unwired = 3;   // the harness has no code path for the requested mode (see top comment)
 }
 
 message IngestRecordRequest {
@@ -73,13 +96,11 @@ message IngestRecordRequest {
   // record type and submits it via the SDK.
   // Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
   string record_json = 2;
-  // Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
-  // whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
-  // message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
-  // the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
-  // encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
-  // record_json otherwise -- not by checking which one is set, since record_bytes is empty for
-  // an all-default record (proto3 omits an empty bytes field).
+  // Pre-encoded record payload (proto wire bytes), supplied instead of record_json on a
+  // pre-encoded proto stream (CreateStreamRequest.preencoded). The harness forwards these bytes
+  // to the SDK's byte-based ingest and never encodes. The preencoded flag picks the field -- not
+  // a check of which one is set, since record_bytes is empty for an all-default record (proto3
+  // omits an empty bytes field).
   bytes record_bytes = 3;
 }
 
@@ -93,8 +114,8 @@ message IngestRecordsRequest {
   // Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
   repeated string record_json = 2;
   // Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
-  // record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
-  // The stream's format picks the field, not a check of which one is set.
+  // record_json on a pre-encoded proto stream (see IngestRecordRequest and
+  // CreateStreamRequest.preencoded). The stream's preencoded flag picks the field.
   repeated bytes record_bytes = 3;
 }
 

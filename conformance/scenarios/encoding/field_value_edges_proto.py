@@ -1,10 +1,9 @@
-"""Proto value-edge scenarios over gRPC, all on all_types_record: empty record, int32 and int64
-boundaries, floating point, decimal, bool, binary, temporal, array, map, struct, variant, unicode
-strings, null-vs-unset and a rejected lone surrogate.
+"""Proto value-edge scenarios over gRPC, all on all_types_record.
 
-Each scenario ingests record objects and asserts the record counts and the exact proto wire bytes.
-On cpp and purego the harness encodes the record, so there the byte check tests the harness's protobuf
-library, not the SDK. .NET proto takes only pre-encoded bytes, so it is N-A here.
+Each scenario ingests record objects and checks the count and the exact proto wire bytes. The SDK
+encodes the object to proto: rust, python, typescript and java run the body. .NET, C++ and pure-Go
+take only pre-encoded bytes, so they answer unwired -- a proven-absence PASS -- and the
+bytes-ingestion suite covers their proto path.
 """
 
 from zerobus_test_runner import gate, scenario
@@ -15,7 +14,7 @@ PROTO = gate(formats=["proto"], transports=["grpc"])
 
 _INT64_IDS = [0, -1, 2**53 - 1, 2**53 + 1, -(2**63), 2**63 - 1]
 # Empty, precomposed é, euro, emoji, embedded NUL, decomposed é (e + combining acute), bare combining
-# acute. Escapes keep an editor from re-normalizing the decomposed form.
+# acute. The escapes stop an editor normalizing the decomposed form.
 _MESSAGES = ["", "\u00e9", "\u20ac", "\U0001f600", "a\x00b", "e\u0301", "\u0301"]
 
 
@@ -24,7 +23,7 @@ def _encoder() -> ProtoEncoder:
 
 
 def _typed(s, recs):
-    """Ingest records on all_types_record, then assert counts and exact proto wire bytes per record."""
+    """Ingest the records, then check the count and the exact proto wire bytes per record."""
     enc = _encoder()
     st = s.sdk.create_stream(schema="all_types_record")
     refs = [s.sdk.ingest(st, r) for r in recs]
@@ -79,16 +78,10 @@ def null_vs_unset(s):
     )
 
 
-# A lone surrogate (unpaired UTF-16 half) can't be a proto3 string. On these four SDKs the harness's
-# protobuf-JSON parse refuses it before the SDK, so nothing reaches the wire -- that is what this
-# checks. typescript and java pass it to the SDK and mis-handle it today, so they are excluded until
-# fixed.
-REJECTS_SURROGATE = gate(
-    formats=["proto"], transports=["grpc"], sdks=["rust", "python", "purego", "cpp"]
-)
-
-
-@scenario(applies=REJECTS_SURROGATE)
+# A lone surrogate (unpaired UTF-16 half) is not a valid proto3 string. .NET, C++ and pure-Go take
+# pre-encoded bytes, so they answer unwired -- a proven-absence PASS. rust and python reject it in the
+# harness protobuf-JSON parse. typescript and java pass it to the SDK, which mishandles it, so they FAIL.
+@scenario(applies=PROTO)
 def lone_surrogate_rejected(s):
     st = s.sdk.create_stream(schema="all_types_record")
     s.sdk.ingest(st, {"string_col": "\ud800"})
@@ -167,8 +160,8 @@ def array_values(s):
     )
 
 
-# MAP<STRING, LONG>. One entry only: proto map wire order is unspecified, so a multi-entry map is not
-# byte-stable across encoders.
+# MAP<STRING, LONG>, one entry only: proto map wire order is unspecified, so a multi-entry map is not
+# byte-stable.
 @scenario(applies=PROTO)
 def map_values(s):
     _typed(s, [{"map_col": {}}, {"map_col": {"k": 9}}])

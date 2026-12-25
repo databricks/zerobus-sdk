@@ -36,8 +36,6 @@ import (
 type streamEntry struct {
 	sdk    *zerobus.SDK
 	stream *zerobus.Stream
-	// desc is the proto message descriptor; nil for JSON streams.
-	desc   protoreflect.MessageDescriptor
 	format pb.RecordFormat
 }
 
@@ -129,17 +127,6 @@ func sdkError(err error) *pb.SdkError {
 	return &pb.SdkError{Message: err.Error(), Retryable: zerobus.Retryable(err)}
 }
 
-// encodePayload turns one canonical record_json into the SDK's native payload: the
-// record bytes unchanged for a JSON stream, serialized protobuf for a proto stream. A
-// failure here is a harness-side conversion error (the record does not match the
-// schema), so the caller reports it as a gRPC status, not an SdkError.
-func (e *streamEntry) encodePayload(recordJSON string) ([]byte, error) {
-	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
-		return jsonRecordPayload(recordJSON), nil
-	}
-	return encodeProtoRecord(e.desc, recordJSON)
-}
-
 // noAuthHeadersProvider sends no auth metadata. The mock checks no credentials.
 // (purego's NewStaticHeadersProvider rejects an empty map, so it cannot be used.)
 type noAuthHeadersProvider struct{}
@@ -164,9 +151,32 @@ func abandon(sdk *zerobus.SDK, st *zerobus.Stream) {
 	}
 }
 
+// unwiredMode returns a reason when the requested object-encoding mode has no pure-Go code path,
+// or "" when the create may proceed. The pure-Go proto ingest takes pre-encoded bytes (no object
+// message), and JSON is a string pass-through.
+func unwiredMode(req *pb.CreateStreamRequest) string {
+	switch req.GetFormat() {
+	case pb.RecordFormat_RECORD_FORMAT_PROTO:
+		if !req.GetPreencoded() {
+			return "pure-Go proto ingest takes pre-encoded bytes, not an object message"
+		}
+	case pb.RecordFormat_RECORD_FORMAT_JSON:
+		if req.GetJsonAsObject() {
+			return "pure-Go JSON ingest is a string pass-through, no native-object path"
+		}
+	}
+	return ""
+}
+
 func (h *harnessService) CreateStream(_ context.Context, req *pb.CreateStreamRequest) (*pb.CreateStreamResponse, error) {
 	if err := checkSliceSupported(req.GetProtocol(), req.GetFormat()); err != nil {
 		return nil, err
+	}
+
+	// Fail closed on an object-encoding mode this SDK does not wire. Answer Unwired; the
+	// orchestrator checks it against its capability table.
+	if reason := unwiredMode(req); reason != "" {
+		return &pb.CreateStreamResponse{Unwired: &pb.Unwired{Reason: reason}}, nil
 	}
 
 	// WithWaitForReady makes the first stream open complete before CreateStream returns. So a
@@ -210,7 +220,7 @@ func (h *harnessService) CreateStream(_ context.Context, req *pb.CreateStreamReq
 
 	streamID := fmt.Sprintf("stream-%d", h.nextID.Add(1)-1)
 	h.mu.Lock()
-	h.streams[streamID] = &streamEntry{sdk: sdk, stream: st, desc: desc, format: req.GetFormat()}
+	h.streams[streamID] = &streamEntry{sdk: sdk, stream: st, format: req.GetFormat()}
 	h.mu.Unlock()
 
 	return &pb.CreateStreamResponse{StreamId: streamID}, nil
@@ -222,9 +232,13 @@ func (h *harnessService) IngestRecord(_ context.Context, req *pb.IngestRecordReq
 		return nil, err
 	}
 
-	payload, err := e.encodePayload(req.GetRecordJson())
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+	var payload []byte
+	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
+		payload = jsonRecordPayload(req.GetRecordJson())
+	} else {
+		// Pure-Go proto ingest takes only pre-encoded wire bytes: the orchestrator encodes and
+		// sends them in record_bytes; the harness forwards them unchanged.
+		payload = req.GetRecordBytes()
 	}
 
 	offset, err := e.stream.IngestRecordOffsetContext(sdkCtx(), payload)
@@ -244,17 +258,21 @@ func (h *harnessService) IngestRecords(_ context.Context, req *pb.IngestRecordsR
 
 	// The SDK answers an empty batch with offset -1 and no error. That sentinel is not
 	// an offset, so the harness rejects the request rather than returning it.
-	if len(req.GetRecordJson()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "record_json must not be empty")
-	}
-
-	payloads := make([][]byte, 0, len(req.GetRecordJson()))
-	for i, rj := range req.GetRecordJson() {
-		p, err := e.encodePayload(rj)
-		if err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "record %d: %v", i, err)
+	var payloads [][]byte
+	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
+		if len(req.GetRecordJson()) == 0 {
+			return nil, status.Error(codes.InvalidArgument, "record_json must not be empty")
 		}
-		payloads = append(payloads, p)
+		payloads = make([][]byte, 0, len(req.GetRecordJson()))
+		for _, rj := range req.GetRecordJson() {
+			payloads = append(payloads, jsonRecordPayload(rj))
+		}
+	} else {
+		// Proto: the records arrive pre-encoded in record_bytes; the harness forwards them unchanged.
+		if len(req.GetRecordBytes()) == 0 {
+			return nil, status.Error(codes.InvalidArgument, "record_bytes must not be empty")
+		}
+		payloads = req.GetRecordBytes()
 	}
 
 	offset, err := e.stream.IngestRecordsOffsetContext(sdkCtx(), payloads)

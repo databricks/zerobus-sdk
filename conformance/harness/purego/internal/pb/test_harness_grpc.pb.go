@@ -10,6 +10,13 @@
 // Error model: every RPC returns OK. When the SDK under test rejects an action, the
 // response's SdkError is set; otherwise it is absent. A non-OK gRPC status means the
 // harness process itself failed, which the orchestrator treats as an infra error.
+//
+// CreateStream has a fourth outcome, Unwired: the harness wires no code path for the
+// requested (format, mode) on this SDK -- json_as_object on a string-only SDK, or an
+// object proto stream on a bytes-only SDK. It differs from SdkError (the SDK rejects a
+// valid request) and from a crash. A harness MUST answer Unwired for a mode it does not
+// wire, and MUST NOT take another path. The orchestrator checks the answer against its
+// capability table.
 
 package pb
 

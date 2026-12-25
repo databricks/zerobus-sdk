@@ -2,7 +2,7 @@
 
 import json
 
-from zerobus_test_runner.clients import SdkFault
+from zerobus_test_runner.clients import CreateResult, SdkFault, Unparsed
 from zerobus_test_runner.errors import HarnessError
 
 
@@ -21,12 +21,14 @@ class FakeHarness:
         sdk_fault_on: str = "",
         retryable: bool = False,
         message: str = "sdk error (fake)",
+        unwired_create: str = "",
     ):
         self.calls: list = []
         self._fail_on = fail_on
         self._fail_code = fail_code
         self._sdk_fault_on = sdk_fault_on
         self._fault = SdkFault(message, retryable)
+        self._unwired_create = unwired_create
         self._next_offset = 0
 
     def _check(self, name):
@@ -45,7 +47,7 @@ class FakeHarness:
     async def create_stream(self, **kw):
         self._check("create_stream")
         self.calls.append(("create_stream", kw))
-        return "stream-A", self._fault_for("create_stream")
+        return CreateResult("stream-A", self._fault_for("create_stream"), self._unwired_create or None)
 
     async def ingest_record(self, stream_id, record_json="", *, record_bytes=None):
         self._check("ingest_record")
@@ -86,6 +88,20 @@ class FakeMock:
     def __init__(self, **values):
         self.values = values
         self.calls: list = []
+
+    async def captured_record_json(self, stream_id="", offset=0):
+        """Like the real client: parse the canned bytes to JSON, an Unparsed sentinel on invalid
+        JSON, or None when nothing was captured."""
+        self.calls.append(("captured_record_json", {"stream_id": stream_id, "offset": offset}))
+        raw = self.values.get("captured_record_bytes")
+        if callable(raw):
+            raw = raw(stream_id=stream_id, offset=offset)
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return Unparsed(raw)
 
     def __getattr__(self, name):
         if name.startswith("__"):
