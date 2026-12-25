@@ -32,7 +32,7 @@ arrow-ipc = { workspace = true, features = ["lz4", "zstd"] }
 [features]
 default = []
 # Avro (Beta). Enable only with `-p zerobus-jni` so it isn't unified onto the FFI crate.
-# Requires Rust 1.88 (via `apache-avro` 0.22), above this crate's declared `rust-version`.
+# Requires Rust 1.89 (via `apache-avro` 0.23), above this crate's declared `rust-version`.
 avro = ["databricks-zerobus-ingest-sdk/avro"]
 test-helpers = ["databricks-zerobus-ingest-sdk/test-hooks"]
 # TESTING ONLY (conformance harness): enables plaintext `nativeCreateNoTls`. Off by default,

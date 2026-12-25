@@ -55,11 +55,15 @@
 
 ### New Features and Improvements
 
+- Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
+  and encode JSON records without a generated protobuf class.
+
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
   with `Convert.ToBase64String`. The SDK sends the decoded bytes. A value that is
   not valid base64 fails with a non-retryable `ZerobusException`
   (`InvalidArgument`). A key that ends in `-Bin` or `-BIN` fails the same way.
+
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both
@@ -416,6 +420,8 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+- Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
+  `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

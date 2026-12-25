@@ -2953,6 +2953,548 @@ fn test_builder_disable_tls_for_plain_http() {
     zerobus_sdk_free(sdk);
 }
 
+fn new_tls_builder(endpoint: &str) -> *mut crate::CZerobusSdkBuilder {
+    let endpoint = CString::new(endpoint).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    builder
+}
+
+/// Runs one TLS setter and checks that it succeeds.
+fn tls_set(call: impl FnOnce(&mut CResult) -> bool) {
+    let mut result = unwritten_result();
+    assert!(call(&mut result));
+    assert!(result.success);
+}
+
+/// Turns the system CA certificates off and checks the mock's `localhost` name.
+fn tls_roots_off_localhost(builder: *mut crate::CZerobusSdkBuilder) {
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    let domain = CString::new("localhost").unwrap();
+    tls_set(|r| crate::zerobus_sdk_builder_tls_domain_name(builder, domain.as_ptr(), r));
+}
+
+/// Trusts only `ca_pem` for the mock's `localhost` certificate.
+fn tls_trust_only(builder: *mut crate::CZerobusSdkBuilder, ca_pem: &[u8]) {
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, ca_pem.as_ptr(), ca_pem.len(), r)
+    });
+    tls_roots_off_localhost(builder);
+}
+
+/// Builds the SDK and creates one JSON stream. Frees both and returns the
+/// create result; the caller frees a failure message.
+fn tls_connect(builder: *mut crate::CZerobusSdkBuilder) -> CResult {
+    let mut result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success, "SDK build failed");
+    assert!(!sdk.is_null());
+    let table = CString::new("main.default.tls_test").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_create_retries = true;
+    options.create_retries = 0;
+    let mut result = unwritten_result();
+    let stream = crate::zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        ptr::null_mut(),
+        None,
+        &options,
+        &mut result,
+    );
+    assert_eq!(stream.is_null(), !result.success);
+    if !stream.is_null() {
+        zerobus_stream_free(stream);
+    }
+    zerobus_sdk_free(sdk);
+    result
+}
+
+fn assert_tls_connects(builder: *mut crate::CZerobusSdkBuilder, why: &str) {
+    assert!(tls_connect(builder).success, "{why}");
+}
+
+fn assert_tls_connect_fails(builder: *mut crate::CZerobusSdkBuilder, code: i32, retryable: bool) {
+    let result = tls_connect(builder);
+    assert!(!result.success);
+    assert_eq!(result.error_code, code);
+    assert_eq!(result.is_retryable, retryable);
+    zerobus_free_error_message(result.error_message);
+}
+
+fn assert_tls_validation_error(result: &mut CResult, error_code: i32, expected_message: &str) {
+    assert!(!result.success);
+    assert!(!result.is_retryable);
+    assert_eq!(result.error_code, error_code);
+    let message = unsafe { CStr::from_ptr(result.error_message) }.to_bytes();
+    assert_eq!(message, expected_message.as_bytes());
+    zerobus_free_error_message(result.error_message);
+    result.error_message = ptr::null_mut();
+}
+
+#[test]
+fn test_tls_http_endpoint_stays_plaintext_with_ca_pem() {
+    let (_server, endpoint, _task) = start_ffi_mock_server();
+    let ca = rcgen::generate_simple_self_signed(vec!["ca".to_string()])
+        .unwrap()
+        .cert
+        .pem();
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, ca.as_bytes());
+    assert_tls_connects(
+        builder,
+        "an http:// endpoint stays plaintext with TLS settings",
+    );
+}
+
+#[test]
+fn test_tls_http_endpoint_rejects_missing_ca_file() {
+    let (_server, endpoint, _task) = start_ffi_mock_server();
+    let missing = CString::new("/nonexistent/ca.pem").unwrap();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, missing.as_ptr(), r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+}
+
+struct TlsTempFile(std::path::PathBuf);
+
+impl TlsTempFile {
+    fn new(label: &str, contents: &[u8]) -> Self {
+        static NEXT_FILE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "zerobus-ffi-tls-{}-{}-{label}.pem",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&path, contents).unwrap();
+        Self(path)
+    }
+
+    fn c_path(&self) -> CString {
+        CString::new(self.0.to_str().unwrap()).unwrap()
+    }
+}
+
+impl Drop for TlsTempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn test_tls_builder_setters_reject_null_builder() {
+    let bytes = [1u8];
+    let text = CString::new("x").unwrap();
+    let cases: [(&str, Box<dyn Fn(&mut CResult) -> bool + '_>); 6] = [
+        (
+            "CA PEM",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+                    ptr::null_mut(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "CA file",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_file(
+                    ptr::null_mut(),
+                    text.as_ptr(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "client identity PEM",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(
+                    ptr::null_mut(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "client identity files",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_client_identity_files(
+                    ptr::null_mut(),
+                    text.as_ptr(),
+                    text.as_ptr(),
+                    result,
+                )
+            }),
+        ),
+        (
+            "domain name",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_domain_name(ptr::null_mut(), text.as_ptr(), result)
+            }),
+        ),
+        (
+            "native roots",
+            Box::new(|result| {
+                crate::zerobus_sdk_builder_tls_without_native_roots(ptr::null_mut(), result)
+            }),
+        ),
+    ];
+    for (name, call) in cases {
+        let mut result = presumed_success_result();
+        assert!(!call(&mut result), "{name} accepted a null builder");
+        assert_tls_validation_error(
+            &mut result,
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Builder pointer is null",
+        );
+    }
+}
+
+#[test]
+fn test_tls_builder_validation_errors_keep_prior_settings() {
+    type BytesSetter = fn(*mut crate::CZerobusSdkBuilder, *const u8, usize, &mut CResult) -> bool;
+    type StrSetter = fn(*mut crate::CZerobusSdkBuilder, *const c_char, &mut CResult) -> bool;
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let (cert, key) = (client.cert.pem(), client.key_pair.serialize_pem());
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_mtls_server(
+            cert.as_bytes(),
+        ))
+        .unwrap();
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_pem(
+            builder,
+            cert.as_ptr(),
+            cert.len(),
+            key.as_ptr(),
+            key.len(),
+            r,
+        )
+    });
+    let check = |call: &dyn Fn(&mut CResult) -> bool, code, message: &str| {
+        let mut result = presumed_success_result();
+        assert!(!call(&mut result), "accepted: {message}");
+        assert_tls_validation_error(&mut result, code, message);
+    };
+    let pointer = crate::ZEROBUS_ERROR_INVALID_POINTER;
+    let invalid = crate::ZEROBUS_ERROR_INVALID_ARGUMENT;
+
+    // PEM inputs: a NULL pointer, then zero length. The other PEM argument of
+    // the identity call is valid.
+    let pem = [0u8];
+    let bytes_setters: [(BytesSetter, &str, &str); 3] = [
+        (
+            |b, p, n, r| crate::zerobus_sdk_builder_tls_ca_certificate_pem(b, p, n, r),
+            "TLS CA certificate PEM must not be empty",
+            "Invalid argument: TLS CA certificate PEM pointer is null.",
+        ),
+        (
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, p, n, [0u8].as_ptr(), 1, r)
+            },
+            "TLS client certificate PEM must not be empty",
+            "Invalid argument: TLS client certificate PEM pointer is null.",
+        ),
+        (
+            |b, p, n, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(b, [0u8].as_ptr(), 1, p, n, r)
+            },
+            "TLS client key PEM must not be empty",
+            "Invalid argument: TLS client key PEM pointer is null.",
+        ),
+    ];
+    for (set, empty_message, null_message) in bytes_setters {
+        check(&|r| set(builder, ptr::null(), 1, r), pointer, null_message);
+        check(
+            &|r| set(builder, pem.as_ptr(), 0, r),
+            invalid,
+            empty_message,
+        );
+    }
+
+    // String inputs: NULL, empty and non-UTF-8. The other path of the identity
+    // call is valid.
+    let empty = CString::new("").unwrap();
+    let bad_utf8 = CString::from_vec_with_nul(vec![0xff, 0]).unwrap();
+    let str_setters: [(StrSetter, &str, &str, &str); 4] = [
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_ca_certificate_file(b, p, r),
+            "TLS CA certificate path must not be empty",
+            "Invalid argument: TLS CA certificate path pointer is null.",
+            "Invalid argument: TLS CA certificate path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, p, c"x".as_ptr(), r),
+            "TLS client certificate path must not be empty",
+            "Invalid argument: TLS client certificate path pointer is null.",
+            "Invalid argument: TLS client certificate path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_client_identity_files(b, c"x".as_ptr(), p, r),
+            "TLS client key path must not be empty",
+            "Invalid argument: TLS client key path pointer is null.",
+            "Invalid argument: TLS client key path is not valid UTF-8.",
+        ),
+        (
+            |b, p, r| crate::zerobus_sdk_builder_tls_domain_name(b, p, r),
+            "TLS domain name must not be empty",
+            "Invalid argument: TLS domain name pointer is null.",
+            "Invalid argument: TLS domain name is not valid UTF-8.",
+        ),
+    ];
+    for (set, empty_message, null_message, utf8_message) in str_setters {
+        check(&|r| set(builder, ptr::null(), r), pointer, null_message);
+        check(&|r| set(builder, empty.as_ptr(), r), invalid, empty_message);
+        check(
+            &|r| set(builder, bad_utf8.as_ptr(), r),
+            invalid,
+            utf8_message,
+        );
+    }
+    let url = CString::new("https://localhost:443").unwrap();
+    check(
+        &|r| crate::zerobus_sdk_builder_tls_domain_name(builder, url.as_ptr(), r),
+        invalid,
+        "TLS domain name \"https://localhost:443\" is not a DNS name or an IP address: invalid dns name",
+    );
+
+    // A rejected setter must not change the CA, the roots, the domain name or
+    // the identity: any stored value would make this connect fail.
+    assert_tls_connects(builder, "a rejected TLS setter changed the builder");
+}
+
+#[test]
+fn test_tls_ca_pem_appends_and_system_roots_do_not_trust_mock_cert() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let other_ca = rcgen::generate_simple_self_signed(vec!["other".to_string()])
+        .unwrap()
+        .cert
+        .pem();
+    let no_cert = b"not a PEM certificate";
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    // A later CA adds to the first one, and CA data with no certificate is
+    // ignored while another CA is usable.
+    for pem in [other_ca.as_bytes(), no_cert.as_slice()] {
+        tls_set(|r| {
+            crate::zerobus_sdk_builder_tls_ca_certificate_pem(builder, pem.as_ptr(), pem.len(), r)
+        });
+    }
+    assert_tls_connects(builder, "the first CA should stay trusted");
+
+    assert_tls_connect_fails(
+        new_tls_builder(&endpoint),
+        crate::ZEROBUS_ERROR_CREATE_STREAM,
+        true,
+    );
+}
+
+#[test]
+fn test_tls_ca_file_trusts_the_mock_certificate() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let ca_file = TlsTempFile::new("ca", &ca_pem);
+    let ca_path = ca_file.c_path();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, ca_path.as_ptr(), r));
+    // No domain name override: the endpoint host is checked.
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connects(builder, "the CA file should trust the mock certificate");
+}
+
+#[test]
+fn test_tls_mtls_identity_pem_files_and_missing_identity() {
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let client_cert = client.cert.pem();
+    let client_key = client.key_pair.serialize_pem();
+    let (_server, endpoint, server_ca) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_mtls_server(
+            client_cert.as_bytes(),
+        ))
+        .unwrap();
+
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CREATE_STREAM, true);
+
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_pem(
+            builder,
+            client_cert.as_ptr(),
+            client_cert.len(),
+            client_key.as_ptr(),
+            client_key.len(),
+            r,
+        )
+    });
+    assert_tls_connects(builder, "the identity PEM should satisfy the mock server");
+
+    let cert_file = TlsTempFile::new("client-cert", client_cert.as_bytes());
+    let key_file = TlsTempFile::new("client-key", client_key.as_bytes());
+    let (cert_path, key_path) = (cert_file.c_path(), key_file.c_path());
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &server_ca);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_client_identity_files(
+            builder,
+            cert_path.as_ptr(),
+            key_path.as_ptr(),
+            r,
+        )
+    });
+    assert_tls_connects(builder, "the identity files should satisfy the mock server");
+}
+
+#[test]
+fn test_tls_domain_name_replaces_and_must_match_mock_certificate() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let wrong = CString::new("wrong.example").unwrap();
+    let builder = new_tls_builder(&endpoint);
+    // `localhost` matches the mock; the later wrong name replaces it.
+    tls_trust_only(builder, &ca_pem);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_domain_name(builder, wrong.as_ptr(), r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CREATE_STREAM, true);
+}
+
+#[test]
+fn test_tls_connect_errors_follow_the_core_classes() {
+    let (_server, endpoint, _ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let bad_pem = b"not a PEM certificate";
+
+    // System roots off and no CA at all.
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+
+    // CA PEM data with no certificate leaves no trusted CA.
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| {
+        crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+            builder,
+            bad_pem.as_ptr(),
+            bad_pem.len(),
+            r,
+        )
+    });
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, false);
+
+    // The same content from a file is retryable: a rotation may be in progress.
+    let bad_file = TlsTempFile::new("bad-ca", bad_pem);
+    let bad_path = bad_file.c_path();
+    let builder = new_tls_builder(&endpoint);
+    tls_set(|r| crate::zerobus_sdk_builder_tls_ca_certificate_file(builder, bad_path.as_ptr(), r));
+    tls_set(|r| crate::zerobus_sdk_builder_tls_without_native_roots(builder, r));
+    assert_tls_connect_fails(builder, crate::ZEROBUS_ERROR_CHANNEL_CREATION, true);
+}
+
+#[test]
+fn test_tls_setters_and_disable_tls_use_last_call() {
+    let (_server, endpoint, ca_pem) = crate::common::RUNTIME
+        .block_on(zerobus_test_support::grpc::start_mock_tls_server())
+        .unwrap();
+    let client = rcgen::generate_simple_self_signed(vec!["ffi-client".to_string()]).unwrap();
+    let client_cert = client.cert.pem();
+    let client_key = client.key_pair.serialize_pem();
+    let ca_file = TlsTempFile::new("ca", &ca_pem);
+    let cert_file = TlsTempFile::new("client-cert", client_cert.as_bytes());
+    let key_file = TlsTempFile::new("client-key", client_key.as_bytes());
+    let (ca_path, cert_path, key_path) = (ca_file.c_path(), cert_file.c_path(), key_file.c_path());
+    let domain = CString::new("localhost").unwrap();
+
+    // disable_tls after the TLS setters: a plaintext channel cannot reach the
+    // TLS mock.
+    let builder = new_tls_builder(&endpoint);
+    tls_trust_only(builder, &ca_pem);
+    zerobus_sdk_builder_disable_tls(builder);
+    let result = tls_connect(builder);
+    assert!(!result.success, "disable_tls after a TLS setter should win");
+    zerobus_free_error_message(result.error_message);
+
+    // Each TLS setter after disable_tls turns TLS on again with the earlier
+    // settings. The values repeat or add to what tls_trust_only set.
+    type Setter<'a> = Box<dyn Fn(*mut crate::CZerobusSdkBuilder, &mut CResult) -> bool + 'a>;
+    let setters: [(&str, Setter); 6] = [
+        (
+            "CA PEM",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_pem(
+                    b,
+                    ca_pem.as_ptr(),
+                    ca_pem.len(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "CA file",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_ca_certificate_file(b, ca_path.as_ptr(), r)
+            }),
+        ),
+        (
+            "identity PEM",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_pem(
+                    b,
+                    client_cert.as_ptr(),
+                    client_cert.len(),
+                    client_key.as_ptr(),
+                    client_key.len(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "identity files",
+            Box::new(|b, r| {
+                crate::zerobus_sdk_builder_tls_client_identity_files(
+                    b,
+                    cert_path.as_ptr(),
+                    key_path.as_ptr(),
+                    r,
+                )
+            }),
+        ),
+        (
+            "domain name",
+            Box::new(|b, r| crate::zerobus_sdk_builder_tls_domain_name(b, domain.as_ptr(), r)),
+        ),
+        (
+            "without native roots",
+            Box::new(|b, r| crate::zerobus_sdk_builder_tls_without_native_roots(b, r)),
+        ),
+    ];
+    for (name, set) in setters {
+        let builder = new_tls_builder(&endpoint);
+        tls_trust_only(builder, &ca_pem);
+        zerobus_sdk_builder_disable_tls(builder);
+        tls_set(|r| set(builder, r));
+        assert_tls_connects(builder, name);
+    }
+}
+
 #[test]
 fn test_create_stream_retryable_error_sets_retryable_flag() {
     // Build an SDK that points to an unreachable local endpoint so stream
