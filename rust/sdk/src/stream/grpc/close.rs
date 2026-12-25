@@ -584,6 +584,32 @@ mod tests {
         );
     }
 
+    // A user close sets `is_closed` with no stored cause, and the error channel can hold
+    // a transient recovery error. An expired flush turn reports its own timeout.
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn flush_turn_timeout_ignores_transient_error_after_user_close() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream.is_closed.store(true, Ordering::Release);
+        error_tx
+            .send(Some(ZerobusError::StreamClosedError(
+                GrpcStatus::unavailable("Transient failure"),
+            )))
+            .unwrap();
+        let held = stream.ffi_admission_ticket().wait().await;
+        let flush = stream.flush_ordered(stream.ffi_admission_ticket_timed());
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+        tokio::time::advance(Duration::from_millis(stream.options.flush_timeout_ms + 1)).await;
+        let error = flush.await.unwrap_err();
+        drop(held);
+        assert!(error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::DeadlineExceeded && status.message() == "Flush timed out"),
+            "expected the flush timeout, got: {error:?}"
+        );
+    }
+
     #[tokio::test]
     async fn capacity_wait_stops_when_user_close_starts() {
         let (stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
