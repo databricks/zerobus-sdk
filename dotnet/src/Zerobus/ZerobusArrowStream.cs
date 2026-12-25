@@ -309,10 +309,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch,
     /// then resume at the sync ingest call (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>)
-    /// that threw; do not resend a canceled
-    /// <see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
-    /// <see cref="IngestIpcBatchAsync"/>, whose batch may already be queued. Batches stored before
-    /// the failure can be written twice.
+    /// that threw, and resend the batch of each async ingest
+    /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
+    /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
+    /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
+    /// it. Batches stored before the failure can be written twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -338,10 +339,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
     /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, create
     /// a new stream and call <see cref="IngestBatch"/> for each, then resume at the sync ingest call
-    /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw; do not resend a canceled
-    /// <see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
-    /// <see cref="IngestIpcBatchAsync"/>, whose batch may already be queued. Batches that reached
-    /// the server before the failure can be written twice by the replay.
+    /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw, and resend the batch
+    /// of each async ingest (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
+    /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
+    /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
+    /// it. Batches that reached the server before the failure can be written twice by the replay.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
