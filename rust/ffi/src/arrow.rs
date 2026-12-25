@@ -1967,7 +1967,8 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the
 /// budget before the callback runs.
 /// A wait or flush still running when close starts can fail; use the close result
-/// instead. Do not race synchronous calls with this close. On failure,
+/// instead. Do not race synchronous calls with this close. The exception is
+/// `zerobus_arrow_stream_get_stats`, which may run during close. On failure,
 /// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
 /// or its async form until free.
 ///

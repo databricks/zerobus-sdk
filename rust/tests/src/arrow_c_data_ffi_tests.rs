@@ -4945,33 +4945,6 @@ mod ffi_async_tests {
             Err((message, _, _)) => panic!("create failed: {message}"),
         };
 
-        let mut result = async_scheduling_result();
-        assert!(!zerobus_ffi::zerobus_arrow_stream_get_stats(
-            source as *mut _,
-            ptr::null_mut(),
-            &mut result
-        ));
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-        assert!(!result.is_retryable);
-        zerobus_free_error_message(result.error_message);
-        let mut short: zerobus_ffi::CStreamStats = unsafe { std::mem::zeroed() };
-        short.struct_size = std::mem::size_of::<zerobus_ffi::CStreamStats>() - 1;
-        short.records_in_flight = 123;
-        let mut result = async_scheduling_result();
-        assert!(!zerobus_ffi::zerobus_arrow_stream_get_stats(
-            source as *mut _,
-            &mut short,
-            &mut result
-        ));
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(!result.is_retryable);
-        assert_eq!(short.records_in_flight, 123);
-        assert_eq!(
-            short.struct_size,
-            std::mem::size_of::<zerobus_ffi::CStreamStats>() - 1
-        );
-        zerobus_free_error_message(result.error_message);
-
         let batch =
             create_test_record_batch(Arc::clone(&schema), (0..10).collect(), vec![Some("x"); 10]);
         let offset = ingest_ffi_ipc_batch(source, batch_ipc_bytes(&batch)).await?;

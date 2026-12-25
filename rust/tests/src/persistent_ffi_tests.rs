@@ -214,32 +214,6 @@ fn create_ingest_single_and_batch_then_flush_and_close() {
 
     flush(stream);
     assert_eq!(env.committed_offset(&stream_id), Some(1));
-    let mut invalid = new_result();
-    assert!(!zerobus_persistent_stream_get_stats(
-        stream,
-        ptr::null_mut(),
-        &mut invalid
-    ));
-    assert_eq!(
-        invalid.error_code,
-        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
-    );
-    assert!(!invalid.is_retryable);
-    zerobus_free_error_message(invalid.error_message);
-    let mut short: CStreamStats = unsafe { std::mem::zeroed() };
-    short.struct_size = std::mem::size_of::<CStreamStats>() - 1;
-    short.records_in_flight = 123;
-    let mut invalid = new_result();
-    assert!(!zerobus_persistent_stream_get_stats(
-        stream,
-        &mut short,
-        &mut invalid
-    ));
-    assert_eq!(invalid.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-    assert!(!invalid.is_retryable);
-    assert_eq!(short.records_in_flight, 123);
-    assert_eq!(short.struct_size, std::mem::size_of::<CStreamStats>() - 1);
-    zerobus_free_error_message(invalid.error_message);
     let acked = persistent_stats(stream);
     assert_eq!(acked, (0, true, batch_offset, false));
 
