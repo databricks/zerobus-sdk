@@ -15,7 +15,7 @@ public class ArrowBatchTests
         .Field(new Field("amount", new Decimal128Type(10, 2), nullable: true))
         .Build();
 
-    private static RecordBatch TestBatch() => new RecordBatch.Builder()
+    internal static RecordBatch TestBatch() => new RecordBatch.Builder()
         .Append("id", false, c => c.Int64(b => b.AppendRange([1L, 2L])))
         .Append("name", true, c => c.String(b => b.Append("a").AppendNull()))
         .Append("ts", true, new TimestampArray.Builder(new TimestampType(TimeUnit.Microsecond, "America/New_York"))
@@ -23,6 +23,17 @@ public class ArrowBatchTests
         .Append("ok", true, c => c.Boolean(b => b.Append(true).Append(false)))
         .Append("amount", true, c => c.Decimal128(new Decimal128Type(10, 2), b => b.Append(12.34m).Append(-0.5m)))
         .Build();
+
+    private static RecordBatch IdBatch(params long[] ids) => new RecordBatch.Builder()
+        .Append("id", false, c => c.Int64(b => b.AppendRange(ids)))
+        .Build();
+
+    // A column type that the IPC writer cannot serialize.
+    internal static RecordBatch UnwritableBatch()
+    {
+        var schema = new Schema.Builder().Field(new Field("x", new UnsupportedType(), true)).Build();
+        return new RecordBatch(schema, new IArrowArray[] { new NullArray(1) }, 1);
+    }
 
     [Test]
     public void RecordBatch_RoundTripsThroughIpc()
@@ -47,6 +58,60 @@ public class ArrowBatchTests
     }
 
     [Test]
+    public void RecordBatch_SlicedBatch_RoundTripsExactValuesAndNulls()
+    {
+        using var batch = new RecordBatch.Builder()
+            .Append("id", false, c => c.Int64(b => b.AppendRange([1L, 2L, 3L])))
+            .Append("name", true, c => c.String(b => b.Append("a").AppendNull().Append("c")))
+            .Build();
+        using var slice = batch.Slice(1, 1);
+
+        using var back = ArrowIpc.DeserializeBatch(ArrowIpc.SerializeBatch(slice).ToArray());
+
+        Assert.That(back, Is.Not.Null);
+        Assert.That(back!.Length, Is.EqualTo(1));
+        Assert.That(((Int64Array)back.Column(0)).ToArray(), Is.EqualTo(new long[] { 2 }));
+        Assert.That(((StringArray)back.Column(1)).IsNull(0), Is.True);
+    }
+
+    [Test]
+    public void RecordBatch_Serialize_PreSizesUnslicedBatchAndNotSliceFromZero()
+    {
+        using var batch = IdBatch(Enumerable.Range(0, 100_000).Select(i => (long)i).ToArray());
+
+        // Pre-sized: the buffer is close to the written size, not a doubled growth buffer.
+        var whole = ArrowIpc.SerializeBatch(batch);
+        Assert.That(whole.Array!.Length, Is.LessThan(whole.Count + 4096));
+
+        // A slice from row 0 keeps its parent's buffers; it must not be sized from them.
+        using var slice = batch.Slice(0, 1);
+        var sliced = ArrowIpc.SerializeBatch(slice);
+        Assert.That(sliced.Array!.Length, Is.LessThan(64 * 1024));
+        using var back = ArrowIpc.DeserializeBatch(sliced.ToArray());
+        Assert.That(((Int64Array)back!.Column(0)).ToArray(), Is.EqualTo(new long[] { 0 }));
+    }
+
+    [Test]
+    public void RecordBatch_DictionaryColumn_RoundTripsAfterReaderIsDisposed()
+    {
+        var dictionaryType = new DictionaryType(Int32Type.Default, StringType.Default, ordered: false);
+        var values = new StringArray.Builder().Append("x").Append("y").Build();
+        var indices = new Int32Array.Builder().Append(1).Append(0).Append(1).Build();
+        var schema = new Schema.Builder().Field(new Field("color", dictionaryType, nullable: false)).Build();
+        using var batch = new RecordBatch(schema, new IArrowArray[] { new DictionaryArray(dictionaryType, indices, values) }, 3);
+
+        // DeserializeBatch disposes its reader before it returns, so the batch must not depend on it.
+        using var back = ArrowIpc.DeserializeBatch(ArrowIpc.SerializeBatch(batch).ToArray());
+
+        Assert.That(back, Is.Not.Null);
+        var column = (DictionaryArray)back!.Column(0);
+        var decoded = Enumerable.Range(0, column.Length)
+            .Select(i => ((StringArray)column.Dictionary).GetString(((Int32Array)column.Indices).GetValue(i)!.Value))
+            .ToArray();
+        Assert.That(decoded, Is.EqualTo(new[] { "y", "x", "y" }));
+    }
+
+    [Test]
     public void ToBatches_ReadsEachBatch_AndFailsOnABadEntry()
     {
         using var batch = TestBatch();
@@ -60,7 +125,42 @@ public class ArrowBatchTests
         {
             var ex = Assert.Throws<ZerobusException>(() => ZerobusArrowStream.ToBatches([ipc, bad]));
             Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(ex.Message, Does.Contain("An unacknowledged Arrow IPC stream"));
+        }
+    }
+
+    [Test]
+    public void ToBatches_GarbageEntry_KeepsReaderExceptionAsCause()
+    {
+        using var batch = TestBatch();
+        var ipc = ArrowIpc.SerializeBatch(batch).ToArray();
+
+        // A truncated IPC stream fails inside the reader, so the entry keeps the reader's exception.
+        var truncated = ipc[..(ipc.Length / 2)];
+
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusArrowStream.ToBatches([ipc, truncated]));
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.InnerException, Is.Not.Null);
+    }
+
+    [Test]
+    public void ToBatches_TwoDistinctBatches_ReturnsThemInOrder()
+    {
+        using var first = TestBatch();
+        using var second = IdBatch(7, 8, 9);
+        var ipc = new[] { ArrowIpc.SerializeBatch(first).ToArray(), ArrowIpc.SerializeBatch(second).ToArray() };
+
+        var batches = ZerobusArrowStream.ToBatches(ipc);
+        try
+        {
+            Assert.That(batches.Select(b => ((Int64Array)b.Column(0)).ToArray()),
+                Is.EqualTo(new[] { new long[] { 1, 2 }, new long[] { 7, 8, 9 } }));
+        }
+        finally
+        {
+            foreach (var b in batches) b.Dispose();
         }
     }
 
@@ -76,10 +176,21 @@ public class ArrowBatchTests
     }
 
     [Test]
-    public void TableProperties_FromSchema_NullArguments_Throw()
+    public void TableProperties_FromSchema_NullSchema_Throws()
     {
-        Assert.Throws<ArgumentNullException>(() => _ = new ArrowTableProperties(null!, TestSchema));
         Assert.Throws<ArgumentNullException>(() => _ = new ArrowTableProperties("c.s.t", (Schema)null!));
+    }
+
+    [Test]
+    public void TableProperties_FromUnwritableSchema_ThrowsInvalidArgumentWithCause()
+    {
+        var schema = new Schema.Builder().Field(new Field("x", new UnsupportedType(), true)).Build();
+
+        var ex = Assert.Throws<ZerobusException>(() => _ = new ArrowTableProperties("c.s.t", schema));
+
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.InnerException, Is.InstanceOf<NotSupportedException>());
     }
 
     [Test]
@@ -89,5 +200,30 @@ public class ArrowBatchTests
 
         Assert.Throws<ArgumentNullException>(() => stream.IngestBatch(null!));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestBatchAsync(null!));
+    }
+
+    [Test]
+    public async Task IngestBatch_UnwritableBatch_ReportsInvalidArgumentWithCause()
+    {
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        var batch = UnwritableBatch();
+
+        var ex = Assert.Throws<ZerobusException>(() => stream.IngestBatch(batch));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.InnerException, Is.InstanceOf<NotSupportedException>());
+
+        // The async form reports the same failure through the task.
+        var asyncEx = Assert.ThrowsAsync<ZerobusException>(async () => await stream.IngestBatchAsync(batch));
+        Assert.That(asyncEx!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(asyncEx.InnerException, Is.InstanceOf<NotSupportedException>());
+    }
+
+    // An Arrow type the IPC writer cannot serialize.
+    private sealed class UnsupportedType : IArrowType
+    {
+        public ArrowTypeId TypeId => ArrowTypeId.Null;
+        public string Name => "unsupported";
+        public bool IsFixedWidth => false;
+        public void Accept(IArrowTypeVisitor visitor) => throw new NotSupportedException("The IPC writer cannot serialize this type.");
     }
 }

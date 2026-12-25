@@ -25,10 +25,14 @@ public sealed record ArrowTableProperties(string TableName, ReadOnlyMemory<byte>
     /// </summary>
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="schema">The Arrow schema of the batches. It must match the table.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="tableName"/> or <paramref name="schema"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="schema"/> is null.</exception>
+    /// <exception cref="ZerobusException">
+    /// The schema could not be written as Arrow IPC. The error is non-retryable
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>) and keeps the writer's exception as its inner exception.
+    /// </exception>
     public ArrowTableProperties(string tableName, Schema schema)
         : this(
-            tableName ?? throw new ArgumentNullException(nameof(tableName)),
+            tableName,
             ArrowIpc.SerializeSchema(schema ?? throw new ArgumentNullException(nameof(schema))))
     {
     }

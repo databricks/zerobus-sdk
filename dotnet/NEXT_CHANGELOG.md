@@ -193,6 +193,8 @@
   `IngestBatchAsync` take a `RecordBatch`, `GetUnackedBatches` and `GetUnackedBatchesAsync`
   return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
   Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
+  The main package now depends on Apache.Arrow, with a minimum version of 18.0.0. A project that
+  references Apache.Arrow directly at a lower version must raise it, or restore fails with NU1605.
 
 ### Deprecations
 
@@ -383,7 +385,6 @@
 
 ### Internal Changes
 
-- The main package now depends on Apache.Arrow, with a minimum version of 18.0.0.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or

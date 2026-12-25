@@ -6,7 +6,7 @@ using Databricks.Zerobus.Native;
 namespace Databricks.Zerobus;
 
 /// <summary>
-/// An Arrow Flight stream that ingests Arrow IPC record batches.
+/// An Arrow Flight stream that ingests Apache.Arrow record batches or Arrow IPC bytes.
 /// </summary>
 /// <remarks>
 /// <para>Beta: this API may change in a minor release.</para>
@@ -17,7 +17,8 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// Dispose waits for pending operations, closes the stream, and frees it. If close fails, read
-/// <see cref="GetUnackedIpcBatches()"/> before disposing, which frees unacknowledged batches.
+/// <see cref="GetUnackedBatches()"/> or <see cref="GetUnackedIpcBatches()"/> before disposing,
+/// which frees unacknowledged batches.
 /// </para>
 /// <para>
 /// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
@@ -57,16 +58,18 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Ingest in a loop, then call <see cref="Flush()"/> once. Do not wait per batch.</para>
     /// </remarks>
-    /// <param name="batch">The batch. Its schema must match the stream schema.</param>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata).</param>
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ZerobusException">
-    /// The batch is invalid, or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// The batch is invalid or cannot be written as Arrow IPC (<see cref="ZerobusErrorCode.InvalidArgument"/>),
+    /// or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/>
     /// error describes the stream, not the batch; keep the batch.
     /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestBatch(RecordBatch batch)
     {
+        ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
         var ipc = ArrowIpc.SerializeBatch(batch);
         return IngestIpcBatch(ipc.AsSpan());
@@ -83,12 +86,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// tasks, or flush, every N batches, and await the tasks before you flush.
     /// </para>
     /// </remarks>
-    /// <param name="batch">The batch. Its schema must match the stream schema.</param>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata).</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
     /// <exception cref="ZerobusException">
-    /// The returned task reports an operation failure. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// The returned task reports an operation failure, or a batch that cannot be written as Arrow IPC
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>). An <see cref="ZerobusErrorCode.InvalidSchema"/>
     /// error describes the stream, not the batch; keep the batch.
     /// </exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
@@ -98,9 +102,14 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
     {
+        ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
         // A fresh buffer per call: the bytes must stay unchanged until the task completes.
-        var ipc = ArrowIpc.SerializeBatch(batch);
+        ArraySegment<byte> ipc;
+        try { ipc = ArrowIpc.SerializeBatch(batch); }
+        catch (ZerobusException ex) { return Task.FromException<long>(ex); }
         return IngestIpcBatchAsync(ipc.AsMemory(), cancellationToken);
     }
 
@@ -296,7 +305,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
-    /// The caller owns the returned batches and must dispose each one.
+    /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
+    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes, or recreate the stream.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
@@ -311,33 +321,39 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
-    public async Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
-        ToBatches(await GetUnackedIpcBatchesAsync(cancellationToken).ConfigureAwait(false));
+    public Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
+        ToBatchesAsync(GetUnackedIpcBatchesAsync(cancellationToken));
+
+    private static async Task<RecordBatch[]> ToBatchesAsync(Task<byte[][]> ipcBatches) =>
+        ToBatches(await ipcBatches.ConfigureAwait(false));
 
     internal static RecordBatch[] ToBatches(byte[][] ipcBatches)
     {
-        var batches = new List<RecordBatch>(ipcBatches.Length);
+        var batches = new RecordBatch[ipcBatches.Length];
         try
         {
             // Each entry holds one batch; fail rather than drop an entry that has none.
-            foreach (var ipc in ipcBatches)
+            for (var i = 0; i < ipcBatches.Length; i++)
             {
                 RecordBatch? batch;
-                try { batch = ArrowIpc.DeserializeBatch(ipc); }
+                try { batch = ArrowIpc.DeserializeBatch(ipcBatches[i]); }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
-                    throw new ZerobusException($"An unacknowledged Arrow IPC stream could not be read: {e.Message}", isRetryable: false);
+                    throw ZerobusException.WithCause(
+                        $"An unacknowledged Arrow IPC stream could not be read: {e.Message}",
+                        isRetryable: false, ZerobusErrorCode.InvalidArgument, e);
                 }
-                batches.Add(batch ?? throw new ZerobusException(
-                    "An unacknowledged Arrow IPC stream holds no record batch.", isRetryable: false));
+                batches[i] = batch ?? throw ZerobusException.WithCause(
+                    "An unacknowledged Arrow IPC stream holds no record batch.",
+                    isRetryable: false, ZerobusErrorCode.InvalidArgument);
             }
+            return batches;
         }
         catch
         {
-            foreach (var batch in batches) batch.Dispose();
+            foreach (var batch in batches) batch?.Dispose();
             throw;
         }
-        return batches.ToArray();
     }
 
     private void RunClose(IntPtr ptr, TaskCompletionSource completion)

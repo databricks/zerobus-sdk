@@ -833,7 +833,7 @@ extra cancellation task or registration.
 `ZerobusSdk.CreateArrowStream` and `CreateArrowStreamAsync` open an Arrow Flight stream.
 The SDK takes Apache.Arrow `Schema` and `RecordBatch` objects. The main package depends on
 [Apache.Arrow](https://www.nuget.org/packages/Apache.Arrow) with a minimum version of 18.0.0.
-Your application can use a newer version.
+The SDK is built and tested with 18.0.0. Newer versions resolve through the range.
 
 ```csharp
 using Apache.Arrow;
@@ -864,13 +864,16 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
-- A flush is sure to include only ingest calls that have returned, or whose `IngestIpcBatchAsync`
-  task has completed; a pending task may not be included. Await the ingest tasks before you flush.
-- `MaxInflightBatches` bounds admitted batches, not pending `IngestIpcBatchAsync` calls. Each
-  pending call keeps its decoded batch in memory, so await each group of N ingest tasks, then flush.
-  Offsets can be assigned in a different order than the calls.
+- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`
+  or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
+  ingest tasks before you flush.
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
+  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
+  each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
+  the calls.
 - `Dispose` waits for pending operations and closes the stream before freeing it. If close
-  fails, read `GetUnackedIpcBatches` before disposal frees the unacknowledged batches.
+  fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
+  unacknowledged batches.
 
 See [`examples/ArrowIpc`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowIpc)
 for a runnable version.

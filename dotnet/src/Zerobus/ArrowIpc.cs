@@ -1,5 +1,6 @@
 using Apache.Arrow;
 using Apache.Arrow.Ipc;
+using Apache.Arrow.Types;
 
 namespace Databricks.Zerobus;
 
@@ -12,11 +13,16 @@ internal static class ArrowIpc
     internal static byte[] SerializeSchema(Schema schema)
     {
         using var stream = new MemoryStream();
-        // The writer emits the schema message with the end marker even when no batch is written.
-        using (var writer = new ArrowStreamWriter(stream, schema, leaveOpen: true))
+        try
         {
+            // The writer emits the schema message with the end marker even when no batch is written.
+            using var writer = new ArrowStreamWriter(stream, schema, leaveOpen: true);
             writer.WriteStart();
             writer.WriteEnd();
+        }
+        catch (Exception e) when (IsWriterFailure(e))
+        {
+            throw WriterFailure("schema", e);
         }
         return stream.ToArray();
     }
@@ -28,19 +34,101 @@ internal static class ArrowIpc
     /// </summary>
     internal static ArraySegment<byte> SerializeBatch(RecordBatch batch)
     {
-        // Not pre-sized: a sliced array shares its parent's buffers, so their lengths can far
-        // exceed what the writer writes for the slice.
-        var stream = new MemoryStream();
-        using (var writer = new ArrowStreamWriter(stream, batch.Schema, leaveOpen: true))
+        var stream = new MemoryStream(EstimateBatchBytes(batch));
+        try
         {
+            using var writer = new ArrowStreamWriter(stream, batch.Schema, leaveOpen: true);
             writer.WriteRecordBatch(batch);
             writer.WriteEnd();
+        }
+        catch (Exception e) when (IsWriterFailure(e))
+        {
+            throw WriterFailure("record batch", e);
         }
         // Reuse the internal buffer; ToArray() would copy the payload a second time.
         return stream.TryGetBuffer(out var segment)
             ? new ArraySegment<byte>(segment.Array!, 0, (int)stream.Length)
             : new ArraySegment<byte>(stream.ToArray());
     }
+
+    // Pre-sizes the stream to the buffers' total size, so the writer does not regrow and copy the
+    // payload. A slice shares its parent's buffers, so the sum can far exceed what the writer
+    // writes. If any array may be a slice, or has a type not checked here, return 0 so the stream
+    // grows instead.
+    private static int EstimateBatchBytes(RecordBatch batch)
+    {
+        long total = HeaderSlackBytes;
+        for (var i = 0; i < batch.ColumnCount; i++)
+        {
+            if (!TryAddBufferBytes(batch.Column(i).Data, ref total)) return 0;
+        }
+        return total > System.Array.MaxLength ? 0 : (int)total;
+    }
+
+    private const int HeaderSlackBytes = 1024;
+    private const int PerNodeSlackBytes = 128;
+    private const int BufferPaddingBytes = 8;
+
+    private static bool TryAddBufferBytes(ArrayData data, ref long total)
+    {
+        if (data.Offset != 0 || !BuffersFitLength(data)) return false;
+        total += PerNodeSlackBytes;
+        foreach (var buffer in data.Buffers) total += buffer.Length + BufferPaddingBytes;
+        if (data.Dictionary is not null && !TryAddBufferBytes(data.Dictionary, ref total)) return false;
+        // Leaf arrays have no children, so Children can be null.
+        if (data.Children is not null)
+        {
+            foreach (var child in data.Children)
+            {
+                if (!TryAddBufferBytes(child, ref total)) return false;
+            }
+        }
+        return true;
+    }
+
+    // A slice from row 0 has offset 0 but keeps its parent's buffers. Its validity, value, offset
+    // or child sizes are then larger than its row count needs.
+    private static bool BuffersFitLength(ArrayData data)
+    {
+        var buffers = data.Buffers;
+        var rows = (long)data.Length;
+        if (buffers.Length > 0 && buffers[0].Length > Padded((rows + 7) / 8)) return false;
+        long? sizedBuffer = data.DataType switch
+        {
+            FixedWidthType fixedWidth => (rows * fixedWidth.BitWidth + 7) / 8,
+            StructType => null,
+            FixedSizeListType => null,
+            _ => data.DataType.TypeId switch
+            {
+                ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.List or ArrowTypeId.Map => (rows + 1) * 4,
+                ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList => (rows + 1) * 8,
+                ArrowTypeId.Null => null,
+                _ => -1,
+            },
+        };
+        if (sizedBuffer == -1) return false;
+        if (sizedBuffer is { } bytes && buffers.Length > 1 && buffers[1].Length > Padded(bytes)) return false;
+        var childRows = data.DataType switch
+        {
+            StructType => rows,
+            FixedSizeListType list => rows * list.ListSize,
+            _ => -1L,
+        };
+        return childRows < 0 || data.Children is null || data.Children.All(child => child.Length == childRows);
+    }
+
+    // Arrow pads buffers to 64 bytes; allow one more block.
+    private static long Padded(long bytes) => (bytes + 63) / 64 * 64 + 64;
+
+    // Writer failures become a non-retryable InvalidArgument. Null-argument, disposal, cancellation
+    // and out-of-memory errors pass through unchanged.
+    private static bool IsWriterFailure(Exception e) =>
+        e is not (ArgumentNullException or ObjectDisposedException or OperationCanceledException or OutOfMemoryException);
+
+    private static ZerobusException WriterFailure(string what, Exception e) =>
+        ZerobusException.WithCause(
+            $"The Arrow {what} could not be written as Arrow IPC: {e.Message}",
+            isRetryable: false, ZerobusErrorCode.InvalidArgument, e);
 
     /// <summary>Reads the schema from an IPC stream.</summary>
     internal static Schema DeserializeSchema(ReadOnlyMemory<byte> ipc)
