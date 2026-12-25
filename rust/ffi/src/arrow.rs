@@ -81,7 +81,7 @@ impl CStreamStatKind {
 pub struct CReconnectReason(pub i32);
 
 impl CReconnectReason {
-    /// No reconnect reason applies.
+    /// No reconnect reason applies, or the reason has no C value.
     pub const NONE: Self = Self(0);
     /// A transient failure triggered recovery.
     pub const TRANSIENT_FAILURE: Self = Self(1);
@@ -90,7 +90,9 @@ impl CReconnectReason {
 }
 
 /// Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
-/// callback.
+/// callback. `BATCH_SENT` can be missing when a transmission is cancelled before
+/// its final frame or its IPC stats cannot be read. The first `BATCH_SENT` for an
+/// offset can have attempt > 0, and `BATCH_ACKED` can have no `BATCH_SENT`.
 #[repr(C)]
 pub struct CStreamStat {
     /// Size of this record. Read only complete fields within this size.
@@ -108,6 +110,8 @@ pub struct CStreamStat {
     /// Rows in this transmission; a retry can contain only a batch suffix.
     pub records: u64,
     /// Encoded FlightData payload bytes, excluding transport framing and schema.
+    /// With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size after gRPC
+    /// compression and can count payload that was never sent.
     pub approximate_wire_bytes: u64,
     /// IPC buffer bytes before compression, excluding metadata and padding.
     pub uncompressed_bytes: u64,
@@ -334,7 +338,7 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
     if options.is_null() {
         return Ok(None);
     }
-    let given = ptr::read(options.cast::<usize>());
+    let given = ptr::read_unaligned(options.cast::<usize>());
     let callback_start = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_callback);
     let callback_end = callback_start + std::mem::size_of::<CStreamStatCallback>();
     let data_start = std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_user_data);
@@ -431,7 +435,7 @@ pub(crate) fn c_stream_stat(stat: StreamStat) -> Option<CStreamStat> {
             event.reason = match reason {
                 ReconnectReason::TransientFailure(_) => CReconnectReason::TRANSIENT_FAILURE,
                 ReconnectReason::ServerRotation => CReconnectReason::SERVER_ROTATION,
-                _ => return None,
+                _ => CReconnectReason::NONE,
             };
         }
         _ => return None,
@@ -701,23 +705,19 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
-            let stats = StatsOwner::new(arrow_options.as_ref());
-            let mut builder = sdk_ref
-                .stream_builder()
-                .table(table_name_str)
-                .oauth(client_id_str, client_secret_str)
-                .arrow(schema);
-            if let Some(options) = arrow_options.as_ref() {
-                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
-            }
-
-            let stream = stats
-                .apply(builder)
-                .build_arrow()
-                .await
-                .map_err(CResult::error)?;
-
-            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
+            let stream = build_arrow_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                schema,
+                StreamCreateAuth::OAuth {
+                    client_id: client_id_str,
+                    client_secret: client_secret_str,
+                },
+                arrow_options.as_ref(),
+            )
+            .await
+            .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
 
         match res {
@@ -898,23 +898,17 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
-            let stats = StatsOwner::new(arrow_options.as_ref());
-            let mut builder = sdk_ref
-                .stream_builder()
-                .table(table_name_str)
-                .federated_auth(auth.idp_token_supplier, auth.client_id)
-                .arrow(schema);
-            if let Some(options) = arrow_options.as_ref() {
-                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
-            }
-
             // Keep the typed error so a transient IdP failure stays retryable.
-            let stream = stats
-                .apply(builder)
-                .build_arrow()
-                .await
-                .map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(ArrowStreamHandle::new(stream, stats).into_raw())
+            let stream = build_arrow_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                schema,
+                StreamCreateAuth::Federated(auth),
+                arrow_options.as_ref(),
+            )
+            .await
+            .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
 
         match res {

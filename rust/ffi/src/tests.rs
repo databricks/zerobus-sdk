@@ -2209,6 +2209,7 @@ fn test_c_stream_stat_maps_core_variants_and_zeroes_unused_fields() {
             stat.kind.0,
             stat.offset,
             stat.attempt,
+            stat.reserved0,
             stat.records,
             stat.approximate_wire_bytes,
             stat.uncompressed_bytes,
@@ -2227,16 +2228,16 @@ fn test_c_stream_stat_maps_core_variants_and_zeroes_unused_fields() {
         stats: BatchStats::new(3, 11, 13),
     })
     .unwrap();
-    assert_eq!(fields(sent), (size, sent_kind, 7, 2, 3, 11, 13, none));
+    assert_eq!(fields(sent), (size, sent_kind, 7, 2, 0, 3, 11, 13, none));
     let acked = c_stream_stat(StreamStat::BatchAcked { offset: 9 }).unwrap();
-    assert_eq!(fields(acked), (size, acked_kind, 9, 0, 0, 0, 0, none));
+    assert_eq!(fields(acked), (size, acked_kind, 9, 0, 0, 0, 0, 0, none));
     let transient = c_stream_stat(StreamStat::Reconnected {
         reason: ReconnectReason::TransientFailure(ZerobusError::InvalidArgument("x".to_string())),
     })
     .unwrap();
     assert_eq!(
         fields(transient),
-        (size, reconnect_kind, 0, 0, 0, 0, 0, transient_reason)
+        (size, reconnect_kind, 0, 0, 0, 0, 0, 0, transient_reason)
     );
     let rotation = c_stream_stat(StreamStat::Reconnected {
         reason: ReconnectReason::ServerRotation,
@@ -2244,8 +2245,28 @@ fn test_c_stream_stat_maps_core_variants_and_zeroes_unused_fields() {
     .unwrap();
     assert_eq!(
         fields(rotation),
-        (size, reconnect_kind, 0, 0, 0, 0, 0, rotation_reason)
+        (size, reconnect_kind, 0, 0, 0, 0, 0, 0, rotation_reason)
     );
+}
+
+#[test]
+fn test_arrow_options_read_unaligned() {
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(0, 0);
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    buf.0[1..1 + std::mem::size_of::<usize>()].copy_from_slice(&size.to_ne_bytes());
+    let options = unsafe {
+        buf.0
+            .as_ptr()
+            .add(1)
+            .cast::<CArrowStreamConfigurationOptions>()
+    };
+    assert_ne!((options as usize) % std::mem::align_of::<usize>(), 0);
+    let read = unsafe { read_arrow_stream_configuration_options(options) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.struct_size, size);
+    assert!(read.stats_callback.is_none());
+    assert!(read.stats_user_data.is_null());
 }
 
 #[test]

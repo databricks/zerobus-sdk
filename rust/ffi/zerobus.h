@@ -332,7 +332,7 @@ typedef int32_t CStreamStatKind;
  */
 typedef int32_t CReconnectReason;
 /**
- * No reconnect reason applies.
+ * No reconnect reason applies, or the reason has no C value.
  */
 #define CReconnectReason_NONE 0
 /**
@@ -346,7 +346,9 @@ typedef int32_t CReconnectReason;
 
 /**
  * Arrow stream statistic (Beta). Unused fields are zero. Valid only during the
- * callback.
+ * callback. `BATCH_SENT` can be missing when a transmission is cancelled before
+ * its final frame or its IPC stats cannot be read. The first `BATCH_SENT` for an
+ * offset can have attempt > 0, and `BATCH_ACKED` can have no `BATCH_SENT`.
  */
 typedef struct CStreamStat {
   /**
@@ -379,6 +381,8 @@ typedef struct CStreamStat {
   uint64_t records;
   /**
    * Encoded FlightData payload bytes, excluding transport framing and schema.
+   * With `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`, this is the size after gRPC
+   * compression and can count payload that was never sent.
    */
   uint64_t approximate_wire_bytes;
   /**
@@ -2173,6 +2177,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * caller owns the new stream and frees it with `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
@@ -2197,6 +2204,9 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
+ * The recreated stream uses the same stats callback and user data; its offsets
+ * and attempts start over, events carry no stream id, and recreation emits no
+ * `RECONNECTED` event.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.

@@ -107,20 +107,6 @@ start; both are non-retryable. If the host owns the `log` logger, registration
 still succeeds, but those logs stay with the host, and the SDK does not change
 the `log` maximum level.
 
-`CArrowStreamConfigurationOptions.stats_callback` (Beta) receives Arrow Flight
-batch and reconnect statistics inline on stream IO threads. Calls can run
-concurrently; `stats_user_data` must be thread-safe. Return at once. Do not
-block, call SDK functions, or unwind. A slow callback delays acknowledgments,
-flush and wait; acknowledgment stats run before the offset is published. The
-stat pointer is valid only during the call. NULL disables the callback.
-
-Keep `stats_user_data` valid until a failed create reports its error, or until
-the last free of the stream and of every stream recreated from it returns and
-every scheduled recreate has reported its result. No stats call starts after
-that. A pending recreate counts as a stream until it reports its result. The
-last of these frees waits for running stats calls, so do not hold a lock the
-callback needs while calling free.
-
 ## Version checks
 
 A caller can verify the library it linked against before using it:
@@ -198,6 +184,95 @@ does not support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
 columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
+
+### Arrow stream stats (Beta)
+
+`CArrowStreamConfigurationOptions.stats_callback` (Beta) receives Arrow Flight
+batch and reconnect statistics inline on stream IO threads. Calls can run
+concurrently; `stats_user_data` must be thread-safe. Return at once. Do not
+block, call SDK functions, or unwind. A slow callback delays acknowledgments,
+flush and wait; acknowledgment stats run before the offset is published. The
+stat pointer is valid only during the call. NULL disables the callback.
+
+Keep `stats_user_data` valid until a failed create reports its error, or until
+the last free of the stream and of every stream recreated from it returns and
+every scheduled recreate has reported its result. No stats call starts after
+that. A pending recreate counts as a stream until it reports its result. The
+last of these frees waits for running stats calls, so do not hold a lock the
+callback needs while calling free.
+
+A recreated stream uses the same stats callback and user data; its offsets and
+attempts start over, events carry no stream id, and recreation emits no
+`RECONNECTED` event.
+
+This example takes an SDK, schema, credentials, and IPC batches prepared by the
+caller. Keep `counts` alive until the stream and its recreations are freed. On
+failure the caller owns `*stream_out`, if non-NULL, and can inspect unacknowledged
+batches before freeing it.
+
+```c
+#include <stddef.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include "zerobus.h"
+
+typedef struct {
+    _Atomic unsigned sent, acked, reconnected;
+} StatsCounts;
+
+static void on_stats(const CStreamStat *stat, void *user_data) {
+    StatsCounts *counts = user_data;
+    if (stat->struct_size < offsetof(CStreamStat, kind) + sizeof(stat->kind)) return;
+    switch (stat->kind) {
+    case CStreamStatKind_BATCH_SENT: atomic_fetch_add(&counts->sent, 1); break;
+    case CStreamStatKind_BATCH_ACKED: atomic_fetch_add(&counts->acked, 1); break;
+    case CStreamStatKind_RECONNECTED: atomic_fetch_add(&counts->reconnected, 1); break;
+    default: break;
+    }
+}
+
+static void print_error(CResult *result) {
+    fprintf(stderr, "%s\n", result->error_message ? result->error_message : "SDK error");
+    zerobus_free_error_message(result->error_message);
+}
+
+/* Each batches[i] holds one IPC stream with a schema and one record batch. */
+static bool ingest_with_stats(CZerobusSdk *sdk, const char *table,
+                              const uint8_t *schema, size_t schema_len,
+                              const char *client_id, const char *client_secret,
+                              const uint8_t *const *batches, const size_t *lengths,
+                              size_t count, StatsCounts *counts, CArrowStream **stream_out) {
+    *stream_out = NULL;
+    if (!atomic_is_lock_free(&counts->sent) || !atomic_is_lock_free(&counts->acked) ||
+        !atomic_is_lock_free(&counts->reconnected)) return false;
+    CArrowStreamConfigurationOptions options = {0};
+    options.struct_size = sizeof(options);
+    if (!zerobus_arrow_get_default_config(&options)) return false;
+    options.stats_callback = on_stats;
+    options.stats_user_data = counts;
+
+    CResult result = { .struct_size = sizeof(result) };
+    *stream_out = zerobus_sdk_create_arrow_stream(sdk, table, schema, schema_len,
+                                                  client_id, client_secret, &options, &result);
+    if (!*stream_out) { print_error(&result); return false; }
+    for (size_t i = 0; i < count; ++i) {
+        result = (CResult){ .struct_size = sizeof(result) };
+        if (zerobus_arrow_stream_ingest_batch(*stream_out, batches[i], lengths[i], &result) < 0) {
+            print_error(&result);
+            return false;
+        }
+    }
+    result = (CResult){ .struct_size = sizeof(result) };
+    if (!zerobus_arrow_stream_flush(*stream_out, &result)) { print_error(&result); return false; }
+    return true;
+}
+```
+
+The caller must initialize `counts` to zero and, after success, close and free the
+stream. The example requires lock-free counters to keep the callback non-blocking.
+Check close errors. On failure, inspect unacknowledged batches before free.
+
+### Arrow stream operations
 
 `zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async`
 re-send the unacknowledged batches of a closed Arrow stream. The synchronous call
