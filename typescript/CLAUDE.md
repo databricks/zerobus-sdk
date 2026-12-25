@@ -42,7 +42,7 @@ its `UnaryClient` methods turn synchronous throws into rejections. Keep both.
 The `avro`, `arrow-flight`, `pat-auth`, and `variant` Cargo features are off by default for a
 from-source `npm run build`, but CI and release builds enable all four (`npm run build:all`).
 The `variant` feature (VARIANT JSON encoding for Arrow Flight) implies `arrow-flight` and needs
-Rust 1.88, like `avro`.
+Rust 1.88; the `avro` feature needs Rust 1.89.
 
 Personal access token (PAT) authentication is in Private Preview and needs server-side enablement.
 The `pat-auth` feature enables `createStreamWithPersonalAccessToken()` and the unary

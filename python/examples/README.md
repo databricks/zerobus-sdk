@@ -47,8 +47,10 @@ python examples/sync_example_avro.py      # Avro
 python examples/sync_example_arrow.py     # Arrow Flight
 python examples/sync_example_persistent.py # Persistent stream (set ZEROBUS_PERSISTENT_STREAM_ID to resume; optional ZEROBUS_OFFSET_ID_SEED on create)
 python examples/sync_example_pat.py       # Personal access token auth (set DATABRICKS_TOKEN)
+python examples/sync_example_unary.py     # Unary client (JSON batches, no stream)
 
 # Asynchronous examples (non-blocking I/O)
+python examples/async_example_unary.py    # Async unary client
 python examples/async_example_proto.py    # Protobuf
 python examples/async_example_json.py     # JSON
 python examples/async_example_avro.py     # Avro
@@ -58,7 +60,7 @@ python examples/async_example_persistent.py # Persistent stream (set ZEROBUS_PER
 
 ## Examples Overview
 
-All examples demonstrate the recommended offset APIs:
+All stream examples demonstrate the recommended offset APIs:
 
 1. `ingest_record_offset()` - Single record with offset tracking
 2. `ingest_records_offset()` - Batch ingestion with offset tracking (preferred bulk path)
@@ -66,6 +68,9 @@ All examples demonstrate the recommended offset APIs:
 Queue records or batches, then call `flush()` once to confirm durability. The nowait APIs
 are not shown because they spawn detached tasks and are not safely synchronized with
 `flush()`.
+
+The unary examples send one batch per call and return once it is durable. They use no
+offsets and no `flush()`.
 
 ### Serialization Formats
 
@@ -129,6 +134,21 @@ stream.flush()
 # Option 2: Pass pre-serialized JSON string (client controls serialization)
 # offset = stream.ingest_record_offset(json.dumps(record_dict))
 ```
+
+#### Unary client
+**Files:** `sync_example_unary.py`, `async_example_unary.py`
+
+Sends JSON batches without opening a stream, for sparse traffic. One `ingest_records()`
+call sends one batch and returns once the records are durable; there is no `flush()`.
+A retried batch can be written more than once (at-least-once). For continuous or
+high-volume ingestion, use a stream.
+
+```python
+client = sdk.create_unary_client(TABLE_NAME, OAuthCredentials(CLIENT_ID, CLIENT_SECRET))
+client.ingest_records([{"device_name": "sensor-1", "temp": 25, "humidity": 60}])
+```
+
+The async example awaits `create_unary_client()` and each `ingest_records()` call.
 
 #### Avro (beta)
 **Files:** `sync_example_avro.py`, `async_example_avro.py`

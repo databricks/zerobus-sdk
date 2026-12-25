@@ -139,6 +139,8 @@ when one logical batch is split into several wire messages.
 permit until it is acknowledged, removed during replay rebuilding, or moved into
 the terminal failed set.
 
+Native async ingests first take their submit-order turn and hold it through enqueue.
+
 The ingestion sequence is:
 
 1. Acquire an inflight permit before `ingest_mutex`.
@@ -201,6 +203,12 @@ Applying an acknowledgment:
 Partial acknowledgments leave a `PendingBatch` in place. Recovery or terminal
 retrieval slices that batch to its unacknowledged suffix rather than replaying
 the already-durable prefix.
+
+The stream statistics count in-flight records with the same watermark. Each
+advance of `last_acked_records` subtracts only the newly durable rows, so a
+partially acknowledged batch is counted exactly. The watermark restarts at zero
+on each connection, so a replayed suffix is counted from the replacement
+connection's own watermark and is never subtracted twice.
 
 During normal active operation, the oldest submitted pending batch has an
 absolute ACK deadline. Responses and partial progress do not extend it. No ACK
@@ -336,6 +344,8 @@ finalization and wakes close waiters.
 
 Important invariants:
 
+- Native async ingest, flush, and close take the submit-order turn. Offset waits,
+  the supervisor, and terminal finalization never take it.
 - A batch is either ordered before close publication or rejected/buffered after
   the relevant lifecycle transition; it is never half-admitted.
 - A replacement sender is published only after complete replay.

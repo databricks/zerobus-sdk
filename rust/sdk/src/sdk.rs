@@ -18,6 +18,26 @@ use crate::{StreamBuilder, TlsConfig, ZerobusResult, ZerobusSdkBuilder};
 #[cfg(feature = "arrow-flight")]
 use crate::stream::ZerobusArrowStream;
 
+#[cfg(feature = "arrow-flight")]
+pub(crate) struct ArrowRecreateSource {
+    table_properties: crate::stream::ArrowTableProperties,
+    headers_provider: Arc<dyn crate::HeadersProvider>,
+    options: crate::ArrowStreamConfigurationOptions,
+    stats_exporter: Option<Arc<dyn crate::stats::StatsExporter>>,
+}
+
+#[cfg(feature = "arrow-flight")]
+impl ArrowRecreateSource {
+    pub(crate) fn capture(stream: &ZerobusArrowStream) -> Self {
+        Self {
+            table_properties: stream.table_properties.clone(),
+            headers_provider: stream.headers_provider(),
+            options: stream.options().clone(),
+            stats_exporter: stream.stats_exporter(),
+        }
+    }
+}
+
 /// Default identifier the SDK sends as the HTTP `user-agent` header on every
 /// request. Use [`ZerobusSdkBuilder::application_name`] to append an
 /// application suffix.
@@ -375,15 +395,25 @@ impl ZerobusSdk {
         stream: &ZerobusArrowStream,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        self.recreate_arrow_stream_from_source(ArrowRecreateSource::capture(stream), batches)
+            .await
+    }
+
+    #[cfg(feature = "arrow-flight")]
+    pub(crate) async fn recreate_arrow_stream_from_source(
+        &self,
+        source: ArrowRecreateSource,
+        batches: Vec<crate::RecordBatch>,
+    ) -> ZerobusResult<ZerobusArrowStream> {
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),
             self.connector_factory.clone(),
-            stream.table_properties.clone(),
-            stream.headers_provider(),
-            stream.options().clone(),
+            source.table_properties,
+            source.headers_provider,
+            source.options,
             Arc::clone(&self.sdk_identifier),
-            stream.stats_exporter(),
+            source.stats_exporter,
         )
         .await;
 

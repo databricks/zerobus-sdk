@@ -14,13 +14,13 @@ path = "src/main.rs"
 
 [dependencies]
 # Real SDK, built from this checkout. `testing` provides `no_tls()` and `no_auth()`.
-# `avro` enables the Avro record format (Beta; needs Rust 1.88+). `arrow-flight`
+# `avro` enables the Avro record format (Beta; needs Rust 1.89+). `arrow-flight`
 # enables the Arrow Flight columnar transport.
 databricks-zerobus-ingest-sdk = { path = "../../../rust/sdk", features = ["testing", "avro", "arrow-flight"] }
 
 # Parses the AVRO writer schema and shapes record_json into Avro values. Same
 # version as the SDK's apache-avro, so the value types are the SDK's own.
-apache-avro = "0.22"
+apache-avro = "0.23"
 
 # Arrow Flight path: build 1-row RecordBatches and decode the IPC schema the
 # orchestrator ships. These are the SAME arrow 60.0 crates the SDK uses (arrow-array/

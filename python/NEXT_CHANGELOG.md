@@ -76,6 +76,29 @@
   ASCII: the SDK does not check it, and the server drops a non-ASCII
   `user-agent`. The default `user-agent` is unchanged.
 
+- Added a unary client to the synchronous and async SDKs:
+  `ZerobusSdk.create_unary_client(table_name, auth, options=None)` returns a
+  `UnaryClient` whose `ingest_records(records)` and `ingest_record(record)` send JSON
+  records in one request, without opening a stream, and return an empty
+  `UnaryIngestResult` once the records are durable. It suits sparse traffic; use a
+  stream for continuous or high-volume ingestion. `auth` is required: an
+  `OAuthCredentials(client_id, client_secret)` (new), a `PersonalAccessToken`, a
+  `FederatedToken`, or a `HeadersProvider` instance, which is called before every
+  attempt. OAuth credentials and `table_name` reject non-string, empty, or
+  whitespace-only values with `ValueError`. Any other auth type also raises `ValueError`.
+  A sync unary client can be shared across threads; calls can run in parallel. The new
+  `UnaryClientOptions` takes `recovery`, `recovery_retries`, `recovery_backoff_ms`,
+  `server_lack_of_ack_timeout_ms`, `max_ingest_payload_bytes` and `record_type`, with
+  the Rust defaults. The timeout and the payload limit must be greater than 0 and
+  `record_type` must be `UNSPECIFIED` or `JSON`, else creating the client raises
+  `ValueError`. An integer option outside the 64-bit range raises `ValueError` and a
+  `bool` raises `TypeError`, both at once. With recovery on, a retried batch can be
+  written more than once (at-least-once). In the async SDK,
+  `create_unary_client`, `ingest_records` and `ingest_record` are awaited. After a
+  cancelled async call it is unknown whether the batch was written, so sending it again
+  can write it twice, even with `recovery=False`. Use an async client on the event loop
+  that created it.
+
 ### Bug Fixes
 
 - `flush()` and `wait_for_offset()` no longer raise a retryable timeout error for an
@@ -164,10 +187,21 @@
 
 ### Breaking Changes
 
+- Building from source now needs Rust 1.89 (was 1.88). The wrapper always compiles the Rust SDK
+  with the `avro` feature, which pulls `apache-avro` 0.23 (edition 2024, Rust 1.89). This affects a
+  source build only — `pip install` from a prebuilt wheel, and the published wheels, are unchanged;
+  an sdist fallback build on Rust 1.88 now fails.
+
 ### Deprecations
 
 ### API Changes
 
+- Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` to the sync
+  and async SDKs, with separate `zerobus.sdk.sync.UnaryClient` and
+  `zerobus.sdk.aio.UnaryClient` classes. `zerobus` exports the sync client.
+  Added `UnaryClientOptions` and `UnaryIngestResult` to `zerobus`, `zerobus.sdk.sync`,
+  `zerobus.sdk.aio` and `zerobus.sdk.shared`, and `OAuthCredentials` to `zerobus`
+  and `zerobus.sdk.shared`.
 - Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
   `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
   The options accept `None` (unset); the builder method takes an integer only. A

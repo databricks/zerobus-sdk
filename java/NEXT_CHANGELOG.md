@@ -115,6 +115,11 @@
 
 ### Breaking Changes
 
+- Building `libzerobus_jni` from source now needs Rust 1.89, up from 1.88. The
+  JNI build turns on the SDK's `avro` feature, which depends on apache-avro
+  0.23. Published JARs and their bundled native libraries are unchanged; this
+  affects only a local build of the native library.
+
 ### Deprecations
 
 ### API Changes

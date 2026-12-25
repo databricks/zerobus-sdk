@@ -11,12 +11,13 @@ from zerobus._zerobus_core import (
     NonRetriableException,
     RecordType,
     TableProperties,
+    UnaryIngestResult,
     ZerobusException,
 )
 
 # Import Python wrappers with documentation
-from zerobus.sdk.shared.auth import FederatedToken, IdpTokenSupplier, PersonalAccessToken
-from zerobus.sdk.shared.config import AckCallback, StreamConfigurationOptions
+from zerobus.sdk.shared.auth import FederatedToken, IdpTokenSupplier, OAuthCredentials, PersonalAccessToken
+from zerobus.sdk.shared.config import AckCallback, StreamConfigurationOptions, UnaryClientOptions
 from zerobus.sdk.shared.oauth import OAuthToken
 
 __all__ = [
@@ -25,10 +26,13 @@ __all__ = [
     "HeadersProvider",
     "IdpTokenSupplier",
     "NonRetriableException",
+    "OAuthCredentials",
     "OAuthToken",
     "PersonalAccessToken",
     "RecordType",
     "StreamConfigurationOptions",
     "TableProperties",
+    "UnaryClientOptions",
+    "UnaryIngestResult",
     "ZerobusException",
 ]
