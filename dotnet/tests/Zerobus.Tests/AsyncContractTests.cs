@@ -49,6 +49,83 @@ public class AsyncContractTests
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
     }
 
+    [Test]
+    public void Create_NulInTableName_ThrowsAtCall(
+        [Values("auth", "oauth", "headers", "pat")] string kind,
+        [Values("untyped", "json", "proto")] string format,
+        [Values(false, true)] bool asyncCall)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        const string name = "catalog.schema.table\0other";
+        var table = format == "json" ? new TableProperties(name) : new TableProperties(name, new byte[] { 1 });
+        var auth = StreamAuth.OAuth("id", "secret");
+        var provider = new Provider();
+        object Call() => (kind, format, asyncCall) switch
+        {
+            ("auth", "untyped", false) => sdk.CreateStream(table, auth),
+            ("auth", "untyped", true) => sdk.CreateStreamAsync(table, auth),
+            ("auth", "json", false) => sdk.CreateJsonStream(table, auth),
+            ("auth", "json", true) => sdk.CreateJsonStreamAsync(table, auth),
+            ("auth", "proto", false) => sdk.CreateProtoStream(table, auth),
+            ("auth", "proto", true) => sdk.CreateProtoStreamAsync(table, auth),
+            ("oauth", "untyped", false) => sdk.CreateStream(table, "id", "secret"),
+            ("oauth", "untyped", true) => sdk.CreateStreamAsync(table, "id", "secret"),
+            ("oauth", "json", false) => sdk.CreateJsonStream(name, "id", "secret"),
+            ("oauth", "json", true) => sdk.CreateJsonStreamAsync(name, "id", "secret"),
+            ("oauth", "proto", false) => sdk.CreateProtoStream(name, [1], "id", "secret"),
+            ("oauth", "proto", true) => sdk.CreateProtoStreamAsync(name, [1], "id", "secret"),
+            ("headers", "untyped", false) => sdk.CreateStreamWithHeadersProvider(table, provider),
+            ("headers", "untyped", true) => sdk.CreateStreamWithHeadersProviderAsync(table, provider),
+            ("headers", "json", false) => sdk.CreateJsonStreamWithHeadersProvider(name, provider),
+            ("headers", "json", true) => sdk.CreateJsonStreamWithHeadersProviderAsync(name, provider),
+            ("headers", "proto", false) => sdk.CreateProtoStreamWithHeadersProvider(name, [1], provider),
+            ("headers", "proto", true) => sdk.CreateProtoStreamWithHeadersProviderAsync(name, [1], provider),
+            ("pat", "untyped", false) => sdk.CreateStreamWithPersonalAccessToken(table, "token"),
+            ("pat", "untyped", true) => sdk.CreateStreamWithPersonalAccessTokenAsync(table, "token"),
+            ("pat", "json", false) => sdk.CreateJsonStreamWithPersonalAccessToken(table, "token"),
+            ("pat", "json", true) => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(table, "token"),
+            ("pat", "proto", false) => sdk.CreateProtoStreamWithPersonalAccessToken(table, "token"),
+            ("pat", "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(table, "token"),
+            _ => throw new InvalidOperationException(),
+        };
+        var parameter = format == "untyped" || kind is "auth" or "pat" ? "tableProperties" : "tableName";
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex.Message, Does.StartWith("TableName must not contain a NUL character."));
+    }
+
+    [Test]
+    public void Create_NulInCredential_ThrowsAtCall(
+        [Values("clientId", "clientSecret", "token")] string parameter,
+        [Values("untyped", "json", "proto")] string format,
+        [Values(false, true)] bool asyncCall)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var table = format == "json" ? new TableProperties("table") : new TableProperties("table", new byte[] { 1 });
+        var id = parameter == "clientId" ? "id\0other" : "id";
+        var secret = parameter == "clientSecret" ? "secret\0other" : "secret";
+        const string token = "token\0other";
+        object Call() => (parameter == "token", format, asyncCall) switch
+        {
+            (false, "untyped", false) => sdk.CreateStream(table, id, secret),
+            (false, "untyped", true) => sdk.CreateStreamAsync(table, id, secret),
+            (false, "json", false) => sdk.CreateJsonStream("table", id, secret),
+            (false, "json", true) => sdk.CreateJsonStreamAsync("table", id, secret),
+            (false, "proto", false) => sdk.CreateProtoStream("table", [1], id, secret),
+            (false, "proto", true) => sdk.CreateProtoStreamAsync("table", [1], id, secret),
+            (true, "untyped", false) => sdk.CreateStreamWithPersonalAccessToken(table, token),
+            (true, "untyped", true) => sdk.CreateStreamWithPersonalAccessTokenAsync(table, token),
+            (true, "json", false) => sdk.CreateJsonStreamWithPersonalAccessToken(table, token),
+            (true, "json", true) => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(table, token),
+            (true, "proto", false) => sdk.CreateProtoStreamWithPersonalAccessToken(table, token),
+            (true, "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(table, token),
+            _ => throw new InvalidOperationException(),
+        };
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex.Message, Does.StartWith("Value must not contain a NUL character."));
+    }
+
     [TestCase("oauth")]
     [TestCase("headers")]
     [TestCase("pat")]

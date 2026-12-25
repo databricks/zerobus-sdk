@@ -41,6 +41,18 @@
   `CreateStreamAsync(tableProperties, clientId, clientSecret)` and
   `CreateStreamWithHeadersProviderAsync`, whose task faulted with a
   `ZerobusException` before.
+- The JSON and protobuf stream creates, sync and async, including the deprecated
+  forms, throw `ArgumentException` at the call for a `TableName` that contains a NUL
+  character. Before, the native call read the name only up to the NUL, so the stream
+  could write to a different table. This is a behavior change: such a call created a
+  stream before and now throws. `ZerobusSdk.GetToken` rejects a NUL character in any
+  argument; before, it minted a token for the table name up to the NUL. The deprecated
+  OAuth creates reject one in the client ID or client secret, and the personal access
+  token creates reject one in the token. The `ZerobusSdkBuilder` setters `Endpoint`,
+  `UnityCatalogUrl`, `SdkIdentifier` and `ApplicationName` reject one too, as
+  `ProducerId` already did. Before, the native call cut these values at the NUL.
+  Migration: pass the intended table name. Before, the stream used the part of the name
+  before the NUL. For the other values, remove the NUL.
 - A `null` record in a JSON or protobuf batch throws `ArgumentNullException`
   naming its index. Protobuf batches previously threw `NullReferenceException`.
   Migration: catch `ArgumentNullException` for null protobuf records.
@@ -54,6 +66,9 @@
   such as `() => stream.FlushAsync()` or pass `default` for the token.
 
 ### New Features and Improvements
+
+- Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
+  and encode JSON records without a generated protobuf class.
 
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
@@ -288,6 +303,13 @@
   `ZerobusException`. A value below the maximum whose memory cannot be
   reserved also makes stream creation throw a non-retryable `ZerobusException`; on
   Linux, the OS can still kill the process later if it overcommits memory.
+- When a stream creation or recovery attempt times out on a connection that had
+  already opened a stream before the attempt started, the next attempt now uses a
+  new connection. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `RecoveryTimeout` and stream creation failed after all retries. A connection
+  that is still being set up, or that only came up during the attempt, is kept,
+  so a slow dial can finish on a later attempt.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
@@ -417,6 +439,8 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+- Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
+  `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

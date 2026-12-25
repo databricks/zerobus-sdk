@@ -17,6 +17,7 @@ import * as arrow from "apache-arrow";
 
 // google.protobuf.FieldDescriptorProto enum values.
 const TYPE_INT64 = 3;
+const TYPE_INT32 = 5;
 const TYPE_STRING = 9;
 const LABEL_OPTIONAL = 1;
 
@@ -91,6 +92,21 @@ test("PROTO: a bare-number int64 beyond 2^53 survives (the orchestrator sends nu
   const msg = protoMessageFromJson(type, '{"id":9007199254740993,"message":"hi"}');
   const decoded = type.toObject(type.decode(type.encode(msg).finish()), { longs: String });
   assert.equal(decoded.id, "9007199254740993");
+});
+
+test("PROTO: a snake_case field name maps to the protobufjs field", () => {
+  // protobufjs camelCases field names (int_col -> intCol); the record uses the proto name, so the
+  // harness maps it. int_col=5 -> bytes 08 05.
+  const desc: any = descriptor;
+  const file = desc.FileDescriptorProto.create({
+    name: "schema.proto",
+    package: "example",
+    syntax: "proto3",
+    messageType: [{ name: "Row", field: [{ name: "int_col", number: 1, label: LABEL_OPTIONAL, type: TYPE_INT32, jsonName: "intCol" }] }],
+  });
+  const type = messageTypeFromDescriptor(Buffer.from(desc.FileDescriptorProto.encode(file).finish()));
+  const message = protoMessageFromJson(type, '{"int_col":5}');
+  assert.deepEqual(Buffer.from(type.encode(message).finish()), Buffer.from([8, 5]));
 });
 
 test("PROTO: an unknown field is rejected (a fixture typo must not be silently dropped)", () => {

@@ -365,7 +365,7 @@ impl UnaryClient {
         let mut request = tonic::Request::new(request);
         *request.metadata_mut() = grpc_metadata_from_headers(headers, &self.table_name)?;
         // Asking the source on every attempt picks up rotated TLS certificates.
-        let mut channel = self.channel_source.client().await?;
+        let mut channel = self.channel_source.client().await?.client;
         channel
             .insert_records(request)
             .await
