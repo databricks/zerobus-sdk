@@ -14,6 +14,67 @@ public class NativeLogBridgeTests
     private const string Core = NativeLogBridge.CoreCategory;
     private const string Native = NativeLogBridge.NativeCategory;
 
+    [Test]
+    public void ManagedCallbackFailure_UsesSdkLogger() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+
+        var exception = new InvalidOperationException("callback failure");
+        var message = "Zerobus: IAckCallback.OnAck threw for offset 3.";
+        Assert.That(NativeLogBridge.TryLogManagedCallbackFailure(message, exception), Is.True);
+        Assert.That(factory.Entries, Is.EqualTo(new[] { ("Databricks.Zerobus", LogLevel.Error, message) }));
+    });
+
+    [Test]
+    public void ManagedCallbackFailure_SetterWaitsForInFlightLogAndOldFactoryGetsNoLaterLogs() => WithCleanup(() =>
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var factory = new StubLoggerFactory { OnLog = _ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(10)); } };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var exception = new InvalidOperationException("callback failure");
+        try
+        {
+            var log = Task.Run(() => NativeLogBridge.TryLogManagedCallbackFailure("in flight", exception));
+            Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+
+            var setter = Task.Run(() => ZerobusSdk.SetLoggerFactory(null));
+            Assert.That(setter.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
+                "SetLoggerFactory returned while a managed log was inside the old factory.");
+
+            release.Set();
+            Assert.That(setter.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(log.Result, Is.True);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.That(NativeLogBridge.TryLogManagedCallbackFailure("after return", exception), Is.False);
+        Assert.That(factory.Entries.Select(e => e.Message), Is.EqualTo(new[] { "in flight" }));
+    });
+
+    [Test]
+    public void ManagedCallbackFailure_SetterFromProviderThrowsAndDoesNotDeadlock() => WithCleanup(() =>
+    {
+        Exception? captured = null;
+        var factory = new StubLoggerFactory
+        {
+            OnLog = _ =>
+            {
+                try { ZerobusSdk.SetLoggerFactory(null); }
+                catch (Exception ex) { captured = ex; }
+            },
+        };
+        ZerobusSdk.SetLoggerFactory(factory);
+        var logged = NativeLogBridge.TryLogManagedCallbackFailure("reentry", new InvalidOperationException());
+        Assert.That(logged, Is.True);
+        Assert.That(captured, Is.TypeOf<InvalidOperationException>());
+        Assert.That(factory.Entries.Count, Is.EqualTo(1));
+    });
+
     [TestCase(1, LogLevel.Error)]
     [TestCase(2, LogLevel.Warning)]
     [TestCase(3, LogLevel.Information)]
@@ -232,6 +293,88 @@ public class NativeLogBridgeTests
     });
 
 #if DEBUG
+    [Test]
+    public void ManagedCallbackFailure_FailedSetWaitsForLogInRejectedFactory() => WithCleanup(() =>
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var first = new StubLoggerFactory();
+        var rejected = new StubLoggerFactory { OnLog = _ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(10)); } };
+        ZerobusSdk.SetLoggerFactory(first);
+        var exception = new InvalidOperationException("callback failure");
+        Task<bool>? log = null;
+        // A managed log reads the new registration while the native set runs, then the set fails.
+        NativeLogBridge.NativeSetHook = (_, _) =>
+        {
+            log = Task.Run(() => NativeLogBridge.TryLogManagedCallbackFailure("during set", exception));
+            entered.Wait(TimeSpan.FromSeconds(10));
+            return new CResult { Success = false, IsRetryable = false, ErrorCode = 12 };
+        };
+        try
+        {
+            var setter = Task.Run(() => ZerobusSdk.SetLoggerFactory(rejected));
+            Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(setter.Wait(TimeSpan.FromMilliseconds(300)), Is.False,
+                "SetLoggerFactory threw while a managed log was inside the rejected factory.");
+
+            release.Set();
+            var ex = Assert.Throws<AggregateException>(() => setter.Wait(TimeSpan.FromSeconds(10)))!
+                .InnerException as ZerobusException;
+            Assert.That(ex, Is.Not.Null);
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(ex.IsRetryable, Is.False);
+            Assert.That(log!.Wait(TimeSpan.FromSeconds(10)) && log.Result, Is.True);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.That(NativeLogBridge.TryLogManagedCallbackFailure("after rollback", exception), Is.True);
+        Assert.That(rejected.Entries.Select(e => e.Message), Is.EqualTo(new[] { "during set" }));
+        Assert.That(first.Entries.Select(e => e.Message), Is.EqualTo(new[] { "after rollback" }));
+    });
+
+    [Test]
+    public void ManagedCallbackFailure_SetterWaitsOnlyForLogsInOldFactory() => WithCleanup(() =>
+    {
+        using var enteredOld = new ManualResetEventSlim();
+        using var releaseOld = new ManualResetEventSlim();
+        using var enteredNew = new ManualResetEventSlim();
+        using var releaseNew = new ManualResetEventSlim();
+        var oldFactory = new StubLoggerFactory { OnLog = _ => { enteredOld.Set(); releaseOld.Wait(TimeSpan.FromSeconds(10)); } };
+        var newFactory = new StubLoggerFactory { OnLog = _ => { enteredNew.Set(); releaseNew.Wait(); } };
+        ZerobusSdk.SetLoggerFactory(oldFactory);
+        var oldRegistration = NativeLogBridge.RegistrationForTests;
+        var exception = new InvalidOperationException("callback failure");
+        try
+        {
+            var oldLog = Task.Run(() => NativeLogBridge.TryLogManagedCallbackFailure("in old", exception));
+            Assert.That(enteredOld.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            var setter = Task.Run(() => ZerobusSdk.SetLoggerFactory(newFactory));
+            Assert.That(SpinWait.SpinUntil(() => NativeLogBridge.RegistrationForTests != oldRegistration,
+                TimeSpan.FromSeconds(10)), Is.True);
+
+            // A log on the new factory stays inside it; the setter must not wait for it.
+            var newLog = Task.Run(() => NativeLogBridge.TryLogManagedCallbackFailure("in new", exception));
+            Assert.That(enteredNew.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            releaseOld.Set();
+            Assert.That(setter.Wait(TimeSpan.FromSeconds(10)), Is.True,
+                "SetLoggerFactory waited for a log in the new factory.");
+
+            releaseNew.Set();
+            Assert.That(oldLog.Result && newLog.Result, Is.True);
+        }
+        finally
+        {
+            releaseOld.Set();
+            releaseNew.Set();
+        }
+
+        Assert.That(oldFactory.Entries.Select(e => e.Message), Is.EqualTo(new[] { "in old" }));
+        Assert.That(newFactory.Entries.Select(e => e.Message), Is.EqualTo(new[] { "in new" }));
+    });
+
     [Test]
     public void SetAndUnset_PassCallbackThenNullToNative() => WithCleanup(() =>
     {
@@ -542,7 +685,7 @@ public class NativeLogBridgeTests
         }
     }
 
-    private sealed class StubLoggerFactory(Func<string, LogLevel, bool>? enabled = null) : ILoggerFactory
+    internal sealed class StubLoggerFactory(Func<string, LogLevel, bool>? enabled = null) : ILoggerFactory
     {
         private readonly Func<string, LogLevel, bool>? _enabled = enabled;
         public ConcurrentQueue<(string Category, LogLevel Level, string Message)> Entries { get; } = new();

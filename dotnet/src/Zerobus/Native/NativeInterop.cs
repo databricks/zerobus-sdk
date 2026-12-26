@@ -1622,6 +1622,21 @@ internal static class NativeInterop
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
+        // Null keeps the native default (5 s, has flag set). The core treats an unset flag as
+        // "wait forever", so an infinite timeout clears the flag instead of setting a value.
+        if (options.CallbackMaxWaitTime is { } callbackWait)
+        {
+            if (callbackWait == Timeout.InfiniteTimeSpan)
+            {
+                config.HasCallbackMaxWaitTimeMs = false;
+            }
+            else
+            {
+                config.CallbackMaxWaitTimeMs = ToMilliseconds(callbackWait)!.Value;
+                config.HasCallbackMaxWaitTimeMs = true;
+            }
+        }
+
         return config;
     }
 

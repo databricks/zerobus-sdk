@@ -98,8 +98,9 @@ internal struct CStreamConfigurationOptions
     [MarshalAs(UnmanagedType.U1)]
     public bool HasCallbackMaxWaitTimeMs;
 
-    // Optional ack callback function pointers and user data.
-    // Keep null for .NET for now; this preserves ABI layout with Rust FFI.
+    // Optional ack callback function pointers and user data. Set by
+    // AckCallbackRegistration.Attach when a callback is configured; null otherwise.
+    // The field layout must match the Rust FFI.
     public IntPtr AckOnAck;
     public IntPtr AckOnError;
     public IntPtr AckUserData;
@@ -855,6 +856,14 @@ internal static partial class NativeMethods
         CreateStreamAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
+    public static extern IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkRecreateArrowStreamAsync(
+        IntPtr sdk, IntPtr stream, CreateStreamAsyncCallback callback, IntPtr userData, ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
     public static extern unsafe long ArrowStreamIngestBatch(

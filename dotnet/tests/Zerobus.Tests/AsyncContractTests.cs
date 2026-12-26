@@ -167,6 +167,29 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void Create_NegativeCallbackMaxWaitTime_ThrowsAtCall(
+        [Values("oauth", "headers")] string kind,
+        [Values(false, true)] bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var options = StreamConfigurationOptions.Default with
+        {
+            CallbackMaxWaitTime = TimeSpan.FromMilliseconds(-2),
+        };
+        var table = new TableProperties("table", new byte[] { 1 });
+        object Call() => (kind, useAsync) switch
+        {
+            ("oauth", false) => sdk.CreateProtoStream(table, StreamAuth.OAuth("id", "secret"), options),
+            ("oauth", true) => sdk.CreateProtoStreamAsync(table, StreamAuth.OAuth("id", "secret"), options),
+            ("headers", false) => sdk.CreateProtoStream(table, StreamAuth.Headers(new Provider()), options),
+            ("headers", true) => sdk.CreateProtoStreamAsync(table, StreamAuth.Headers(new Provider()), options),
+            _ => throw new InvalidOperationException(),
+        };
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
+        Assert.That(ex!.Message, Does.StartWith("CallbackMaxWaitTime must be non-negative or Timeout.InfiniteTimeSpan."));
+    }
+
+    [Test]
     public void Create_NegativeDuration_AllFactoriesThrowAtCall(
         [Values("auth", "oauth", "headers", "pat")] string kind,
         [Values("untyped", "json", "proto")] string format,
@@ -247,7 +270,7 @@ public class AsyncContractTests
     public void RecreateAsync_DisposedStream_ThrowsAtCall(string format)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var stream = new ZerobusStream(IntPtr.Zero);
+        var stream = new ZerobusStream(IntPtr.Zero, null);
         stream.Dispose();
         Task Call() => format switch
         {
@@ -260,9 +283,27 @@ public class AsyncContractTests
     }
 
     [Test]
+    public void RecreateArrowAsync_ValidatesBeforeCancellation()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = sdk.RecreateStreamAsync((ZerobusArrowStream)null!, cts.Token));
+        Assert.That(ex!.ParamName, Is.EqualTo("stream"));
+        var disposed = new ZerobusArrowStream(IntPtr.Zero);
+        disposed.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(disposed, cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(disposed));
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        Assert.That(sdk.RecreateStreamAsync(stream, cts.Token).IsCanceled, Is.True);
+        sdk.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = sdk.RecreateStreamAsync(stream, cts.Token));
+    }
+
+    [Test]
     public void StreamAsync_NullInputs_ThrowAtCall()
     {
-        using var stream = new ZerobusStream(IntPtr.Zero);
+        using var stream = new ZerobusStream(IntPtr.Zero, null);
         var ex = Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((string)null!));
         Assert.That(ex!.Message, Is.EqualTo("Value cannot be null. (Parameter 'payload')"));
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((byte[])null!));
@@ -334,7 +375,7 @@ public class AsyncContractTests
     [Test]
     public void AsyncStreamOperations_Disposed_ThrowAtCall()
     {
-        var stream = new ZerobusStream(IntPtr.Zero);
+        var stream = new ZerobusStream(IntPtr.Zero, null);
         var json = new JsonZerobusStream(stream);
         var proto = new ProtoZerobusStream(stream);
         stream.Dispose();
@@ -412,7 +453,7 @@ public class AsyncContractTests
     public void RecreateAsync_PreCanceledToken_ValidationStillThrowsAtCall(string format)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var disposed = new ZerobusStream(IntPtr.Zero);
+        var disposed = new ZerobusStream(IntPtr.Zero, null);
         disposed.Dispose();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
@@ -439,7 +480,7 @@ public class AsyncContractTests
     [Test]
     public void StreamAsync_PreCanceledToken_NullInputs_ThrowAtCall()
     {
-        using var stream = new ZerobusStream(IntPtr.Zero);
+        using var stream = new ZerobusStream(IntPtr.Zero, null);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         var ex = Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((string)null!, cts.Token));
@@ -455,7 +496,7 @@ public class AsyncContractTests
     [Test]
     public void StreamAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork()
     {
-        using var stream = new ZerobusStream(IntPtr.Zero);
+        using var stream = new ZerobusStream(IntPtr.Zero, null);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
@@ -472,7 +513,7 @@ public class AsyncContractTests
     [Test]
     public void TypedStreamAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork()
     {
-        using var inner = new ZerobusStream(IntPtr.Zero);
+        using var inner = new ZerobusStream(IntPtr.Zero, null);
         var json = new JsonZerobusStream(inner);
         var proto = new ProtoZerobusStream(inner);
         using var cts = new CancellationTokenSource();
@@ -495,7 +536,7 @@ public class AsyncContractTests
     [Test]
     public void StreamAsync_DisposedWithCanceledToken_ThrowsDisposedAtCall()
     {
-        var stream = new ZerobusStream(IntPtr.Zero);
+        var stream = new ZerobusStream(IntPtr.Zero, null);
         var json = new JsonZerobusStream(stream);
         var proto = new ProtoZerobusStream(stream);
         stream.Dispose();

@@ -201,6 +201,24 @@ public sealed record StreamConfigurationOptions
         init => StreamPausedMaxWaitTime = FromMilliseconds(value);
     }
 
+    /// <summary>Beta: callback for acknowledgments and errors; <c>null</c> (default) disables it. See <see cref="IAckCallback"/>.</summary>
+    public IAckCallback? AckCallback { get; init; }
+
+    /// <summary>
+    /// Maximum time a closing stream waits for queued <see cref="IAckCallback"/> calls to finish.
+    /// Queued calls can still start after close returns, until the stream is disposed. A callback
+    /// that is already running is not stopped: it can still run after close returns, and the free
+    /// of the last native handle that shares the callback waits for it. A recreated stream shares
+    /// the callback, so the source's disposal can return first. <c>null</c> uses the native
+    /// default of 5 seconds.
+    /// <see cref="Timeout.InfiniteTimeSpan"/> removes the queued-callback wait bound. This is the
+    /// only duration option that accepts this negative value. <see cref="TimeSpan.Zero"/> gives
+    /// the wait no time. Values are truncated to whole milliseconds; a positive value below 1 ms
+    /// becomes zero. Other negative values are rejected when creating a stream.
+    /// </summary>
+    /// <remarks>Beta: this API may change in a minor release before it is stable.</remarks>
+    public TimeSpan? CallbackMaxWaitTime { get; init; }
+
     /// <summary>
     /// Returns the default configuration options.
     /// This is the idiomatic starting point — use C# record <c>with</c> expressions to override.
