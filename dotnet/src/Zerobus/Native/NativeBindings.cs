@@ -404,6 +404,14 @@ internal static class FfiArrowDictionaryHandling
 }
 
 /// <summary>
+/// Callback for <c>zerobus_proto_schema_fetch_async</c>. The schema is owned by the callee
+/// and is NULL on failure. The result is borrowed for the duration of the callback.
+/// Matches: void (*ProtoSchemaFetchAsyncCallback)(CZerobusProtoSchema* schema, const CResult* result, void* user_data)
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void ProtoSchemaFetchAsyncCallback(IntPtr schema, IntPtr result, IntPtr userData);
+
+/// <summary>
 /// Struct kinds accepted by zerobus_ffi_struct_size, for the structs this SDK
 /// mirrors. The values must match the ZEROBUS_STRUCT_* defines in zerobus.h.
 /// </summary>
@@ -424,6 +432,26 @@ internal static class FfiStructKind
     internal const int SchemaFetchOptions = 13;
     internal const int StreamStat = 14;
     internal const int StreamStats = 15;
+}
+
+/// <summary>
+/// Options for <c>zerobus_proto_schema_fetch_async</c>.
+/// Matches: typedef struct CSchemaFetchOptions { uintptr_t struct_size; uint32_t timeout_ms; uint32_t reserved0; }
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CSchemaFetchOptions
+{
+    public nuint StructSize;
+
+    /// <summary>Timeout for each HTTP request, in milliseconds. 0 uses the 30 s default.</summary>
+    public uint TimeoutMs;
+
+    /// <summary>Must be 0. Ends the struct at its last field, with no tail padding.</summary>
+    public uint Reserved0;
+
+    private static readonly nuint Size = (nuint)Marshal.SizeOf<CSchemaFetchOptions>();
+
+    public static CSchemaFetchOptions Create(uint timeoutMs) => new() { StructSize = Size, TimeoutMs = timeoutMs };
 }
 
 /// <summary>
@@ -1030,6 +1058,18 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_free")]
     internal static extern void ProtoSchemaFree(IntPtr schema);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_proto_schema_fetch_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool ProtoSchemaFetchAsync(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceUrl,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
+        in CSchemaFetchOptions options,
+        ProtoSchemaFetchAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
 
     // --- OAuth token ---
 

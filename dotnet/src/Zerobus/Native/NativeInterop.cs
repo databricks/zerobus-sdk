@@ -181,6 +181,95 @@ internal static class NativeInterop
 
         return ptr;
     }
+
+    /// <summary>
+    /// Fetches a protobuf schema from Unity Catalog asynchronously. The callback runs on an SDK
+    /// runtime thread and passes the owned native schema to <paramref name="fromHandle"/>, which
+    /// must free it on failure. A failed schedule or native error faults the returned task.
+    /// A native library without the export throws at the call.
+    /// </summary>
+    /// <remarks>
+    /// The inputs are copied by Rust before this method returns. The callback frees its GCHandle once.
+    /// </remarks>
+    public static unsafe Task<T> ProtoSchemaFetchAsync<T>(
+        string workspaceUrl,
+        string tableName,
+        string clientId,
+        string clientSecret,
+        uint timeoutMs,
+        Func<IntPtr, T> fromHandle)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackHandle = default(GCHandle);
+
+        ProtoSchemaFetchAsyncCallback callbackDelegate = (schema, result, _) =>
+        {
+            try
+            {
+                if (!((CResult*)result)->Success)
+                    tcs.TrySetException(ToException((CResult*)result));
+                else if (schema == IntPtr.Zero)
+                    tcs.TrySetException(new ZerobusException("Schema fetch returned no schema", isRetryable: false));
+                else
+                    tcs.TrySetResult(fromHandle(schema));
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+            finally
+            {
+                if (callbackHandle.IsAllocated)
+                    callbackHandle.Free();
+            }
+        };
+
+        callbackHandle = GCHandle.Alloc(callbackDelegate);
+
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeProtoSchemaFetchForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.ProtoSchemaFetchAsync(
+                workspaceUrl,
+                tableName,
+                clientId,
+                clientSecret,
+                CSchemaFetchOptions.Create(timeoutMs),
+                callbackDelegate,
+                IntPtr.Zero,
+                ref result);
+        }
+        catch (Exception e)
+        {
+            // The call did not reach the native code, so the callback never runs.
+            callbackHandle.Free();
+            if (e is EntryPointNotFoundException missing)
+                throw NativeMethods.RequiresNewerFfi(
+                    "zerobus_proto_schema_fetch_async", "FetchAsync", missing);
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            // The callback does not run when scheduling fails, so this path owns the handle.
+            var ex = ToException(ref result)
+                     ?? new ZerobusException("Failed to schedule schema fetch", isRetryable: false);
+            tcs.TrySetException(ex);
+            callbackHandle.Free();
+        }
+
+        return tcs.Task;
+    }
+
+#if DEBUG
+    // Runs inside the fetch scheduling try, just before the P/Invoke.
+    internal static Action? BeforeProtoSchemaFetchForTest;
+#endif
+
     /// <summary>
     /// Creates a stream with OAuth credentials asynchronously.
     /// Returns immediately; the returned <see cref="Task{IntPtr}"/> completes on the Tokio

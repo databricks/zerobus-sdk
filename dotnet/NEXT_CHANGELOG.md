@@ -77,6 +77,8 @@
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
+- Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
+  Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
@@ -491,6 +493,12 @@
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
+- Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
+  and `SchemaFetchOptions` with `Timeout`. Tracks the new FFI function
+  `zerobus_proto_schema_fetch_async`, which needs zerobus-ffi 2.0.0 or later. An
+  older native library fails the ABI version check first with a non-retryable
+  `ZerobusException`. A library that passes it but lacks the export gets a message
+  that names the required FFI version.
 - Added `GetStats()` (Beta) on `ZerobusStream`, `TypedZerobusStream` and
   `ZerobusArrowStream`, and the `StreamStats` and `LastStreamError` classes.
   Tracks the new FFI functions `zerobus_stream_get_stats` and
