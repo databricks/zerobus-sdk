@@ -672,10 +672,11 @@ not consume data. It works after `Close()` until the stream is disposed. While a
 separately, so a snapshot taken during ingest can mix values from slightly
 different moments. `RecordsInFlight` counts records accepted by ingest and not yet
 acknowledged. It counts records, not batches, and counting starts when a batch is
-admitted, not when it reaches the wire. Do not call `GetStats` from an ack callback:
-a close waits for the callback, so `GetStats` waits until the close ends: the rest of its
-flush, then up to `CallbackMaxWaitTime` (no bound for `Timeout.InfiniteTimeSpan`). A stream made by `RecreateStream` has its own
-counters, which start again; its `RecordsInFlight` includes the replayed records.
+admitted, not when it reaches the wire. Do not call `GetStats` from an ack callback.
+Close waits for a running callback, so a call from a callback waits for the whole close,
+including the full `CallbackMaxWaitTime` (forever with `Timeout.InfiniteTimeSpan`). A
+stream made by `RecreateStream` has its own counters, which start again; its
+`RecordsInFlight` includes the replayed records.
 `ZerobusArrowStream` has the same method; there `RecordsInFlight` counts rows, and a
 partially acknowledged batch counts only its unacknowledged rows. This API is Beta and
 can change in a minor release.

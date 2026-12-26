@@ -29,8 +29,8 @@ public sealed class StreamStats
     public ulong RecordsInFlight { get; }
 
     /// <summary>
-    /// Offset of the most recently acknowledged batch; <c>null</c> before the first
-    /// acknowledgment. Never decreases. Uses the offsets the ingest methods return and
+    /// Offset of the most recent batch the server fully acknowledged; <c>null</c> before the
+    /// first acknowledgment. Never decreases. Uses the offsets the ingest methods return and
     /// <see cref="TypedZerobusStream.WaitForOffset(long)"/> takes.
     /// </summary>
     public long? LastAckedOffset { get; }

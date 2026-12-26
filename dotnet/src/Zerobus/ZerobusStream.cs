@@ -56,11 +56,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// Each call takes a new snapshot and does not consume data. It does not wait
     /// for the server. It works after <see cref="Close()"/> until the stream is
     /// disposed, and waits while a close is pending. You can call it from any thread
-    /// during ingest, but not from an ack callback: a close waits for the callback, so the
-    /// call waits until the close ends: the rest of its flush, then up to
-    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (no bound for
-    /// <see cref="Timeout.InfiniteTimeSpan"/>). A stream made by <c>RecreateStream</c> has its own counters,
-    /// which start again; its <see cref="StreamStats.RecordsInFlight"/> includes the replayed
+    /// during ingest, but not from an ack callback. Close waits for a running callback, so a
+    /// call from a callback waits for the whole close, including the full
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (forever with
+    /// <see cref="Timeout.InfiniteTimeSpan"/>). A stream made by <c>RecreateStream</c> has its
+    /// own counters, which start again; its <see cref="StreamStats.RecordsInFlight"/> includes the replayed
     /// records. This API is Beta and can change in a minor release.
     /// </remarks>
     /// <exception cref="ZerobusException">Thrown if the native library cannot read the counters.</exception>
