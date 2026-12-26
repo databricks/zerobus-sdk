@@ -173,8 +173,10 @@ sealed class AckLogger : IAckCallback
   5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
   is not stopped when the bound expires. Queued calls can still start after close returns,
   until the stream is disposed.
-- Known limit: for a failed (closed) stream, dispose and recreate free the native stream without
-  closing it. Queued `OnAck` and `OnError` calls can both be lost. Check the flush or ingest result.
+- Known limit: a close on a failed (closed) stream does not run queued callbacks, so disposing
+  it, with or without an earlier `Close()`, or recreating from it can drop queued `OnAck` and
+  `OnError` calls. Disposing after any finished close frees the stream without another close.
+  Check the flush or ingest result.
 
 ## Installation
 
@@ -453,6 +455,7 @@ replay them on a new stream. Here `failed` is the JSON stream that failed with t
 and `tableName` and `options` are the values used to create it.
 
 ```csharp
+try { failed.Close(); } catch (ZerobusException) { } // Observes the close failure, so Dispose does not log it.
 string[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties(tableName), newToken, options);
 foreach (var record in pending)
@@ -473,6 +476,7 @@ protobuf stream it returns `ReadOnlyMemory<byte>[]`, and `IngestRecord` takes ea
 also needs the descriptor:
 
 ```csharp
+try { failed.Close(); } catch (ZerobusException) { } // Observes the close failure, so Dispose does not log it.
 ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateProtoStreamWithPersonalAccessToken(new TableProperties(tableName, descriptorProto), newToken, options);
 foreach (var record in pending)
@@ -767,15 +771,22 @@ for recovery and inspection (`GetUnackedRecords`, `GetStats`, `RecreateStream`).
 Later close calls return without error once a caller has received the close result.
 If that close failed before the native close ran and the stream is still open, a
 later close tries again. Callers already waiting for that close still receive its
-failure. Other stream calls wait for a pending close. On successful recreation with
+failure. During close, new ingests fail immediately with a non-retryable `InvalidState`
+error. Other operations wait for close to finish. On successful recreation with
 `RecreateStream(stream)`, the original stream object is disposed and no longer
-usable.
+usable. If the stream failed with unacknowledged records, the first `Close()` throws
+`ZerobusException` and `GetUnackedRecords()` still works. Later closes return without error.
 `Dispose()` frees native resources and should be called when recovery work is done.
-`using` calls `Dispose()` automatically.
+`using` calls `Dispose()` automatically, but `Dispose()` never throws a close failure. It logs
+the failure instead, so `using` alone does not surface it.
 
 ```csharp
-stream.Close();
-// or let `using` / `await using` handle cleanup
+try {
+    stream.Close(); // Throws if a failed stream still has unacknowledged records.
+} catch (ZerobusException) {
+    var unacked = stream.GetUnackedRecords(); // Re-send or persist them; a re-send can write some records twice.
+}
+// `using` then frees the stream. Disposal logs a close failure only if no Close() call received it, and never throws it.
 ```
 
 ### `IHeadersProvider`
@@ -1045,7 +1056,8 @@ catch (ZerobusException ex)
 
 With recovery enabled, the SDK retries transient errors while retries remain.
 After retries are exhausted, or when recovery is disabled, a failed stream
-continues to return its cause. When `IsRetryable` is `true` and recovery cannot
+continues to return its cause until it is closed; after `Close()`, ingests fail
+with a non-retryable `InvalidState`. When `IsRetryable` is `true` and recovery cannot
 continue, call `stream.Close()` first, then `sdk.RecreateStream(stream)` to
 re-queue unacknowledged records. Then resume at the `IngestRecord` call that
 threw: that record was never queued, so `RecreateStream` does not replay it.
@@ -1088,7 +1100,7 @@ is not queued, and a canceled wait hides its error, so a successful flush does n
 show that a canceled ingest was written. A sync `Flush()`, or a call that overlaps
 the ingest, may not include it. A later wait or flush can confirm a canceled wait or
 flush.
-After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
+After a canceled close, use another `CloseAsync` to join it and observe any failure.
 If close fails, a later close reports the failure only if no caller has received it,
 and tries again if that close failed before the native close ran and the stream is
 still open. Callers already waiting for the same close still receive its failure.
@@ -1113,8 +1125,9 @@ also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
 `Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
 blocking. Its final free of that last handle still blocks the caller thread until a running
 ack callback returns.
-If every wait for a close was canceled and that close fails, disposal frees the
-stream and then reports the failure.
+Disposal logs unobserved close failures after freeing the stream, through the factory set by
+`SetLoggerFactory`, or to stderr when none is set. Call `Close()` or `CloseAsync()` before
+disposal to handle delivery errors explicitly.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits
@@ -1205,6 +1218,8 @@ lock wait finish.
 - `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
   `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
   unacknowledged rows.
+- Unlike JSON, protobuf and Avro streams, `ZerobusArrowStream.Dispose()` and
+  `DisposeAsync()` throw if closing fails.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
@@ -1271,9 +1286,11 @@ Call it once at startup. The setting is process-wide; the last call wins.
 | `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
 | any other target                            | `Databricks.Zerobus.Native`              |
 | managed callback failures                   | `Databricks.Zerobus`                     |
+| disposal close failures                     | `Databricks.Zerobus.Stream`              |
 
-The three categories without suffixes are stable. The native suffixes follow module
+The four categories without suffixes are stable. The native suffixes follow module
 paths and can change in any release, so set filters on the root categories.
+A filter on `Databricks.Zerobus` covers all four.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
@@ -1306,8 +1323,12 @@ callback still registers at Error. Two consequences:
 - A slow provider fills the queue. Events then drop, with one warning at most
   once per second. The warning arrives only when Warning is enabled on
   `Databricks.Zerobus.Native`.
-- Records are text only. The message holds the event fields as `key=value`.
+- Native records are text only. The message holds the event fields as `key=value`.
   There are no scopes and no structured state.
+- A disposal log call runs inline on the thread that finishes disposal, which after
+  `DisposeAsync` can be a pool thread, not on `zerobus-ffi-log`. It is not queued and is
+  not subject to the drop limit above. With no factory set, it writes the full exception to
+  stderr, whatever `RUST_LOG` says. `SetLoggerFactory` waits for a disposal log call that is running.
 - When `SetLoggerFactory` returns, the old factory gets no more calls and you
   may dispose it. Unset the current factory before you dispose it.
 - The call waits for a running log call. Do not call it while you hold a lock
@@ -1384,7 +1405,7 @@ rest of the producer setup.
 ## Best Practices
 
 1. Reuse one `ZerobusSdk` instance across multiple streams.
-2. Use `using` / `await using`, or call `Close()` explicitly, so pending records are flushed.
+2. Call `Close()` before disposal so pending records are flushed and close failures are thrown. `using` / `await using` still frees the stream, but it only logs a close failure.
 3. Follow the [acknowledgment and throughput](#acknowledgments-and-throughput) guidance.
 4. Prefer `IngestRecords()` in high-throughput paths to reduce P/Invoke overhead.
 5. Tune `MaxInflightRequests` for your memory and throughput requirements.

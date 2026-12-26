@@ -18,8 +18,8 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(string, CancellationToken)" path="/*[not(self::exception)]"/>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops
@@ -37,8 +37,8 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(string[], CancellationToken)" path="/*[not(self::exception)]"/>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops

@@ -33,7 +33,7 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// </remarks>
     /// <param name="payload">One Avro binary datum encoded against the writer schema.</param>
     /// <returns>The logical offset assigned to this datum.</returns>
-    /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
+    /// <exception cref="ZerobusException">Thrown if ingestion fails, or with <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="payload"/> is null.</exception>
     public long IngestRecord(byte[] payload)
@@ -49,8 +49,8 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// call order, so offsets follow call order. Tasks can complete in a different order;
     /// overlapping calls have no defined order.
     /// </remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<long> IngestRecordAsync(byte[] payload)
     {
@@ -73,7 +73,7 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// <param name="records">The Avro binary datums to ingest.</param>
     /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ArgumentNullException">The batch or a datum is null.</exception>
-    /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
+    /// <exception cref="ZerobusException">Thrown if ingestion fails, or with <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public long? IngestRecords(byte[][] records)
     {
@@ -88,8 +88,8 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// call order, so offsets follow call order. Tasks can complete in a different order;
     /// overlapping calls have no defined order.
     /// </remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure, or <see cref="ZerobusErrorCode.InvalidState"/> (not retryable) while the stream is closing.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
     public Task<long?> IngestRecordsAsync(byte[][] records)
     {
