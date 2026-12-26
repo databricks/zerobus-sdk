@@ -89,24 +89,21 @@ internal static class NativeArrowInterop
         _ => throw new ArgumentOutOfRangeException(nameof(handling), handling, "Unknown dictionary handling."),
     };
 
-    // The zerobus-ffi version that adds the Arrow create and async exports. One value for the SDK.
-    internal const string RequiredFfiVersion = NativeLogBridge.RequiredFfiVersion;
-
 #if DEBUG
     // Runs inside each async operation's scheduling try, just before the P/Invoke.
     internal static Action? BeforeAsyncScheduleForTest;
 #endif
 
-    private static ZerobusException RequiresNewerFfi(string export, EntryPointNotFoundException exception) =>
-        new($"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {export} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
-            isRetryable: false, ZerobusErrorCode.InvalidArgument, null);
+    // feature is the .NET method that needs the export, so the caller sees the method it called.
+    private static ZerobusException RequiresNewerFfi(string export, string feature, EntryPointNotFoundException exception) =>
+        NativeMethods.RequiresNewerFfi(export, feature, exception);
 
     // A scheduling call threw: free the callback handle, which Track would free, and name a missing export.
-    private static void ScheduleThrew(GCHandle handle, string export, Exception exception)
+    private static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception)
     {
         handle.Free();
         if (exception is EntryPointNotFoundException missing)
-            throw RequiresNewerFfi(export, missing);
+            throw RequiresNewerFfi(export, feature, missing);
     }
 
     internal static unsafe IntPtr CreateStreamWithAuth(
@@ -147,7 +144,7 @@ internal static class NativeArrowInterop
         {
             NativeInterop.FreeUserDataBeforeEntry(in nativeAuth);
             if (e is EntryPointNotFoundException missing)
-                throw RequiresNewerFfi("zerobus_sdk_create_arrow_stream_with_auth", missing);
+                throw RequiresNewerFfi("zerobus_sdk_create_arrow_stream_with_auth", "CreateArrowStream", missing);
             throw;
         }
         finally
@@ -163,6 +160,68 @@ internal static class NativeArrowInterop
         }
 
         return ptr;
+    }
+
+    internal static IntPtr RecreateStream(IntPtr sdk, IntPtr source)
+    {
+        var result = CResult.Create();
+        IntPtr ptr;
+        try { ptr = NativeMethods.SdkRecreateArrowStream(sdk, source, ref result); }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw RequiresNewerFfi("zerobus_sdk_recreate_arrow_stream", "RecreateStream", ex);
+        }
+        if (ptr == IntPtr.Zero)
+            throw NativeInterop.ToException(ref result)
+                ?? new ZerobusException("Failed to recreate Arrow stream", isRetryable: false);
+        return ptr;
+    }
+
+    internal static unsafe Task<IntPtr> RecreateStreamAsync(IntPtr sdk, IntPtr source)
+    {
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CreateStreamAsyncCallback callback = (created, callResult, _) =>
+        {
+            try
+            {
+                var result = (CResult*)callResult;
+                if (result->Success && created != IntPtr.Zero)
+                {
+                    if (tcs.TrySetResult(created)) created = IntPtr.Zero;
+                }
+                else if (result->Success)
+                    tcs.TrySetException(new ZerobusException("Recreate returned a null Arrow stream", isRetryable: false));
+                else
+                    tcs.TrySetException(NativeInterop.ToException(result)
+                        ?? new ZerobusException("Failed to recreate Arrow stream", isRetryable: false));
+            }
+            catch (Exception ex)
+            {
+                // Never let a managed exception unwind through the native callback.
+                tcs.TrySetException(ex);
+            }
+            finally
+            {
+                try { if (created != IntPtr.Zero) FreeStream(created); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }
+        };
+        var handle = GCHandle.Alloc(callback);
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.SdkRecreateArrowStreamAsync(sdk, source, callback, IntPtr.Zero, ref result);
+        }
+        catch (Exception ex)
+        {
+            ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_async", "RecreateStreamAsync", ex);
+            throw;
+        }
+        return Track(tcs, handle, scheduled, ref result, "Failed to schedule async Arrow stream recreation");
     }
 
     // The caller owns the returned stream handle.
@@ -211,7 +270,7 @@ internal static class NativeArrowInterop
             NativeInterop.FreeUserDataBeforeEntry(in nativeAuth);
             handle.Free();
             if (e is EntryPointNotFoundException missing)
-                throw RequiresNewerFfi("zerobus_sdk_create_arrow_stream_with_auth_async", missing);
+                throw RequiresNewerFfi("zerobus_sdk_create_arrow_stream_with_auth_async", "CreateArrowStreamAsync", missing);
             throw;
         }
         finally
@@ -247,7 +306,7 @@ internal static class NativeArrowInterop
         return offset;
     }
 
-    internal static unsafe Task<long> IngestBatchAsync(IntPtr stream, ReadOnlyMemory<byte> ipc)
+    internal static unsafe Task<long> IngestBatchAsync(IntPtr stream, ReadOnlyMemory<byte> ipc, string feature)
     {
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         OffsetAsyncCallback callback = (offset, callResult, _) => Resolve(tcs, callResult, offset);
@@ -272,7 +331,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", feature, e);
             throw;
         }
 
@@ -302,7 +361,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_wait_for_offset_async", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_wait_for_offset_async", "WaitForOffsetAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async wait_for_offset");
@@ -331,7 +390,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_flush_async", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_flush_async", "FlushAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async flush");
@@ -360,7 +419,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_close_async", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_close_async", "CloseAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async close");
@@ -374,7 +433,7 @@ internal static class NativeArrowInterop
         return batches;
     }
 
-    internal static Task<byte[][]> GetUnackedBatchesAsync(IntPtr stream)
+    internal static Task<byte[][]> GetUnackedBatchesAsync(IntPtr stream, string feature)
     {
         var tcs = new TaskCompletionSource<byte[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
         ArrowBatchArrayAsyncCallback callback = (batches, callResult, _) =>
@@ -395,13 +454,43 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", feature, e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");
     }
 
     internal static bool IsClosed(IntPtr stream) => NativeMethods.ArrowStreamIsClosed(stream);
+
+#if DEBUG
+    // Runs inside the GetStats try, just before the P/Invoke.
+    internal static Action? BeforeGetStatsForTest;
+#endif
+
+    private static readonly nuint StreamStatsSize = (nuint)Marshal.SizeOf<CStreamStats>();
+
+    // Reads a snapshot of the Arrow stream counters. Frees the native error message.
+    internal static StreamStats GetStats(IntPtr stream)
+    {
+        var result = CResult.Create();
+        var native = new CStreamStats { StructSize = StreamStatsSize };
+        bool success;
+        try
+        {
+#if DEBUG
+            BeforeGetStatsForTest?.Invoke();
+#endif
+            success = NativeMethods.ArrowStreamGetStats(stream, ref native, ref result);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw RequiresNewerFfi("zerobus_arrow_stream_get_stats", "GetStats", ex);
+        }
+        if (!success)
+            NativeInterop.ThrowIfFailed(ref result);
+
+        return NativeInterop.ToStreamStats(ref native);
+    }
 
     internal static void FreeStream(IntPtr stream) => NativeMethods.ArrowStreamFree(stream);
 

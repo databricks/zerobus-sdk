@@ -261,7 +261,8 @@ public class ProtoSchemaTests
             Assert.That(ex!.IsRetryable, Is.False);
             Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(ex.Message, Does.Contain("does not export zerobus_proto_schema_fetch_async:")
-                .And.Contain($"zerobus-ffi {NativeInterop.ProtoSchemaFetchRequiredFfiVersion} or later"));
+                .And.Contain($"FetchAsync needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+            Assert.That(ex.InnerException, Is.InstanceOf<EntryPointNotFoundException>());
         }
         finally
         {

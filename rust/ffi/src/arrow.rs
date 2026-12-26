@@ -1444,7 +1444,8 @@ pub extern "C" fn zerobus_arrow_stream_flush(
 /// that have an offset when the call starts are covered. Not ordered with async calls;
 /// wait for their ingest callbacks first. Call close only after
 /// every other call on this handle has returned, and every async call after its
-/// callback has run. On failure, unacknowledged batches stay readable with
+/// callback has run. The exception is `zerobus_arrow_stream_get_stats`, which may
+/// run during close. On failure, unacknowledged batches stay readable with
 /// `zerobus_arrow_stream_get_unacked_batches` or its async form until free.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close(
@@ -1589,6 +1590,28 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
             Err(_) => true,
         },
     )
+}
+
+/// (Beta) Writes a snapshot of Arrow stream counters to `out`.
+///
+/// See `zerobus_stream_get_stats` for the output and error contract. Safe to
+/// call from any thread, including during close, but not during free.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_stats(
+    stream: *mut CArrowStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        write_stream_stats(out, result, || stream.stats())
+    })
 }
 
 /// Fills `out` with the default Arrow stream configuration options.
@@ -1944,7 +1967,8 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// (`ZEROBUS_ERROR_STREAM_CLOSED`). Transport cleanup can add up to 500 ms after the
 /// budget before the callback runs.
 /// A wait or flush still running when close starts can fail; use the close result
-/// instead. Do not race synchronous calls with this close. On failure,
+/// instead. Do not race synchronous calls with this close. The exception is
+/// `zerobus_arrow_stream_get_stats`, which may run during close. On failure,
 /// unacknowledged batches stay readable with `zerobus_arrow_stream_get_unacked_batches`
 /// or its async form until free.
 ///

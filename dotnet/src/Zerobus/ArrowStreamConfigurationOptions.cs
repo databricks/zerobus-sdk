@@ -73,6 +73,7 @@ public sealed record ArrowStreamConfigurationOptions
     /// <summary>
     /// Allows up to this many retries of the first open, independently of recovery. <c>null</c>
     /// uses <see cref="RecoveryRetries"/> when recovery is enabled, and no retries otherwise.
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> also uses this setting.
     /// Zero fails fast.
     /// </summary>
     public uint? CreateRetries { get; init; }

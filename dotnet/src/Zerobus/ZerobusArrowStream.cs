@@ -22,6 +22,11 @@ namespace Databricks.Zerobus;
 /// which frees unacknowledged batches.
 /// </para>
 /// <para>
+/// While <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> or its async form has
+/// claimed this stream, other calls on it fail with a non-retryable <see cref="ZerobusException"/>
+/// (<see cref="ZerobusErrorCode.InvalidState"/>).
+/// </para>
+/// <para>
 /// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
 /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>). Use
 /// <see cref="StreamAuth.OAuth(string, string)"/>, <see cref="StreamAuth.Headers(IHeadersProvider)"/>,
@@ -32,6 +37,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
+    private int _recreateClaimed;
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
     private int _inflightAsyncOperations;
     private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
@@ -49,7 +55,29 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>Waits while a close is pending.</remarks>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    /// <exception cref="ZerobusException">A recreate has claimed the stream (InvalidState).</exception>
     public bool IsClosed() => WithReadLock(NativeArrowInterop.IsClosed);
+
+    /// <summary>
+    /// (Beta) Returns a snapshot of the stream's counters.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="StreamStats.RecordsInFlight"/> counts rows, not batches: the rows accepted by
+    /// ingest and not yet acknowledged. Counting starts when a batch is admitted, not when it
+    /// reaches the wire. A partially acknowledged batch counts only its unacknowledged rows.
+    /// Each call takes a new snapshot and does not consume data. It does not wait for the
+    /// server. It works after <see cref="Close()"/> until the stream is disposed, and waits
+    /// while a close is pending. You can call it from any thread during ingest. A stream made
+    /// by <c>RecreateStream</c> has its own counters, which start again; its
+    /// <see cref="StreamStats.RecordsInFlight"/> includes the replayed rows. This API is Beta
+    /// and can change in a minor release.
+    /// </remarks>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the native library cannot read the counters, or a recreate has claimed the
+    /// stream (InvalidState).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    public StreamStats GetStats() => WithReadLock(NativeArrowInterop.GetStats);
 
     /// <summary>
     /// Queues one Apache.Arrow record batch and returns its offset. The SDK writes the batch as an
@@ -123,7 +151,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             return RunAsync(
                 ptr =>
                 {
-                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes); }
+                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes, nameof(IngestBatchAsync)); }
                     finally { ipc.Dispose(); }
                 },
                 cancellationToken, ipc);
@@ -148,6 +176,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         return NativeArrowInterop.IngestBatch(GetNativePointerForCall(), ipc);
     }
@@ -171,7 +200,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
-        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
+        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc, nameof(IngestIpcBatchAsync)), cancellationToken);
 
     /// <summary>
     /// Waits until the server acknowledges the batch at <paramref name="offset"/>.
@@ -239,7 +268,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     public void Close()
     {
-        ThrowIfDisposed();
+        ThrowIfClaimed();
         StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
     }
 
@@ -253,6 +282,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
+        // Before the write lock, so a claimed stream does not block the caller thread.
+        if (Volatile.Read(ref _recreateClaimed) != 0)
+            return Task.FromException(ClaimedError());
         return StartClose(cancellationToken);
     }
 
@@ -292,6 +324,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
                 _closeWaits.Add(wait);
             }
         }
+        catch (ZerobusException ex) when (!synchronous) { return Task.FromException(ex); }
         finally { _lifetimeLock.ExitWriteLock(); }
 
         if (completion is not null)
@@ -307,9 +340,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Arrow IPC stream (schema and one batch).
     /// </summary>
     /// <remarks>
-    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch,
-    /// then resume at the sync ingest call (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>)
-    /// that threw, and resend the batch of each async ingest
+    /// To send them again, use <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, or create
+    /// a new stream and call <see cref="IngestIpcBatch"/> for each batch. Use one path, not both,
+    /// or the batches are sent twice. Then resume at the sync ingest call (<see cref="IngestBatch"/>
+    /// or <see cref="IngestIpcBatch"/>) that threw, and resend the batch of each async ingest
     /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
@@ -328,7 +362,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<byte[][]> GetUnackedIpcBatchesAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
+        GetUnackedIpcBatchesAsync(nameof(GetUnackedIpcBatchesAsync), cancellationToken);
+
+    // The feature is the public method name that a missing-export error reports.
+    private Task<byte[][]> GetUnackedIpcBatchesAsync(string feature, CancellationToken cancellationToken) =>
+        RunAsync(ptr => NativeArrowInterop.GetUnackedBatchesAsync(ptr, feature), cancellationToken);
 
     /// <summary>
     /// Returns the unacknowledged batches of a closed or failed stream as Apache.Arrow record batches.
@@ -337,8 +375,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
-    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, create
-    /// a new stream and call <see cref="IngestBatch"/> for each, then resume at the sync ingest call
+    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, use
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native IPC bytes
+    /// even when an entry cannot be read, or create a new stream and call <see cref="IngestBatch"/> for
+    /// each. Use one path, not both, or the batches are sent twice. Then resume at the sync ingest call
     /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw, and resend the batch
     /// of each async ingest (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
@@ -359,7 +399,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
-        ToBatchesAsync(GetUnackedIpcBatchesAsync(cancellationToken));
+        ToBatchesAsync(GetUnackedIpcBatchesAsync(nameof(GetUnackedBatchesAsync), cancellationToken));
 
     private static async Task<RecordBatch[]> ToBatchesAsync(Task<byte[][]> ipcBatches) =>
         ToBatches(await ipcBatches.ConfigureAwait(false));
@@ -523,14 +563,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         return IsCloseObserved(pending) ? null : error;
     }
 
-    private Task WaitForDrainAsync()
+    private async Task WaitForDrainAsync(CancellationToken token = default)
     {
-        if (_asyncOperationsDrained.IsSet) return Task.CompletedTask;
+        if (_asyncOperationsDrained.IsSet) return;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
+        var registration = ThreadPool.RegisterWaitForSingleObject(_asyncOperationsDrained.WaitHandle,
             static (state, _) => ((TaskCompletionSource)state!).TrySetResult(),
             completion, Timeout.Infinite, executeOnlyOnce: true);
-        return completion.Task;
+        try { await completion.Task.WaitAsync(token).ConfigureAwait(false); }
+        finally { registration.Unregister(null); }
     }
 
     /// <summary>Frees leaked memory without close, which can block and invoke callbacks on native threads.</summary>
@@ -539,15 +580,117 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         Dispose(false);
     }
 
-    private IntPtr GetNativePointerForCall()
+    internal void ValidateNotDisposed() => ThrowIfDisposed();
+
+    // Block new operations while recreation snapshots and replays the closed source.
+    internal void ClaimRecreate()
+    {
+        ClaimRecreateFlag();
+        try { RecreateBarrier(); }
+        catch { ReleaseRecreate(); throw; }
+    }
+
+    internal async Task ClaimRecreateAsync(CancellationToken token)
+    {
+        ClaimRecreateFlag();
+        Task barrier;
+        try { barrier = Task.Run(RecreateBarrier); }
+        catch { ReleaseRecreate(); throw; }
+        try { await barrier.WaitAsync(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Keep the claim until the abandoned barrier has finished.
+            _ = ReleaseAfterBarrierAsync(barrier);
+            throw;
+        }
+        catch { ReleaseRecreate(); throw; }
+    }
+
+    private async Task ReleaseAfterBarrierAsync(Task barrier)
+    {
+        try { await barrier.ConfigureAwait(false); }
+        catch { /* The canceled caller no longer observes the barrier. */ }
+        finally { ReleaseRecreate(); }
+    }
+
+    private void ClaimRecreateFlag()
+    {
+        ThrowIfDisposed();
+        // Claim first, so a second recreate fails at once instead of waiting for the lock.
+        if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
+            throw ClaimedError();
+    }
+
+    private static ZerobusException ClaimedError() =>
+        new("The source stream is already claimed for recreation.",
+            isRetryable: false, ZerobusErrorCode.InvalidState, null);
+
+    private void RecreateBarrier()
+    {
+        // Enter and exit on the same thread. Calls before the claim finish at this barrier.
+        _lifetimeLock.EnterWriteLock();
+        try { ThrowIfDisposed(); }
+        finally { _lifetimeLock.ExitWriteLock(); }
+    }
+
+    internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);
+
+    internal T WithRecreateOperation<T>(Func<IntPtr, T> call)
+    {
+        using var handle = WithReadLock();
+        _asyncOperationsDrained.Wait();
+        return call(GetNativePointerForCall(allowRecreate: true));
+    }
+
+    internal async Task<T> WithRecreateOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken token)
+    {
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null)
+        {
+            try { await pending.WaitAsync(token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { /* Recreate a failed or closed stream. */ }
+        }
+        await WaitForDrainAsync(token).ConfigureAwait(false);
+        return await WithReadLockAsync(call, token, allowRecreate: true).ConfigureAwait(false);
+    }
+
+    internal void AdoptRecreatedPointer(IntPtr ptr) => _ptr = ptr;
+
+    internal void FinishRecreate()
+    {
+        ObjectDisposedException.ThrowIf(!BeginDispose(), this);
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null)
+        {
+            try { pending.GetAwaiter().GetResult(); } catch { }
+        }
+        using var handle = WithWriteLock();
+        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        if (oldPtr != IntPtr.Zero) NativeArrowInterop.FreeStream(oldPtr);
+        GC.SuppressFinalize(this);
+    }
+
+    private IntPtr GetNativePointerForCall(bool allowRecreate = false)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (!allowRecreate && Volatile.Read(ref _recreateClaimed) != 0)
+            throw ClaimedError();
         var ptr = _ptr;
         ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
         return ptr;
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, this);
+
+    // Fails at once instead of waiting behind the recreate barrier; the check under
+    // the lock still covers a claim made after this read.
+    private void ThrowIfClaimed()
+    {
+        ThrowIfDisposed();
+        if (Volatile.Read(ref _recreateClaimed) != 0)
+            throw ClaimedError();
+    }
 
     private Task<T> RunAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease = null)
     {
@@ -559,6 +702,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
                 // The call delegate never runs, so release the caller's lease here.
                 lease?.Dispose();
                 return Task.FromCanceled<T>(cancellationToken);
+            }
+            // Fail at once instead of waiting behind the recreate barrier; the check under
+            // the lock still covers a claim made after this read.
+            if (Volatile.Read(ref _recreateClaimed) != 0)
+            {
+                lease?.Dispose();
+                return Task.FromException<T>(ClaimedError());
             }
         }
         catch
@@ -601,25 +751,28 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     private T WithReadLock<T>(Func<IntPtr, T> call)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         return call(GetNativePointerForCall());
     }
 
     private void WithReadLock(Action<IntPtr> call)
     {
+        ThrowIfClaimed();
         using var handle = WithReadLock();
         call(GetNativePointerForCall());
     }
 
     // The lease holds a resource (an ingest's rented buffer) that the call delegate releases; the
     // paths below that never invoke the delegate must release it too.
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease = null)
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken, IDisposable? lease = null, bool allowRecreate = false)
     {
         _lifetimeLock.EnterReadLock();
         try
         {
             IntPtr ptr;
-            try { ptr = GetNativePointerForCall(); }
+            try { ptr = GetNativePointerForCall(allowRecreate); }
+            catch (ZerobusException ex) { lease?.Dispose(); return Task.FromException<T>(ex); }
             catch { lease?.Dispose(); throw; }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
@@ -635,7 +788,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             try { task = CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
             catch { EndAsyncOperation(); throw; }
-            return WithCancellation(task, cancellationToken);
+            return allowRecreate ? task : WithCancellation(task, cancellationToken);
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }

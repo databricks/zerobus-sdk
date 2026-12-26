@@ -116,6 +116,66 @@ batch returns `null`).
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
 
+### Ack callbacks (Beta)
+
+Beta: this API may change in a minor release before it is stable.
+
+Set `StreamConfigurationOptions.AckCallback` to receive acknowledgments and errors
+without waiting. Ingest in a loop, then call `FlushAsync()` once. Do not wait after
+every record.
+
+```csharp
+var options = StreamConfigurationOptions.Default with { AckCallback = new AckLogger() };
+await using var stream = sdk.CreateJsonStream(
+    new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), options);
+for (var i = 0; i < records.Count; i++)
+    _ = stream.IngestRecord(records[i]);
+await stream.FlushAsync();
+
+sealed class AckLogger : IAckCallback
+{
+    public void OnAck(long offset) => Console.WriteLine($"acked {offset}");
+    public void OnError(long offset, string message) => Console.WriteLine($"failed {offset}: {message}");
+}
+```
+
+- Callbacks run on an SDK thread, in offset order per stream, one at a time. Keep them short.
+  A slow callback delays later callbacks of that stream. The threads are shared by every
+  stream in the process, so a slow callback also delays other streams' sends, acks, `Flush`
+  and `Close`. When all threads are busy, it can also stop the `CallbackMaxWaitTime` timer
+  from firing. Acks queue behind a slow callback with no bound; `MaxInflightRequests` does
+  not limit them, so memory grows while ingest outpaces the callback. Hand slow work to your
+  own queue, such as a `Channel<long>`.
+- Do not call any SDK method from a callback, on any stream, async methods and `DisposeAsync`
+  included: an async call can still wait on the calling thread for that stream's lock. Hand
+  that work to another thread, for example with `Task.Run`. Two callbacks that dispose each
+  other's streams can deadlock. Do not wait in a callback for anything the closing or
+  disposing thread holds. The free of the last native handle that shares the callback waits
+  for a callback that is already running; a callback can still run after close returns.
+  `RecreateStream` waits for a close that is still running, but after that it does not wait for
+  a running callback of the source stream. The recreated stream shares the callback, so the
+  source's disposal can return first; the free of the last of the two streams waits.
+- An exception thrown by a callback is caught, reported through the configured SDK logger when
+  set, or through `System.Diagnostics.Trace` as a fallback, then dropped. Later callbacks still run.
+- The SDK keeps the callback alive until the stream is disposed. With `RecreateStream`, it keeps
+  the callback alive until the last stream that shares it is disposed. A callback that
+  references its stream keeps the stream alive until you dispose it; always dispose the
+  stream. One instance that serves more than one stream, as with a reused options object or a
+  recreated stream, can be called by those streams at the same time. Make it thread-safe.
+- `OnAck` offsets arrive in order within each stream. A recreated stream starts its offsets again
+  from 0, and callbacks of the source stream can still run after `RecreateStream` returns, so an
+  offset alone does not say which stream it belongs to. Use `Flush` or `WaitForOffset` on the
+  replacement to confirm its records. On a stream failure, `OnError` runs for each pending
+  ingest submission; one batch is one submission. `RecreateStream` replays those records, so
+  an `OnError` does not always mean the records were lost.
+- Callbacks for flushed offsets can still be pending when `FlushAsync()` returns. For an open
+  stream, close or dispose runs queued callbacks, within `CallbackMaxWaitTime`. The default is
+  5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
+  is not stopped when the bound expires. Queued calls can still start after close returns,
+  until the stream is disposed.
+- Known limit: for a failed (closed) stream, dispose and recreate free the native stream without
+  closing it. Queued `OnAck` and `OnError` calls can both be lost. Check the flush or ingest result.
+
 ## Installation
 
 ### NuGet (when published)
@@ -532,7 +592,7 @@ pipeline. Process-wide. See [Logging](#logging).
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
 Typed stream wrappers expose only the matching ingest overloads while preserving the
-same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`).
+same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`, `GetStats`).
 
 #### `JsonZerobusStream.IngestRecord`
 
@@ -622,15 +682,46 @@ catch (ZerobusException)
 }
 ```
 
+#### `GetStats` (Beta)
+
+Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
+`LastAckedOffset` (`null` before the first acknowledgment), `Reconnects`, and
+`LastError` (`null` when there is none). It does not wait for the server and does
+not consume data. It works after `Close()` until the stream is disposed. While a
+`Close()` is pending, `GetStats` waits until it ends. Each field is read
+separately, so a snapshot taken during ingest can mix values from slightly
+different moments. `RecordsInFlight` counts records accepted by ingest and not yet
+acknowledged. It counts records, not batches, and counting starts when a batch is
+admitted, not when it reaches the wire. Do not call `GetStats` from an ack callback.
+Close waits for a running callback, so a call from a callback waits for the whole close,
+including the full `CallbackMaxWaitTime` (forever with `Timeout.InfiniteTimeSpan`). A
+stream made by `RecreateStream` has its own counters, which start again; its
+`RecordsInFlight` includes the replayed records.
+`ZerobusArrowStream` has the same method; there `RecordsInFlight` counts rows, and a
+partially acknowledged batch counts only its unacknowledged rows. This API is Beta and
+can change in a minor release.
+
+```csharp
+foreach (var record in records)
+    stream.IngestRecord(record);
+stream.Flush();
+
+var stats = stream.GetStats();
+Console.WriteLine($"in flight {stats.RecordsInFlight}, last acked {stats.LastAckedOffset}");
+if (stats.LastError is { } error)
+    Console.WriteLine($"last error {error.ErrorCode} at {error.Timestamp}: {error.Message}");
+```
+
 #### `Close` / `Dispose` / `DisposeAsync`
 
-`Close()` gracefully closes the stream (flushes first) but keeps the stream
-readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
-return without error once a caller has received the close result. If that close failed
-before the native close ran and the stream is still open, a later close tries again.
-Callers already waiting for that close still receive its failure. Other stream calls
-wait for a pending close. On successful recreation with `RecreateStream(stream)`, the
-original stream object is disposed and no longer usable.
+`Close()` gracefully closes the stream (flushes first) but keeps the stream readable
+for recovery and inspection (`GetUnackedRecords`, `GetStats`, `RecreateStream`).
+Later close calls return without error once a caller has received the close result.
+If that close failed before the native close ran and the stream is still open, a
+later close tries again. Callers already waiting for that close still receive its
+failure. Other stream calls wait for a pending close. On successful recreation with
+`RecreateStream(stream)`, the original stream object is disposed and no longer
+usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
 
@@ -851,9 +942,12 @@ var options = StreamConfigurationOptions.Default with
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
+| `AckCallback` | `null` | Beta. Receives acks and errors; see [Ack callbacks](#ack-callbacks-beta) |
+| `CallbackMaxWaitTime` | 5 seconds | Beta. Limit on how long close waits for queued ack callbacks; `Timeout.InfiniteTimeSpan` for no limit |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
-non-negative and are truncated to whole milliseconds. A positive value below
+non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
+for no limit. Values are truncated to whole milliseconds. A positive value below
 one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
 time to wait. An operation that completes without waiting can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
@@ -951,11 +1045,19 @@ await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 s
 
 `CloseAsync`, `Dispose` and `DisposeAsync` wait for running async native operations.
 `CloseAsync` and `DisposeAsync` also block the caller thread until running sync calls return.
+When `Dispose` or `DisposeAsync` frees the last native handle that shares the ack callback,
+it also blocks the caller thread until a running callback returns, even when close already
+returned at `CallbackMaxWaitTime`. A stream made by `RecreateStream` shares the callback, so
+the source's disposal can return first; the free of the last of the two streams waits.
 Disposal then frees the stream. A canceled flush can still take up to `FlushTimeout`,
 and close performs another flush. Together these can take about twice `FlushTimeout`
-(about ten minutes with the default timeout), plus close overhead. `DisposeAsync` waits
-for async operations and the close without blocking. If every wait for a close was
-canceled and that close fails, disposal frees the stream and then reports the failure.
+(about ten minutes with the default timeout), plus close overhead. With an ack callback, close
+also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
+`Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
+blocking. Its final free of that last handle still blocks the caller thread until a running
+ack callback returns.
+If every wait for a close was canceled and that close fails, disposal frees the
+stream and then reports the failure.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits
@@ -997,6 +1099,38 @@ The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a ref
 If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
 `GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
 
+To recover, close the source first. `Close()` can rethrow the stored failure; catch it so
+recreation can run. `RecreateStream` rejects an open source with a non-retryable
+`InvalidState` error. It reuses the source's table, options and auth, and replays its
+unacknowledged batches. Flush the replacement to confirm durability. Both recreate forms
+dispose the source on success.
+
+```csharp
+try { stream.Close(); }
+catch (ZerobusException) { }
+using var replacement = sdk.RecreateStream(stream);
+foreach (var batch in newBatches)
+    replacement.IngestBatch(batch);
+replacement.Flush();
+```
+
+Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
+queued, so `RecreateStream` does not replay it. After a failed `Flush()`, every batch is
+already queued, so resend none. Batches that reached the server before the failure can be
+written twice by the replay. A non-retryable error needs a fix to the input or the
+configuration first.
+
+`RecreateStreamAsync` also recreates a closed Arrow stream. A failed recreate may already
+have re-sent batches, so a retry can send them twice. Use either recreation or manual
+replay with `GetUnackedBatches` or `GetUnackedIpcBatches`, not both. While the source is
+claimed, another recreate and other calls on the source, including close, fail with
+`InvalidState`. Dispose can wait for a running synchronous recreate. Dispose waits for an
+async recreate's native work before freeing the source. If disposal starts before handoff,
+recreate fails with `ObjectDisposedException`; replay may already have written batches, so
+sending them again can duplicate them. If an async recreate is canceled while it waits for
+running sync calls, a retry can report `InvalidState` until those calls and the recreate's
+lock wait finish.
+
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
@@ -1011,6 +1145,9 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
   fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
   unacknowledged batches. Batches that reached the server before the failure can be written twice
   by the replay.
+- `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
+  `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
+  unacknowledged rows.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
@@ -1027,7 +1164,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
-| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. Zero fails fast |
+| `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
 | `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
@@ -1069,15 +1206,16 @@ Call it once at startup. The setting is process-wide; the last call wins.
 
 ### Categories and levels
 
-| Native target                               | ILogger category                         |
+| Source / native target                      | ILogger category                         |
 | ------------------------------------------- | ---------------------------------------- |
 | `databricks_zerobus_ingest_sdk`             | `Databricks.Zerobus.Core`                |
 | `databricks_zerobus_ingest_sdk::<a>::<b>`   | `Databricks.Zerobus.Core.<a>.<b>`        |
 | `zerobus_ffi`                               | `Databricks.Zerobus.Native`              |
 | `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
 | any other target                            | `Databricks.Zerobus.Native`              |
+| managed callback failures                   | `Databricks.Zerobus`                     |
 
-Only the two root categories are stable. The suffixes follow native module
+The three categories without suffixes are stable. The native suffixes follow module
 paths and can change in any release, so set filters on the root categories.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
@@ -1096,8 +1234,18 @@ callback still registers at Error. Two consequences:
 
 ### Rules
 
-- Log calls come from one native thread (`zerobus-ffi-log`) through a bounded
-  queue (4096). SDK IO threads never block on logging.
+- Native log calls come from one native thread (`zerobus-ffi-log`) through a
+  bounded queue (4096). SDK IO threads never block on native logging.
+- An exception from an ack callback logs on category `Databricks.Zerobus`. It logs
+  inline on the SDK thread that ran the callback, not through that queue, so a slow
+  provider delays that thread. `SetLoggerFactory` also waits for these logs when
+  they use the old factory. They use the factory set in the load context that
+  created the stream. Without a factory they go to `System.Diagnostics.Trace`, on
+  the same thread.
+- A logging provider or `Trace` listener that handles these ack-callback failure
+  logs must not call the SDK, and should hand slow work to another thread, because
+  it runs where the callback ran. This applies only to this path: native logs come
+  from their own thread.
 - A slow provider fills the queue. Events then drop, with one warning at most
   once per second. The warning arrives only when Warning is enabled on
   `Databricks.Zerobus.Native`.
@@ -1294,6 +1442,7 @@ dotnet/
 │       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
+│       ├── StreamStats.cs                     # GetStats snapshot types (Beta)
 │       ├── TableProperties.cs                 # Table name + optional descriptor
 │       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/
