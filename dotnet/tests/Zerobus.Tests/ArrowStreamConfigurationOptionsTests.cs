@@ -73,21 +73,21 @@ public class ArrowStreamConfigurationOptionsTests
             NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
             var ex = Assert.Throws<ZerobusException>(() => _ = operation switch
             {
-                "ingest_batch" => NativeArrowInterop.IngestBatchAsync(IntPtr.Zero, SchemaBytes),
+                "ingest_batch" => NativeArrowInterop.IngestBatchAsync(IntPtr.Zero, SchemaBytes, "IngestIpcBatchAsync"),
                 "wait_for_offset" => NativeArrowInterop.WaitForOffsetAsync(IntPtr.Zero, 0),
                 "flush" => NativeArrowInterop.FlushAsync(IntPtr.Zero),
                 "close" => NativeArrowInterop.CloseAsync(IntPtr.Zero),
                 "recreate" => NativeArrowInterop.RecreateStreamAsync(IntPtr.Zero, IntPtr.Zero),
-                _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero),
+                _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero, "GetUnackedIpcBatchesAsync"),
             });
             var method = operation switch
             {
-                "ingest_batch" => "IngestBatchAsync",
+                "ingest_batch" => "IngestIpcBatchAsync",
                 "wait_for_offset" => "WaitForOffsetAsync",
                 "flush" => "FlushAsync",
                 "close" => "CloseAsync",
                 "recreate" => "RecreateStreamAsync",
-                _ => "GetUnackedBatchesAsync",
+                _ => "GetUnackedIpcBatchesAsync",
             };
             AssertRequiresNewerFfi(ex!, operation == "recreate"
                 ? "zerobus_sdk_recreate_arrow_stream_async"

@@ -670,8 +670,15 @@ Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
 not consume data. It works after `Close()` until the stream is disposed. While a
 `Close()` is pending, `GetStats` waits until it ends. Each field is read
 separately, so a snapshot taken during ingest can mix values from slightly
-different moments. `ZerobusArrowStream` has the same method; there `RecordsInFlight`
-counts rows. This API is Beta and can change in a minor release.
+different moments. `RecordsInFlight` counts records accepted by ingest and not yet
+acknowledged. It counts records, not batches, and counting starts when a batch is
+admitted, not when it reaches the wire. Do not call `GetStats` from an ack callback:
+a close waits for the callback, so `GetStats` can wait up to `CallbackMaxWaitTime`, or
+forever with `Timeout.InfiniteTimeSpan`. A stream made by `RecreateStream` has its own
+counters, which start again; its `RecordsInFlight` includes the replayed records.
+`ZerobusArrowStream` has the same method; there `RecordsInFlight` counts rows, and a
+partially acknowledged batch counts only its unacknowledged rows. This API is Beta and
+can change in a minor release.
 
 ```csharp
 foreach (var record in records)
@@ -1087,7 +1094,8 @@ lock wait finish.
   unacknowledged batches. Batches that reached the server before the failure can be written twice
   by the replay.
 - `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
-  `RecordsInFlight` counts rows, not batches.
+  `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
+  unacknowledged rows.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.

@@ -21,8 +21,10 @@ public sealed class StreamStats
     }
 
     /// <summary>
-    /// Records accepted by ingest and not yet acknowledged, counted per record. For an Arrow
-    /// stream this counts rows.
+    /// Records accepted by ingest and not yet acknowledged. It counts records, not batches, and
+    /// counting starts when a batch is admitted, not when it reaches the wire. For an Arrow
+    /// stream it counts rows; a partially acknowledged Arrow batch counts only its
+    /// unacknowledged rows.
     /// </summary>
     public ulong RecordsInFlight { get; }
 

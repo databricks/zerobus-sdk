@@ -306,7 +306,7 @@ internal static class NativeArrowInterop
         return offset;
     }
 
-    internal static unsafe Task<long> IngestBatchAsync(IntPtr stream, ReadOnlyMemory<byte> ipc)
+    internal static unsafe Task<long> IngestBatchAsync(IntPtr stream, ReadOnlyMemory<byte> ipc, string feature)
     {
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         OffsetAsyncCallback callback = (offset, callResult, _) => Resolve(tcs, callResult, offset);
@@ -331,7 +331,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", "IngestBatchAsync", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", feature, e);
             throw;
         }
 
@@ -433,7 +433,7 @@ internal static class NativeArrowInterop
         return batches;
     }
 
-    internal static Task<byte[][]> GetUnackedBatchesAsync(IntPtr stream)
+    internal static Task<byte[][]> GetUnackedBatchesAsync(IntPtr stream, string feature)
     {
         var tcs = new TaskCompletionSource<byte[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
         ArrowBatchArrayAsyncCallback callback = (batches, callResult, _) =>
@@ -454,7 +454,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", "GetUnackedBatchesAsync", e);
+            ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", feature, e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");
