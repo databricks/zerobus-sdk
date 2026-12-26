@@ -20,6 +20,7 @@ A high-performance Python client for streaming data ingestion into Databricks De
 - [Configuration](#configuration)
 - [Error Handling](#error-handling)
 - [Handling Stream Failures](#handling-stream-failures)
+- [Stream Statistics](#stream-statistics)
 - [Performance Tips](#performance-tips)
 - [API Reference](#api-reference)
 - [Debugging](#debugging)
@@ -768,6 +769,51 @@ print(f"{len(unacked_batches)} batches remain unacknowledged")
 - **JSON mode**: `json.loads(record_bytes.decode('utf-8'))`
 - **Protobuf mode**: `YourMessage.FromString(record_bytes)`
 
+## Stream Statistics
+
+> Beta. `stats()`, `StreamStats` and `LastStreamError` may change in a future release.
+
+Every stream type, sync and async, has a `stats()` method that returns a `StreamStats`
+snapshot of the stream's counters. It is a plain method on async streams too, with no
+`await`. It doesn't wait on the stream, so you can call it from any thread, while `flush()`
+or `close()` runs, and after the stream is closed, when it reports the last values.
+
+```python
+for record in records:
+    stream.ingest_record_offset(record)
+stream.flush()
+
+stats = stream.stats()
+print(f"in flight: {stats.records_in_flight}, last acked offset: {stats.last_acked_offset}")
+print(f"reconnects: {stats.reconnects}")
+if stats.last_error is not None:
+    error = stats.last_error
+    print(f"last error at {error.timestamp.isoformat()}: {error.message}")
+    print(f"retryable: {error.is_retryable}, gRPC code: {error.grpc_code}, server retry delay: {error.retry_delay}")
+```
+
+- `records_in_flight` counts records accepted by ingest and not yet acknowledged, counted
+  per record, not per batch, and per row for an Arrow stream. Records left unacknowledged
+  after a terminal failure or at close stay counted.
+- `last_acked_offset` is the offset of the most recently acknowledged batch, or `None`
+  before the first acknowledgment. It never decreases.
+- `reconnects` counts automatic recoveries that completed. The initial stream creation is
+  not counted.
+- `last_error` is the most recent error the stream recorded, or `None`. It is kept after a
+  successful recovery, and after a terminal failure it holds the terminal cause. Server
+  closes the SDK recovers from as routine, such as a graceful rotation while recovery is
+  on, are not recorded. A `close()` whose flush runs out of `flush_timeout_ms` is not
+  recorded either, since the deadline is the caller's.
+- `LastStreamError` has `message` (the exception's text; don't parse it), `is_retryable`,
+  `timestamp` (a timezone-aware UTC `datetime`), `grpc_code` (the numeric gRPC status code,
+  or `None` when the error keeps no gRPC status, which doesn't prove the error was local)
+  and `retry_delay` (a `timedelta` the server sent in a `RetryInfo` detail, or `None`; it is
+  the server's hint, not the SDK's wait).
+
+The fields are read separately, so a snapshot taken while records are ingested or
+acknowledged can mix values from slightly different moments. Unary clients have no
+statistics.
+
 ## Performance Tips
 
 The reliable bulk path is `ingest_records_offset()` plus one `flush()`. That call
@@ -914,6 +960,9 @@ async def close_async(stream):
     await stream.flush()
     await stream.close()
 ```
+
+**Statistics (Beta):** `stream.stats()` returns a `StreamStats` snapshot on sync and
+async streams alike, without `await`. See [Stream Statistics](#stream-statistics).
 
 **Unacknowledged records:**
 

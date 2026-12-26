@@ -1,5 +1,6 @@
 """Type stubs for _zerobus_core Rust module."""
 
+import datetime
 from typing import Any, Awaitable, Callable, List, Optional, Tuple, Union
 
 from typing_extensions import Self
@@ -246,6 +247,83 @@ class UnaryIngestResult:
     """The result of a successful unary ingest call. It has no fields."""
 
     ...
+
+class StreamStats:
+    """(Beta) Point-in-time view of a stream's counters, returned by a stream's ``stats()``.
+
+    Each field is read separately, so a snapshot taken while records are ingested or
+    acknowledged can mix values from slightly different moments. Read-only.
+    """
+
+    @property
+    def records_in_flight(self) -> int:
+        """Records accepted by ingest and not yet acknowledged.
+
+        Counted per record, not per batch: a batch of 100 records counts 100. For an Arrow
+        stream it counts rows. After the stream fails, records that were never acknowledged
+        stay counted.
+        """
+        ...
+
+    @property
+    def last_acked_offset(self) -> Optional[int]:
+        """Offset of the most recently acknowledged batch, or ``None`` before the first
+        acknowledgment. Never decreases."""
+        ...
+
+    @property
+    def reconnects(self) -> int:
+        """Automatic recoveries that completed since the stream was created. The initial
+        stream creation is not counted."""
+        ...
+
+    @property
+    def last_error(self) -> Optional["LastStreamError"]:
+        """The most recent error the stream recorded, or ``None``.
+
+        It is kept after a successful recovery. Server closes the SDK recovers from as
+        routine are not recorded, and one that ends the stream is. After a terminal failure
+        it holds the terminal cause.
+        """
+        ...
+
+    def __repr__(self) -> str: ...
+
+class LastStreamError:
+    """(Beta) The most recent error a stream recorded. Read-only."""
+
+    @property
+    def message(self) -> str:
+        """The error message, the same text the matching exception carries. Don't parse it."""
+        ...
+
+    @property
+    def is_retryable(self) -> bool:
+        """Whether the error is retryable. A non-retryable error is raised as
+        ``NonRetriableException``."""
+        ...
+
+    @property
+    def timestamp(self) -> datetime.datetime:
+        """When the stream recorded the error, as a timezone-aware UTC datetime."""
+        ...
+
+    @property
+    def grpc_code(self) -> Optional[int]:
+        """The numeric gRPC status code of the error, for example 14 for UNAVAILABLE.
+
+        ``None`` when the error keeps no gRPC status. ``None`` doesn't prove the error was
+        local: some errors built from a server status keep no copy of it.
+        """
+        ...
+
+    @property
+    def retry_delay(self) -> Optional[datetime.timedelta]:
+        """The retry delay the server sent with the error in a ``RetryInfo`` detail, or
+        ``None``. It is the server's hint, not the wait the SDK used."""
+        ...
+
+    def __repr__(self) -> str: ...
 
 class PersistentStreamSettings:
     """Settings collected by ``PersistentStreamBuilder``. Internal; not for direct use."""
@@ -520,6 +598,14 @@ class sync:
             """Close the stream gracefully."""
             ...
 
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
+            ...
+
         def get_unacked_records(self) -> int:
             """Get the number of unacknowledged records."""
             ...
@@ -546,6 +632,14 @@ class sync:
         @property
         def is_closed(self) -> bool:
             """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
+
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
             ...
 
         def ingest_record_offset(self, payload: Any) -> int:
@@ -905,6 +999,14 @@ class aio:
             """Close the stream gracefully."""
             ...
 
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
+            ...
+
         def get_unacked_records(self) -> int:
             """Get the number of unacknowledged records."""
             ...
@@ -931,6 +1033,14 @@ class aio:
         @property
         def is_closed(self) -> bool:
             """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
+
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
             ...
 
         async def ingest_record_offset(self, payload: Any) -> int:
@@ -1285,6 +1395,14 @@ class arrow:
             """Close the stream gracefully."""
             ...
 
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
+            ...
+
         def get_unacked_batches(self) -> List[bytes]:
             """Return unacknowledged batches as Arrow IPC bytes."""
             ...
@@ -1310,6 +1428,14 @@ class arrow:
 
         async def close(self) -> None:
             """Close the stream gracefully."""
+            ...
+
+        def stats(self) -> StreamStats:
+            """(Beta) Return a snapshot of the stream's counters.
+
+            Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+            ``close()`` runs, and after the stream is closed, when it reports the last values.
+            """
             ...
 
         async def get_unacked_batches(self) -> List[bytes]:

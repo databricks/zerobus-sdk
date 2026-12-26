@@ -178,6 +178,14 @@ class ZerobusStream:
         """Close the stream."""
         return await self._inner.close()
 
+    def stats(self) -> "_core.StreamStats":
+        """(Beta) Return a snapshot of the stream's counters as a ``StreamStats``.
+
+        Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+        ``close()`` runs, and after the stream is closed, when it reports the last values.
+        """
+        return self._inner.stats()
+
     async def get_unacked_records(self):
         """
         Get iterator of unacknowledged records.
@@ -263,6 +271,14 @@ class ZerobusArrowStream:
         """Get the table name."""
         return self._inner.table_name
 
+    def stats(self) -> "_core.StreamStats":
+        """(Beta) Return a snapshot of the stream's counters as a ``StreamStats``.
+
+        Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+        ``close()`` runs, and after the stream is closed, when it reports the last values.
+        """
+        return self._inner.stats()
+
     async def get_unacked_batches(self) -> list:
         """
         Get unacknowledged batches as a list of pyarrow.RecordBatch.
@@ -346,6 +362,14 @@ class PersistentStream:
     def is_closed(self) -> bool:
         """Whether the stream is closed. A close that is in progress counts as closed."""
         return self._inner.is_closed
+
+    def stats(self) -> "_core.StreamStats":
+        """(Beta) Return a snapshot of the stream's counters as a ``StreamStats``.
+
+        Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+        ``close()`` runs, and after the stream is closed, when it reports the last values.
+        """
+        return self._inner.stats()
 
     async def ingest_record_offset(self, payload: Any) -> int:
         """Queue a record and return its offset. Does not wait for the acknowledgment."""
@@ -682,6 +706,8 @@ HeadersProvider = _core.HeadersProvider
 RecordType = _core.RecordType
 StreamConfigurationOptions = _core.StreamConfigurationOptions
 TableProperties = _core.TableProperties
+StreamStats = _core.StreamStats
+LastStreamError = _core.LastStreamError
 AckCallback = _core.AckCallback
 ZerobusException = _core.ZerobusException
 NonRetriableException = _core.NonRetriableException
@@ -694,6 +720,8 @@ __all__ = [
     "ZerobusArrowStream",
     "TableProperties",
     "StreamConfigurationOptions",
+    "StreamStats",
+    "LastStreamError",
     "UnaryClient",
     "UnaryClientOptions",
     "UnaryIngestResult",

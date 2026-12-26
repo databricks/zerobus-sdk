@@ -7,9 +7,11 @@ please use `from zerobus.sdk.aio import ...`.
 
 # Import from Rust core
 from zerobus._zerobus_core import (
+    LastStreamError,
     NonRetriableException,
     RecordType,
     StreamConfigurationOptions,
+    StreamStats,
     TableProperties,
     ZerobusException,
 )
@@ -27,6 +29,8 @@ __all__ = [
     "RecordAcknowledgment",
     "TableProperties",
     "StreamConfigurationOptions",
+    "StreamStats",
+    "LastStreamError",
     "RecordType",
     "ZerobusException",
     "NonRetriableException",

@@ -6,6 +6,15 @@
 
 ### New Features and Improvements
 
+- Added `stats()` (Beta) to every stream: `ZerobusStream`, `PersistentStream` and
+  `ZerobusArrowStream`, sync and async. It returns a `StreamStats` snapshot with the
+  records in flight (rows for an Arrow stream), the last acknowledged offset, the
+  completed reconnects, and the last error the stream recorded as a `LastStreamError`
+  (message, retryability, a UTC timestamp, the gRPC status code and the server's retry
+  delay). It doesn't wait on the stream, so it works from any thread, during `flush()`
+  and `close()`, and after the stream is closed. It is a plain method on async streams,
+  with no `await`. See the Stream Statistics section of the README.
+
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system
@@ -196,6 +205,10 @@
 
 ### API Changes
 
+- Added `stats()` (Beta) to `ZerobusStream`, `PersistentStream` and `ZerobusArrowStream`
+  in `zerobus.sdk.sync` and `zerobus.sdk.aio`, and the read-only `StreamStats` and
+  `LastStreamError` classes to `zerobus`, `zerobus.sdk`, `zerobus.sdk.sync`,
+  `zerobus.sdk.aio` and `zerobus.sdk.shared`.
 - Added `ZerobusSdk.create_unary_client(table_name, auth, options=None)` to the sync
   and async SDKs, with separate `zerobus.sdk.sync.UnaryClient` and
   `zerobus.sdk.aio.UnaryClient` classes. `zerobus` exports the sync client.

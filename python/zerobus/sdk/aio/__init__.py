@@ -7,12 +7,14 @@ with native async/await support.
 
 from zerobus.sdk.aio.zerobus_sdk import (
     HeadersProvider,
+    LastStreamError,
     NonRetriableException,
     OAuthToken,
     PersistentStream,
     PersistentStreamBuilder,
     RecordType,
     StreamConfigurationOptions,
+    StreamStats,
     TableProperties,
     UnaryClient,
     UnaryClientOptions,
@@ -32,6 +34,8 @@ __all__ = [
     "ZerobusArrowStream",
     "TableProperties",
     "StreamConfigurationOptions",
+    "StreamStats",
+    "LastStreamError",
     "UnaryClient",
     "UnaryClientOptions",
     "UnaryIngestResult",
