@@ -15,7 +15,7 @@ when ZEROBUS_PERSISTENT_STREAM_ID is set. The server must support seeds.
 Persistent streams support JSON and protobuf records. Authentication uses OAuth or a custom
 headers provider.
 
-The API is experimental because the persistent stream API in the Rust core is in development.
+The API is Beta: it can change in a minor release.
 """
 
 import json
