@@ -18,7 +18,7 @@ func TestCreateRetriesFFILayout(t *testing.T) {
 		wantN        uintptr
 	}{
 		{"grpc", unsafe.Sizeof(grpc), unsafe.Offsetof(grpc.has_create_retries), unsafe.Offsetof(grpc.create_retries), 168, 160, 164},
-		{"arrow", unsafe.Sizeof(arrow), unsafe.Offsetof(arrow.has_create_retries), unsafe.Offsetof(arrow.create_retries), 104, 96, 100},
+		{"arrow", unsafe.Sizeof(arrow), unsafe.Offsetof(arrow.has_create_retries), unsafe.Offsetof(arrow.create_retries), 120, 96, 100},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -26,6 +26,9 @@ func TestCreateRetriesFFILayout(t *testing.T) {
 				t.Fatalf("size/has/value = %d/%d/%d, want %d/%d/%d", tc.size, tc.has, tc.n, tc.wantSize, tc.wantHas, tc.wantN)
 			}
 		})
+	}
+	if callback, data := unsafe.Offsetof(arrow.stats_callback), unsafe.Offsetof(arrow.stats_user_data); callback != 104 || data != 112 {
+		t.Fatalf("stats callback/data offsets = %d/%d, want 104/112", callback, data)
 	}
 	if has, seed := unsafe.Offsetof(grpc.has_offset_id_seed), unsafe.Offsetof(grpc.offset_id_seed); has != 144 || seed != 152 {
 		t.Fatalf("seed has/value offsets = %d/%d, want 144/152", has, seed)

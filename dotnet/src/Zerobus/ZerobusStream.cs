@@ -70,7 +70,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// Returns before server acknowledgment; use <see cref="FlushAsync(CancellationToken)"/> or
+    /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
+    /// On an open stream with no close pending, sequential async ingest and flush calls run in
+    /// call order, so offsets follow call order. Tasks can complete in a different order;
+    /// overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="payload">The JSON record payload.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -93,7 +100,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// Returns before server acknowledgment; use <see cref="FlushAsync(CancellationToken)"/> or
+    /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
+    /// On an open stream with no close pending, sequential async ingest and flush calls run in
+    /// call order, so offsets follow call order. Tasks can complete in a different order;
+    /// overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="payload">The protobuf record payload.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -147,7 +161,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// The batch succeeds or fails as a unit. All records must be JSON strings. Prefer
+    /// this API in hot paths to amortize the per-call interop overhead. It returns before
+    /// server acknowledgment; use <see cref="FlushAsync(CancellationToken)"/> or
+    /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
+    /// On an open stream with no close pending, sequential async ingest and flush calls run in
+    /// call order, so offsets follow call order. Tasks can complete in a different order;
+    /// overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -182,7 +205,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param)]"/>
+    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param or self::remarks)]"/>
+    /// <remarks>
+    /// The batch succeeds or fails as a unit. All records must be serialized protobuf
+    /// byte arrays. Prefer this API in hot paths to amortize the per-call interop overhead.
+    /// It returns before server acknowledgment; use <see cref="FlushAsync(CancellationToken)"/> or
+    /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
+    /// On an open stream with no close pending, sequential async ingest and flush calls run in
+    /// call order, so offsets follow call order. Tasks can complete in a different order;
+    /// overlapping calls have no defined order.
+    /// </remarks>
     /// <param name="records">The protobuf record byte arrays to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
@@ -260,7 +292,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         _lifetime.WithReadLock(NativeInterop.StreamFlush);
     }
 
-    /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="Flush" path="/*[not(self::exception or self::remarks)]"/>
+    /// <remarks>
+    /// On an open stream with no close pending, sequential async ingest and flush calls run
+    /// in call order. This flush covers every earlier async ingest that succeeds. Its turn
+    /// wait and acknowledgment wait share one <see cref="StreamConfigurationOptions.FlushTimeout"/>
+    /// budget. Overlapping calls have no defined order. Async ingests called after this flush
+    /// are not included. Sync ingests made while the flush is in progress may not be included.
+    /// </remarks>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>

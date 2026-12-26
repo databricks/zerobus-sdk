@@ -65,7 +65,7 @@ public class ArrowStreamConfigurationOptionsTests
 
     [Test]
     public void AsyncOperation_MissingExport_ReportsRequiredFfi(
-        [Values("ingest_batch", "wait_for_offset", "flush", "close", "get_unacked_batches")] string operation)
+        [Values("ingest_batch", "wait_for_offset", "flush", "close", "get_unacked_batches", "recreate")] string operation)
     {
         try
         {
@@ -76,9 +76,12 @@ public class ArrowStreamConfigurationOptionsTests
                 "wait_for_offset" => NativeArrowInterop.WaitForOffsetAsync(IntPtr.Zero, 0),
                 "flush" => NativeArrowInterop.FlushAsync(IntPtr.Zero),
                 "close" => NativeArrowInterop.CloseAsync(IntPtr.Zero),
+                "recreate" => NativeArrowInterop.RecreateStreamAsync(IntPtr.Zero, IntPtr.Zero),
                 _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero),
             });
-            AssertRequiresNewerFfi(ex!, $"zerobus_arrow_stream_{operation}_async");
+            AssertRequiresNewerFfi(ex!, operation == "recreate"
+                ? "zerobus_sdk_recreate_arrow_stream_async"
+                : $"zerobus_arrow_stream_{operation}_async");
         }
         finally
         {
@@ -198,6 +201,11 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.Throws<ObjectDisposedException>(() => _ = stream.WaitForOffsetAsync(0));
         Assert.Throws<ObjectDisposedException>(() => _ = stream.CloseAsync());
         Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedIpcBatchesAsync());
+        // Disposal is checked before the batch argument, so a null batch still reports disposal.
+        Assert.Throws<ObjectDisposedException>(() => stream.IngestBatch(null!));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestBatchAsync(null!));
+        Assert.Throws<ObjectDisposedException>(() => stream.GetUnackedBatches());
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedBatchesAsync());
         Assert.DoesNotThrow(stream.Dispose);
     }
 
@@ -210,6 +218,9 @@ public class ArrowStreamConfigurationOptionsTests
 
         Assert.ThrowsAsync<TaskCanceledException>(async () =>
             await stream.IngestIpcBatchAsync(SchemaBytes, cts.Token));
+        // Cancellation wins over serialization: the unwritable batch would fail with ZerobusException otherwise.
+        Assert.ThrowsAsync<TaskCanceledException>(async () =>
+            await stream.IngestBatchAsync(ArrowBatchTests.UnwritableBatch(), cts.Token));
     }
 
     [Test]

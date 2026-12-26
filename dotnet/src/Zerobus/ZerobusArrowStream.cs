@@ -1,9 +1,11 @@
+using System.Buffers;
+using Apache.Arrow;
 using Databricks.Zerobus.Native;
 
 namespace Databricks.Zerobus;
 
 /// <summary>
-/// An Arrow Flight stream that ingests Arrow IPC record batches.
+/// An Arrow Flight stream that ingests Apache.Arrow record batches or Arrow IPC bytes.
 /// </summary>
 /// <remarks>
 /// <para>Beta: this API may change in a minor release.</para>
@@ -14,7 +16,13 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// Dispose waits for pending operations, closes the stream, and frees it. If close fails, read
-/// <see cref="GetUnackedIpcBatches()"/> before disposing, which frees unacknowledged batches.
+/// <see cref="GetUnackedBatches()"/> or <see cref="GetUnackedIpcBatches()"/> before disposing,
+/// which frees unacknowledged batches.
+/// </para>
+/// <para>
+/// While <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> or its async form has
+/// claimed this stream, other calls on it fail with a non-retryable <see cref="ZerobusException"/>
+/// (<see cref="ZerobusErrorCode.InvalidState"/>).
 /// </para>
 /// <para>
 /// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
@@ -37,7 +45,95 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>Waits while a close is pending.</remarks>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    /// <exception cref="ZerobusException">A recreate has claimed the stream (InvalidState).</exception>
     public bool IsClosed() => _lifetime.WithReadLock(NativeArrowInterop.IsClosed);
+
+    /// <summary>
+    /// Queues one Apache.Arrow record batch and returns its offset. The SDK writes the batch as an
+    /// Arrow IPC stream, so the caller can reuse or dispose the batch after this call returns.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>Ingest in a loop, then call <see cref="Flush()"/> once. Do not wait per batch.</para>
+    /// </remarks>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata), and each column's type must match its schema field, including nested child types.</param>
+    /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
+    /// <exception cref="ZerobusException">
+    /// The batch is invalid or cannot be written as Arrow IPC (<see cref="ZerobusErrorCode.InvalidArgument"/>),
+    /// or the stream is closed or failed. An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// error describes the stream, not the batch; keep the batch.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public long IngestBatch(RecordBatch batch)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(batch);
+        using var ipc = ArrowIpc.SerializeBatchPooled(batch);
+        return IngestIpcBatch(ipc.WrittenBytes.AsSpan());
+    }
+
+    /// <summary>
+    /// Queues one Apache.Arrow record batch without blocking. The task completes with the batch's offset.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>
+    /// The SDK writes the batch to a rented buffer before this method returns, so the caller can reuse
+    /// or dispose the batch at once. The limits in <see cref="IngestIpcBatchAsync"/> apply: await each
+    /// group of N ingest tasks, then flush.
+    /// </para>
+    /// </remarks>
+    /// <param name="batch">The batch. Its schema must equal the stream schema (names, types, nullability, metadata), and each column's type must match its schema field, including nested child types.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <returns>A task that completes with the logical offset of the queued batch.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
+    /// <exception cref="ZerobusException">
+    /// The returned task reports an operation failure, or the batch is invalid or cannot be written as
+    /// Arrow IPC (<see cref="ZerobusErrorCode.InvalidArgument"/>). An <see cref="ZerobusErrorCode.InvalidSchema"/>
+    /// error describes the stream, not the batch; keep the batch.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops the wait only;
+    /// the batch may still be queued, so a retry can send it twice.
+    /// </exception>
+    public Task<long> IngestBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default) =>
+        IngestBatchAsync(batch, ArrayPool<byte>.Shared, cancellationToken);
+
+    // The pool parameter is a test seam: the public overload always rents from the shared pool.
+    internal Task<long> IngestBatchAsync(RecordBatch batch, ArrayPool<byte> pool, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(batch);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
+        // Like the sync path, write the batch to a rented buffer: the native async ingest decodes
+        // the bytes before it returns. A pending close defers that native call until after this
+        // method has returned, so the buffer is released inside the call delegate, right after the
+        // native ingest has run, and on every path that never reaches it.
+        PooledBufferStream ipc;
+        try { ipc = ArrowIpc.SerializeBatchPooled(batch, pool); }
+        catch (ZerobusException ex) { return Task.FromException<long>(ex); }
+        try
+        {
+            return _lifetime.RunCancelableAsync(
+                ptr =>
+                {
+                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes); }
+                    finally { ipc.Dispose(); }
+                },
+                cancellationToken, ipc);
+        }
+        catch
+        {
+            // RunCancelableAsync throws synchronously when the stream was disposed in between or
+            // the native schedule threw. The delegate may have released the buffer already; a
+            // second Dispose is a no-op.
+            ipc.Dispose();
+            throw;
+        }
+    }
 
     /// <summary>
     /// Queues one Arrow IPC batch and returns its offset. The bytes are decoded before this call
@@ -49,6 +145,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
+        _lifetime.ThrowIfClaimed();
         using var handle = _lifetime.WithReadLock();
         return NativeArrowInterop.IngestBatch(_lifetime.GetNativePointerForCall(), ipc);
     }
@@ -152,8 +249,14 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Arrow IPC stream (schema and one batch).
     /// </summary>
     /// <remarks>
-    /// To send them again, create a new stream and call <see cref="IngestIpcBatch"/> for each batch,
-    /// then resume at the call that threw. Batches stored before the failure can be written twice.
+    /// To send them again, use <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, or create
+    /// a new stream and call <see cref="IngestIpcBatch"/> for each batch. Use one path, not both,
+    /// or the batches are sent twice. Then resume at the sync ingest call (<see cref="IngestBatch"/>
+    /// or <see cref="IngestIpcBatch"/>) that threw, and resend the batch of each async ingest
+    /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
+    /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
+    /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
+    /// it. Batches stored before the failure can be written twice.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -169,6 +272,72 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<byte[][]> GetUnackedIpcBatchesAsync(CancellationToken cancellationToken = default) =>
         _lifetime.RunCancelableAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
+
+    /// <summary>
+    /// Returns the unacknowledged batches of a closed or failed stream as Apache.Arrow record batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>
+    /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
+    /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, use
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native IPC bytes
+    /// even when an entry cannot be read, or create a new stream and call <see cref="IngestBatch"/> for
+    /// each. Use one path, not both, or the batches are sent twice. Then resume at the sync ingest call
+    /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw, and resend the batch
+    /// of each async ingest (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
+    /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
+    /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
+    /// it. Batches that reached the server before the failure can be written twice by the replay.
+    /// </para>
+    /// </remarks>
+    /// <returns>The batches. Empty when none are unacknowledged.</returns>
+    /// <exception cref="ZerobusException">
+    /// The batches could not be read. An open stream gives <see cref="ZerobusErrorCode.InvalidState"/>.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public RecordBatch[] GetUnackedBatches() => ToBatches(GetUnackedIpcBatches());
+
+    /// <inheritdoc cref="GetUnackedBatches" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
+        ToBatchesAsync(GetUnackedIpcBatchesAsync(cancellationToken));
+
+    private static async Task<RecordBatch[]> ToBatchesAsync(Task<byte[][]> ipcBatches) =>
+        ToBatches(await ipcBatches.ConfigureAwait(false));
+
+    internal static RecordBatch[] ToBatches(byte[][] ipcBatches)
+    {
+        var batches = new RecordBatch[ipcBatches.Length];
+        try
+        {
+            // Each entry holds one batch; fail rather than drop an entry that has none.
+            for (var i = 0; i < ipcBatches.Length; i++)
+            {
+                RecordBatch? batch;
+                try { batch = ArrowIpc.DeserializeBatch(ipcBatches[i]); }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    throw new ZerobusException(
+                        $"An unacknowledged Arrow IPC stream could not be read: {e.Message}",
+                        isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null, e);
+                }
+                batches[i] = batch ?? throw new ZerobusException(
+                    "An unacknowledged Arrow IPC stream holds no record batch.",
+                    isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
+            }
+            return batches;
+        }
+        catch
+        {
+            foreach (var batch in batches) batch?.Dispose();
+            throw;
+        }
+    }
+
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
@@ -188,4 +357,22 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         _lifetime?.Dispose(false);
     }
 
+    internal void ValidateNotDisposed() => _lifetime.ThrowIfDisposed();
+
+    internal void ClaimRecreate() => _lifetime.ClaimRecreate();
+
+    internal Task ClaimRecreateAsync(CancellationToken token) => _lifetime.ClaimRecreateAsync(token);
+
+    internal void ReleaseRecreate() => _lifetime.ReleaseRecreate();
+
+    internal T WithRecreateOperation<T>(Func<IntPtr, T> call) => _lifetime.WithRecreateOperation(call);
+
+    internal Task<T> WithRecreateOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken token) =>
+        _lifetime.WithRecreateOperationAsync(call, token);
+
+    internal void AdoptRecreatedPointer(IntPtr ptr) => _lifetime.AdoptRecreatedPointer(ptr);
+
+    internal void FinishRecreate() => _lifetime.FinishRecreate();
+
+    private void ThrowIfDisposed() => _lifetime.ThrowIfDisposed();
 }

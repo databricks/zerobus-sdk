@@ -117,6 +117,8 @@
 - Update the gRPC options mirror for the payload-limit fields, and the Arrow
   options mirror for dictionary handling and its constants. Add the
   `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` define; no API or behavior change.
+- Update the Arrow options mirror for the native stats callback fields, left
+  unset; no API or behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and

@@ -30,8 +30,10 @@ public sealed record ArrowStreamConfigurationOptions
     /// 2,305,843,009,213,693,951 on a 64-bit process and 536,870,911 on a 32-bit process.
     /// An out-of-range value fails stream creation with a non-retryable
     /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>).
-    /// It bounds admitted batches, not pending <see cref="ZerobusArrowStream.IngestIpcBatchAsync"/>
-    /// calls; bound those yourself: await each group of N ingest tasks, then flush.
+    /// It bounds admitted batches, not pending
+    /// <see cref="ZerobusArrowStream.IngestBatchAsync(Apache.Arrow.RecordBatch, System.Threading.CancellationToken)"/> or
+    /// <see cref="ZerobusArrowStream.IngestIpcBatchAsync"/> calls. Bound those yourself: await each
+    /// group of N ingest tasks, then flush.
     /// </summary>
     public ulong? MaxInflightBatches { get; init; }
 
@@ -71,6 +73,7 @@ public sealed record ArrowStreamConfigurationOptions
     /// <summary>
     /// Allows up to this many retries of the first open, independently of recovery. <c>null</c>
     /// uses <see cref="RecoveryRetries"/> when recovery is enabled, and no retries otherwise.
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> also uses this setting.
     /// Zero fails fast.
     /// </summary>
     public uint? CreateRetries { get; init; }

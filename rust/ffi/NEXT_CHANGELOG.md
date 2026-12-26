@@ -54,20 +54,25 @@
   `zerobus_arrow_stream_ingest_c_data_async`,
   `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
   and `zerobus_arrow_stream_close_async` for callback-based Arrow operations.
-  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each ingest decodes
-  IPC bytes or imports C Data before the capacity wait and retains the batch
-  until admission. Bound the scheduling window, for example by waiting for callbacks
-  and flushing every N batches.
+  Sequential async ingest, flush and close calls take effect in submission order.
+  Flush and close cover earlier successful ingests. If the budget runs out before a
+  close gets its turn, close publishes anyway, so earlier ingests that have not queued
+  their batch fail. See [Stream options](README.md#stream-options) for the ordering,
+  timeout and callback details.
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
-  rejects sources that imported C Data.
+  rejects sources that imported C Data. To recreate such a source, use the Beta
+  `zerobus_sdk_recreate_arrow_stream_with_copy` and `_with_copy_async`.
 - Added `zerobus_sdk_create_arrow_stream_with_auth_async` to create Arrow
   streams without blocking, and `zerobus_arrow_stream_get_unacked_batches_async`
   to read the unacknowledged batches of a closed or failed Arrow stream without
   blocking, also from a callback. PAT is not supported for Arrow streams.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
+- Added an Arrow stream stats callback (Beta) that reports batches handed to
+  the transport, acknowledgments and automatic reconnects. Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for the event's size query.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -275,9 +280,25 @@
 
 ### Behavior Changes
 
+- Sequential async gRPC calls on one stream are admitted in submission order, as the
+  Arrow async calls are. This covers `zerobus_stream_ingest_{json,proto}_record_async`,
+  `zerobus_stream_ingest_{json,proto}_records_async` and `zerobus_stream_flush_async`.
+  Offsets follow the call order, and an async flush covers every earlier async ingest
+  that succeeded. Callbacks can run in a different order. The flush's `flush_timeout_ms`
+  budget now also covers its wait for that turn, so a flush queued behind a slow earlier
+  call can time out sooner. It then fails with the flush timeout, or with the stream's
+  own error if the stream has failed. `zerobus_stream_wait_for_offset_async` and
+  `zerobus_stream_close_async` take no turn. Synchronous calls and the `*_nowait`
+  ingests are unchanged and take no turn.
+  Migration: raise `flush_timeout_ms` if an async flush queues behind slow async calls.
+  Calls that overlap have no defined order; wait for the callback of each async call
+  before a call that must come after it.
+
 - Already scheduled async Arrow operations keep the stream alive after
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
-  streams, free aborts them. Free drops unacknowledged batches for both kinds. To
+  streams, free aborts them, except a pending
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async`: free waits for its copy, and the
+  recreate then continues. Free drops unacknowledged batches for both kinds. To
   keep the data, wait for every ingest callback, then call
   `zerobus_arrow_stream_close` or wait for a successful
   `zerobus_arrow_stream_close_async` callback, then free; if close fails, read
@@ -385,6 +406,9 @@
   `zerobus_sdk_builder_tls_domain_name`, and
   `zerobus_sdk_builder_tls_without_native_roots`. They are additive and keep ABI
   version 5.
+- Added `zerobus_alloc_binary_header_value` to encode raw bytes as padded
+  standard base64 for a `CHeader.value` with a `-bin` key. The SDK frees the
+  result with `zerobus_free_headers`, like a value from `zerobus_alloc_cstring`.
 - Added `CStreamAuth`, `CStreamAuthKind`, and the
   `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
   `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
@@ -407,10 +431,22 @@
   for `zerobus_ffi_struct_size`, and `zerobus_set_log_callback`. Its optional
   `free_user_data` hook releases owned data after the last delivery or when
   registration fails.
+- Added the `stats_callback` and `stats_user_data` fields of
+  `CArrowStreamConfigurationOptions`, `CStreamStatCallback`, `CStreamStat`,
+  `CStreamStatKind`, and `CReconnectReason` (Beta). Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for `zerobus_ffi_struct_size`. The `zerobus.h`
+  change is additive. An Arrow options `struct_size` that ends inside a stats pointer
+  field fails stream creation with non-retryable
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
   additive.
+
+- Added `zerobus_sdk_recreate_arrow_stream_with_copy` and
+  `zerobus_sdk_recreate_arrow_stream_with_copy_async` to replay C Data batches
+  through Arrow IPC into SDK-owned buffers. These functions are Beta; their names and
+  shapes may change. The `zerobus.h` change is additive.
 
 - Added `zerobus_sdk_recreate_arrow_stream`,
   `zerobus_sdk_recreate_arrow_stream_async`, and
