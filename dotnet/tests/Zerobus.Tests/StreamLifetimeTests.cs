@@ -1,5 +1,5 @@
 #if DEBUG
-#pragma warning disable ZEROBUS0001 // Exercise both stream implementations.
+#pragma warning disable ZEROBUS0001 // Tests the obsolete ZerobusStream directly.
 using System.Reflection;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -14,7 +14,6 @@ public class StreamLifetimeTests
 
     [Test]
     public async Task CloseAndDispose_ReportNativeFailureAndFreeOnce(
-        [Values] bool arrow,
         [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method,
         [Values] bool failure)
     {
@@ -40,34 +39,20 @@ public class StreamLifetimeTests
             frees++;
         }
 
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = ptr => Result(ptr, false);
-            NativeArrowInterop.CloseAsyncForTest = ptr => Result(ptr, true);
-            NativeArrowInterop.IsClosedForTest = IsClosed;
-            NativeArrowInterop.FreeStreamForTest = Free;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = ptr => Result(ptr, false);
-            NativeInterop.StreamCloseAsyncForTest = ptr => Result(ptr, true);
-            NativeInterop.StreamIsClosedForTest = IsClosed;
-            NativeInterop.StreamFreeForTest = Free;
-        }
+        NativeInterop.StreamCloseForTest = ptr => Result(ptr, false);
+        NativeInterop.StreamCloseAsyncForTest = ptr => Result(ptr, true);
+        NativeInterop.StreamIsClosedForTest = IsClosed;
+        NativeInterop.StreamFreeForTest = Free;
 
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        var stream = new ZerobusStream(FakeHandle);
         async Task Invoke()
         {
-            switch (stream, method)
+            switch (method)
             {
-                case (ZerobusStream s, "Close"): s.Close(); break;
-                case (ZerobusStream s, "CloseAsync"): await s.CloseAsync(); break;
-                case (ZerobusStream s, "Dispose"): s.Dispose(); break;
-                case (ZerobusStream s, "DisposeAsync"): await s.DisposeAsync(); break;
-                case (ZerobusArrowStream s, "Close"): s.Close(); break;
-                case (ZerobusArrowStream s, "CloseAsync"): await s.CloseAsync(); break;
-                case (ZerobusArrowStream s, "Dispose"): s.Dispose(); break;
-                case (ZerobusArrowStream s, "DisposeAsync"): await s.DisposeAsync(); break;
+                case "Close": stream.Close(); break;
+                case "CloseAsync": await stream.CloseAsync(); break;
+                case "Dispose": stream.Dispose(); break;
+                case "DisposeAsync": await stream.DisposeAsync(); break;
                 default: throw new InvalidOperationException();
             }
         }
@@ -86,89 +71,56 @@ public class StreamLifetimeTests
             Assert.That(syncCloses, Is.EqualTo(method.EndsWith("Async") ? 0 : 1));
             Assert.That(asyncCloses, Is.EqualTo(method.EndsWith("Async") ? 1 : 0));
             Assert.That(frees, Is.EqualTo(method.StartsWith("Dispose") ? 1 : 0));
-            await ((IAsyncDisposable)stream).DisposeAsync();
-            ((IDisposable)stream).Dispose();
+            await stream.DisposeAsync();
+            stream.Dispose();
             Assert.That(frees, Is.EqualTo(1));
             Assert.That(syncCloses + asyncCloses, Is.EqualTo(1));
         }
         finally
         {
-            try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
+            try { await stream.DisposeAsync(); } catch { }
             ClearHooks();
         }
     }
 
-    private static IEnumerable<TestCaseData> AlreadyClosedCases()
-    {
-        foreach (var method in new[] { "Close", "CloseAsync", "Dispose", "DisposeAsync" })
-        {
-            yield return new TestCaseData(false, method, false);
-            yield return new TestCaseData(true, method, false);
-            yield return new TestCaseData(true, method, true);
-        }
-    }
-
-    [TestCaseSource(nameof(AlreadyClosedCases))]
-    public async Task AlreadyClosed_PreservesStreamSpecificCloseBehavior(bool arrow, string method, bool failure)
+    [Test]
+    public async Task AlreadyClosed_SkipsNativeClose(
+        [Values("Close", "CloseAsync", "Dispose", "DisposeAsync")] string method)
     {
         var closes = 0;
         var frees = 0;
         CResult Close(IntPtr _)
         {
             closes++;
-            return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
+            return new CResult { Success = true };
         }
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = Close;
-            NativeArrowInterop.CloseAsyncForTest = Close;
-            NativeArrowInterop.IsClosedForTest = _ => true;
-            NativeArrowInterop.FreeStreamForTest = _ => frees++;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = Close;
-            NativeInterop.StreamCloseAsyncForTest = Close;
-            NativeInterop.StreamIsClosedForTest = _ => true;
-            NativeInterop.StreamFreeForTest = _ => frees++;
-        }
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
-        async Task Invoke()
-        {
-            if (method == "Close")
-            {
-                if (stream is ZerobusStream grpc) grpc.Close(); else ((ZerobusArrowStream)stream).Close();
-            }
-            else if (method == "CloseAsync")
-            {
-                if (stream is ZerobusStream grpc) await grpc.CloseAsync(); else await ((ZerobusArrowStream)stream).CloseAsync();
-            }
-            else if (method == "Dispose") ((IDisposable)stream).Dispose();
-            else await ((IAsyncDisposable)stream).DisposeAsync();
-        }
+        NativeInterop.StreamCloseForTest = Close;
+        NativeInterop.StreamCloseAsyncForTest = Close;
+        NativeInterop.StreamIsClosedForTest = _ => true;
+        NativeInterop.StreamFreeForTest = _ => frees++;
+        var stream = new ZerobusStream(FakeHandle);
         try
         {
-            if (arrow && failure)
+            switch (method)
             {
-                var error = Assert.ThrowsAsync<ZerobusException>(async () => await Invoke());
-                Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
-                Assert.That(error.IsRetryable, Is.False);
+                case "Close": stream.Close(); break;
+                case "CloseAsync": await stream.CloseAsync(); break;
+                case "Dispose": stream.Dispose(); break;
+                default: await stream.DisposeAsync(); break;
             }
-            else await Invoke();
-            Assert.That(closes, Is.EqualTo(arrow ? 1 : 0));
-            await ((IAsyncDisposable)stream).DisposeAsync();
-            Assert.That(closes, Is.EqualTo(arrow ? 1 : 0));
+            await stream.DisposeAsync();
+            Assert.That(closes, Is.Zero);
             Assert.That(frees, Is.EqualTo(1));
         }
         finally
         {
-            try { await ((IAsyncDisposable)stream).DisposeAsync(); } catch { }
+            try { await stream.DisposeAsync(); } catch { }
             ClearHooks();
         }
     }
 
     [Test]
-    public void FinalizerDispose_FreesWithoutClosing([Values] bool arrow)
+    public void FinalizerDispose_FreesWithoutClosing()
     {
         var frees = 0;
         var syncCloses = 0;
@@ -176,22 +128,12 @@ public class StreamLifetimeTests
         CResult SyncClose(IntPtr _) { syncCloses++; return new CResult { Success = true }; }
         CResult AsyncClose(IntPtr _) { asyncCloses++; return new CResult { Success = true }; }
         void Free(IntPtr ptr) { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; }
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = SyncClose;
-            NativeArrowInterop.CloseAsyncForTest = AsyncClose;
-            NativeArrowInterop.IsClosedForTest = _ => false;
-            NativeArrowInterop.FreeStreamForTest = Free;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = SyncClose;
-            NativeInterop.StreamCloseAsyncForTest = AsyncClose;
-            NativeInterop.StreamIsClosedForTest = _ => false;
-            NativeInterop.StreamFreeForTest = Free;
-        }
+        NativeInterop.StreamCloseForTest = SyncClose;
+        NativeInterop.StreamCloseAsyncForTest = AsyncClose;
+        NativeInterop.StreamIsClosedForTest = _ => false;
+        NativeInterop.StreamFreeForTest = Free;
 
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        var stream = new ZerobusStream(FakeHandle);
         try
         {
             stream.GetType().GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)!
@@ -202,7 +144,7 @@ public class StreamLifetimeTests
         }
         finally
         {
-            ((IDisposable)stream).Dispose();
+            stream.Dispose();
             ClearHooks();
         }
     }
@@ -262,7 +204,7 @@ public class StreamLifetimeTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var frees = 0;
         var lifetime = new StreamLifetime(new object(), FakeHandle, _ => false, _ => { },
-            _ => gate.Task, _ => frees++, closeAlreadyClosed: false);
+            _ => gate.Task, _ => frees++);
 
         var dispose = lifetime.DisposeAsync().AsTask();
         Assert.That(dispose.IsCompleted, Is.False);
@@ -278,10 +220,6 @@ public class StreamLifetimeTests
 
     private static void ClearHooks()
     {
-        NativeArrowInterop.CloseForTest = null;
-        NativeArrowInterop.CloseAsyncForTest = null;
-        NativeArrowInterop.IsClosedForTest = null;
-        NativeArrowInterop.FreeStreamForTest = null;
         NativeInterop.StreamCloseForTest = null;
         NativeInterop.StreamCloseAsyncForTest = null;
         NativeInterop.StreamIsClosedForTest = null;

@@ -399,23 +399,11 @@ internal static class NativeArrowInterop
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async flush");
     }
 
-#if DEBUG
-    internal static Func<IntPtr, CResult>? CloseForTest;
-    internal static Func<IntPtr, CResult>? CloseAsyncForTest;
-    internal static Func<IntPtr, bool>? IsClosedForTest;
-    internal static Action<IntPtr>? FreeStreamForTest;
-#endif
-
     internal static void Close(IntPtr stream)
     {
         var result = CResult.Create();
-        bool success;
-#if DEBUG
-        if (CloseForTest is { } test) { result = test(stream); success = result.Success; }
-        else
-#endif
-            success = NativeMethods.ArrowStreamClose(stream, ref result);
-        if (!success) NativeInterop.ThrowIfFailed(ref result);
+        if (!NativeMethods.ArrowStreamClose(stream, ref result))
+            NativeInterop.ThrowIfFailed(ref result);
     }
 
     internal static Task CloseAsync(IntPtr stream)
@@ -429,16 +417,8 @@ internal static class NativeArrowInterop
         {
 #if DEBUG
             BeforeAsyncScheduleForTest?.Invoke();
-            if (CloseAsyncForTest is { } test)
-            {
-                var testResult = test(stream);
-                // This callback runs before CloseAsync returns; it does not test a suspended await.
-                unsafe { callback(testResult.Success, (IntPtr)(&testResult), IntPtr.Zero); }
-                scheduled = true;
-            }
-            else
 #endif
-                scheduled = NativeMethods.ArrowStreamCloseAsync(stream, callback, IntPtr.Zero, ref result);
+            scheduled = NativeMethods.ArrowStreamCloseAsync(stream, callback, IntPtr.Zero, ref result);
         }
         catch (Exception e)
         {
@@ -483,21 +463,9 @@ internal static class NativeArrowInterop
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");
     }
 
-    internal static bool IsClosed(IntPtr stream)
-    {
-#if DEBUG
-        if (IsClosedForTest is { } test) return test(stream);
-#endif
-        return NativeMethods.ArrowStreamIsClosed(stream);
-    }
+    internal static bool IsClosed(IntPtr stream) => NativeMethods.ArrowStreamIsClosed(stream);
 
-    internal static void FreeStream(IntPtr stream)
-    {
-#if DEBUG
-        if (FreeStreamForTest is { } test) { test(stream); return; }
-#endif
-        NativeMethods.ArrowStreamFree(stream);
-    }
+    internal static void FreeStream(IntPtr stream) => NativeMethods.ArrowStreamFree(stream);
 
     // Copies each batch into a managed array. Frees the native array on every path.
     private static byte[][] CopyAndFree(CArrowBatchArray array)
