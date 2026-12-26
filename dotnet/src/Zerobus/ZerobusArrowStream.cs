@@ -69,7 +69,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// Safe to call from any thread, including during ingest. This API is Beta and can change
     /// in a minor release.
     /// </remarks>
-    /// <exception cref="ZerobusException">Thrown if the native library cannot read the counters.</exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the native library cannot read the counters, or a recreate has claimed the
+    /// stream (InvalidState).
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public StreamStats GetStats() => WithReadLock(NativeArrowInterop.GetStats);
 
