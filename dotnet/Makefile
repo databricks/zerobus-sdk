@@ -2,8 +2,7 @@
 
 .PHONY: help build build-rust build-dotnet clean fmt fmt-dotnet fmt-rust lint lint-dotnet lint-rust check test test-dotnet test-rust examples release
 
-# Lint and test the FFI with the features build_native.sh ships it with.
-FFI_FEATURES := pat-auth
+FFI_FEATURES := pat-auth,avro
 
 help:
 	@echo "Available targets:"
@@ -89,4 +88,5 @@ examples: build
 	dotnet build examples/JsonFederated
 	dotnet build examples/JsonHeadersProvider
 	dotnet build examples/ArrowBatch
+	dotnet build examples/AvroBatch
 	@echo "✓ Examples built successfully"

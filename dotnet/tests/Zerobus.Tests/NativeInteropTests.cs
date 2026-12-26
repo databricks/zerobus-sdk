@@ -148,6 +148,15 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ConvertConfig_AvroRecordType_MapsToNativeAvroCode()
+    {
+#pragma warning disable ZEROBUS0001 // Verify the legacy record type mapping.
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Avro };
+#pragma warning restore ZEROBUS0001
+        Assert.That(NativeInterop.ConvertConfig(options).RecordType, Is.EqualTo(4));
+    }
+
+    [Test]
     public void ConvertConfig_NullStreamPausedWait_SetsFlagToFalse()
     {
         var options = StreamConfigurationOptions.Default;

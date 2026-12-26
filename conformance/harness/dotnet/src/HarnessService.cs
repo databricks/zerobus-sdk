@@ -260,7 +260,7 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                 return;
             case (Protocol.Grpc, RecordFormat.Avro):
                 throw new RpcException(new Status(StatusCode.Unimplemented,
-                    "TODO(conformance): GRPC + AVRO not implemented in the .NET harness yet (the .NET SDK has no Avro support)"));
+                    "TODO(conformance): GRPC + AVRO not implemented in the .NET harness yet"));
             case (Protocol.Grpc, RecordFormat.Arrow):
                 throw new RpcException(new Status(StatusCode.Unimplemented,
                     "TODO(conformance): GRPC + ARROW is not a valid pairing; ARROW rides ARROW_FLIGHT"));

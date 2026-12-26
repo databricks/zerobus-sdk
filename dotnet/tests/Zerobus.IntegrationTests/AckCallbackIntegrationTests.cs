@@ -71,6 +71,33 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2, 3, 4 }));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OnAck_DeliversOffsetsForAvroStreamAfterFlush(bool useAsyncCreate)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        const int recordCount = 3;
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("ack_avro"),
+            .. Enumerable.Range(0, recordCount).Select(i => MockResponses.RecordAckResponse(i)),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var callback = new RecordingAckCallback();
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+
+        await using var stream = useAsyncCreate
+            ? await sdk.CreateAvroStreamAsync(table, StreamAuth.Headers(new TestHeadersProvider()), options)
+            : sdk.CreateAvroStream(table, StreamAuth.Headers(new TestHeadersProvider()), options);
+        for (var i = 0; i < recordCount; i++)
+            _ = stream.IngestRecord(AvroTestDatum.Encode(i, "test"));
+        await stream.FlushAsync();
+        await stream.DisposeAsync();
+
+        Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2 }));
+    }
+
     [Test]
     public async Task OnAck_ExceptionIsContained_AndLaterAcksStillArrive()
     {

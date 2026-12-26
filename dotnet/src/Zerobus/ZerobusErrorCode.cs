@@ -39,7 +39,7 @@ public enum ZerobusErrorCode
     /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>
     InvalidArgument = 9,
 
-    /// <summary>The server rejected the Arrow stream's schema. The error describes the stream, not a batch. A schema the SDK cannot parse is reported as <see cref="InvalidArgument"/>.</summary>
+    /// <summary>The Avro writer schema is invalid or unsupported, or the server rejected the Arrow stream's schema. An Arrow error describes the stream, not a batch; an Arrow schema the SDK cannot parse is reported as <see cref="InvalidArgument"/>.</summary>
     InvalidSchema = 10,
 
     /// <summary>The server response was unexpected.</summary>
