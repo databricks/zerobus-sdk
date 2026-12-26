@@ -572,7 +572,7 @@ pipeline. Process-wide. See [Logging](#logging).
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
 Typed stream wrappers expose only the matching ingest overloads while preserving the
-same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`).
+same lifecycle APIs (`Flush`, `WaitForOffset`, `Close`, `Dispose`, `GetUnackedRecords`, `GetStats`).
 
 #### `JsonZerobusStream.IngestRecord`
 
@@ -662,15 +662,46 @@ catch (ZerobusException)
 }
 ```
 
+#### `GetStats` (Beta)
+
+Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
+`LastAckedOffset` (`null` before the first acknowledgment), `Reconnects`, and
+`LastError` (`null` when there is none). It does not wait for the server and does
+not consume data. It works after `Close()` until the stream is disposed. While a
+`Close()` is pending, `GetStats` waits until it ends. Each field is read
+separately, so a snapshot taken during ingest can mix values from slightly
+different moments. `RecordsInFlight` counts records accepted by ingest and not yet
+acknowledged. It counts records, not batches, and counting starts when a batch is
+admitted, not when it reaches the wire. Do not call `GetStats` from an ack callback.
+Close waits for a running callback, so a call from a callback waits for the whole close,
+including the full `CallbackMaxWaitTime` (forever with `Timeout.InfiniteTimeSpan`). A
+stream made by `RecreateStream` has its own counters, which start again; its
+`RecordsInFlight` includes the replayed records.
+`ZerobusArrowStream` has the same method; there `RecordsInFlight` counts rows, and a
+partially acknowledged batch counts only its unacknowledged rows. This API is Beta and
+can change in a minor release.
+
+```csharp
+foreach (var record in records)
+    stream.IngestRecord(record);
+stream.Flush();
+
+var stats = stream.GetStats();
+Console.WriteLine($"in flight {stats.RecordsInFlight}, last acked {stats.LastAckedOffset}");
+if (stats.LastError is { } error)
+    Console.WriteLine($"last error {error.ErrorCode} at {error.Timestamp}: {error.Message}");
+```
+
 #### `Close` / `Dispose` / `DisposeAsync`
 
-`Close()` gracefully closes the stream (flushes first) but keeps the stream
-readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
-return without error once a caller has received the close result. If that close failed
-before the native close ran and the stream is still open, a later close tries again.
-Callers already waiting for that close still receive its failure. Other stream calls
-wait for a pending close. On successful recreation with `RecreateStream(stream)`, the
-original stream object is disposed and no longer usable.
+`Close()` gracefully closes the stream (flushes first) but keeps the stream readable
+for recovery and inspection (`GetUnackedRecords`, `GetStats`, `RecreateStream`).
+Later close calls return without error once a caller has received the close result.
+If that close failed before the native close ran and the stream is still open, a
+later close tries again. Callers already waiting for that close still receive its
+failure. Other stream calls wait for a pending close. On successful recreation with
+`RecreateStream(stream)`, the original stream object is disposed and no longer
+usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically.
 
@@ -1063,6 +1094,9 @@ lock wait finish.
   fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
   unacknowledged batches. Batches that reached the server before the failure can be written twice
   by the replay.
+- `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
+  `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
+  unacknowledged rows.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
@@ -1357,6 +1391,7 @@ dotnet/
 │       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
+│       ├── StreamStats.cs                     # GetStats snapshot types (Beta)
 │       ├── TableProperties.cs                 # Table name + optional descriptor
 │       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
 │       ├── Properties/

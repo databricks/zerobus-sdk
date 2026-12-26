@@ -27,6 +27,7 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.LogRecord, Marshal.SizeOf<CLogRecord>());
         AssertSize(FfiStructKind.ArrowStreamConfigurationOptions, Marshal.SizeOf<CArrowStreamConfigurationOptions>());
         AssertSize(FfiStructKind.ArrowBatchArray, Marshal.SizeOf<CArrowBatchArray>());
+        AssertSize(FfiStructKind.StreamStats, Marshal.SizeOf<CStreamStats>());
     }
 
     [Test]
@@ -67,6 +68,26 @@ public class NativeAbiTests
         };
         foreach (var (name, offset) in offsets)
             Assert.That(Marshal.OffsetOf<CArrowStreamConfigurationOptions>(name).ToInt32(), Is.EqualTo(offset), name);
+    }
+
+    [Test]
+    public void StreamStats_LayoutMatchesNative()
+    {
+        // Offsets of CStreamStats in zerobus.h on 64-bit targets.
+        Assume.That(IntPtr.Size, Is.EqualTo(8), "offsets below are for 64-bit targets");
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.StructSize)).ToInt32(), Is.Zero);
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.RecordsInFlight)).ToInt32(), Is.EqualTo(8));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.HasLastAckedOffset)).ToInt32(), Is.EqualTo(16));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastAckedOffset)).ToInt32(), Is.EqualTo(24));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.Reconnects)).ToInt32(), Is.EqualTo(32));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.HasLastError)).ToInt32(), Is.EqualTo(40));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastErrorCode)).ToInt32(), Is.EqualTo(44));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastErrorGrpcCode)).ToInt32(), Is.EqualTo(48));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastErrorRetryable)).ToInt32(), Is.EqualTo(52));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastErrorTimestampMs)).ToInt32(), Is.EqualTo(56));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.LastErrorMessage)).ToInt32(), Is.EqualTo(64));
+        Assert.That(Marshal.OffsetOf<CStreamStats>(nameof(CStreamStats.Reserved0)).ToInt32(), Is.EqualTo(72));
+        Assert.That(Marshal.SizeOf<CStreamStats>(), Is.EqualTo(80));
     }
 
     [Test]

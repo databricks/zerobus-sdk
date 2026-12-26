@@ -49,6 +49,27 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return _lifetime.WithReadLock(NativeInterop.StreamIsClosed);
     }
 
+    /// <summary>
+    /// (Beta) Returns a snapshot of the stream's counters.
+    /// </summary>
+    /// <remarks>
+    /// Each call takes a new snapshot and does not consume data. It does not wait
+    /// for the server. It works after <see cref="Close()"/> until the stream is
+    /// disposed, and waits while a close is pending. You can call it from any thread
+    /// during ingest, but not from an ack callback. Close waits for a running callback, so a
+    /// call from a callback waits for the whole close, including the full
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (forever with
+    /// <see cref="Timeout.InfiniteTimeSpan"/>). A stream made by <c>RecreateStream</c> has its
+    /// own counters, which start again; its <see cref="StreamStats.RecordsInFlight"/> includes the replayed
+    /// records. This API is Beta and can change in a minor release.
+    /// </remarks>
+    /// <exception cref="ZerobusException">Thrown if the native library cannot read the counters.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    public StreamStats GetStats()
+    {
+        return _lifetime.WithReadLock(NativeInterop.StreamGetStats);
+    }
+
     // ── Single-record ingestion ──────────────────────────────────────────
 
     /// <summary>

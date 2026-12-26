@@ -581,7 +581,8 @@ public class NativeLogBridgeTests
             Assert.That(ex!.IsRetryable, Is.False);
             Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(ex.GrpcCode, Is.Null);
-            Assert.That(ex.Message, Does.Contain(NativeLogBridge.RequiredFfiVersion));
+            Assert.That(ex.Message, Does.Contain(NativeMethods.RequiredFfiVersion));
+            Assert.That(ex.Message, Does.Contain("SetLoggerFactory needs zerobus-ffi"));
         }
         else
         {
