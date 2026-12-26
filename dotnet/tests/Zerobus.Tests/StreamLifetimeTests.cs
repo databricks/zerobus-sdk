@@ -22,9 +22,13 @@ public class StreamLifetimeTests
         var frees = 0;
         var syncCloses = 0;
         var asyncCloses = 0;
+        ReaderWriterLockSlim? lifetimeLock = null;
+        // Close and free run outside the write lock, so a callback that calls the stream cannot deadlock.
+        void AssertUnlocked() => Assert.That(lifetimeLock?.IsWriteLockHeld ?? false, Is.False);
         CResult Result(IntPtr ptr, bool async)
         {
             Assert.That(ptr, Is.EqualTo(FakeHandle));
+            AssertUnlocked();
             if (async) asyncCloses++; else syncCloses++;
             closed = true;
             return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
@@ -37,12 +41,14 @@ public class StreamLifetimeTests
         void Free(IntPtr ptr)
         {
             Assert.That(ptr, Is.EqualTo(FakeHandle));
+            AssertUnlocked();
             frees++;
         }
 
         InstallHooks(arrow, ptr => Result(ptr, false), ptr => Result(ptr, true), IsClosed, Free);
 
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
+        lifetimeLock = LockOf(stream);
         async Task Invoke()
         {
             switch (stream, method)
@@ -191,8 +197,7 @@ public class StreamLifetimeTests
         try
         {
             var lifetime = LifetimeOf(stream);
-            lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime)
-                .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
+            lifetimeLock = LockOf(stream);
             var replacement = new object();
             var result = lifetime.DetachForRecreate(() =>
             {
@@ -208,6 +213,7 @@ public class StreamLifetimeTests
             var error = Assert.Throws<ObjectDisposedException>(() => lifetime.DetachForRecreate(() => { factories++; return replacement; }));
             Assert.That(error!.ObjectName, Is.EqualTo(typeof(ZerobusStream).FullName));
 
+            lifetimeLock = LockOf(disposedStream);
             disposedStream.Dispose();
             Assert.Throws<ObjectDisposedException>(() => LifetimeOf(disposedStream).DetachForRecreate(() => { factories++; return replacement; }));
             Assert.That(LifetimeOf(emptyStream).DetachForRecreate(() => replacement), Is.SameAs(replacement));
@@ -279,6 +285,9 @@ public class StreamLifetimeTests
         Assert.ThrowsAsync<ZerobusException>(async () => await dispose);
         Assert.That(frees, Is.EqualTo(1));
     }
+
+    private static ReaderWriterLockSlim LockOf(object stream) => (ReaderWriterLockSlim)typeof(StreamLifetime)
+        .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(LifetimeOf(stream))!;
 
     private static StreamLifetime LifetimeOf(object stream) => (StreamLifetime)stream.GetType()
         .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
