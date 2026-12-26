@@ -67,7 +67,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestBatch(RecordBatch batch)
     {
-        ThrowIfDisposed();
+        _lifetime.ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
         using var ipc = ArrowIpc.SerializeBatchPooled(batch);
         return IngestIpcBatch(ipc.WrittenBytes.AsSpan());
@@ -104,7 +104,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     // The pool parameter is a test seam: the public overload always rents from the shared pool.
     internal Task<long> IngestBatchAsync(RecordBatch batch, ArrayPool<byte> pool, CancellationToken cancellationToken)
     {
-        ThrowIfDisposed();
+        _lifetime.ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<long>(cancellationToken);
@@ -374,5 +374,4 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     internal void FinishRecreate() => _lifetime.FinishRecreate();
 
-    private void ThrowIfDisposed() => _lifetime.ThrowIfDisposed();
 }

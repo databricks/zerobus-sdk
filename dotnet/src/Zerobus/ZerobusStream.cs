@@ -459,12 +459,13 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     internal void ValidateNotDisposed() => _lifetime.ThrowIfDisposed();
 
+    // Blocks only a second recreate. Unlike the Arrow claim in StreamLifetime, other calls go on:
+    // the recreate reads the source through them.
     internal void ClaimRecreate()
     {
         _lifetime.ThrowIfDisposed();
         if (Interlocked.CompareExchange(ref _recreateClaimed, 1, 0) != 0)
-            throw new ZerobusException("The source stream is already claimed for recreation.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, null);
+            throw StreamLifetime.ClaimedError();
     }
 
     internal void ReleaseRecreate() => Volatile.Write(ref _recreateClaimed, 0);

@@ -40,20 +40,7 @@ public class StreamLifetimeTests
             frees++;
         }
 
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = ptr => Result(ptr, false);
-            NativeArrowInterop.CloseAsyncForTest = ptr => Result(ptr, true);
-            NativeArrowInterop.IsClosedForTest = IsClosed;
-            NativeArrowInterop.FreeStreamForTest = Free;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = ptr => Result(ptr, false);
-            NativeInterop.StreamCloseAsyncForTest = ptr => Result(ptr, true);
-            NativeInterop.StreamIsClosedForTest = IsClosed;
-            NativeInterop.StreamFreeForTest = Free;
-        }
+        InstallHooks(arrow, ptr => Result(ptr, false), ptr => Result(ptr, true), IsClosed, Free);
 
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         async Task Invoke()
@@ -118,20 +105,7 @@ public class StreamLifetimeTests
             closes++;
             return new CResult { Success = !failure, ErrorCode = 8, GrpcCode = 7, IsRetryable = false };
         }
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = Close;
-            NativeArrowInterop.CloseAsyncForTest = Close;
-            NativeArrowInterop.IsClosedForTest = _ => true;
-            NativeArrowInterop.FreeStreamForTest = _ => frees++;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = Close;
-            NativeInterop.StreamCloseAsyncForTest = Close;
-            NativeInterop.StreamIsClosedForTest = _ => true;
-            NativeInterop.StreamFreeForTest = _ => frees++;
-        }
+        InstallHooks(arrow, Close, Close, _ => true, _ => frees++);
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         async Task Invoke()
         {
@@ -176,20 +150,7 @@ public class StreamLifetimeTests
         CResult SyncClose(IntPtr _) { syncCloses++; return new CResult { Success = true }; }
         CResult AsyncClose(IntPtr _) { asyncCloses++; return new CResult { Success = true }; }
         void Free(IntPtr ptr) { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; }
-        if (arrow)
-        {
-            NativeArrowInterop.CloseForTest = SyncClose;
-            NativeArrowInterop.CloseAsyncForTest = AsyncClose;
-            NativeArrowInterop.IsClosedForTest = _ => false;
-            NativeArrowInterop.FreeStreamForTest = Free;
-        }
-        else
-        {
-            NativeInterop.StreamCloseForTest = SyncClose;
-            NativeInterop.StreamCloseAsyncForTest = AsyncClose;
-            NativeInterop.StreamIsClosedForTest = _ => false;
-            NativeInterop.StreamFreeForTest = Free;
-        }
+        InstallHooks(arrow, SyncClose, AsyncClose, _ => false, Free);
 
         var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         try
@@ -264,6 +225,45 @@ public class StreamLifetimeTests
     }
 
     [Test]
+    public void ArrowFinishRecreate_FreesSourceOnceAndKeepsReplacementHandle()
+    {
+        var source = new IntPtr(0x1001);
+        var target = new IntPtr(0x2002);
+        var closes = new List<IntPtr>();
+        var frees = new List<IntPtr>();
+        CResult Close(IntPtr ptr)
+        {
+            closes.Add(ptr);
+            return new CResult { Success = true };
+        }
+        InstallHooks(arrow: true, Close, Close, _ => false, frees.Add);
+        var stream = new ZerobusArrowStream(source);
+        var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        try
+        {
+            stream.ClaimRecreate();
+            replacement.AdoptRecreatedPointer(target);
+            stream.FinishRecreate();
+
+            Assert.That(frees, Is.EqualTo(new[] { source }));
+            Assert.That(closes, Is.Empty);
+            Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
+            Assert.That(replacement.IsClosed(), Is.False);
+            Assert.That(LifetimeOf(replacement).GetNativePointerForCall(), Is.EqualTo(target));
+
+            replacement.Dispose();
+            Assert.That(closes, Is.EqualTo(new[] { target }));
+            Assert.That(frees, Is.EqualTo(new[] { source, target }));
+        }
+        finally
+        {
+            stream.Dispose();
+            replacement.Dispose();
+            ClearHooks();
+        }
+    }
+
+    [Test]
     public void DisposeAsync_FreesOnlyAfterAsyncCloseEnds()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -282,6 +282,25 @@ public class StreamLifetimeTests
 
     private static StreamLifetime LifetimeOf(object stream) => (StreamLifetime)stream.GetType()
         .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+
+    private static void InstallHooks(bool arrow, Func<IntPtr, CResult> close, Func<IntPtr, CResult> closeAsync,
+        Func<IntPtr, bool> isClosed, Action<IntPtr> free)
+    {
+        if (arrow)
+        {
+            NativeArrowInterop.CloseForTest = close;
+            NativeArrowInterop.CloseAsyncForTest = closeAsync;
+            NativeArrowInterop.IsClosedForTest = isClosed;
+            NativeArrowInterop.FreeStreamForTest = free;
+        }
+        else
+        {
+            NativeInterop.StreamCloseForTest = close;
+            NativeInterop.StreamCloseAsyncForTest = closeAsync;
+            NativeInterop.StreamIsClosedForTest = isClosed;
+            NativeInterop.StreamFreeForTest = free;
+        }
+    }
 
     private static void ClearHooks()
     {
