@@ -44,7 +44,7 @@ public class StreamLifetimeTests
         NativeInterop.StreamIsClosedForTest = IsClosed;
         NativeInterop.StreamFreeForTest = Free;
 
-        var stream = new ZerobusStream(FakeHandle);
+        var stream = new ZerobusStream(FakeHandle, null);
         async Task Invoke()
         {
             switch (method)
@@ -98,7 +98,7 @@ public class StreamLifetimeTests
         NativeInterop.StreamCloseAsyncForTest = Close;
         NativeInterop.StreamIsClosedForTest = _ => true;
         NativeInterop.StreamFreeForTest = _ => frees++;
-        var stream = new ZerobusStream(FakeHandle);
+        var stream = new ZerobusStream(FakeHandle, null);
         try
         {
             switch (method)
@@ -133,7 +133,7 @@ public class StreamLifetimeTests
         NativeInterop.StreamIsClosedForTest = _ => false;
         NativeInterop.StreamFreeForTest = Free;
 
-        var stream = new ZerobusStream(FakeHandle);
+        var stream = new ZerobusStream(FakeHandle, null);
         try
         {
             stream.GetType().GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)!
@@ -159,9 +159,9 @@ public class StreamLifetimeTests
         NativeInterop.StreamCloseForTest = _ => { closes++; return new CResult { Success = true }; };
         NativeInterop.StreamCloseAsyncForTest = _ => { closes++; return new CResult { Success = true }; };
         NativeInterop.StreamFreeForTest = ptr => { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; };
-        var stream = new ZerobusStream(FakeHandle);
-        var disposedStream = new ZerobusStream(FakeHandle);
-        var emptyStream = new ZerobusStream(IntPtr.Zero);
+        var stream = new ZerobusStream(FakeHandle, null);
+        var disposedStream = new ZerobusStream(FakeHandle, null);
+        var emptyStream = new ZerobusStream(IntPtr.Zero, null);
         try
         {
             var lifetime = LifetimeOf(stream);

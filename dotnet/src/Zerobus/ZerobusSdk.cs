@@ -86,6 +86,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Do not set the factory per SDK instance or per stream. Native stderr output
     /// and <c>RUST_LOG</c> are off while a factory is set. Unset it before disposal.
     /// When this call returns, the old factory gets no more log calls.
+    /// The factory also gets exceptions from <see cref="IAckCallback"/> methods, as errors
+    /// in category <c>Databricks.Zerobus</c>, on the SDK thread that ran the callback.
+    /// With no factory set, they go to <see cref="System.Diagnostics.Trace"/>.
     /// Never call this method from a logging provider, while holding a lock the
     /// provider needs, or from a thread the provider waits for.
     /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/dotnet/README.md#logging">README logging section</see>
@@ -392,18 +395,28 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var streamPtr = NativeInterop.SdkCreateStream(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.DescriptorProto.GetValueOrDefault().Span,
-            clientId,
-            clientSecret,
-            ref nativeOpts);
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeInterop.SdkCreateStream(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                clientId,
+                clientSecret,
+                ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     private async Task<ZerobusStream> CreateStreamCoreAsync(
@@ -415,32 +428,70 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var createTask = NativeInterop.SdkCreateStreamAsync(
-                _ptr,
-                tableProperties.TableName,
-                tableProperties.DescriptorProto.GetValueOrDefault().Span,
-                clientId,
-                clientSecret,
-                ref nativeOpts);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeInterop.SdkCreateStreamAsync(
+                    _ptr,
+                    tableProperties.TableName,
+                    tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                    clientId,
+                    clientSecret,
+                    ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
-        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
+        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     /// <summary>
-    /// Awaits a native create task. After a canceled wait, the cancel-path continuation is the only owner of a
-    /// stream the create still delivers, and disposes it with <paramref name="dispose"/> (default: a gRPC stream).
+    /// Awaits a native gRPC create task. A failed create releases <paramref name="ack"/>; a stream that the
+    /// caller receives takes over that reference. After a canceled wait, a stream the create still delivers
+    /// is disposed with that reference.
     /// </summary>
     private static Task<IntPtr> AwaitStreamCreationAsync(
         Task<IntPtr> createTask,
         CancellationToken cancellationToken,
-        Func<IntPtr, ValueTask>? dispose = null)
+        AckCallbackRegistration? ack)
+    {
+        if (ack is not null)
+        {
+            _ = createTask.ContinueWith(
+                static (t, state) =>
+                {
+                    if (!t.IsCompletedSuccessfully)
+                        ((AckCallbackRegistration)state!).Release();
+                },
+                ack,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        return AwaitStreamCreationAsync(
+            createTask, cancellationToken, ptr => new ZerobusStream(ptr, ack).DisposeAsync());
+    }
+
+    /// <summary>
+    /// Awaits a native create task. After a canceled wait, the cancel-path continuation is the only owner of a
+    /// stream the create still delivers, and disposes it with <paramref name="dispose"/>.
+    /// </summary>
+    private static Task<IntPtr> AwaitStreamCreationAsync(
+        Task<IntPtr> createTask,
+        CancellationToken cancellationToken,
+        Func<IntPtr, ValueTask> dispose)
     {
         return cancellationToken.CanBeCanceled
-            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken, dispose ?? (ptr => new ZerobusStream(ptr).DisposeAsync()))
+            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken, dispose)
             : createTask;
     }
 
@@ -716,6 +767,17 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
+        AckCallbackRegistration? ack;
+        try
+        {
+            ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        }
+        catch
+        {
+            // The provider handle has not transferred to the FFI yet.
+            HeadersProviderBridge.NativeFree(handlePtr);
+            throw;
+        }
 
         IntPtr streamPtr;
         try
@@ -736,11 +798,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             // On a thrown failure the FFI owns and frees the handle (the provider
             // is built before any fallible work), possibly after this call
             // returns — do NOT free it here (double-free).
+            ack?.Release();
             throw;
         }
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     private async Task<ZerobusStream> CreateStreamWithHeadersProviderCoreAsync(
@@ -757,24 +820,44 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto.GetValueOrDefault().Span;
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
+        AckCallbackRegistration? ack;
+        try
+        {
+            ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
+        }
+        catch
+        {
+            // The provider handle has not transferred to the FFI yet.
+            HeadersProviderBridge.NativeFree(handlePtr);
+            throw;
+        }
 
         // Ownership transfer point: this call hands the bridge GCHandle to the
         // FFI as user_data. The native side invokes the free callback after the
         // last callback returns, which can be after a failed create returns.
-        var createTask = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
-                _ptr,
-                tableName,
-                descriptorProto,
-                bridge.Callback,
-                handlePtr,
-                bridge.FreeCallback,
-                nativeOpts);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
+                    _ptr,
+                    tableName,
+                    descriptorProto,
+                    bridge.Callback,
+                    handlePtr,
+                    bridge.FreeCallback,
+                    nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
-        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
+        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     /// <summary>
@@ -1101,17 +1184,27 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var streamPtr = NativeInterop.SdkCreateStreamWithPersonalAccessToken(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.DescriptorProto.GetValueOrDefault().Span,
-            token,
-            ref nativeOpts);
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeInterop.SdkCreateStreamWithPersonalAccessToken(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                token,
+                ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
@@ -1122,18 +1215,28 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
-                _ptr,
-                tableProperties.TableName,
-                tableProperties.DescriptorProto.GetValueOrDefault().Span,
-                token,
-                ref nativeOpts);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
+                    _ptr,
+                    tableProperties.TableName,
+                    tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                    token,
+                    ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
-        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
+        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     /// <summary>
@@ -1491,17 +1594,27 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateStreamConfiguration(tableProperties, options);
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var streamPtr = NativeInterop.SdkCreateStreamWithAuth(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.DescriptorProto.GetValueOrDefault().Span,
-            auth,
-            ref nativeOpts);
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeInterop.SdkCreateStreamWithAuth(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                auth,
+                ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     private async Task<ZerobusStream> CreateStreamWithAuthCoreAsync(
@@ -1512,18 +1625,28 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeInterop.ConvertConfig(options);
+        var ack = AckCallbackRegistration.Attach(options?.AckCallback, ref nativeOpts);
 
-        var createTask = NativeInterop.SdkCreateStreamWithAuthAsync(
-            _ptr,
-            tableProperties.TableName,
-            tableProperties.DescriptorProto.GetValueOrDefault().Span,
-            auth,
-            ref nativeOpts);
-        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeInterop.SdkCreateStreamWithAuthAsync(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto.GetValueOrDefault().Span,
+                auth,
+                ref nativeOpts);
+        }
+        catch
+        {
+            ack?.Release();
+            throw;
+        }
+        var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr);
+        return new ZerobusStream(streamPtr, ack);
     }
 
     /// <summary>
@@ -1560,21 +1683,29 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
         stream.ClaimRecreate();
         IntPtr ptr;
+        // The recreated stream shares the source's ack callback. It takes its own reference
+        // before the native call, so the callback stays registered while either stream can call it.
+        AckCallbackRegistration? ack = null;
         try
         {
             ptr = stream.WithNativeOperation(source =>
             {
                 var sdk = EnterRecreate();
-                try { return NativeInterop.SdkRecreateStream(sdk, source); }
+                try
+                {
+                    ack = stream.AckRegistration;
+                    ack?.AddRef();
+                    return NativeInterop.SdkRecreateStream(sdk, source);
+                }
                 finally { ExitRecreate(); }
             });
         }
-        catch { stream.ReleaseRecreate(); throw; }
+        catch { ack?.Release(); stream.ReleaseRecreate(); throw; }
         GC.KeepAlive(this);
-        try { return stream.Recreate(ptr); }
+        try { return stream.Recreate(ptr, ack); }
         catch (Exception handoffError)
         {
-            try { new ZerobusStream(ptr).Dispose(); }
+            try { new ZerobusStream(ptr, ack).Dispose(); }
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
@@ -1607,6 +1738,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         stream.ClaimRecreate();
         IntPtr ptr;
+        AckCallbackRegistration? ack = null;
         try
         {
             var createTask = stream.WithNativeOperationAsync(source =>
@@ -1615,6 +1747,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    // Reference taken before scheduling; released below if the recreate fails.
+                    ack = stream.AckRegistration;
+                    ack?.AddRef();
                     return NativeInterop.SdkRecreateStreamAsync(sdk, source);
                 }
                 finally { ExitRecreate(); }
@@ -1623,11 +1758,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             // After scheduling, the task ends only when the native recreate ends.
             ptr = await createTask.ConfigureAwait(false);
         }
-        catch { stream.ReleaseRecreate(); throw; }
-        try { return stream.Recreate(ptr); }
+        catch { ack?.Release(); stream.ReleaseRecreate(); throw; }
+        try { return stream.Recreate(ptr, ack); }
         catch (Exception handoffError)
         {
-            try { await new ZerobusStream(ptr).DisposeAsync().ConfigureAwait(false); }
+            try { await new ZerobusStream(ptr, ack).DisposeAsync().ConfigureAwait(false); }
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
@@ -1904,6 +2039,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
             ValidateDuration(options.FlushTimeout, nameof(options.FlushTimeout));
             ValidateDuration(options.StreamPausedMaxWaitTime, nameof(options.StreamPausedMaxWaitTime));
+            ValidateCallbackMaxWaitTime(options.CallbackMaxWaitTime);
         }
     }
 
@@ -1912,6 +2048,15 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         if (pointerSize == 4 && value > uint.MaxValue)
             throw new ArgumentOutOfRangeException(
                 "options", value, "MaxInflightRequests must not exceed 4294967295 on a 32-bit process.");
+    }
+
+    // Timeout.InfiniteTimeSpan means no limit. Any other negative value is rejected. Every other value
+    // fits the millisecond field (the largest TimeSpan is about 9.2e14 ms, below u64 range).
+    private static void ValidateCallbackMaxWaitTime(TimeSpan? value)
+    {
+        if (value is { } span && span != Timeout.InfiniteTimeSpan && span < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(
+                "options", value, "CallbackMaxWaitTime must be non-negative or Timeout.InfiniteTimeSpan.");
     }
 
     private static void ValidateArrowStream(

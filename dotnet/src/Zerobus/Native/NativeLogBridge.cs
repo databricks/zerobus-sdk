@@ -15,7 +15,8 @@ namespace Databricks.Zerobus.Native;
 /// </summary>
 /// <remarks>
 /// The factory is process-wide. Setters serialize the swap and restore the old
-/// registration on failure. Each callback reads one immutable registration.
+/// registration on failure. Each callback reads one registration: an immutable
+/// factory and logger cache, plus a count of managed logs.
 /// See the README logging section for delivery and lifetime rules.
 /// </remarks>
 internal static unsafe class NativeLogBridge
@@ -49,7 +50,8 @@ internal static unsafe class NativeLogBridge
     private static bool s_inProbe;
 
     /// <summary>
-    /// True while a trampoline runs on this thread. Logging providers must not
+    /// True while a native log trampoline or a managed callback-failure log runs
+    /// on this thread. Logging providers must not
     /// call <see cref="SetLoggerFactory"/> from a callback; the native set
     /// cannot keep its "the old callback is not called again" promise for the
     /// call that is still running.
@@ -58,8 +60,9 @@ internal static unsafe class NativeLogBridge
     private static bool s_inCallback;
 
     /// <summary>
-    /// One immutable registration: the factory and a logger cache keyed by
-    /// native target. A new registration on every set clears the cache.
+    /// One registration: an immutable factory and logger cache keyed by native
+    /// target, plus a count of managed logs. A new registration on every set
+    /// clears the cache.
     /// </summary>
     private sealed class Registration
     {
@@ -68,6 +71,11 @@ internal static unsafe class NativeLogBridge
         public ILoggerFactory Factory { get; }
 
         public ConcurrentDictionary<string, ILogger> Loggers { get; } = new();
+
+        // Managed callback-failure logs that use this registration. The setter
+        // drains it after the registration is retired, so no log reaches this
+        // factory after the setter returns.
+        public int ManagedLogsInFlight;
     }
 
     /// <summary>
@@ -135,26 +143,98 @@ internal static unsafe class NativeLogBridge
             }
             catch (EntryPointNotFoundException ex)
             {
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 throw LogCallbackRequiresNewerFfi(ex);
             }
             catch
             {
                 // For example a TypeInitializationException when the native
                 // library is missing or has a different ABI.
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 throw;
             }
 
             if (!result.Success)
             {
-                Volatile.Write(ref s_registration, old);
+                RollBack(old);
                 var ex = NativeInterop.ToException(ref result)
                          ?? new ZerobusException("zerobus_set_log_callback failed", isRetryable: false);
                 throw ex;
             }
 
             UpdateKeepAlive();
+            DrainManagedLogs(old);
+        }
+    }
+
+    /// <summary>
+    /// Restores <paramref name="old"/> after a failed native set, then drains the
+    /// rejected registration: a managed log may have read it during the set.
+    /// Called under s_lock.
+    /// </summary>
+    private static void RollBack(Registration? old)
+    {
+        var rejected = Volatile.Read(ref s_registration);
+        Volatile.Write(ref s_registration, old);
+        DrainManagedLogs(rejected);
+    }
+
+    /// <summary>
+    /// Waits until no managed callback-failure log uses <paramref name="retired"/>,
+    /// which is no longer s_registration. Called under s_lock. Those logs never take
+    /// s_lock, so this cannot deadlock. A new log backs out of a retired registration,
+    /// so only logs already inside its factory are waited for. A log that blocks in its
+    /// provider blocks this call, as a running native log blocks the native set.
+    /// </summary>
+    private static void DrainManagedLogs(Registration? retired)
+    {
+        if (retired is null)
+            return;
+        Thread.MemoryBarrier();
+        while (Volatile.Read(ref retired.ManagedLogsInFlight) != 0)
+            Thread.Sleep(1);
+    }
+
+    /// <summary>Logs a managed callback failure through the configured SDK logger.</summary>
+    /// <returns><c>true</c> when a configured logger handled the failure.</returns>
+    internal static bool TryLogManagedCallbackFailure(string message, Exception exception)
+    {
+        // Count the log on its registration, then check that it is still current, so
+        // SetLoggerFactory either drains this log or this log sees the swap and retries.
+        Registration? registration;
+        while (true)
+        {
+            registration = Volatile.Read(ref s_registration);
+            if (registration is null)
+                return false;
+            Interlocked.Increment(ref registration.ManagedLogsInFlight);
+            if (ReferenceEquals(Volatile.Read(ref s_registration), registration))
+                break;
+            Interlocked.Decrement(ref registration.ManagedLogsInFlight);
+        }
+
+        // Same re-entry rule as a native log call: a setter from a provider throws.
+        var previousInCallback = s_inCallback;
+        s_inCallback = true;
+        try
+        {
+            const string category = "Databricks.Zerobus";
+            var logger = registration.Loggers.GetOrAdd(
+                category,
+                static (name, factory) => factory.CreateLogger(name),
+                registration.Factory);
+            if (logger.IsEnabled(LogLevel.Error))
+                logger.Log(LogLevel.Error, default, message, exception, static (state, _) => state);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            s_inCallback = previousInCallback;
+            Interlocked.Decrement(ref registration.ManagedLogsInFlight);
         }
     }
 
