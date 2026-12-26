@@ -441,6 +441,7 @@ FFI release libraries do not include them.
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
+| Stats (Beta) | `zerobus_persistent_stream_get_stats` |
 
 Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
@@ -878,7 +879,10 @@ with https://github.com/databricks/zerobus-sdk/issues/1129.
 Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 The free rules here do not apply to Arrow or persistent stream handles; the
-close rule applies to Arrow streams too.
+close rule applies to Arrow streams too. The exception is the stats getter for
+Arrow streams, `zerobus_arrow_stream_get_stats`, and for persistent streams,
+`zerobus_persistent_stream_get_stats`: both may run during close. The gRPC
+getter, `zerobus_stream_get_stats`, may not run during close.
 
 Sequential async ingest and flush calls on one gRPC stream are admitted in submission
 order, as for Arrow streams above: a call is ordered after every such call on the same
@@ -917,6 +921,57 @@ token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
 means no producer id, and the last call wins. A null `value` is a no-op and
 keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
+
+### Stream stats (Beta)
+
+`zerobus_stream_get_stats`, `zerobus_arrow_stream_get_stats` and
+`zerobus_persistent_stream_get_stats` (persistent streams need `eos`) write a
+stream's counters to a `CStreamStats`: records in flight (rows for Arrow
+streams), the last acknowledged offset, completed recoveries, and the last error
+with its `ZEROBUS_ERROR_*` code, gRPC code, retryable flag, Unix epoch
+milliseconds and message. See the Stream Statistics section of `rust/README.md`
+for what each counter means.
+
+Initialize the struct to zero and set `struct_size = sizeof(CStreamStats)`
+first. The minimum `struct_size` is 80 bytes on 64-bit targets, the end of
+`reserved0`. A size below that, or above 4096 bytes, fails with
+`ZEROBUS_ERROR_INVALID_ARGUMENT`. On success, bytes beyond
+`sizeof(CStreamStats)`, up to `struct_size`, are set to zero.
+
+The getters work after close, until free, and consume nothing. Call them from
+any thread, but not while free runs on the handle. The Arrow and persistent
+getters may also run during close. The gRPC getter, `zerobus_stream_get_stats`,
+may not run while `zerobus_stream_close` or `zerobus_stream_close_async` runs.
+That includes a call from an ack callback, because close can run ack callbacks
+while it waits for acknowledgments. Each field is read separately, so a snapshot
+taken during ingest can mix values from slightly different moments. A recreated
+stream starts with fresh counters, so read the old handle's stats before you
+free it.
+
+The stored error can differ from the code that a failing call returned. For
+example, when a server `InvalidArgument` status ends a gRPC stream,
+`zerobus_stream_flush` returns `ZEROBUS_ERROR_INVALID_ARGUMENT` with `grpc_code`
+-1, but the snapshot holds `ZEROBUS_ERROR_STREAM_CLOSED` with gRPC code 3.
+Without an acknowledgment, `has_last_acked_offset` is false and
+`last_acked_offset` is 0. Without an error, `has_last_error` is false,
+`last_error_grpc_code` is -1, the other error fields are 0, and
+`last_error_message` is NULL. Free a non-NULL `last_error_message` with
+`zerobus_free_error_message` before reusing the struct. Interior NUL bytes in
+it are replaced by U+FFFD.
+
+After ingesting records in a loop and flushing, read a snapshot:
+
+```c
+CStreamStats stats = { .struct_size = sizeof(CStreamStats) };
+CResult result = { .struct_size = sizeof(CResult) };
+if (zerobus_stream_get_stats(stream, &stats, &result)) {
+    printf("Records in flight: %llu\n",
+           (unsigned long long)stats.records_in_flight);
+    zerobus_free_error_message(stats.last_error_message);
+} else {
+    zerobus_free_error_message(result.error_message);
+}
+```
 
 ### Results
 
