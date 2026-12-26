@@ -1461,13 +1461,41 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+#if DEBUG
+    internal static Func<IntPtr, CResult>? StreamCloseForTest;
+    internal static Func<IntPtr, CResult>? StreamCloseAsyncForTest;
+    internal static Func<IntPtr, bool>? StreamIsClosedForTest;
+    internal static Action<IntPtr>? StreamFreeForTest;
+#endif
+
+    internal static bool StreamIsClosed(IntPtr stream)
+    {
+#if DEBUG
+        if (StreamIsClosedForTest is { } test) return test(stream);
+#endif
+        return NativeMethods.StreamIsClosed(stream);
+    }
+
+    internal static void StreamFree(IntPtr stream)
+    {
+#if DEBUG
+        if (StreamFreeForTest is { } test) { test(stream); return; }
+#endif
+        NativeMethods.StreamFree(stream);
+    }
+
     /// <summary>
     /// Closes the stream gracefully.
     /// </summary>
     public static void StreamClose(IntPtr streamPtr)
     {
         var result = CResult.Create();
-        var success = NativeMethods.StreamClose(streamPtr, ref result);
+        bool success;
+#if DEBUG
+        if (StreamCloseForTest is { } test) { result = test(streamPtr); success = result.Success; }
+        else
+#endif
+            success = NativeMethods.StreamClose(streamPtr, ref result);
 
         if (!success)
             ThrowIfFailed(ref result);
@@ -1488,11 +1516,19 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamCloseAsync(
-                streamPtr,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        bool scheduled;
+#if DEBUG
+        if (StreamCloseAsyncForTest is { } test)
+        {
+            var result = test(streamPtr);
+            // This callback runs before CloseAsync returns; it does not test a suspended await.
+            unsafe { callback(result.Success, (IntPtr)(&result), IntPtr.Zero); }
+            scheduled = true;
+        }
+        else
+#endif
+            scheduled = NativeMethods.StreamCloseAsync(streamPtr, callback, IntPtr.Zero, ref scheduleResult);
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async close", isRetryable: false);

@@ -438,6 +438,8 @@
 
 ### Internal Changes
 
+- `ZerobusStream` moves its close and dispose logic into an internal helper, and
+  tests cover a failed native close; no API or behavior change.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or
