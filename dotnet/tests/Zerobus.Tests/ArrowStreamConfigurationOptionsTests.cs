@@ -104,7 +104,6 @@ public class ArrowStreamConfigurationOptionsTests
         string method)
     {
         using var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
         using var batch = ArrowBatchTests.TestBatch();
         try
         {
@@ -123,7 +122,7 @@ public class ArrowStreamConfigurationOptionsTests
         finally
         {
             NativeArrowInterop.BeforeAsyncScheduleForTest = null;
-            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+            ClearNativeHandle(stream); // This test has no native handle.
         }
     }
 
@@ -131,7 +130,6 @@ public class ArrowStreamConfigurationOptionsTests
     public void GetStats_MissingExport_ReportsRequiredFfi()
     {
         using var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
         try
         {
             NativeArrowInterop.BeforeGetStatsForTest = () => throw new EntryPointNotFoundException("missing");
@@ -141,8 +139,15 @@ public class ArrowStreamConfigurationOptionsTests
         finally
         {
             NativeArrowInterop.BeforeGetStatsForTest = null;
-            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+            ClearNativeHandle(stream); // This test has no native handle.
         }
+    }
+
+    private static void ClearNativeHandle(ZerobusArrowStream stream)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        typeof(StreamLifetime).GetField("_ptr", flags)!.SetValue(lifetime, IntPtr.Zero);
     }
 
     private static void AssertRequiresNewerFfi(ZerobusException ex, string export, string method)
