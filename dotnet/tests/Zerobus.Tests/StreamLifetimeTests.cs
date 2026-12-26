@@ -55,7 +55,7 @@ public class StreamLifetimeTests
             NativeInterop.StreamFreeForTest = Free;
         }
 
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         async Task Invoke()
         {
             switch (stream, method)
@@ -132,7 +132,7 @@ public class StreamLifetimeTests
             NativeInterop.StreamIsClosedForTest = _ => true;
             NativeInterop.StreamFreeForTest = _ => frees++;
         }
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         async Task Invoke()
         {
             if (method == "Close")
@@ -191,7 +191,7 @@ public class StreamLifetimeTests
             NativeInterop.StreamFreeForTest = Free;
         }
 
-        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle);
+        var stream = arrow ? (object)new ZerobusArrowStream(FakeHandle) : new ZerobusStream(FakeHandle, null);
         try
         {
             stream.GetType().GetMethod("Finalize", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)!
@@ -213,23 +213,30 @@ public class StreamLifetimeTests
         var frees = 0;
         var closes = 0;
         var factories = 0;
+        ReaderWriterLockSlim? lifetimeLock = null;
         NativeInterop.StreamIsClosedForTest = _ => true;
         NativeInterop.StreamCloseForTest = _ => { closes++; return new CResult { Success = true }; };
         NativeInterop.StreamCloseAsyncForTest = _ => { closes++; return new CResult { Success = true }; };
-        NativeInterop.StreamFreeForTest = ptr => { Assert.That(ptr, Is.EqualTo(FakeHandle)); frees++; };
-        var stream = new ZerobusStream(FakeHandle);
-        var disposedStream = new ZerobusStream(FakeHandle);
-        var emptyStream = new ZerobusStream(IntPtr.Zero);
+        NativeInterop.StreamFreeForTest = ptr =>
+        {
+            Assert.That(ptr, Is.EqualTo(FakeHandle));
+            // Free runs outside the write lock, so an ack callback that calls the stream cannot deadlock.
+            Assert.That(lifetimeLock?.IsWriteLockHeld ?? false, Is.False);
+            frees++;
+        };
+        var stream = new ZerobusStream(FakeHandle, null);
+        var disposedStream = new ZerobusStream(FakeHandle, null);
+        var emptyStream = new ZerobusStream(IntPtr.Zero, null);
         try
         {
             var lifetime = LifetimeOf(stream);
-            var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime)
+            lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime)
                 .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
             var replacement = new object();
             var result = lifetime.DetachForRecreate(() =>
             {
                 factories++;
-                Assert.That(lifetimeLock.IsWriteLockHeld, Is.True);
+                Assert.That(lifetimeLock.IsWriteLockHeld, Is.False);
                 Assert.That(frees, Is.Zero);
                 return replacement;
             });

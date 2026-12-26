@@ -12,10 +12,31 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 {
     private readonly StreamLifetime _lifetime;
     private int _recreateClaimed;
+    private AckCallbackRegistration? _ack;
 
-    internal ZerobusStream(IntPtr ptr)
+    internal ZerobusStream(IntPtr ptr, AckCallbackRegistration? ack)
     {
-        _lifetime = new StreamLifetime(this, ptr, NativeInterop.StreamIsClosed, NativeInterop.StreamClose, NativeInterop.StreamCloseAsync, NativeInterop.StreamFree, closeAlreadyClosed: false);
+        _lifetime = new StreamLifetime(this, ptr, NativeInterop.StreamIsClosed, NativeInterop.StreamClose, NativeInterop.StreamCloseAsync, FreeNative, closeAlreadyClosed: false);
+        _ack = ack;
+    }
+
+    // The ack callback registration this stream holds one reference to, if any.
+    internal AckCallbackRegistration? AckRegistration => _ack;
+
+    // Frees the native stream and then drops this stream's reference to its ack callback,
+    // so the managed callback outlives every native call that can reach it.
+    private void FreeNative(IntPtr ptr)
+    {
+        try
+        {
+            NativeInterop.StreamFree(ptr);
+        }
+        finally
+        {
+            var ack = _ack;
+            _ack = null;
+            ack?.Release();
+        }
     }
 
     /// <summary>
@@ -376,7 +397,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// Callers already waiting for that close still receive its failure. Other calls on the stream
     /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
     /// calls return. If the stream is disposed during that wait, an async call's task reports
-    /// <see cref="ObjectDisposedException"/>.
+    /// <see cref="ObjectDisposedException"/>. With an ack callback, close also waits up to
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> (default 5 seconds; no bound
+    /// for <see cref="Timeout.InfiniteTimeSpan"/>).
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
@@ -391,16 +414,27 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public Task CloseAsync(CancellationToken cancellationToken = default) => _lifetime.CloseAsync(cancellationToken);
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
-    /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
-    /// (about ten minutes with the default timeout), because close flushes again. If every close wait was
-    /// canceled, disposal reports a close failure after freeing the stream.</remarks>
+    /// <remarks>
+    /// After a canceled flush, disposal can wait about twice FlushTimeout (about ten minutes with
+    /// the default timeout), because close flushes again. With an ack callback, close also waits
+    /// up to <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/> for queued callbacks;
+    /// <see cref="Timeout.InfiniteTimeSpan"/> removes that bound. The timeout does not stop a
+    /// callback that is already running. The free of the last native handle that shares the
+    /// callback waits for it to return. This also applies after close returned at its deadline,
+    /// or after the stream failed: that free then blocks the calling thread until the running
+    /// callback returns. When a recreated stream shares the callback, this stream's disposal can
+    /// return first, and the free of the other stream waits instead. If every close wait was canceled,
+    /// disposal reports a close failure after freeing the stream.
+    /// </remarks>
     public void Dispose() => _lifetime.Dispose(true);
 
-    /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
-    /// <remarks>Waits asynchronously for canceled async native operations. After a canceled
-    /// flush, disposal can wait about twice FlushTimeout (about ten minutes with the default),
-    /// because close flushes again. If every close wait was canceled, disposal reports a close
-    /// failure after freeing the stream.</remarks>
+    /// <inheritdoc cref="Dispose()" path="/summary"/>
+    /// <remarks>
+    /// <inheritdoc cref="Dispose()" path="/remarks/node()"/>
+    /// Waits asynchronously for canceled async native operations. When it frees the last native
+    /// handle that shares the ack callback, the final free still blocks the calling thread until a
+    /// running callback returns.
+    /// </remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public ValueTask DisposeAsync() => _lifetime.DisposeAsync();
 
@@ -441,6 +475,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// used) is owned by the FFI, not the stream, so only the pointer moves.
     /// Internal use only.
     /// </summary>
-    internal ZerobusStream Recreate(IntPtr newPtr) => _lifetime.DetachForRecreate(() => new ZerobusStream(newPtr));
+    // The old stream drops its own ack reference when its native stream is freed; the new
+    // stream holds the one taken for the recreate.
+    internal ZerobusStream Recreate(IntPtr newPtr, AckCallbackRegistration? newAck) =>
+        _lifetime.DetachForRecreate(() => new ZerobusStream(newPtr, newAck));
 
 }

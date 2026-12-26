@@ -277,14 +277,23 @@ internal sealed class StreamLifetime
         if (!BeginDispose()) return;
 
         Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
-        using var handle = WithWriteLock();
-        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (ptr == IntPtr.Zero)
+        IntPtr ptr;
+        bool shouldClose;
+        // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
+        // calls this stream against the docs cannot deadlock with native free. For a
+        // failed (closed) stream, close is skipped and free can drop queued ack and error calls.
+        using (WithWriteLock())
         {
-            return;
+            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (ptr == IntPtr.Zero)
+            {
+                return;
+            }
+
+            shouldClose = disposing && NeedsClose(ptr);
         }
 
-        if (disposing && NeedsClose(ptr))
+        if (shouldClose)
         {
             try
             {
@@ -314,9 +323,13 @@ internal sealed class StreamLifetime
             try { pending.GetAwaiter().GetResult(); } catch { }
         }
 
-        using var handle = WithWriteLock();
-        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        IntPtr oldPtr;
+        using (WithWriteLock())
+            oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
         var replacement = createReplacement();
+
+        // Free the old native stream (don't close it: it already failed or closed), outside the
+        // write lock like Dispose. Queued ack and error callbacks on the old stream can be lost.
         if (oldPtr != IntPtr.Zero)
             _free(oldPtr);
         return replacement;
