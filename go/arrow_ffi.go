@@ -71,6 +71,8 @@ typedef struct CArrowStreamConfigurationOptions {
     uint32_t  reserved0;
     bool      has_create_retries;
     uint32_t  create_retries;
+    void    (*stats_callback)(const void *, void *);
+    void     *stats_user_data;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.

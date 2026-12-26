@@ -60,15 +60,38 @@
   sync calls (`IsClosed()` included) block and async calls complete after it.
   Before, they reached the closing stream at once. Migration: stop calling the
   stream once a close starts, or pass a `CancellationToken` to async calls.
+- On a JSON or protobuf stream, `FlushTimeout` now also covers the time
+  `FlushAsync` waits for earlier async calls, so a flush queued behind a
+  slow earlier call can time out sooner. Migration: raise `FlushTimeout` if an
+  async flush queues behind slow async calls.
 - The async methods now declare the `CancellationToken` parameter in their
   signature. Most direct calls keep compiling; method-group conversions and
   calls inside expression trees may not. Migration: recompile, and use a lambda
   such as `() => stream.FlushAsync()` or pass `default` for the token.
+- The main package now depends on Apache.Arrow 18.0.0 or later, also for apps
+  that use only JSON or protobuf streams. A project that references Apache.Arrow
+  directly at a lower version fails restore with NU1605. Migration: raise the
+  direct Apache.Arrow reference to 18.0.0 or later.
 
 ### New Features and Improvements
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
+
+- `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
+  base64 (padding optional) under a key that ends in lowercase `-bin`, for example
+  with `Convert.ToBase64String`. The SDK sends the decoded bytes. A value that is
+  not valid base64 fails with a non-retryable `ZerobusException`
+  (`InvalidArgument`). A key that ends in `-Bin` or `-BIN` fails the same way.
+
+- Beta: set `StreamConfigurationOptions.AckCallback` (`IAckCallback`) to receive
+  acknowledgments and errors for gRPC streams without a wait after each record; still call
+  `Flush` once at the end.
+  `CallbackMaxWaitTime` bounds close's wait for queued callbacks, except for a callback
+  already running. The default is 5 seconds; `Timeout.InfiniteTimeSpan` removes the bound.
+  An exception from an `IAckCallback` method goes as an error to the
+  `ZerobusSdk.SetLoggerFactory` factory, category `Databricks.Zerobus`, on the SDK thread
+  that ran the callback. With no factory set, it goes to `Trace`.
 
 - Every async method except `DisposeAsync` now takes an optional trailing
   `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
@@ -199,6 +222,25 @@
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
+- Added Arrow Flight streams (Beta). `ZerobusSdk.CreateArrowStream` and
+  `CreateArrowStreamAsync` take an `ArrowTableProperties` (table name and Arrow IPC schema
+  bytes), a `StreamAuth` and optional `ArrowStreamConfigurationOptions`. The returned
+  `ZerobusArrowStream` ingests Arrow IPC batch bytes and has the same lifecycle methods as
+  the other streams. `RecreateStream` and `RecreateStreamAsync` replay unacknowledged
+  batches from a closed Arrow stream. Flush the replacement to confirm durability. A failed
+  recreate may already have re-sent batches, so a retry can send them twice. Personal
+  access token auth is not supported for Arrow streams.
+- Added Apache.Arrow support for Arrow streams (Beta). `ZerobusArrowStream.IngestBatch` and
+  `IngestBatchAsync` take a `RecordBatch`, `GetUnackedBatches` and `GetUnackedBatchesAsync`
+  return `RecordBatch` objects, and `new ArrowTableProperties(tableName, schema)` takes an
+  Apache.Arrow `Schema`. The IPC byte methods remain. The caller disposes the returned batches.
+  This adds a dependency on Apache.Arrow 18.0.0 or later; see Breaking Changes.
+- Added `GetStats()` (Beta) on `ZerobusStream`, `JsonZerobusStream`,
+  `ProtoZerobusStream` and `ZerobusArrowStream`. It returns a `StreamStats`
+  snapshot with records in flight (rows for an Arrow stream), the last
+  acknowledged offset, completed reconnects, and the last error the stream
+  recorded. It works after `Close()` until the stream is disposed.
+
 ### Deprecations
 
 - The millisecond stream options are deprecated and will be removed in 2.0.0. They
@@ -269,6 +311,12 @@
 
 ### Bug Fixes
 
+- On an open JSON or protobuf stream with no close pending, sequential
+  `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
+  order, so offsets follow call order. `FlushAsync` covers every earlier async
+  ingest that succeeded, even if its task has not completed. Tasks can complete in
+  a different order. Calls that overlap have no defined order. Synchronous calls
+  are unchanged and are not ordered with async calls.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -395,6 +443,8 @@
 
 ### Internal Changes
 
+- `ZerobusStream` moves its close and dispose logic into an internal helper, and
+  tests cover a failed native close; no API or behavior change.
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
 - Updated the gRPC options mirror for the new native payload-limit fields; no API or
@@ -411,6 +461,19 @@
 
 ### API Changes
 
+- Added `ZerobusSdk.CreateArrowStream`, `CreateArrowStreamAsync`, and Arrow overloads of
+  `RecreateStream` and `RecreateStreamAsync` (Beta), `ArrowTableProperties`,
+  `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and
+  `ZerobusArrowStream`. Its methods are `IngestIpcBatch`, `IngestBatch`, `WaitForOffset`, `Flush`,
+  `Close`, `GetUnackedIpcBatches`, `GetUnackedBatches` (each with an `Async` form), `IsClosed`,
+  `Dispose` and `DisposeAsync`. `IngestBatch` and `GetUnackedBatches` use the Apache.Arrow
+  `RecordBatch` type, and `ArrowTableProperties` has a constructor that takes a `Schema`. Arrow
+  streams need zerobus-ffi 2.0.0 or later: the Arrow create, recreate and async exports they call
+  are new in it. A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
+  export and required FFI version.
+- Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
+  `StreamConfigurationOptions.AckCallback` and
+  `StreamConfigurationOptions.CallbackMaxWaitTime`.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories) and `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
@@ -428,6 +491,12 @@
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
+- Added `GetStats()` (Beta) on `ZerobusStream`, `TypedZerobusStream` and
+  `ZerobusArrowStream`, and the `StreamStats` and `LastStreamError` classes.
+  Tracks the new FFI functions `zerobus_stream_get_stats` and
+  `zerobus_arrow_stream_get_stats`, which need zerobus-ffi 2.0.0 or later. A library
+  that lacks the export gets a non-retryable `ZerobusException` that names the
+  required FFI version.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

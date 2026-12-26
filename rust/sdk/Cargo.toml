@@ -85,7 +85,8 @@ webpki-version-floor = ["dep:rustls-webpki", "dep:webpki-roots"]
 avro = ["dep:apache-avro"]
 # Arrow Flight support
 arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "dep:http-body", "tonic/zstd"]
-# Wrapper-only Arrow C Data importer. Not a supported public Rust SDK feature.
+# Wrapper-only Arrow C Data importer and FFI submit-order admission for gRPC and Arrow
+# streams. Not a supported public Rust SDK feature.
 internal-arrow-c-data = [
     "arrow-flight",
     "arrow-array/ffi",

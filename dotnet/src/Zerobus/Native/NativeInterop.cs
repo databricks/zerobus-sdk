@@ -66,7 +66,7 @@ internal static class NativeInterop
     /// Unlike <see cref="ToException(ref CResult)"/>, this overload does <b>not</b> free
     /// the error message — Rust owns and frees it after the callback returns.
     /// </summary>
-    private static unsafe ZerobusException ToException(CResult* result)
+    internal static unsafe ZerobusException ToException(CResult* result)
     {
         var message = result->ErrorMessage != IntPtr.Zero
             ? Marshal.PtrToStringUTF8(result->ErrorMessage) ?? "unknown error"
@@ -102,8 +102,13 @@ internal static class NativeInterop
     // that unwritten gRPC value as OK on a failed call.
     private static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
     {
+        return new ZerobusException(message, isRetryable, ToErrorCode(errorCode), errorCode == 0 ? null : grpcCode);
+    }
+
+    private static ZerobusErrorCode ToErrorCode(int errorCode)
+    {
         // Native code values come from ZEROBUS_ERROR_* in rust/ffi/zerobus.h.
-        var code = errorCode switch
+        return errorCode switch
         {
             1 => ZerobusErrorCode.ChannelCreation,
             2 => ZerobusErrorCode.CreateStream,
@@ -129,7 +134,6 @@ internal static class NativeInterop
             22 => ZerobusErrorCode.Unknown,
             _ => ZerobusErrorCode.Unknown,
         };
-        return new ZerobusException(message, isRetryable, code, errorCode == 0 ? null : grpcCode);
     }
 
     /// <summary>
@@ -667,7 +671,7 @@ internal static class NativeInterop
     }
 
     // Before native entry .NET owns user_data: free it with the bridge that made it.
-    private static void FreeUserDataBeforeEntry(in CStreamAuth native)
+    internal static void FreeUserDataBeforeEntry(in CStreamAuth native)
     {
         switch (native.Kind)
         {
@@ -682,7 +686,7 @@ internal static class NativeInterop
 
     // A library without CStreamAuth, or with a smaller one, cannot read every
     // field this SDK sets. A larger one reads the fields it adds as zero.
-    private static void CheckStreamAuthSize()
+    internal static void CheckStreamAuthSize()
     {
 #if DEBUG
         var nativeSize = StreamAuthSizeOverrideForTest ?? NativeStreamAuthSize.Value;
@@ -702,7 +706,7 @@ internal static class NativeInterop
 
     // A missing export or library fails at binding, before the native call
     // starts, so the FFI has not taken user_data.
-    private static bool NotEntered(bool entered, Exception e) =>
+    internal static bool NotEntered(bool entered, Exception e) =>
         !entered || e is EntryPointNotFoundException or DllNotFoundException;
 
     // Frees its own allocations if it throws. On success the caller frees the
@@ -1365,6 +1369,65 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+    private static readonly nuint StreamStatsSize = (nuint)Marshal.SizeOf<CStreamStats>();
+
+    /// <summary>
+    /// Reads a snapshot of the stream counters. Frees the native error message.
+    /// </summary>
+    public static StreamStats StreamGetStats(IntPtr streamPtr)
+    {
+        var result = CResult.Create();
+        var native = new CStreamStats { StructSize = StreamStatsSize };
+        bool success;
+        try
+        {
+            success = NativeMethods.StreamGetStats(streamPtr, ref native, ref result);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw NativeMethods.RequiresNewerFfi("zerobus_stream_get_stats", "GetStats", ex);
+        }
+        if (!success)
+            ThrowIfFailed(ref result);
+
+        return ToStreamStats(ref native);
+    }
+
+    // Frees LastErrorMessage and clears it, so the struct holds no native memory after the call.
+    internal static StreamStats ToStreamStats(ref CStreamStats native)
+    {
+        string? message = null;
+        if (native.LastErrorMessage != IntPtr.Zero)
+        {
+            try
+            {
+                message = Marshal.PtrToStringUTF8(native.LastErrorMessage);
+            }
+            finally
+            {
+                NativeMethods.FreeErrorMessage(native.LastErrorMessage);
+                native.LastErrorMessage = IntPtr.Zero;
+            }
+        }
+
+        LastStreamError? lastError = null;
+        if (native.HasLastError)
+        {
+            lastError = new LastStreamError(
+                message ?? string.Empty,
+                native.LastErrorRetryable,
+                DateTimeOffset.FromUnixTimeMilliseconds(Math.Min(native.LastErrorTimestampMs, (long)MaxUnixTimeMs)),
+                ToErrorCode(native.LastErrorCode),
+                native.LastErrorGrpcCode < 0 ? null : native.LastErrorGrpcCode);
+        }
+
+        return new StreamStats(
+            native.RecordsInFlight,
+            native.HasLastAckedOffset ? native.LastAckedOffset : null,
+            native.Reconnects,
+            lastError);
+    }
+
     /// <summary>
     /// Retrieves all unacknowledged records from a closed/failed stream.
     /// </summary>
@@ -1461,13 +1524,41 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+#if DEBUG
+    internal static Func<IntPtr, CResult>? StreamCloseForTest;
+    internal static Func<IntPtr, CResult>? StreamCloseAsyncForTest;
+    internal static Func<IntPtr, bool>? StreamIsClosedForTest;
+    internal static Action<IntPtr>? StreamFreeForTest;
+#endif
+
+    internal static bool StreamIsClosed(IntPtr stream)
+    {
+#if DEBUG
+        if (StreamIsClosedForTest is { } test) return test(stream);
+#endif
+        return NativeMethods.StreamIsClosed(stream);
+    }
+
+    internal static void StreamFree(IntPtr stream)
+    {
+#if DEBUG
+        if (StreamFreeForTest is { } test) { test(stream); return; }
+#endif
+        NativeMethods.StreamFree(stream);
+    }
+
     /// <summary>
     /// Closes the stream gracefully.
     /// </summary>
     public static void StreamClose(IntPtr streamPtr)
     {
         var result = CResult.Create();
-        var success = NativeMethods.StreamClose(streamPtr, ref result);
+        bool success;
+#if DEBUG
+        if (StreamCloseForTest is { } test) { result = test(streamPtr); success = result.Success; }
+        else
+#endif
+            success = NativeMethods.StreamClose(streamPtr, ref result);
 
         if (!success)
             ThrowIfFailed(ref result);
@@ -1488,11 +1579,19 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamCloseAsync(
-                streamPtr,
-                callback,
-                IntPtr.Zero,
-                ref scheduleResult))
+        bool scheduled;
+#if DEBUG
+        if (StreamCloseAsyncForTest is { } test)
+        {
+            var result = test(streamPtr);
+            // This callback runs before CloseAsync returns; it does not test a suspended await.
+            unsafe { callback(result.Success, (IntPtr)(&result), IntPtr.Zero); }
+            scheduled = true;
+        }
+        else
+#endif
+            scheduled = NativeMethods.StreamCloseAsync(streamPtr, callback, IntPtr.Zero, ref scheduleResult);
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async close", isRetryable: false);
@@ -1559,10 +1658,25 @@ internal static class NativeInterop
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
+        // Null keeps the native default (5 s, has flag set). The core treats an unset flag as
+        // "wait forever", so an infinite timeout clears the flag instead of setting a value.
+        if (options.CallbackMaxWaitTime is { } callbackWait)
+        {
+            if (callbackWait == Timeout.InfiniteTimeSpan)
+            {
+                config.HasCallbackMaxWaitTimeMs = false;
+            }
+            else
+            {
+                config.CallbackMaxWaitTimeMs = ToMilliseconds(callbackWait)!.Value;
+                config.HasCallbackMaxWaitTimeMs = true;
+            }
+        }
+
         return config;
     }
 
-    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
+    internal static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
         ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
         : null;
 

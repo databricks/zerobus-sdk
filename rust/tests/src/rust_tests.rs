@@ -3270,6 +3270,409 @@ mod stream_initialization_and_basic_lifecycle_tests {
         // Stream cleanup completed successfully
         Ok(())
     }
+
+    // Stream stats through the C ABI against the mock. The FFI blocks on its own
+    // runtime, so each test drives it on a blocking thread.
+    mod ffi_stream_stats_tests {
+        use super::*;
+        use std::ffi::{CStr, CString};
+        use std::mem::size_of;
+        use std::ptr;
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        use tonic_types::{ErrorDetails, StatusExt};
+        use zerobus_ffi::{
+            zerobus_free_error_message, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_close, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_get_stats, zerobus_stream_ingest_json_record, CResult,
+            CStreamConfigurationOptions, CStreamStats, CZerobusSdk, CZerobusStream,
+            ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        };
+        use zerobus_test_support::grpc::MockResponseGate;
+
+        fn new_result() -> CResult {
+            CResult {
+                struct_size: size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            }
+        }
+
+        fn now_ms() -> i64 {
+            let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            i64::try_from(since_epoch.as_millis()).unwrap()
+        }
+
+        fn options(recovery: bool) -> CStreamConfigurationOptions {
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = recovery;
+            options
+        }
+
+        /// Builds an SDK and a PAT stream against the mock. The caller frees both.
+        fn open(
+            server_url: &str,
+            options: &CStreamConfigurationOptions,
+        ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+            let mut result = new_result();
+            let sdk = build_ffi_sdk(server_url, &mut result).unwrap_or_else(|e| panic!("{e}"));
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                options,
+                &mut result,
+            );
+            assert!(
+                !stream.is_null(),
+                "create: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            (sdk, stream)
+        }
+
+        /// Starts a mock that plays `responses`, opens a PAT stream with `opts`,
+        /// runs `body` on a blocking thread, then frees the stream and the SDK.
+        async fn run_stream(
+            responses: Vec<MockResponse>,
+            opts: fn() -> CStreamConfigurationOptions,
+            body: impl FnOnce(*mut CZerobusStream) + Send + 'static,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server.inject_responses(TABLE_NAME, responses).await;
+            tokio::task::spawn_blocking(move || {
+                let (sdk, stream) = open(&server_url, &opts());
+                body(stream);
+                zerobus_stream_free(stream);
+                zerobus_sdk_free(sdk);
+            })
+            .await?;
+            Ok(())
+        }
+
+        fn ingest(stream: *mut CZerobusStream, json: &str) -> i64 {
+            let json = CString::new(json).unwrap();
+            let mut result = new_result();
+            let offset = zerobus_stream_ingest_json_record(stream, json.as_ptr(), &mut result);
+            assert!(
+                offset >= 0,
+                "ingest: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            offset
+        }
+
+        fn flush_ok(stream: *mut CZerobusStream) {
+            let mut result = new_result();
+            let flushed = zerobus_stream_flush(stream, &mut result);
+            assert!(flushed, "flush: {:?}", take_ffi_result_error(&mut result));
+        }
+
+        /// Reads the stats. The message, if any, is owned by the caller.
+        fn get(stream: *mut CZerobusStream) -> CStreamStats {
+            let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+            stats.struct_size = size_of::<CStreamStats>();
+            let mut result = new_result();
+            let ok = zerobus_stream_get_stats(stream, &mut stats, &mut result);
+            assert!(ok, "get: {:?}", take_ffi_result_error(&mut result));
+            stats
+        }
+
+        /// Frees the stats message and returns its text.
+        fn take_message(stats: &mut CStreamStats) -> Option<String> {
+            if stats.last_error_message.is_null() {
+                return None;
+            }
+            let text = unsafe { CStr::from_ptr(stats.last_error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(stats.last_error_message);
+            stats.last_error_message = ptr::null_mut();
+            Some(text)
+        }
+
+        /// Asserts the "no value" values of a snapshot without an error.
+        fn no_error(stats: &CStreamStats) {
+            assert!(!stats.has_last_error);
+            assert_eq!(stats.last_error_code, ZEROBUS_ERROR_NONE);
+            assert_eq!(stats.last_error_grpc_code, -1);
+            assert!(!stats.last_error_retryable);
+            assert_eq!(stats.last_error_timestamp_ms, 0);
+            assert!(stats.last_error_message.is_null());
+        }
+
+        fn fields(s: &CStreamStats) -> (u64, bool, i64, u64, bool, i32, i32, bool, i64) {
+            (
+                s.records_in_flight,
+                s.has_last_acked_offset,
+                s.last_acked_offset,
+                s.reconnects,
+                s.has_last_error,
+                s.last_error_code,
+                s.last_error_grpc_code,
+                s.last_error_retryable,
+                s.last_error_timestamp_ms,
+            )
+        }
+
+        fn create(stream_id: &str) -> MockResponse {
+            MockResponse::CreateStream {
+                stream_id: stream_id.to_string(),
+                delay_ms: 0,
+            }
+        }
+
+        fn bad_record_error() -> MockResponse {
+            MockResponse::Error {
+                status: tonic::Status::with_error_details(
+                    tonic::Code::InvalidArgument,
+                    "bad record",
+                    ErrorDetails::with_retry_info(Some(Duration::from_secs(3))),
+                ),
+                delay_ms: 0,
+            }
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_follow_ack_and_survive_close(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let gate = Arc::new(MockResponseGate::new());
+            run_stream(
+                vec![
+                    create("ffi_stats_gated"),
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 2,
+                        gate: Arc::clone(&gate),
+                    },
+                ],
+                || options(false),
+                move |stream| {
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(
+                        stream,
+                        ptr::null_mut(),
+                        &mut result
+                    ));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+                    );
+                    assert!(!result.is_retryable);
+                    zerobus_free_error_message(result.error_message);
+                    // The minimum is the end of reserved0, not the full struct size.
+                    let min = std::mem::offset_of!(CStreamStats, reserved0) + size_of::<usize>();
+                    #[cfg(target_pointer_width = "64")]
+                    assert_eq!(min, 80, "the documented minimum on 64-bit targets");
+                    let mut short: CStreamStats = unsafe { std::mem::zeroed() };
+                    short.struct_size = min - 1;
+                    short.records_in_flight = 123;
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(stream, &mut short, &mut result));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert!(!result.is_retryable);
+                    assert_eq!(short.struct_size, min - 1);
+                    assert_eq!(short.records_in_flight, 123);
+                    assert_eq!(
+                        take_ffi_result_error(&mut result).unwrap(),
+                        format!(
+                            "CStreamStats.struct_size is {}; the minimum is {}",
+                            min - 1,
+                            min
+                        )
+                    );
+                    for record in [r#"{"id":1}"#, r#"{"id":2}"#, r#"{"id":3}"#] {
+                        ingest(stream, record);
+                    }
+                    let pending = get(stream);
+                    assert_eq!(pending.records_in_flight, 3);
+                    assert!(!pending.has_last_acked_offset);
+                    assert_eq!(pending.last_acked_offset, 0);
+
+                    gate.release();
+                    flush_ok(stream);
+                    let acked = get(stream);
+                    assert_eq!(acked.records_in_flight, 0);
+                    assert!(acked.has_last_acked_offset);
+                    assert_eq!(acked.last_acked_offset, 2);
+                    assert_eq!(acked.reconnects, 0);
+                    no_error(&acked);
+
+                    let mut result = new_result();
+                    let closed_ok = zerobus_stream_close(stream, &mut result);
+                    assert!(closed_ok, "close: {:?}", take_ffi_result_error(&mut result));
+                    let closed = get(stream);
+                    assert_eq!(fields(&closed), fields(&acked));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_preserve_retryable_error(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![
+                    create("ffi_stats_retryable"),
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("retryable failure"),
+                        delay_ms: 0,
+                    },
+                ],
+                || options(false),
+                |stream| {
+                    let before = now_ms();
+                    ingest(stream, r#"{"id":1}"#);
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_flush(stream, &mut result));
+                    take_ffi_result_error(&mut result);
+                    let mut stats = get(stream);
+                    assert!(stats.has_last_error);
+                    assert_eq!(stats.last_error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+                    assert_eq!(stats.last_error_grpc_code, 14);
+                    assert!(stats.last_error_retryable);
+                    assert!((before..=now_ms()).contains(&stats.last_error_timestamp_ms));
+                    assert_eq!(take_message(&mut stats).as_deref(), Some(
+                        "Stream is closed: code: 'The service is currently unavailable', message: \"retryable failure\""
+                    ));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_count_reconnect() -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![
+                    create("ffi_stats_reconnect_first"),
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("retryable failure"),
+                        delay_ms: 0,
+                    },
+                    create("ffi_stats_reconnect_second"),
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+                || options(true),
+                |stream| {
+                    ingest(stream, r#"{"id":1}"#);
+                    flush_ok(stream);
+                    let mut stats = get(stream);
+                    assert_eq!(stats.reconnects, 1);
+                    assert_eq!(stats.records_in_flight, 0);
+                    assert!(stats.has_last_acked_offset);
+                    assert_eq!(stats.last_acked_offset, 0);
+                    // A recovery keeps the error that started it.
+                    assert!(stats.has_last_error);
+                    assert!(take_message(&mut stats)
+                        .is_some_and(|text| text.contains("retryable failure")));
+                },
+            )
+            .await
+        }
+
+        #[tokio::test]
+        async fn test_ffi_grpc_stats_keep_last_error_after_failed_flush(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            run_stream(
+                vec![create("ffi_stats_bad_record"), bad_record_error()],
+                || options(false),
+                |stream| {
+                    let before_ingest = now_ms();
+                    ingest(stream, r#"{"id":1}"#);
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_flush(stream, &mut result));
+                    // The flush call reports the server's status; the snapshot below keeps
+                    // the stored closed-stream error with its own codes.
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert_eq!(result.grpc_code, -1);
+                    take_ffi_result_error(&mut result);
+                    let after_flush = now_ms();
+
+                    // The stored error is the closed-stream error, not the flush code.
+                    let mut first = get(stream);
+                    assert!(first.has_last_error);
+                    assert_eq!(first.last_error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+                    assert_eq!(first.last_error_grpc_code, 3);
+                    assert!(!first.last_error_retryable);
+                    assert!((before_ingest..=after_flush).contains(&first.last_error_timestamp_ms));
+                    let first_ptr = first.last_error_message;
+
+                    // A second read takes a new copy; the first copy is still valid.
+                    let mut second = get(stream);
+                    assert!(!second.last_error_message.is_null());
+                    assert_ne!(first_ptr, second.last_error_message);
+                    let first_text = take_message(&mut first).expect("first message");
+                    assert_eq!(first_text, "Stream is closed: code: 'Client specified an invalid argument', message: \"bad record\"");
+                    assert_eq!(
+                        take_message(&mut second).as_deref(),
+                        Some(first_text.as_str())
+                    );
+
+                    // Accepted sizes: the struct size and a larger one. The fields end
+                    // at the struct size; future fields are zeroed.
+                    let full = size_of::<CStreamStats>();
+                    // Words give the buffer the alignment of CStreamStats.
+                    let mut words = [usize::MAX; 1100];
+                    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+                    for given in [full, full + 8, 4096] {
+                        bytes.fill(0xaa);
+                        bytes[..size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+                        let out = bytes.as_mut_ptr().cast::<CStreamStats>();
+                        let mut result = new_result();
+                        assert!(
+                            zerobus_stream_get_stats(stream, out, &mut result),
+                            "size {given}"
+                        );
+                        assert!(result.success);
+                        assert_eq!(&bytes[..size_of::<usize>()], &given.to_ne_bytes()[..]);
+                        assert!(
+                            bytes[full..given].iter().all(|&b| b == 0),
+                            "size {given}"
+                        );
+                        assert!(bytes[given..].iter().all(|&b| b == 0xaa), "size {given}");
+                        let mut written = unsafe { ptr::read(out) };
+                        assert!(written.has_last_error);
+                        assert!(take_message(&mut written)
+                            .is_some_and(|text| text.contains("bad record")));
+                    }
+
+                    // A size above the 4096-byte cap fails and leaves the buffer as it was.
+                    bytes.fill(0xaa);
+                    bytes[..size_of::<usize>()].copy_from_slice(&4097usize.to_ne_bytes());
+                    let mut result = new_result();
+                    assert!(!zerobus_stream_get_stats(
+                        stream,
+                        bytes.as_mut_ptr().cast::<CStreamStats>(),
+                        &mut result
+                    ));
+                    assert_eq!(
+                        result.error_code,
+                        zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    );
+                    assert!(!result.is_retryable);
+                    assert!(bytes[size_of::<usize>()..].iter().all(|&b| b == 0xaa));
+                    let message = take_ffi_result_error(&mut result).unwrap();
+                    assert!(message.contains("the maximum is 4096"), "{message}");
+                },
+            )
+            .await
+        }
+    }
 }
 
 mod schema_tests {
@@ -9896,5 +10299,687 @@ mod create_retries_tests {
         );
 
         Ok(())
+    }
+}
+
+/// Submission order of async gRPC FFI calls on one stream. Mirrors the Arrow tests in
+/// `arrow_c_data_ffi_tests.rs`. Sync FFI calls block on the FFI runtime, so stream setup
+/// and teardown run on blocking threads. The callbacks run on the FFI runtime.
+mod ffi_submission_order_tests {
+    use super::*;
+    use std::ffi::{c_char, c_void, CString};
+    use std::ptr;
+    use std::time::Duration;
+
+    use databricks_zerobus_ingest_sdk::internal::{
+        flush_grpc_stream_ordered, grpc_admission_ticket, grpc_admission_ticket_timed,
+    };
+    use databricks_zerobus_ingest_sdk::ZerobusStream;
+    use prost::Message;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+    use zerobus_ffi::{
+        zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
+        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
+        zerobus_stream_close_async, zerobus_stream_flush_async, zerobus_stream_free,
+        zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
+        zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
+        zerobus_stream_wait_for_offset_async, CHeaders, CResult, CZerobusSdk, CZerobusStream,
+        ZEROBUS_ERROR_STREAM_CLOSED, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
+    };
+
+    /// Outcome of one async call, as its callback saw it.
+    #[derive(Debug)]
+    struct Outcome {
+        value: i64,
+        success: bool,
+        error_code: i32,
+        is_retryable: bool,
+    }
+
+    type Callback = UnboundedSender<Outcome>;
+
+    fn outcome(value: i64, result: *const CResult) -> Outcome {
+        let result = unsafe { &*result };
+        Outcome {
+            value,
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+        }
+    }
+
+    extern "C" fn offset_callback(offset: i64, result: *const CResult, user_data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(user_data as *mut Callback) };
+        let _ = sender.send(outcome(offset, result));
+    }
+
+    extern "C" fn bool_callback(value: bool, result: *const CResult, user_data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(user_data as *mut Callback) };
+        let _ = sender.send(outcome(i64::from(value), result));
+    }
+
+    extern "C" fn no_headers(_user_data: *mut c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
+        }
+    }
+
+    fn scheduling_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: false,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Frees the FFI-owned message and returns it, so `result` can be reused.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { std::ffi::CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// Schedules one async call. A rejected call frees its callback without running it.
+    fn scheduled(
+        what: &str,
+        schedule: impl FnOnce(*mut c_void, *mut CResult) -> bool,
+    ) -> UnboundedReceiver<Outcome> {
+        let (tx, rx) = unbounded_channel::<Outcome>();
+        let user_data = Box::into_raw(Box::new(tx)) as *mut c_void;
+        let mut result = scheduling_result();
+        if !schedule(user_data, &mut result) {
+            let message = take_error(&mut result);
+            drop(unsafe { Box::from_raw(user_data as *mut Callback) });
+            panic!("{what} was not scheduled: {message:?}");
+        }
+        rx
+    }
+
+    fn schedule_json_record(stream: *mut CZerobusStream, json: &str) -> UnboundedReceiver<Outcome> {
+        let json = CString::new(json).unwrap();
+        scheduled("json record", |user_data, result| {
+            zerobus_stream_ingest_json_record_async(
+                stream,
+                json.as_ptr(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_json_batch(
+        stream: *mut CZerobusStream,
+        records: &[String],
+    ) -> UnboundedReceiver<Outcome> {
+        let records: Vec<CString> = records
+            .iter()
+            .map(|record| CString::new(record.as_str()).unwrap())
+            .collect();
+        let pointers: Vec<*const c_char> = records.iter().map(|record| record.as_ptr()).collect();
+        scheduled("json batch", |user_data, result| {
+            zerobus_stream_ingest_json_records_async(
+                stream,
+                pointers.as_ptr(),
+                pointers.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_proto_record(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        let record = [0x08, 0x01];
+        scheduled("proto record", |user_data, result| {
+            zerobus_stream_ingest_proto_record_async(
+                stream,
+                record.as_ptr(),
+                record.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_proto_batch(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        let records = [vec![0x08, 0x01], vec![0x08, 0x02]];
+        let pointers: Vec<*const u8> = records.iter().map(|record| record.as_ptr()).collect();
+        let lengths: Vec<usize> = records.iter().map(Vec::len).collect();
+        scheduled("proto batch", |user_data, result| {
+            zerobus_stream_ingest_proto_records_async(
+                stream,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                pointers.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    enum AsyncIngestCase {
+        JsonSingle,
+        JsonBatch,
+        ProtoSingle,
+        ProtoBatch,
+    }
+
+    impl AsyncIngestCase {
+        fn record_type(self) -> i32 {
+            match self {
+                Self::JsonSingle | Self::JsonBatch => ZEROBUS_RECORD_TYPE_JSON,
+                Self::ProtoSingle | Self::ProtoBatch => ZEROBUS_RECORD_TYPE_PROTO,
+            }
+        }
+
+        fn schedule(self, stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+            match self {
+                Self::JsonSingle => schedule_json_record(stream, r#"{"id":1}"#),
+                Self::JsonBatch => schedule_json_batch(
+                    stream,
+                    &[r#"{"id":1}"#.to_owned(), r#"{"id":2}"#.to_owned()],
+                ),
+                Self::ProtoSingle => schedule_proto_record(stream),
+                Self::ProtoBatch => schedule_proto_batch(stream),
+            }
+        }
+
+        fn name(self) -> &'static str {
+            match self {
+                Self::JsonSingle => "JSON single",
+                Self::JsonBatch => "JSON batch",
+                Self::ProtoSingle => "proto single",
+                Self::ProtoBatch => "proto batch",
+            }
+        }
+    }
+
+    fn schedule_flush(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        scheduled("flush", |user_data, result| {
+            zerobus_stream_flush_async(stream, Some(bool_callback), user_data, result)
+        })
+    }
+
+    fn schedule_wait(stream: *mut CZerobusStream, offset: i64) -> UnboundedReceiver<Outcome> {
+        scheduled("wait", |user_data, result| {
+            zerobus_stream_wait_for_offset_async(
+                stream,
+                offset,
+                Some(bool_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_close(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        scheduled("close", |user_data, result| {
+            zerobus_stream_close_async(stream, Some(bool_callback), user_data, result)
+        })
+    }
+
+    /// Waits for one callback. The 60 s limit only catches a hang.
+    async fn next_outcome(callbacks: &mut UnboundedReceiver<Outcome>) -> Outcome {
+        tokio::time::timeout(Duration::from_secs(60), callbacks.recv())
+            .await
+            .expect("callback never ran")
+            .expect("callback channel closed")
+    }
+
+    /// Creates a gRPC stream with one-record-at-a-time options.
+    async fn create_stream_for_record_type(
+        server_url: String,
+        max_inflight_requests: u64,
+        flush_timeout_ms: u64,
+        record_type: i32,
+    ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+        let (sdk, stream) = tokio::task::spawn_blocking(move || {
+            let mut result = scheduling_result();
+            let endpoint = CString::new(server_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(!sdk.is_null(), "sdk build: {:?}", take_error(&mut result));
+            let table = CString::new(TABLE_NAME).unwrap();
+            let descriptor = if record_type == ZEROBUS_RECORD_TYPE_PROTO {
+                create_test_descriptor_proto()
+                    .expect("test descriptor should exist")
+                    .encode_to_vec()
+            } else {
+                Vec::new()
+            };
+            let descriptor_ptr = if descriptor.is_empty() {
+                ptr::null()
+            } else {
+                descriptor.as_ptr()
+            };
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = record_type;
+            options.recovery = false;
+            options.max_inflight_requests = max_inflight_requests;
+            options.flush_timeout_ms = flush_timeout_ms;
+            let stream = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                descriptor_ptr,
+                descriptor.len(),
+                no_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+            (sdk as usize, stream as usize)
+        })
+        .await
+        .unwrap();
+        (sdk as *mut CZerobusSdk, stream as *mut CZerobusStream)
+    }
+
+    async fn create_json_stream(
+        server_url: String,
+        max_inflight_requests: u64,
+        flush_timeout_ms: u64,
+    ) -> (*mut CZerobusSdk, *mut CZerobusStream) {
+        create_stream_for_record_type(
+            server_url,
+            max_inflight_requests,
+            flush_timeout_ms,
+            ZEROBUS_RECORD_TYPE_JSON,
+        )
+        .await
+    }
+
+    async fn free_stream(sdk: *mut CZerobusSdk, stream: *mut CZerobusStream) {
+        let (sdk, stream) = (sdk as usize, stream as usize);
+        tokio::task::spawn_blocking(move || {
+            zerobus_stream_free(stream as *mut CZerobusStream);
+            zerobus_sdk_free(sdk as *mut CZerobusSdk);
+        })
+        .await
+        .unwrap();
+    }
+
+    const ORDER_CALLS: usize = 6;
+
+    #[tokio::test]
+    async fn test_ffi_async_ingests_take_offsets_in_call_order_then_flush(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        // The first ack is held, and the stream has one slot. Every later call must wait
+        // for capacity, so the order of the waits is what decides the offsets.
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        let last_offset = ORDER_CALLS as i64 - 1;
+        let mut responses = vec![
+            MockResponse::CreateStream {
+                stream_id: "test_stream_ffi_async_order".to_string(),
+                delay_ms: 0,
+            },
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: 0,
+                gate: Arc::clone(&ack_gate),
+            },
+        ];
+        responses.extend((1..=last_offset).map(|offset| MockResponse::RecordAck {
+            ack_up_to_offset: offset,
+            delay_ms: 0,
+        }));
+        mock_server.inject_responses(TABLE_NAME, responses).await;
+
+        let (sdk, stream) = create_json_stream(server_url, 1, 30_000).await;
+        let mut pending = Vec::new();
+        let mut expected_records = 0_u64;
+        for call in 0..ORDER_CALLS {
+            if call % 3 == 2 {
+                let records = [
+                    format!(r#"{{"call":{call},"part":0}}"#),
+                    format!(r#"{{"call":{call},"part":1}}"#),
+                ];
+                pending.push(schedule_json_batch(stream, &records));
+                expected_records += records.len() as u64;
+            } else {
+                pending.push(schedule_json_record(
+                    stream,
+                    &format!(r#"{{"call":{call}}}"#),
+                ));
+                expected_records += 1;
+            }
+        }
+        let mut flush = schedule_flush(stream);
+        ack_gate.release();
+
+        for (call, callbacks) in pending.iter_mut().enumerate() {
+            let outcome = next_outcome(callbacks).await;
+            assert!(outcome.success, "call {call} failed: {outcome:?}");
+            assert_eq!(
+                outcome.value, call as i64,
+                "call {call} got offset {}, not its call order",
+                outcome.value
+            );
+        }
+        let flushed = next_outcome(&mut flush).await;
+        assert!(
+            flushed.success,
+            "flush after the ingests failed: {flushed:?}"
+        );
+        assert_eq!(mock_server.get_write_count().await, expected_records);
+
+        let mut close = schedule_close(stream);
+        assert!(next_outcome(&mut close).await.success);
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_async_ingests_wait_for_the_held_turn(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        let cases = [
+            AsyncIngestCase::JsonSingle,
+            AsyncIngestCase::JsonBatch,
+            AsyncIngestCase::ProtoSingle,
+            AsyncIngestCase::ProtoBatch,
+        ];
+
+        for (index, case) in cases.into_iter().enumerate() {
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: format!("test_stream_ffi_async_ingest_turn_{index}"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let (sdk, stream) =
+                create_stream_for_record_type(server_url.clone(), 1, 200, case.record_type()).await;
+
+            let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+            let held = grpc_admission_ticket(stream_ref).wait().await;
+            let mut ingest = case.schedule(stream);
+            let mut wait = schedule_wait(stream, 0);
+            let waited = next_outcome(&mut wait).await;
+            assert!(
+                !waited.success,
+                "{} wait must fail: {waited:?}",
+                case.name()
+            );
+            assert_eq!(waited.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+            assert!(
+                matches!(
+                    ingest.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                ),
+                "{} ingest callback ran while its turn was held",
+                case.name()
+            );
+
+            drop(held);
+            let ingested = next_outcome(&mut ingest).await;
+            assert!(
+                ingested.success,
+                "{} ingest failed: {ingested:?}",
+                case.name()
+            );
+            assert_eq!(ingested.value, 0, "{} offset", case.name());
+            free_stream(sdk, stream).await;
+        }
+        Ok(())
+    }
+
+    /// The flush budget counts from submission, so a turn that never comes back makes
+    /// the flush fail with the retryable flush timeout. The held turn is released only
+    /// after the flush has failed.
+    #[tokio::test]
+    async fn test_ffi_async_flush_budget_includes_the_turn_wait(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_ffi_async_flush_turn".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 1, 200).await;
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut flush = schedule_flush(stream);
+        let outcome = next_outcome(&mut flush).await;
+        drop(held);
+
+        assert!(
+            !outcome.success,
+            "flush behind a held turn must fail: {outcome:?}"
+        );
+        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
+        assert!(outcome.is_retryable, "a flush timeout must be retryable");
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// A flush whose turn times out on a failed stream reports the stream's own error,
+    /// not the retryable flush timeout.
+    #[tokio::test]
+    async fn test_ffi_async_flush_turn_timeout_keeps_the_stream_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_async_flush_turn_error".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::invalid_argument("Permanent failure"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 100, 200).await;
+
+        let mut ingest = schedule_json_record(stream, r#"{"id":0}"#);
+        assert!(next_outcome(&mut ingest).await.success, "ingest failed");
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        // Observe the failure before starting any wait with the short flush budget.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !stream_ref.is_closed() {
+                tokio::task::yield_now().await;
+            }
+            stream_ref.published_error().await.unwrap()
+        })
+        .await?;
+        let mut wait = schedule_wait(stream, 0);
+        let waited = next_outcome(&mut wait).await;
+        assert!(!waited.success, "wait must report the stream failure");
+        assert!(
+            !waited.is_retryable,
+            "the server error must be terminal: {waited:?}"
+        );
+
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut flush = schedule_flush(stream);
+        let flushed = next_outcome(&mut flush).await;
+        drop(held);
+
+        assert!(!flushed.success, "flush on a failed stream must fail");
+        assert_eq!(flushed.error_code, waited.error_code);
+        assert_eq!(
+            flushed.error_code,
+            zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT
+        );
+        assert!(
+            !flushed.is_retryable,
+            "a flush turn timeout must not hide the terminal error: {flushed:?}"
+        );
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// A wait takes no turn: an acknowledged offset succeeds while a turn is held.
+    #[tokio::test]
+    async fn test_ffi_async_wait_takes_no_turn() -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_async_wait_turn".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let (sdk, stream) = create_json_stream(server_url, 100, 10_000).await;
+
+        let mut ingest = schedule_json_record(stream, r#"{"id":0}"#);
+        let ingested = next_outcome(&mut ingest).await;
+        assert!(ingested.success, "ingest failed: {ingested:?}");
+        assert_eq!(ingested.value, 0);
+        let mut flush = schedule_flush(stream);
+        assert!(next_outcome(&mut flush).await.success, "setup flush failed");
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusStream) };
+        let held = grpc_admission_ticket(stream_ref).wait().await;
+        let mut wait = schedule_wait(stream, 0);
+        let waited = next_outcome(&mut wait).await;
+        drop(held);
+        assert!(
+            waited.success,
+            "wait for an acknowledged offset failed while a turn was held: {waited:?}"
+        );
+
+        let mut close = schedule_close(stream);
+        assert!(next_outcome(&mut close).await.success);
+        free_stream(sdk, stream).await;
+        Ok(())
+    }
+
+    /// Core level, paused time. The turn wait and the acknowledgment wait share one
+    /// `flush_timeout_ms` budget counted from submission. The flush gets its turn at
+    /// 75 ms, so its acknowledgment wait ends at the 100 ms budget, not 175 ms.
+    #[tokio::test]
+    async fn test_grpc_ordered_flush_budget_includes_the_turn_wait(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const BUDGET_MS: u64 = 100;
+        const RELEASE_MS: u64 = 75;
+        crate::utils::run_with_paused_time_watchdog_timeout(
+            async {
+                let (mock_server, server_url) = start_mock_server().await?;
+                let ack_gate = Arc::new(grpc::MockResponseGate::new());
+                mock_server
+                    .inject_responses(
+                        TABLE_NAME,
+                        vec![
+                            MockResponse::CreateStream {
+                                stream_id: "test_stream_ordered_flush_budget".to_string(),
+                                delay_ms: 0,
+                            },
+                            MockResponse::GatedRecordAck {
+                                ack_up_to_offset: 0,
+                                gate: Arc::clone(&ack_gate),
+                            },
+                        ],
+                    )
+                    .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .json()
+                    .recovery(false)
+                    .flush_timeout_ms(BUDGET_MS)
+                    .build()
+                    .await?;
+                stream
+                    .ingest_record_offset(r#"{"id":0}"#.to_string())
+                    .await?;
+
+                // Offset 0 stays unacknowledged while the flush runs.
+                tokio::time::pause();
+                let held = grpc_admission_ticket(&stream).wait().await;
+                let start = tokio::time::Instant::now();
+                let later = grpc_admission_ticket_timed(&stream);
+                let flush = flush_grpc_stream_ordered(&stream, later);
+                tokio::pin!(flush);
+                assert!(
+                    futures::poll!(flush.as_mut()).is_pending(),
+                    "flush must wait for the earlier turn"
+                );
+                tokio::time::advance(Duration::from_millis(RELEASE_MS)).await;
+                drop(held);
+                let result = loop {
+                    if let std::task::Poll::Ready(result) = futures::poll!(flush.as_mut()) {
+                        break result;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_millis(BUDGET_MS + 10),
+                        "flush outlived its {BUDGET_MS} ms budget"
+                    );
+                    tokio::time::advance(Duration::from_millis(1)).await;
+                };
+
+                match result {
+                    Err(ZerobusError::StreamClosedError(status)) => {
+                        assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                        assert_eq!(status.message(), "Flush timed out");
+                    }
+                    other => panic!("flush must time out while its ack is held, got {other:?}"),
+                }
+                let elapsed = start.elapsed();
+                assert!(
+                    elapsed >= Duration::from_millis(BUDGET_MS)
+                        && elapsed <= Duration::from_millis(BUDGET_MS + 5),
+                    "turn wait must not restart the flush budget, finished at {elapsed:?}"
+                );
+                ack_gate.release();
+                Ok(())
+            },
+            Duration::from_secs(60),
+        )
+        .await
     }
 }

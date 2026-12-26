@@ -3,15 +3,16 @@
 use crate::arrow::{
     build_arrow_stream_from_parts, clone_arrow_stream_arc, copy_record_batch_through_ipc,
     ipc_bytes_to_schema, read_arrow_stream_configuration_options, spawn_arrow,
-    validate_arrow_stream_ptr, CArrowStream, CArrowStreamConfigurationOptions, CDataCopyGuard,
+    validate_arrow_stream_ptr, ArrowStreamHandle, CArrowStream, CArrowStreamConfigurationOptions,
+    CDataCopyGuard, StatsOwner,
 };
 use crate::common::*;
 use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    arrow_stream_has_ingested_c_data, capture_arrow_recreate_source,
-    recreate_arrow_stream_from_source,
+    arrow_stream_has_ingested_c_data, capture_arrow_recreate_source, flush_grpc_stream_ordered,
+    grpc_admission_ticket, grpc_admission_ticket_timed, recreate_arrow_stream_from_source,
 };
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream, ZerobusError,
@@ -1651,6 +1652,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
 
 /// Ingest a protobuf record on a background task and report the assigned offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the record is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1684,15 +1691,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
 
         let data_vec = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc
                         .ingest_record_offset(EncodedRecord::Proto(data_vec))
-                        .await
-                    {
+                        .await;
+                    drop(admission);
+                    match outcome {
                         Ok(offset) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -1768,6 +1778,12 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
 
 /// Ingest a JSON record on a background task and report the assigned offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the record is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1798,15 +1814,18 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc
                         .ingest_record_offset(EncodedRecord::Json(json_str))
-                        .await
-                    {
+                        .await;
+                    drop(admission);
+                    match outcome {
                         Ok(offset) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -1910,6 +1929,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 /// Ingest a batch of protobuf records on a background task and report the batch
 /// submission offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the batch is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -1968,13 +1993,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
                     let payloads: Vec<EncodedRecord> =
                         records_vec.into_iter().map(EncodedRecord::Proto).collect();
-                    match stream_arc.ingest_records_offset(payloads).await {
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc.ingest_records_offset(payloads).await;
+                    drop(admission);
+                    match outcome {
                         Ok(Some(offset)) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -2088,6 +2117,12 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
 /// Ingest a batch of JSON records on a background task and report the batch
 /// submission offset via callback.
 ///
+/// Sequential async ingest and flush calls on one stream are admitted in submission
+/// order: a call is ordered after every such call on the same stream that returned
+/// before it started, on any thread. Callbacks may run in a different order. The
+/// callback offset means the batch is queued, not durable; flush or wait for its
+/// acknowledgment.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2150,13 +2185,17 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket(&stream_arc);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
                     let payloads: Vec<EncodedRecord> =
                         json_vec.into_iter().map(EncodedRecord::Json).collect();
-                    match stream_arc.ingest_records_offset(payloads).await {
+                    let admission = ticket.wait().await;
+                    let outcome = stream_arc.ingest_records_offset(payloads).await;
+                    drop(admission);
+                    match outcome {
                         Ok(Some(offset)) => invoke_offset_async_callback(
                             callback,
                             offset,
@@ -2447,6 +2486,9 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
 
 /// Wait for an offset on a background task and report completion via callback.
 ///
+/// The wait takes no turn: it waits only for the acknowledgment, within its own
+/// `flush_timeout_ms`, so an acknowledged offset succeeds at once.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2501,7 +2543,8 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
     })
 }
 
-/// Flush all pending records
+/// Flush all pending records. Not ordered with async calls: wait for their callbacks
+/// first.
 ///
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
@@ -2532,6 +2575,15 @@ pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut
 
 /// Flush all pending records on a background task and report completion via callback.
 ///
+/// Sequential async ingest and flush calls are admitted in submission order (see
+/// `zerobus_stream_ingest_proto_record_async`). The flush covers every earlier async
+/// ingest that succeeded, even if its callback has not run. The wait for those ingests
+/// and the acknowledgment wait share one `flush_timeout_ms` budget, counted from this
+/// call. If the budget runs out before the flush gets its turn, the flush covers nothing
+/// and fails with the flush timeout (`ZEROBUS_ERROR_STREAM_CLOSED`, retryable), or with
+/// the stream's own error if the stream has failed. Synchronous calls are not ordered
+/// with async calls.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2553,12 +2605,13 @@ pub extern "C" fn zerobus_stream_flush_async(
         }
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        let ticket = grpc_admission_ticket_timed(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         let panic_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             catch_task_panic(
                 async {
-                    match stream_arc.flush().await {
+                    match flush_grpc_stream_ordered(&stream_arc, ticket).await {
                         Ok(_) => invoke_bool_async_callback(
                             callback,
                             true,
@@ -2764,6 +2817,9 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 /// Do not call `zerobus_stream_free`, or any other function on this handle,
 /// while close is running. The close is running until its callback fires.
 ///
+/// Close takes no turn, so it is not ordered with earlier async calls. Wait for their
+/// callbacks first.
+///
 /// `callback` must not be NULL. A NULL callback returns false with a
 /// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 #[no_mangle]
@@ -2847,6 +2903,43 @@ pub extern "C" fn zerobus_stream_is_closed(stream: *mut CZerobusStream) -> bool 
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
         stream_arc.is_closed()
+    })
+}
+
+/// (Beta) Writes a snapshot of stream counters to `out`.
+///
+/// Zero-initialize `out` and set `out->struct_size = sizeof(CStreamStats)`.
+/// `out` must point to at least that many writable bytes. Each call takes a new
+/// snapshot without consuming data. A non-NULL `last_error_message` is owned by
+/// the caller; free it with `zerobus_free_error_message` before reusing `out`.
+/// Interior NUL bytes in the message are replaced with U+FFFD.
+///
+/// Works after close and until free. Safe to call from any thread, including
+/// during ingest, but not while close or free runs on this handle: gRPC close
+/// takes the handle exclusively. That includes a call from an ack callback,
+/// because close can run ack callbacks while it waits for acknowledgments. The
+/// Arrow and persistent getters may run during close.
+///
+/// Returns false with non-retryable `ZEROBUS_ERROR_INVALID_POINTER` if `stream`
+/// or `out` is NULL, or `ZEROBUS_ERROR_INVALID_ARGUMENT` if `struct_size` is
+/// below the end of `reserved0` (80 bytes on 64-bit targets) or above 4096
+/// bytes. On failure `out` is unchanged.
+///
+/// On success, bytes of `out` beyond `sizeof(CStreamStats)`, up to `struct_size`,
+/// are set to zero.
+#[no_mangle]
+pub extern "C" fn zerobus_stream_get_stats(
+    stream: *mut CZerobusStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(message) = validate_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_stream_arc(stream) };
+        write_stream_stats(out, result, || stream.stats())
     })
 }
 
@@ -2974,16 +3067,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
                 read_arrow_create_inputs(options, table_name, schema_ipc_bytes, schema_ipc_len)
             }?;
             drop(auth_owner);
-            let stream = build_arrow_stream_from_parts(
-                &sdk_ref,
-                table_name,
-                schema,
-                auth,
-                arrow_options.as_ref(),
-            )
-            .await
-            .map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
+            let stream =
+                build_arrow_stream_from_parts(&sdk_ref, table_name, schema, auth, arrow_options)
+                    .await
+                    .map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(stream.into_raw())
         });
         match res {
             Ok(stream) => {
@@ -3018,19 +3106,17 @@ pub type CreateArrowStreamAsyncCallback = Option<
 // spawn_arrow drops the completed future before invoking the callback, so the
 // callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
-    future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
+    future: impl Future<Output = ZerobusResult<ArrowStreamHandle>> + Send + 'static,
     callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     fn invoke(
         callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
-        stream: Option<Arc<ZerobusArrowStream>>,
+        stream: Option<ArrowStreamHandle>,
         result: CResult,
         user_data: *mut c_void,
     ) {
-        let stream = stream.map_or(ptr::null_mut(), |stream| {
-            Arc::into_raw(stream) as *mut CArrowStream
-        });
+        let stream = stream.map_or(ptr::null_mut(), |stream| stream.into_raw());
         invoke_create_stream_async_callback(callback, stream, result, user_data);
     }
     spawn_arrow(
@@ -3090,10 +3176,11 @@ async fn checked_arrow_recreate(
 
 pub(crate) async fn checked_arrow_recreate_with_copy_async(
     sdk: &ZerobusSdk,
-    stream: Arc<ZerobusArrowStream>,
+    stream: Arc<ArrowStreamHandle>,
     copy_guard: CDataCopyGuard,
+    pending: StatsOwner,
     copy: CopyBatchFn,
-) -> ZerobusResult<ZerobusArrowStream> {
+) -> ZerobusResult<ArrowStreamHandle> {
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
     if arrow_stream_has_ingested_c_data(&stream) {
@@ -3120,14 +3207,16 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     }
     let source = capture_arrow_recreate_source(&stream);
     drop(stream);
-    recreate_arrow_stream_from_source(sdk, source, batches).await
+    let recreated = recreate_arrow_stream_from_source(sdk, source, batches).await?;
+    Ok(ArrowStreamHandle::new(recreated, pending))
 }
 
 /// Schedules the copying recreate on the runtime. The pending copy holds a guard
 /// so free waits for it before it drops the source's unacknowledged batches.
 pub(crate) fn schedule_arrow_recreate_with_copy_async(
     sdk: Arc<ZerobusSdk>,
-    stream: Arc<ZerobusArrowStream>,
+    stream: Arc<ArrowStreamHandle>,
+    pending: StatsOwner,
     callback: extern "C" fn(*mut CArrowStream, *const CResult, *mut c_void),
     user_data: *mut c_void,
     copy: CopyBatchFn,
@@ -3135,9 +3224,7 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
     let copy_guard = CDataCopyGuard::new(&stream);
     spawn_arrow_create(
         async move {
-            checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, copy)
-                .await
-                .map(Arc::new)
+            checked_arrow_recreate_with_copy_async(&sdk, stream, copy_guard, pending, copy).await
         },
         callback,
         user_data,
@@ -3156,6 +3243,9 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
 /// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
+/// The recreated stream uses the same stats callback and user data; its offsets
+/// and attempts start over, events carry no stream id, and recreation emits no
+/// `RECONNECTED` event.
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
@@ -3173,6 +3263,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let stream_ptr = stream;
         let stream = match validate_arrow_stream_ptr(stream) {
             Ok(stream) => stream,
             Err(msg) => {
@@ -3180,6 +3271,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         let outcome = RUNTIME.block_on(checked_arrow_recreate(
             &sdk,
             stream,
@@ -3187,10 +3279,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
         ));
         match outcome {
             Ok(stream) => {
+                let handle = ArrowStreamHandle::new(stream, pending);
                 write_success_result(result);
-                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+                handle.into_raw()
             }
             Err(err) => {
+                drop(pending);
                 write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
@@ -3215,6 +3309,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
+/// The recreated stream uses the same stats callback and user data; its offsets
+/// and attempts start over, events carry no stream id, and recreation emits no
+/// `RECONNECTED` event.
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
@@ -3264,13 +3361,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             );
             return false;
         }
+        // Free releases the gate even if a stream Arc is alive; take the share first.
+        let pending = unsafe { StatsOwner::share(stream) };
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
             async move {
-                checked_arrow_recreate(&sdk, &stream, ArrowRecreateMode::Reject)
-                    .await
-                    .map(Arc::new)
+                let recreated =
+                    checked_arrow_recreate(&sdk, &stream, ArrowRecreateMode::Reject).await?;
+                Ok(ArrowStreamHandle::new(recreated, pending))
             },
             callback,
             user_data,
@@ -3314,13 +3413,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
                 return ptr::null_mut();
             }
         };
-        let stream = match validate_arrow_stream_ptr(stream) {
-            Ok(_) => unsafe { clone_arrow_stream_arc(stream) },
+        let stream_ptr = stream;
+        let stream = match validate_arrow_stream_ptr(stream_ptr) {
+            Ok(_) => unsafe { clone_arrow_stream_arc(stream_ptr) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         // No copy guard here: the caller must not race this call with source free.
         let outcome = RUNTIME.block_on(checked_arrow_recreate(
             &sdk,
@@ -3330,9 +3431,10 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
         match outcome {
             Ok(stream) => {
                 write_success_result(result);
-                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+                ArrowStreamHandle::new(stream, pending).into_raw()
             }
             Err(err) => {
+                drop(pending);
                 write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
@@ -3394,17 +3496,20 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy_async(
                 return false;
             }
         };
-        let stream = match validate_arrow_stream_ptr(stream) {
-            Ok(_) => unsafe { clone_arrow_stream_arc(stream) },
+        let stream_ptr = stream;
+        let stream = match validate_arrow_stream_ptr(stream_ptr) {
+            Ok(_) => unsafe { clone_arrow_stream_arc(stream_ptr) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
+        let pending = unsafe { StatsOwner::share(stream_ptr) };
         write_success_result(result);
         schedule_arrow_recreate_with_copy_async(
             sdk,
             stream,
+            pending,
             callback,
             user_data,
             copy_record_batch_through_ipc,
@@ -3486,15 +3591,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth_async(
         write_success_result(result);
         spawn_arrow_create(
             async move {
-                build_arrow_stream_from_parts(
-                    &sdk_ref,
-                    table_name,
-                    schema,
-                    auth,
-                    arrow_options.as_ref(),
-                )
-                .await
-                .map(Arc::new)
+                build_arrow_stream_from_parts(&sdk_ref, table_name, schema, auth, arrow_options)
+                    .await
             },
             callback,
             user_data,

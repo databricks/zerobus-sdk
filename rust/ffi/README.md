@@ -170,6 +170,8 @@ Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 same size and `bool` rules; its minimum `struct_size` is the end of
 `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), and an older
 header (at least the minimum) gets defaults for the fields it does not cover.
+A size that ends inside `stats_callback` or `stats_user_data` fails with
+non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 Its `stream_paused_max_wait_time_ms` value is present only when
 `has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
 `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
@@ -182,6 +184,103 @@ does not support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
 columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
+
+### Arrow stream stats (Beta)
+
+`CArrowStreamConfigurationOptions.stats_callback` (Beta) receives Arrow Flight
+batch and reconnect statistics inline on the stream IO task. Calls can run
+concurrently; `stats_user_data` must be thread-safe. Return at once. Do not
+block, call SDK functions, or unwind. A slow callback delays acknowledgments,
+flush and wait; acknowledgment stats run before the offset is published. The
+stat pointer is valid only during the call. NULL disables the callback.
+
+Without a callback, no callback-specific accounting runs. With one, each batch
+allocates an atomic counter, and each send locks an encoder slot. Each data
+frame parses an IPC header and locks the slot; the first frame per send attempt
+also increments the counter. An acknowledgment that completes batches allocates
+an offsets vector and dispatches each event. Each callback enters and leaves a
+mutex gate. With gRPC compression, extra frame tracking and locking measure
+compressed sizes.
+
+Keep `stats_user_data` valid until a failed create reports its error, or until
+the last free of the stream and of every stream recreated from it returns and
+every scheduled recreate has reported its result. No stats call starts after
+that. A pending recreate counts as a stream until it reports its result. The
+last of these frees waits for running stats calls, so do not hold a lock the
+callback needs while calling free.
+
+A recreated stream uses the same stats callback and user data; its offsets and
+attempts start over, events carry no stream id, and recreation emits no
+`RECONNECTED` event.
+
+This example takes an SDK, schema, credentials, and IPC batches prepared by the
+caller. Keep `counts` alive until the stream and its recreations are freed. On
+failure the caller owns `*stream_out`, if non-NULL, and can inspect unacknowledged
+batches before freeing it.
+
+```c
+#include <stddef.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include "zerobus.h"
+
+typedef struct {
+    _Atomic unsigned sent, acked, reconnected;
+} StatsCounts;
+
+static void on_stats(const CStreamStat *stat, void *user_data) {
+    StatsCounts *counts = user_data;
+    if (stat->struct_size < offsetof(CStreamStat, kind) + sizeof(stat->kind)) return;
+    switch (stat->kind) {
+    case CStreamStatKind_BATCH_SENT: atomic_fetch_add(&counts->sent, 1); break;
+    case CStreamStatKind_BATCH_ACKED: atomic_fetch_add(&counts->acked, 1); break;
+    case CStreamStatKind_RECONNECTED: atomic_fetch_add(&counts->reconnected, 1); break;
+    default: break;
+    }
+}
+
+static void print_error(CResult *result) {
+    fprintf(stderr, "%s\n", result->error_message ? result->error_message : "SDK error");
+    zerobus_free_error_message(result->error_message);
+}
+
+/* Each batches[i] holds one IPC stream with a schema and one record batch. */
+static bool ingest_with_stats(CZerobusSdk *sdk, const char *table,
+                              const uint8_t *schema, size_t schema_len,
+                              const char *client_id, const char *client_secret,
+                              const uint8_t *const *batches, const size_t *lengths,
+                              size_t count, StatsCounts *counts, CArrowStream **stream_out) {
+    *stream_out = NULL;
+    if (!atomic_is_lock_free(&counts->sent) || !atomic_is_lock_free(&counts->acked) ||
+        !atomic_is_lock_free(&counts->reconnected)) return false;
+    CArrowStreamConfigurationOptions options = {0};
+    options.struct_size = sizeof(options);
+    if (!zerobus_arrow_get_default_config(&options)) return false;
+    options.stats_callback = on_stats;
+    options.stats_user_data = counts;
+
+    CResult result = { .struct_size = sizeof(result) };
+    *stream_out = zerobus_sdk_create_arrow_stream(sdk, table, schema, schema_len,
+                                                  client_id, client_secret, &options, &result);
+    if (!*stream_out) { print_error(&result); return false; }
+    for (size_t i = 0; i < count; ++i) {
+        result = (CResult){ .struct_size = sizeof(result) };
+        if (zerobus_arrow_stream_ingest_batch(*stream_out, batches[i], lengths[i], &result) < 0) {
+            print_error(&result);
+            return false;
+        }
+    }
+    result = (CResult){ .struct_size = sizeof(result) };
+    if (!zerobus_arrow_stream_flush(*stream_out, &result)) { print_error(&result); return false; }
+    return true;
+}
+```
+
+The caller must initialize `counts` to zero and, after success, close and free the
+stream. The example requires lock-free counters to keep the callback non-blocking.
+Check close errors. On failure, inspect unacknowledged batches before free.
+
+### Arrow stream operations
 
 `zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async` re-send
 the unacknowledged batches of a closed Arrow stream. The synchronous call rejects an open
@@ -342,6 +441,7 @@ FFI release libraries do not include them.
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
+| Stats (Beta) | `zerobus_persistent_stream_get_stats` |
 
 Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
@@ -779,7 +879,23 @@ with https://github.com/databricks/zerobus-sdk/issues/1129.
 Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 The free rules here do not apply to Arrow or persistent stream handles; the
-close rule applies to Arrow streams too.
+close rule applies to Arrow streams too. The exception is the stats getter for
+Arrow streams, `zerobus_arrow_stream_get_stats`, and for persistent streams,
+`zerobus_persistent_stream_get_stats`: both may run during close. The gRPC
+getter, `zerobus_stream_get_stats`, may not run during close.
+
+Sequential async ingest and flush calls on one gRPC stream are admitted in submission
+order, as for Arrow streams above: a call is ordered after every such call on the same
+stream that returned before it started, on any thread. Calls that overlap have no defined
+order, and callbacks can run in a different order. An async flush covers earlier
+async ingests that succeeded, even if their callbacks have not run. Its `flush_timeout_ms`
+budget also covers its wait for that turn. If the budget runs out before the flush gets
+its turn, the flush covers nothing and fails with the flush timeout, or with the stream's
+own error if the stream has failed. `zerobus_stream_wait_for_offset_async` takes no turn.
+Close takes no turn either, so wait for the callbacks of earlier async calls before
+close. Synchronous calls, including the `*_nowait` ingests, are not ordered with async
+calls. An async flush does not cover an async ingest that started after it, and may not
+cover a synchronous or `*_nowait` ingest that started after it.
 
 ### Producer id
 
@@ -805,6 +921,57 @@ token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
 means no producer id, and the last call wins. A null `value` is a no-op and
 keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
+
+### Stream stats (Beta)
+
+`zerobus_stream_get_stats`, `zerobus_arrow_stream_get_stats` and
+`zerobus_persistent_stream_get_stats` (persistent streams need `eos`) write a
+stream's counters to a `CStreamStats`: records in flight (rows for Arrow
+streams), the last acknowledged offset, completed recoveries, and the last error
+with its `ZEROBUS_ERROR_*` code, gRPC code, retryable flag, Unix epoch
+milliseconds and message. See the Stream Statistics section of `rust/README.md`
+for what each counter means.
+
+Initialize the struct to zero and set `struct_size = sizeof(CStreamStats)`
+first. The minimum `struct_size` is 80 bytes on 64-bit targets, the end of
+`reserved0`. A size below that, or above 4096 bytes, fails with
+`ZEROBUS_ERROR_INVALID_ARGUMENT`. On success, bytes beyond
+`sizeof(CStreamStats)`, up to `struct_size`, are set to zero.
+
+The getters work after close, until free, and consume nothing. Call them from
+any thread, but not while free runs on the handle. The Arrow and persistent
+getters may also run during close. The gRPC getter, `zerobus_stream_get_stats`,
+may not run while `zerobus_stream_close` or `zerobus_stream_close_async` runs.
+That includes a call from an ack callback, because close can run ack callbacks
+while it waits for acknowledgments. Each field is read separately, so a snapshot
+taken during ingest can mix values from slightly different moments. A recreated
+stream starts with fresh counters, so read the old handle's stats before you
+free it.
+
+The stored error can differ from the code that a failing call returned. For
+example, when a server `InvalidArgument` status ends a gRPC stream,
+`zerobus_stream_flush` returns `ZEROBUS_ERROR_INVALID_ARGUMENT` with `grpc_code`
+-1, but the snapshot holds `ZEROBUS_ERROR_STREAM_CLOSED` with gRPC code 3.
+Without an acknowledgment, `has_last_acked_offset` is false and
+`last_acked_offset` is 0. Without an error, `has_last_error` is false,
+`last_error_grpc_code` is -1, the other error fields are 0, and
+`last_error_message` is NULL. Free a non-NULL `last_error_message` with
+`zerobus_free_error_message` before reusing the struct. Interior NUL bytes in
+it are replaced by U+FFFD.
+
+After ingesting records in a loop and flushing, read a snapshot:
+
+```c
+CStreamStats stats = { .struct_size = sizeof(CStreamStats) };
+CResult result = { .struct_size = sizeof(CResult) };
+if (zerobus_stream_get_stats(stream, &stats, &result)) {
+    printf("Records in flight: %llu\n",
+           (unsigned long long)stats.records_in_flight);
+    zerobus_free_error_message(stats.last_error_message);
+} else {
+    zerobus_free_error_message(result.error_message);
+}
+```
 
 ### Results
 

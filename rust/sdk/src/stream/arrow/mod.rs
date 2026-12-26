@@ -220,7 +220,7 @@ pub struct ZerobusArrowStream {
     has_ingested_c_data: AtomicBool,
     /// Orders admission of asynchronous native calls, not Rust SDK calls.
     #[cfg(feature = "internal-arrow-c-data")]
-    ffi_admission: Arc<crate::internal::arrow_admission::Queue>,
+    ffi_admission: Arc<crate::internal::ffi_admission::Queue>,
     /// Tracks every tonic-owned Flight request body until its queued owners are dropped.
     request_bodies: RequestBodyRegistry,
     /// Accepted batches not yet fully acknowledged; retained for replay or retrieval.
@@ -801,15 +801,13 @@ impl ZerobusArrowStream {
     }
 
     #[cfg(feature = "internal-arrow-c-data")]
-    pub(crate) fn ffi_admission_ticket(&self) -> crate::internal::arrow_admission::Ticket {
-        crate::internal::arrow_admission::Ticket::issue(&self.ffi_admission)
+    pub(crate) fn ffi_admission_ticket(&self) -> crate::internal::ffi_admission::Ticket {
+        crate::internal::ffi_admission::Ticket::issue(&self.ffi_admission)
     }
 
     #[cfg(feature = "internal-arrow-c-data")]
-    pub(crate) fn ffi_admission_ticket_timed(
-        &self,
-    ) -> crate::internal::arrow_admission::TimedTicket {
-        crate::internal::arrow_admission::TimedTicket::issue(&self.ffi_admission)
+    pub(crate) fn ffi_admission_ticket_timed(&self) -> crate::internal::ffi_admission::TimedTicket {
+        crate::internal::ffi_admission::TimedTicket::issue(&self.ffi_admission)
     }
 
     /// The deadline of an async call: `flush_timeout_ms` after it was submitted. Its
@@ -1029,7 +1027,7 @@ impl ZerobusArrowStream {
     #[cfg(feature = "internal-arrow-c-data")]
     pub(crate) async fn flush_ordered(
         &self,
-        ticket: crate::internal::arrow_admission::TimedTicket,
+        ticket: crate::internal::ffi_admission::TimedTicket,
     ) -> ZerobusResult<()> {
         let submitted_at = ticket.issued_at();
         let deadline = self.admission_deadline(submitted_at)?;
@@ -1141,7 +1139,7 @@ impl ZerobusArrowStream {
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub(crate) async fn close_for_ffi(
         &self,
-        ticket: Option<crate::internal::arrow_admission::TimedTicket>,
+        ticket: Option<crate::internal::ffi_admission::TimedTicket>,
     ) -> ZerobusResult<()> {
         let Some(ticket) = ticket else {
             return self.close_internal().await;

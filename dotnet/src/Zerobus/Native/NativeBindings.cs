@@ -98,8 +98,9 @@ internal struct CStreamConfigurationOptions
     [MarshalAs(UnmanagedType.U1)]
     public bool HasCallbackMaxWaitTimeMs;
 
-    // Optional ack callback function pointers and user data.
-    // Keep null for .NET for now; this preserves ABI layout with Rust FFI.
+    // Optional ack callback function pointers and user data. Set by
+    // AckCallbackRegistration.Attach when a callback is configured; null otherwise.
+    // The field layout must match the Rust FFI.
     public IntPtr AckOnAck;
     public IntPtr AckOnError;
     public IntPtr AckUserData;
@@ -119,6 +120,60 @@ internal struct CStreamConfigurationOptions
     public bool HasCreateRetries;
 
     public uint CreateRetries;
+}
+
+/// <summary>
+/// Arrow Flight stream options. Matches <c>CArrowStreamConfigurationOptions</c> in zerobus.h
+/// (120 bytes on 64-bit targets). Set <see cref="StructSize"/>, then fill the struct from
+/// <c>zerobus_arrow_get_default_config</c>.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CArrowStreamConfigurationOptions
+{
+    public nuint StructSize;
+    public ulong MaxInflightBatches;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool Recovery;
+
+    public ulong RecoveryTimeoutMs;
+    public ulong RecoveryBackoffMs;
+    public uint RecoveryRetries;
+    public ulong ServerLackOfAckTimeoutMs;
+    public ulong FlushTimeoutMs;
+    public ulong ConnectionTimeoutMs;
+    public int IpcCompression;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasStreamPausedMaxWaitTimeMs;
+
+    public ulong StreamPausedMaxWaitTimeMs;
+    public int DictionaryHandling;
+
+    // Must be 0 (CArrowStreamConfigurationOptions.reserved0).
+    public uint Reserved0;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasCreateRetries;
+
+    public uint CreateRetries;
+
+    // Optional stats callback (CStreamStatCallback) and its user data.
+    // Kept null for .NET for now; present so the mirror matches the native layout.
+    public IntPtr StatsCallback;
+    public IntPtr StatsUserData;
+}
+
+/// <summary>
+/// An array of Arrow IPC-encoded batches (<c>CArrowBatchArray</c>). Free it with
+/// <c>zerobus_arrow_free_batch_array</c>.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CArrowBatchArray
+{
+    public IntPtr Batches; // uint8_t**
+    public IntPtr Lengths; // uintptr_t*
+    public nuint Count;
 }
 
 /// <summary>
@@ -242,6 +297,37 @@ internal unsafe struct CLogRecord
 }
 
 /// <summary>
+/// Stream counters written by zerobus_stream_get_stats. Matches CStreamStats in
+/// zerobus.h. Zero it and set StructSize to the full size before the call. The
+/// caller frees a non-null LastErrorMessage with zerobus_free_error_message.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CStreamStats
+{
+    public nuint StructSize;
+    public ulong RecordsInFlight;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasLastAckedOffset;
+
+    public long LastAckedOffset;    // 0 when HasLastAckedOffset is false
+    public ulong Reconnects;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasLastError;
+
+    public int LastErrorCode;       // ZEROBUS_ERROR_*
+    public int LastErrorGrpcCode;   // -1 when there is no error
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool LastErrorRetryable;
+
+    public long LastErrorTimestampMs;
+    public IntPtr LastErrorMessage; // char*, freed with zerobus_free_error_message
+    public nuint Reserved0;
+}
+
+/// <summary>
 /// Callback signature for the headers provider.
 /// Matches: void (*HeadersProviderCallback)(void* user_data, CHeaders* out)
 /// </summary>
@@ -290,6 +376,34 @@ internal delegate void BoolAsyncCallback([MarshalAs(UnmanagedType.U1)] bool valu
 internal delegate void RecordArrayAsyncCallback(CRecordArray records, IntPtr result, IntPtr userData);
 
 /// <summary>
+/// Callback for <c>zerobus_arrow_stream_get_unacked_batches_async</c>. The recipient owns
+/// <paramref name="batches"/> and frees it; on failure it is empty.
+/// Matches: void (*ArrowBatchArrayAsyncCallback)(CArrowBatchArray batches, const CResult* result, void* user_data)
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void ArrowBatchArrayAsyncCallback(CArrowBatchArray batches, IntPtr result, IntPtr userData);
+
+/// <summary>
+/// Values of the <c>ZEROBUS_ARROW_COMPRESSION_*</c> defines in zerobus.h, by name.
+/// </summary>
+internal static class FfiArrowCompression
+{
+    internal const int None = -1;
+    internal const int Lz4Frame = 0;
+    internal const int Zstd = 1;
+}
+
+/// <summary>
+/// Values of the <c>ZEROBUS_ARROW_DICTIONARY_*</c> defines in zerobus.h, by name.
+/// </summary>
+internal static class FfiArrowDictionaryHandling
+{
+    internal const int Hydrate = 0;
+    internal const int Resend = 1;
+    internal const int Delta = 2;
+}
+
+/// <summary>
 /// Struct kinds accepted by zerobus_ffi_struct_size, for the structs this SDK
 /// mirrors. The values must match the ZEROBUS_STRUCT_* defines in zerobus.h.
 /// </summary>
@@ -305,7 +419,11 @@ internal static class FfiStructKind
     internal const int IdpToken = 10;
     internal const int StreamAuth = 11;
     internal const int LogRecord = 12;
+    internal const int ArrowStreamConfigurationOptions = 7;
+    internal const int ArrowBatchArray = 8;
     internal const int SchemaFetchOptions = 13;
+    internal const int StreamStat = 14;
+    internal const int StreamStats = 15;
 }
 
 /// <summary>
@@ -361,6 +479,28 @@ internal static partial class NativeMethods
     /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
     /// </summary>
     internal const uint ExpectedFfiAbiVersion = 5;
+
+    /// <summary>
+    /// The FFI version that added the exports this SDK names in its
+    /// EntryPointNotFound messages, such as zerobus_set_log_callback and
+    /// zerobus_stream_get_stats.
+    /// </summary>
+    internal const string RequiredFfiVersion = "2.0.0";
+
+    /// <summary>
+    /// Maps a missing export (an older native library on the search path) to a
+    /// non-retryable <see cref="ZerobusException"/> that names the export, the
+    /// feature that needs it and <see cref="RequiredFfiVersion"/>. Same pattern
+    /// as <see cref="CheckAbiVersion"/>.
+    /// </summary>
+    internal static ZerobusException RequiresNewerFfi(
+        string export, string feature, EntryPointNotFoundException exception) =>
+        new(
+            $"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {feature} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false,
+            ZerobusErrorCode.InvalidArgument,
+            grpcCode: null,
+            innerException: exception);
 
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 
@@ -553,6 +693,10 @@ internal static partial class NativeMethods
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool StreamIsClosed(IntPtr stream);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_get_stats")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool StreamGetStats(IntPtr stream, ref CStreamStats output, ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_free")]
     public static extern void StreamFree(IntPtr stream);
 
@@ -683,6 +827,122 @@ internal static partial class NativeMethods
         BoolAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
+
+    // --- Arrow Flight streams ---
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_get_default_config")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowGetDefaultConfig(ref CArrowStreamConfigurationOptions options);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth")]
+    public static extern unsafe IntPtr SdkCreateArrowStreamWithAuth(
+        IntPtr sdk,
+        IntPtr tableName,
+        byte* schemaIpcBytes,
+        nuint schemaIpcLen,
+        ref CStreamAuth auth,
+        ref CArrowStreamConfigurationOptions options,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool SdkCreateArrowStreamWithAuthAsync(
+        IntPtr sdk,
+        IntPtr tableName,
+        byte* schemaIpcBytes,
+        nuint schemaIpcLen,
+        ref CStreamAuth auth,
+        ref CArrowStreamConfigurationOptions options,
+        CreateStreamAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
+    public static extern IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkRecreateArrowStreamAsync(
+        IntPtr sdk, IntPtr stream, CreateStreamAsyncCallback callback, IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
+    public static extern unsafe long ArrowStreamIngestBatch(
+        IntPtr stream,
+        byte* ipcBytes,
+        nuint ipcLen,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool ArrowStreamIngestBatchAsync(
+        IntPtr stream,
+        byte* ipcBytes,
+        nuint ipcLen,
+        OffsetAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_wait_for_offset")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamWaitForOffset(IntPtr stream, long offset, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_wait_for_offset_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamWaitForOffsetAsync(
+        IntPtr stream,
+        long offset,
+        BoolAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_flush")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamFlush(IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_flush_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamFlushAsync(
+        IntPtr stream,
+        BoolAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_close")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamClose(IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_close_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamCloseAsync(
+        IntPtr stream,
+        BoolAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_unacked_batches")]
+    public static extern CArrowBatchArray ArrowStreamGetUnackedBatches(IntPtr stream, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_unacked_batches_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamGetUnackedBatchesAsync(
+        IntPtr stream,
+        ArrowBatchArrayAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_free_batch_array")]
+    public static extern void ArrowFreeBatchArray(CArrowBatchArray array);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_is_closed")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamIsClosed(IntPtr stream);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_stats")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamGetStats(IntPtr stream, ref CStreamStats output, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_free")]
+    public static extern void ArrowStreamFree(IntPtr stream);
 
     // --- Memory management ---
 

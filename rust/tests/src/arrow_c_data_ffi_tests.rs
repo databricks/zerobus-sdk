@@ -570,7 +570,7 @@ mod ffi_c_data_lifetime_tests {
     /// Like `create_ffi_stream_with`, but drives the auth-based create. The
     /// caller owns the `CStreamAuth` pieces: a HEADERS_PROVIDER callback plus
     /// the `user_data` pointer and free hook it shares.
-    async fn create_ffi_stream_with_auth(
+    pub(crate) async fn create_ffi_stream_with_auth(
         server_url: String,
         schema: Arc<Schema>,
         callback: HeadersProviderCallback,
@@ -4125,6 +4125,581 @@ mod ffi_async_tests {
         Ok(())
     }
 
+    // Arrow stats callback delivery and shared gate behavior.
+    mod stats {
+        use super::super::ffi_c_data_lifetime_tests::create_ffi_stream_with_auth;
+        use super::*;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Condvar, Mutex, MutexGuard};
+        use std::time::Instant;
+        use zerobus_ffi::{
+            CArrowStreamConfigurationOptions, CHeaders, CReconnectReason, CStreamStat,
+            CStreamStatKind,
+        };
+
+        fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+            mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        #[derive(Default)]
+        struct Gate {
+            parked: AtomicBool,
+            open: Mutex<bool>,
+            opened: Condvar,
+        }
+
+        impl Gate {
+            fn park(&self) {
+                let mut open = lock(&self.open);
+                self.parked.store(true, Ordering::SeqCst);
+                while !*open {
+                    let (guard, timeout) = self
+                        .opened
+                        .wait_timeout(open, Duration::from_secs(60))
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    open = guard;
+                    if timeout.timed_out() {
+                        break;
+                    }
+                }
+            }
+
+            async fn wait_parked(&self, label: &str) {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !self.parked.load(Ordering::SeqCst) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "{label}: callback did not park within 20 s"
+                    );
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            fn open(&self) {
+                *lock(&self.open) = true;
+                self.opened.notify_all();
+            }
+        }
+
+        #[derive(Default)]
+        struct StatsRecorder {
+            events: Mutex<Vec<CStreamStat>>,
+        }
+
+        extern "C" fn record_stats_event(stat: *const CStreamStat, user_data: *mut c_void) {
+            let recorder = unsafe { &*(user_data as *const StatsRecorder) };
+            lock(&recorder.events).push(unsafe { ptr::read(stat) });
+        }
+
+        /// Arrow options wired to the recorder callback and its user data.
+        fn stats_options(user_data: *mut c_void) -> CArrowStreamConfigurationOptions {
+            let mut options = default_arrow_options();
+            options.stats_callback = Some(record_stats_event);
+            options.stats_user_data = user_data;
+            options
+        }
+
+        fn count_kind(events: &[CStreamStat], kind: CStreamStatKind, offset: i64) -> usize {
+            events
+                .iter()
+                .filter(|event| event.kind.0 == kind.0 && event.offset == offset)
+                .count()
+        }
+
+        fn assert_struct_size(events: &[CStreamStat]) {
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.struct_size == std::mem::size_of::<CStreamStat>()),
+                "every stat must carry the current struct_size"
+            );
+        }
+
+        async fn recreate(
+            sdk: usize,
+            source: usize,
+            asynchronous: bool,
+        ) -> (usize, bool, bool, i32) {
+            if !asynchronous {
+                let (stream, success, retryable, code, _) = recreate_sync(sdk, source).await;
+                return (stream, success, retryable, code);
+            }
+            let mut recorder = Recorder::new();
+            let mut result = async_scheduling_result();
+            assert!(zerobus_sdk_recreate_arrow_stream_async(
+                sdk as *mut _,
+                source as *mut _,
+                Some(record_arrow_create_outcome),
+                recorder.user_data,
+                &mut result,
+            ));
+            assert_scheduled(&result);
+            let outcome = next_outcome(&mut recorder.receiver).await;
+            assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+            let ArrowAsyncValue::Stream(stream) = outcome.value else {
+                panic!("expected stream")
+            };
+            (
+                stream,
+                outcome.success,
+                outcome.is_retryable,
+                outcome.error_code,
+            )
+        }
+
+        /// Reports sent and acknowledged statistics for each batch.
+        #[tokio::test]
+        async fn ffi_stats_reports_each_batch_sent_and_acked(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (_mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+            let rec_ref = unsafe { &*rec };
+            let (sdk, stream) = create_ffi_stream_with(
+                server_url,
+                Arc::clone(&schema),
+                empty_headers,
+                stats_options(rec.cast()),
+            )
+            .await
+            .map_err(|e| e.0)?;
+            let batch = create_test_record_batch(
+                Arc::clone(&schema),
+                vec![1, 2, 3, 4],
+                vec![Some("a"), Some("b"), Some("c"), Some("d")],
+            );
+            let ipc = batch_ipc_bytes(&batch);
+            // Ingest in a loop, then one flush.
+            for _ in 0..3 {
+                ingest_ffi_ipc_batch(stream, ipc.clone()).await?;
+            }
+            flush_ffi_stream(stream).await?;
+            {
+                let events = lock(&rec_ref.events);
+                assert_eq!(events.len(), 6, "one sent and one acked stat per batch");
+                assert_struct_size(&events);
+                let mut sent: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.kind.0 == CStreamStatKind::BATCH_SENT.0)
+                    .collect();
+                sent.sort_by_key(|e| e.offset);
+                assert_eq!(
+                    sent.iter()
+                        .map(|e| (e.offset, e.attempt, e.records, e.reason.0))
+                        .collect::<Vec<_>>(),
+                    vec![
+                        (0, 0, 4, CReconnectReason::NONE.0),
+                        (1, 0, 4, CReconnectReason::NONE.0),
+                        (2, 0, 4, CReconnectReason::NONE.0)
+                    ]
+                );
+                assert!(sent
+                    .iter()
+                    .all(|e| e.approximate_wire_bytes > 0 && e.uncompressed_bytes > 0));
+                let mut acked: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.kind.0 == CStreamStatKind::BATCH_ACKED.0)
+                    .map(|e| e.offset)
+                    .collect();
+                acked.sort();
+                assert_eq!(acked, [0, 1, 2]);
+                for offset in 0..3 {
+                    let sent_at = events
+                        .iter()
+                        .position(|e| {
+                            e.kind.0 == CStreamStatKind::BATCH_SENT.0 && e.offset == offset
+                        })
+                        .unwrap();
+                    let ack_at = events
+                        .iter()
+                        .position(|e| {
+                            e.kind.0 == CStreamStatKind::BATCH_ACKED.0 && e.offset == offset
+                        })
+                        .unwrap();
+                    assert!(sent_at < ack_at);
+                }
+            }
+            close_ffi_stream(stream).await?;
+            free_ffi_handles(sdk, stream).await;
+            drop(unsafe { Box::from_raw(rec) });
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn ffi_stats_reconnect_reports_transient_failure(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock, url) = start_mock_flight_server().await?;
+            mock.inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::Error {
+                    status: Status::unavailable("connection lost"),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+            let schema = create_test_arrow_schema();
+            let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+            let mut options = stats_options(rec.cast());
+            options.recovery_backoff_ms = 0;
+            let (sdk, stream) =
+                create_ffi_stream_with(url, Arc::clone(&schema), empty_headers, options)
+                    .await
+                    .map_err(|e| e.0)?;
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+            ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?;
+            flush_ffi_stream(stream).await?;
+            {
+                let events = lock(&unsafe { &*rec }.events);
+                let reconnects: Vec<_> = events
+                    .iter()
+                    .filter(|e| e.kind.0 == CStreamStatKind::RECONNECTED.0)
+                    .collect();
+                assert_eq!(reconnects.len(), 1);
+                assert_eq!(
+                    reconnects[0].reason.0,
+                    CReconnectReason::TRANSIENT_FAILURE.0
+                );
+            }
+            close_ffi_stream(stream).await?;
+            free_ffi_handles(sdk, stream).await;
+            drop(unsafe { Box::from_raw(rec) });
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn ffi_null_stats_callback_delivers_no_events(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (_mock, url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+            let mut options = stats_options(rec.cast());
+            options.stats_callback = None;
+            let (sdk, stream) =
+                create_ffi_stream_with(url, Arc::clone(&schema), empty_headers, options)
+                    .await
+                    .map_err(|e| e.0)?;
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+            ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?;
+            flush_ffi_stream(stream).await?;
+            close_ffi_stream(stream).await?;
+            free_ffi_handles(sdk, stream).await;
+            assert!(lock(&unsafe { &*rec }.events).is_empty());
+            drop(unsafe { Box::from_raw(rec) });
+            Ok(())
+        }
+
+        /// Recreate shares the gate — the source free keeps it open, the last
+        /// free closes it — on both the sync and the async recreate path.
+        #[tokio::test]
+        async fn ffi_stats_recreate_shares_gate_until_last_free(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            for asynchronous in [false, true] {
+                let (mock_server, server_url) = start_mock_flight_server().await?;
+                mock_server
+                    .inject_responses(
+                        TABLE_NAME,
+                        vec![
+                            MockFlightResponse::BatchAck {
+                                ack_up_to_offset: 0,
+                                delay_ms: 0,
+                                ack_up_to_records: 1,
+                            },
+                            MockFlightResponse::Error {
+                                status: Status::invalid_argument("invalid batch"),
+                                delay_ms: 0,
+                            },
+                        ],
+                    )
+                    .await;
+                let schema = create_test_arrow_schema();
+                let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+                let rec_ref = unsafe { &*rec };
+                let mut options = stats_options(rec.cast());
+                options.recovery = false;
+                let (sdk, source) = match create_ffi_stream_with(
+                    server_url,
+                    Arc::clone(&schema),
+                    empty_headers,
+                    options,
+                )
+                .await
+                {
+                    Ok(handles) => handles,
+                    Err((message, _, _)) => panic!("create failed: {message}"),
+                };
+                let ipc = |id: i64, value: &str| {
+                    batch_ipc_bytes(&create_test_record_batch(
+                        Arc::clone(&schema),
+                        vec![id],
+                        vec![Some(value)],
+                    ))
+                };
+                ingest_ffi_ipc_batch(source, ipc(1, "a")).await?;
+                flush_ffi_stream(source).await?;
+                // An open source must fail the recreate and leave the drain working.
+                assert_eq!(
+                    recreate(sdk, source, asynchronous).await,
+                    (0, false, false, ZEROBUS_ERROR_INVALID_STATE)
+                );
+                ingest_ffi_ipc_batch(source, ipc(2, "b")).await?;
+                assert!(
+                    flush_ffi_stream(source).await.is_err(),
+                    "the terminal error must fail flush"
+                );
+                assert!(
+                    close_ffi_stream(source).await.is_err(),
+                    "the terminal error must fail close at once"
+                );
+                // The good recreate hands the gate to the new stream.
+                let (new_stream, success, retryable, code) =
+                    recreate(sdk, source, asynchronous).await;
+                assert!(success && !retryable && code == ZEROBUS_ERROR_NONE && new_stream != 0);
+                // Freeing the source must keep the gate open for the new stream.
+                tokio::task::spawn_blocking(move || {
+                    zerobus_arrow_stream_free(source as *mut CArrowStream)
+                })
+                .await?;
+                let before = lock(&rec_ref.events).len();
+                let new_offset = ingest_ffi_ipc_batch(new_stream, ipc(3, "c")).await?;
+                flush_ffi_stream(new_stream).await?;
+                {
+                    let events = lock(&rec_ref.events);
+                    let fresh = &events[before..];
+                    assert_struct_size(fresh);
+                    assert_eq!(
+                        count_kind(fresh, CStreamStatKind::BATCH_SENT, new_offset),
+                        1,
+                        "the new batch must report one sent stat after the source free"
+                    );
+                    assert_eq!(
+                        count_kind(fresh, CStreamStatKind::BATCH_ACKED, new_offset),
+                        1,
+                        "the new batch must report one acked stat after the source free"
+                    );
+                }
+                let mut free_done = free_stream_on_thread(new_stream);
+                wait_free(&mut free_done, "free of recreated stream did not return").await;
+                free_sdk(sdk).await;
+                drop(unsafe { Box::from_raw(rec) });
+            }
+            Ok(())
+        }
+
+        // Blocks the recreate's second headers call.
+        #[derive(Default)]
+        struct HeadersGate {
+            calls: AtomicUsize,
+            gate: Gate,
+        }
+
+        extern "C" fn gated_headers(user_data: *mut c_void, out: *mut CHeaders) {
+            let gate = unsafe { &*(user_data as *const HeadersGate) };
+            let call = gate.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if call == 2 {
+                gate.gate.park();
+            }
+            unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: ptr::null_mut(),
+                    },
+                )
+            }
+        }
+
+        extern "C" fn free_headers_gate(user_data: *mut c_void) {
+            drop(unsafe { Arc::from_raw(user_data as *const HeadersGate) });
+        }
+
+        /// A pending async recreate holds the stats gate after the source free,
+        /// and the recreated stream keeps reporting stats.
+        #[tokio::test]
+        async fn ffi_stats_pending_async_recreate_holds_gate_after_source_free(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (_mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+            let rec_ref = unsafe { &*rec };
+            let gate = Arc::new(HeadersGate::default());
+            // The sync auth create also covers its stats wiring.
+            let (sdk, source) = create_ffi_stream_with_auth(
+                server_url,
+                Arc::clone(&schema),
+                gated_headers,
+                Arc::into_raw(Arc::clone(&gate)) as usize,
+                free_headers_gate,
+                stats_options(rec.cast()),
+            )
+            .await
+            .map_err(|e| e.0)?;
+            assert_eq!(
+                gate.calls.load(Ordering::SeqCst),
+                1,
+                "the source create must call the headers callback exactly once"
+            );
+            close_ffi_stream(source).await?;
+
+            // The async recreate reuses the provider: its connection parks in the
+            // headers callback while the test frees the source.
+            let mut outcome = Recorder::new();
+            let mut result = async_scheduling_result();
+            assert!(zerobus_sdk_recreate_arrow_stream_async(
+                sdk as *mut _,
+                source as *mut _,
+                Some(record_arrow_create_outcome),
+                outcome.user_data,
+                &mut result,
+            ));
+            gate.gate
+                .wait_parked("the recreate must call the headers callback")
+                .await;
+            let mut free_done = free_stream_on_thread(source);
+            wait_free(
+                &mut free_done,
+                "free of the source must return while the recreate is pending",
+            )
+            .await;
+            gate.gate.open();
+            assert_scheduled(&result);
+            let created = next_outcome(&mut outcome.receiver).await;
+            let ArrowAsyncValue::Stream(new_stream) = created.value else {
+                panic!("expected stream")
+            };
+            assert!(created.success && created.error_code == ZEROBUS_ERROR_NONE && new_stream != 0);
+            assert_eq!(outcome.calls.load(Ordering::SeqCst), 1);
+
+            // The recreated stream still reports stats through the shared gate.
+            let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
+            let offset = ingest_ffi_ipc_batch(new_stream, batch_ipc_bytes(&batch)).await?;
+            flush_ffi_stream(new_stream).await?;
+            {
+                let events = lock(&rec_ref.events);
+                assert_struct_size(&events);
+                assert_eq!(count_kind(&events, CStreamStatKind::BATCH_SENT, offset), 1);
+                assert_eq!(count_kind(&events, CStreamStatKind::BATCH_ACKED, offset), 1);
+            }
+            let mut free_done = free_stream_on_thread(new_stream);
+            wait_free(
+                &mut free_done,
+                "free of the recreated stream did not return",
+            )
+            .await;
+            free_sdk(sdk).await;
+            drop(unsafe { Box::from_raw(rec) });
+            Ok(())
+        }
+
+        /// Copy recreates keep the stats callback and return freeable handles.
+        #[tokio::test]
+        async fn ffi_stats_copy_recreate_reports_and_frees(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            for asynchronous in [false, true] {
+                let (_mock_server, server_url) = start_mock_flight_server().await?;
+                let schema = create_test_arrow_schema();
+                let rec = Box::into_raw(Box::new(StatsRecorder::default()));
+                let rec_ref = unsafe { &*rec };
+                let (sdk, source) = create_ffi_stream_with(
+                    server_url,
+                    Arc::clone(&schema),
+                    empty_headers,
+                    stats_options(rec.cast()),
+                )
+                .await
+                .map_err(|e| e.0)?;
+
+                let foreign_batch =
+                    create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("source")]);
+                let (array, schema_ffi) = exported_counting_batch(
+                    foreign_batch,
+                    Arc::new(AtomicUsize::new(0)),
+                    Arc::new(AtomicUsize::new(0)),
+                );
+                ingest_ffi_batch(source, array, schema_ffi).await?;
+                flush_ffi_stream(source).await?;
+                close_ffi_stream(source).await?;
+
+                let recreated = if asynchronous {
+                    let mut recorder = Recorder::new();
+                    let mut result = async_scheduling_result();
+                    assert!(zerobus_sdk_recreate_arrow_stream_with_copy_async(
+                        sdk as *mut _,
+                        source as *mut _,
+                        Some(record_arrow_create_outcome),
+                        recorder.user_data,
+                        &mut result,
+                    ));
+                    assert_scheduled(&result);
+                    let outcome = next_outcome(&mut recorder.receiver).await;
+                    assert_eq!(recorder.calls.load(Ordering::SeqCst), 1);
+                    assert!(outcome.success && !outcome.is_retryable);
+                    assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
+                    let ArrowAsyncValue::Stream(stream) = outcome.value else {
+                        panic!("expected recreated stream")
+                    };
+                    stream
+                } else {
+                    let (stream, success, retryable, code, message) =
+                        tokio::task::spawn_blocking(move || {
+                            let mut result = async_scheduling_result();
+                            let stream = zerobus_sdk_recreate_arrow_stream_with_copy(
+                                sdk as *mut _,
+                                source as *mut _,
+                                &mut result,
+                            );
+                            let message = take_arrow_error_message(&mut result);
+                            (
+                                stream as usize,
+                                result.success,
+                                result.is_retryable,
+                                result.error_code,
+                                message,
+                            )
+                        })
+                        .await?;
+                    assert!(success, "{message:?}");
+                    assert!(!retryable);
+                    assert_eq!(code, ZEROBUS_ERROR_NONE);
+                    assert_ne!(stream, 0);
+                    stream
+                };
+
+                let mut source_free = free_stream_on_thread(source);
+                wait_free(&mut source_free, "copy recreate source free failed").await;
+                let before = lock(&rec_ref.events).len();
+                let batch =
+                    create_test_record_batch(Arc::clone(&schema), vec![2], vec![Some("recreated")]);
+                let offset = ingest_ffi_ipc_batch(recreated, batch_ipc_bytes(&batch)).await?;
+                flush_ffi_stream(recreated).await?;
+                {
+                    let events = lock(&rec_ref.events);
+                    let recreated_events = &events[before..];
+                    assert_struct_size(recreated_events);
+                    assert_eq!(
+                        count_kind(recreated_events, CStreamStatKind::BATCH_SENT, offset),
+                        1,
+                        "the copy-recreated stream must report a sent stat"
+                    );
+                    assert_eq!(
+                        count_kind(recreated_events, CStreamStatKind::BATCH_ACKED, offset),
+                        1,
+                        "the copy-recreated stream must report an acked stat"
+                    );
+                }
+                let mut recreated_free = free_stream_on_thread(recreated);
+                wait_free(&mut recreated_free, "copy-recreated stream free failed").await;
+                free_sdk(sdk).await;
+                drop(unsafe { Box::from_raw(rec) });
+            }
+            Ok(())
+        }
+    }
+
     /// Schedules `zerobus_sdk_create_arrow_stream_with_auth_async` with a
     /// headers-provider auth and returns the recorder of its callback.
     fn schedule_create_with_auth_recorded(
@@ -4348,5 +4923,73 @@ mod ffi_async_tests {
             free_sdk(sdk).await;
         }
         Ok(())
+    }
+
+    /// Arrow stats through their own getter: the acked offset, the same
+    /// values after close, and a recreated handle.
+    #[tokio::test]
+    async fn ffi_stats_arrow_getter_follows_ack_close_and_recreate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The mock acks each batch on its own; the binding keeps it alive.
+        let (_mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let (sdk, source) = match create_ffi_stream_with(
+            server_url,
+            Arc::clone(&schema),
+            empty_headers,
+            default_arrow_options(),
+        )
+        .await
+        {
+            Ok(handles) => handles,
+            Err((message, _, _)) => panic!("create failed: {message}"),
+        };
+
+        let batch =
+            create_test_record_batch(Arc::clone(&schema), (0..10).collect(), vec![Some("x"); 10]);
+        let offset = ingest_ffi_ipc_batch(source, batch_ipc_bytes(&batch)).await?;
+        flush_ffi_stream(source).await?;
+        let acked = arrow_stats(source).await;
+        assert_eq!(acked, (0, true, offset, false));
+
+        close_ffi_stream(source).await?;
+        assert_eq!(arrow_stats(source).await, acked);
+
+        // The recreated handle has its own reader and reports no error.
+        let (new_stream, success, retryable, code, _) = recreate_sync(sdk, source).await;
+        assert!(success && !retryable && code == ZEROBUS_ERROR_NONE && new_stream != 0);
+        assert_eq!(arrow_stats(new_stream).await, (0, false, 0, false));
+
+        tokio::task::spawn_blocking(move || {
+            zerobus_ffi::zerobus_arrow_stream_free(new_stream as *mut CArrowStream)
+        })
+        .await?;
+        free_ffi_handles(sdk, source).await;
+        Ok(())
+    }
+
+    /// Reads (records in flight, has acked, last acked offset, has error).
+    async fn arrow_stats(stream: usize) -> (u64, bool, i64, bool) {
+        use zerobus_ffi::{zerobus_arrow_stream_get_stats, CStreamStats};
+        tokio::task::spawn_blocking(move || {
+            let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+            stats.struct_size = std::mem::size_of::<CStreamStats>();
+            let mut result = async_scheduling_result();
+            let ok = zerobus_arrow_stream_get_stats(
+                stream as *mut CArrowStream,
+                &mut stats,
+                &mut result,
+            );
+            assert!(ok, "get failed with error code {}", result.error_code);
+            zerobus_ffi::zerobus_free_error_message(result.error_message);
+            (
+                stats.records_in_flight,
+                stats.has_last_acked_offset,
+                stats.last_acked_offset,
+                stats.has_last_error,
+            )
+        })
+        .await
+        .unwrap()
     }
 }

@@ -119,7 +119,8 @@
 
 ### Internal Changes
 
-- Added an internal submit-order queue and ordered flush and close for native async Arrow calls.
+- Added an internal submit-order queue and ordered flush and close for native async Arrow
+  calls, and a submit-order queue and ordered flush for native async gRPC calls.
 
 - Added a JNI accessor, `nativeThrowTerminalCause`, that reads a failed stream's terminal
   cause. It is backed by two internal getters, `ZerobusStream::published_error()` and the

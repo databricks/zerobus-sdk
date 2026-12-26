@@ -70,6 +70,9 @@
   blocking, also from a callback. PAT is not supported for Arrow streams.
 - Added `zerobus_set_log_callback` to route native logs to a callback with a
   configurable level.
+- Added an Arrow stream stats callback (Beta) that reports batches handed to
+  the transport, acknowledgments and automatic reconnects. Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for the event's size query.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -147,6 +150,12 @@
   it, and the server drops a non-ASCII `user-agent`. A blank value means no
   producer id, and the last call wins. A null value is a no-op and keeps the
   earlier id.
+
+- Added stream stats snapshots (Beta) for gRPC, Arrow and persistent streams.
+  `zerobus_persistent_stream_get_stats` needs the `eos` feature. The minimum
+  `CStreamStats.struct_size` is 80 bytes on 64-bit targets, the end of
+  `reserved0`. On success, bytes beyond `sizeof(CStreamStats)`, up to
+  `struct_size`, are set to zero.
 
 ### Bug Fixes
 
@@ -276,6 +285,20 @@
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
 
 ### Behavior Changes
+
+- Sequential async gRPC calls on one stream are admitted in submission order, as the
+  Arrow async calls are. This covers `zerobus_stream_ingest_{json,proto}_record_async`,
+  `zerobus_stream_ingest_{json,proto}_records_async` and `zerobus_stream_flush_async`.
+  Offsets follow the call order, and an async flush covers every earlier async ingest
+  that succeeded. Callbacks can run in a different order. The flush's `flush_timeout_ms`
+  budget now also covers its wait for that turn, so a flush queued behind a slow earlier
+  call can time out sooner. It then fails with the flush timeout, or with the stream's
+  own error if the stream has failed. `zerobus_stream_wait_for_offset_async` and
+  `zerobus_stream_close_async` take no turn. Synchronous calls and the `*_nowait`
+  ingests are unchanged and take no turn.
+  Migration: raise `flush_timeout_ms` if an async flush queues behind slow async calls.
+  Calls that overlap have no defined order; wait for the callback of each async call
+  before a call that must come after it.
 
 - Already scheduled async Arrow operations keep the stream alive after
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
@@ -414,6 +437,13 @@
   for `zerobus_ffi_struct_size`, and `zerobus_set_log_callback`. Its optional
   `free_user_data` hook releases owned data after the last delivery or when
   registration fails.
+- Added the `stats_callback` and `stats_user_data` fields of
+  `CArrowStreamConfigurationOptions`, `CStreamStatCallback`, `CStreamStat`,
+  `CStreamStatKind`, and `CReconnectReason` (Beta). Added
+  `ZEROBUS_STRUCT_STREAM_STAT` for `zerobus_ffi_struct_size`. The `zerobus.h`
+  change is additive. An Arrow options `struct_size` that ends inside a stats pointer
+  field fails stream creation with non-retryable
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
@@ -492,3 +522,10 @@
   creation with a non-retryable error. The struct ends at `reserved0`, with no
   tail padding.
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
+
+- Added `CStreamStats` (Beta), `ZEROBUS_STRUCT_STREAM_STATS`,
+  `zerobus_stream_get_stats`, `zerobus_arrow_stream_get_stats` and
+  `zerobus_persistent_stream_get_stats` (`eos`, under `ZEROBUS_EOS`). The minimum
+  `struct_size` is 80 bytes on 64-bit targets, the end of `reserved0`. On
+  success, bytes beyond `sizeof(CStreamStats)`, up to `struct_size`, are set to
+  zero.
