@@ -498,7 +498,8 @@ internal static partial class NativeMethods
             $"The loaded zerobus_ffi native library does not export {export}: {exception.Message}. {feature} needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
             isRetryable: false,
             ZerobusErrorCode.InvalidArgument,
-            null);
+            grpcCode: null,
+            innerException: exception);
 
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 
@@ -926,6 +927,10 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_is_closed")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool ArrowStreamIsClosed(IntPtr stream);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_stats")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ArrowStreamGetStats(IntPtr stream, ref CStreamStats output, ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_free")]
     public static extern void ArrowStreamFree(IntPtr stream);

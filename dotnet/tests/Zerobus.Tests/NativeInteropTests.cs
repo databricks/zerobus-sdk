@@ -507,9 +507,10 @@ public class NativeInteropTests
     [Test]
     public void RequiresNewerFfi_NamesExportFeatureAndVersion()
     {
-        var ex = NativeMethods.RequiresNewerFfi(
-            "zerobus_stream_get_stats", "GetStats", new EntryPointNotFoundException("missing"));
+        var missing = new EntryPointNotFoundException("missing");
+        var ex = NativeMethods.RequiresNewerFfi("zerobus_stream_get_stats", "GetStats", missing);
 
+        Assert.That(ex.InnerException, Is.SameAs(missing));
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.IsRetryable, Is.False);
         Assert.That(ex.GrpcCode, Is.Null);

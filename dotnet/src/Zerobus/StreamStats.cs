@@ -2,7 +2,8 @@ namespace Databricks.Zerobus;
 
 /// <summary>
 /// (Beta) A snapshot of a stream's counters, returned by
-/// <see cref="ZerobusStream.GetStats"/> and <see cref="TypedZerobusStream.GetStats"/>.
+/// <see cref="ZerobusStream.GetStats"/>, <see cref="TypedZerobusStream.GetStats"/> and
+/// <see cref="ZerobusArrowStream.GetStats"/>.
 /// </summary>
 /// <remarks>
 /// Each field is read separately, so a snapshot taken during ingest or
@@ -19,7 +20,10 @@ public sealed class StreamStats
         LastError = lastError;
     }
 
-    /// <summary>Records accepted by ingest and not yet acknowledged, counted per record.</summary>
+    /// <summary>
+    /// Records accepted by ingest and not yet acknowledged, counted per record. For an Arrow
+    /// stream this counts rows.
+    /// </summary>
     public ulong RecordsInFlight { get; }
 
     /// <summary>

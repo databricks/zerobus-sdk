@@ -610,7 +610,8 @@ Returns a `StreamStats` snapshot of the stream counters: `RecordsInFlight`,
 not consume data. It works after `Close()` until the stream is disposed. While a
 `Close()` is pending, `GetStats` waits until it ends. Each field is read
 separately, so a snapshot taken during ingest can mix values from slightly
-different moments. This API is Beta and can change in a minor release.
+different moments. `ZerobusArrowStream` has the same method; there `RecordsInFlight`
+counts rows. This API is Beta and can change in a minor release.
 
 ```csharp
 foreach (var record in records)
@@ -982,6 +983,8 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
   fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
   unacknowledged batches. Batches that reached the server before the failure can be written twice
   by the replay.
+- `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
+  `RecordsInFlight` counts rows, not batches.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.

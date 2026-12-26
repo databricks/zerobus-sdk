@@ -52,6 +52,21 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public bool IsClosed() => WithReadLock(NativeArrowInterop.IsClosed);
 
     /// <summary>
+    /// (Beta) Returns a snapshot of the stream's counters.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="StreamStats.RecordsInFlight"/> counts rows for an Arrow stream: the rows of
+    /// every batch accepted by ingest and not yet acknowledged. Each call takes a new snapshot
+    /// and does not consume data. It does not wait for the server. It works after
+    /// <see cref="Close()"/> until the stream is disposed, and waits while a close is pending.
+    /// Safe to call from any thread, including during ingest. This API is Beta and can change
+    /// in a minor release.
+    /// </remarks>
+    /// <exception cref="ZerobusException">Thrown if the native library cannot read the counters.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    public StreamStats GetStats() => WithReadLock(NativeArrowInterop.GetStats);
+
+    /// <summary>
     /// Queues one Apache.Arrow record batch and returns its offset. The SDK writes the batch as an
     /// Arrow IPC stream, so the caller can reuse or dispose the batch after this call returns.
     /// </summary>

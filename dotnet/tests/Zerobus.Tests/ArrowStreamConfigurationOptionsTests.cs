@@ -54,7 +54,8 @@ public class ArrowStreamConfigurationOptionsTests
             });
             AssertRequiresNewerFfi(ex!, useAsync
                 ? "zerobus_sdk_create_arrow_stream_with_auth_async"
-                : "zerobus_sdk_create_arrow_stream_with_auth");
+                : "zerobus_sdk_create_arrow_stream_with_auth",
+                useAsync ? "CreateArrowStreamAsync" : "CreateArrowStream");
             Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
         }
         finally
@@ -78,7 +79,15 @@ public class ArrowStreamConfigurationOptionsTests
                 "close" => NativeArrowInterop.CloseAsync(IntPtr.Zero),
                 _ => (Task)NativeArrowInterop.GetUnackedBatchesAsync(IntPtr.Zero),
             });
-            AssertRequiresNewerFfi(ex!, $"zerobus_arrow_stream_{operation}_async");
+            var method = operation switch
+            {
+                "ingest_batch" => "IngestBatchAsync",
+                "wait_for_offset" => "WaitForOffsetAsync",
+                "flush" => "FlushAsync",
+                "close" => "CloseAsync",
+                _ => "GetUnackedBatchesAsync",
+            };
+            AssertRequiresNewerFfi(ex!, $"zerobus_arrow_stream_{operation}_async", method);
         }
         finally
         {
@@ -86,15 +95,43 @@ public class ArrowStreamConfigurationOptionsTests
         }
     }
 
-    private static void AssertRequiresNewerFfi(ZerobusException ex, string export)
+    [Test]
+    public void GetStats_MissingExport_ReportsRequiredFfi()
+    {
+        using var stream = new ZerobusArrowStream(new IntPtr(1));
+        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        try
+        {
+            NativeArrowInterop.BeforeGetStatsForTest = () => throw new EntryPointNotFoundException("missing");
+            var ex = Assert.Throws<ZerobusException>(() => stream.GetStats());
+            AssertRequiresNewerFfi(ex!, "zerobus_arrow_stream_get_stats", "GetStats");
+        }
+        finally
+        {
+            NativeArrowInterop.BeforeGetStatsForTest = null;
+            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+        }
+    }
+
+    private static void AssertRequiresNewerFfi(ZerobusException ex, string export, string method)
     {
         Assert.That(ex.IsRetryable, Is.False);
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.GrpcCode, Is.Null);
         Assert.That(ex.Message, Does.Contain($"does not export {export}:")
-            .And.Contain($"zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+            .And.Contain($"{method} needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+        Assert.That(ex.InnerException, Is.TypeOf<EntryPointNotFoundException>());
     }
 #endif
+
+    [Test]
+    public void GetStats_NullStream_ThrowsInvalidPointer()
+    {
+        var ex = Assert.Throws<ZerobusException>(() => NativeArrowInterop.GetStats(IntPtr.Zero));
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidPointer));
+        Assert.That(ex.IsRetryable, Is.False);
+    }
 
     [Test]
     public void InvalidCreateInput_ThrowsAtCall(
@@ -193,6 +230,7 @@ public class ArrowStreamConfigurationOptionsTests
         Assert.Throws<ObjectDisposedException>(() => stream.Close());
         Assert.Throws<ObjectDisposedException>(() => stream.GetUnackedIpcBatches());
         Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
+        Assert.Throws<ObjectDisposedException>(() => stream.GetStats());
         Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestIpcBatchAsync(SchemaBytes));
         Assert.Throws<ObjectDisposedException>(() => _ = stream.FlushAsync());
         Assert.Throws<ObjectDisposedException>(() => _ = stream.WaitForOffsetAsync(0));
