@@ -104,7 +104,6 @@ public class ArrowStreamConfigurationOptionsTests
         string method)
     {
         using var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
         using var batch = ArrowBatchTests.TestBatch();
         try
         {
@@ -123,7 +122,7 @@ public class ArrowStreamConfigurationOptionsTests
         finally
         {
             NativeArrowInterop.BeforeAsyncScheduleForTest = null;
-            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+            ClearNativeHandle(stream); // This test has no native handle.
         }
     }
 
@@ -131,7 +130,6 @@ public class ArrowStreamConfigurationOptionsTests
     public void GetStats_MissingExport_ReportsRequiredFfi()
     {
         using var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", BindingFlags.Instance | BindingFlags.NonPublic)!;
         try
         {
             NativeArrowInterop.BeforeGetStatsForTest = () => throw new EntryPointNotFoundException("missing");
@@ -141,8 +139,15 @@ public class ArrowStreamConfigurationOptionsTests
         finally
         {
             NativeArrowInterop.BeforeGetStatsForTest = null;
-            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+            ClearNativeHandle(stream); // This test has no native handle.
         }
+    }
+
+    private static void ClearNativeHandle(ZerobusArrowStream stream)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        typeof(StreamLifetime).GetField("_ptr", flags)!.SetValue(lifetime, IntPtr.Zero);
     }
 
     private static void AssertRequiresNewerFfi(ZerobusException ex, string export, string method)
@@ -295,20 +300,19 @@ public class ArrowStreamConfigurationOptionsTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
-        var disposed = typeof(ZerobusArrowStream).GetField("_disposed", flags)!;
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
+        var disposed = typeof(StreamLifetime).GetField("_disposed", flags)!;
         var operation = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource();
         try
         {
-            var run = typeof(ZerobusArrowStream).GetMethods(flags).Single(m => m.Name == "RunAsync" && m.IsGenericMethod);
-            Func<IntPtr, Task<long>> start = _ => operation.Task;
-            var wait = (Task<long>)run.MakeGenericMethod(typeof(long)).Invoke(stream, [start, cts.Token, null])!;
+            var wait = lifetime.RunCancelableAsync(_ => operation.Task, cts.Token);
             cts.Cancel();
             Assert.CatchAsync<OperationCanceledException>(async () => await wait);
-            ptr.SetValue(stream, IntPtr.Zero); // This test has no native handle.
+            ptr.SetValue(lifetime, IntPtr.Zero); // This test has no native handle.
             var dispose = useAsync ? stream.DisposeAsync().AsTask() : Task.Run(stream.Dispose);
-            Assert.That(SpinWait.SpinUntil(() => (int)disposed.GetValue(stream)! == 1, TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(SpinWait.SpinUntil(() => (int)disposed.GetValue(lifetime)! == 1, TimeSpan.FromSeconds(10)), Is.True);
             Assert.That(dispose.IsCompleted, Is.False);
             operation.SetResult(0);
             await dispose.WaitAsync(TimeSpan.FromSeconds(10));
@@ -316,7 +320,7 @@ public class ArrowStreamConfigurationOptionsTests
         finally
         {
             operation.TrySetResult(0);
-            ptr.SetValue(stream, IntPtr.Zero);
+            ptr.SetValue(lifetime, IntPtr.Zero);
             await stream.DisposeAsync();
         }
     }
@@ -326,9 +330,10 @@ public class ArrowStreamConfigurationOptionsTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream).GetField("_lifetime", flags)!.GetValue(stream)!;
+        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
         var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(ZerobusArrowStream).GetField("_pendingClose", flags)!.SetValue(stream, pending.Task);
+        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
         using var cts = new CancellationTokenSource();
         try
         {
@@ -343,7 +348,7 @@ public class ArrowStreamConfigurationOptionsTests
         }
         finally
         {
-            ptr.SetValue(stream, IntPtr.Zero);
+            ptr.SetValue(lifetime, IntPtr.Zero);
             pending.TrySetResult();
             await stream.DisposeAsync();
         }
