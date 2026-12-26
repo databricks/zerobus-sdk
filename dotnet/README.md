@@ -795,13 +795,14 @@ public sealed class SchemaFetchOptions
   and HTTP 5xx except 501. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
 - `Timeout` applies to each HTTP request. `FetchAsync` sends two requests, so it can
   take up to twice the timeout: 60 seconds by default. It must be greater than zero and at most
-  4,294,967,295 milliseconds. A value below 1 ms rounds up to 1 ms. Otherwise,
+  4,294,967,295 milliseconds. A fraction rounds up to the next whole millisecond. Otherwise,
   `FetchAsync` throws `ArgumentOutOfRangeException` at the call.
 - `FetchAsync` throws `ArgumentNullException` for a null argument, `ArgumentException` for
   a NUL character or an empty client ID or secret, at the call.
-- `FetchAsync` needs zerobus-ffi 2.0.0 or later. With an older native library it
-  throws a non-retryable `ZerobusException` (`InvalidArgument`) at the call that
-  names the required version.
+- `FetchAsync` needs zerobus-ffi 2.0.0 or later. An older native library fails the
+  ABI version check first with a non-retryable `ZerobusException` at the call. A
+  library that passes it but lacks the export gets a non-retryable
+  `ZerobusException` (`InvalidArgument`) that names the required FFI version.
 - Cancellation ends the task with `OperationCanceledException`. A token that is already
   canceled starts no native work. Cancellation does not stop the HTTP requests. A schema
   that the fetch delivers after cancellation is disposed by the SDK.
@@ -1310,7 +1311,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
-    ├── ProtoDynamic/                          # Protobuf from table JSON
+    ├── ProtoDynamic/                          # Protobuf schema fetched from Unity Catalog
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)

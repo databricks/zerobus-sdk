@@ -27,7 +27,7 @@ public sealed class ProtoSchema : IDisposable
 #endif
 
     /// <summary>
-    /// Fetches the schema of a Unity Catalog table and builds a schema from it.
+    /// Fetches the schema of a Unity Catalog table and builds its protobuf descriptor.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -68,7 +68,8 @@ public sealed class ProtoSchema : IDisposable
     /// </exception>
     /// <exception cref="ZerobusException">
     /// The returned task reports a fetch or conversion failure. Thrown at the call, not retryable,
-    /// when the loaded native library is older than zerobus-ffi 2.0.0 and has no fetch export.
+    /// when the loaded native library fails the ABI version check, or passes it but has no fetch
+    /// export (the message names zerobus-ffi 2.0.0).
     /// </exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the task is canceled and the HTTP requests continue.</exception>
     public static Task<ProtoSchema> FetchAsync(
