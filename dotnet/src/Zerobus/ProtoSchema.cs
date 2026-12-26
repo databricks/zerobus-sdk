@@ -99,10 +99,10 @@ public sealed class ProtoSchema : IDisposable
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(clientSecret);
-        ThrowIfContainsNul(workspaceUrl, nameof(workspaceUrl), "workspace URL");
-        ThrowIfContainsNul(tableName, nameof(tableName), "table name");
-        ThrowIfContainsNul(clientId, nameof(clientId), "client ID");
-        ThrowIfContainsNul(clientSecret, nameof(clientSecret), "client secret");
+        ZerobusSdk.ThrowIfHasNul(workspaceUrl, nameof(workspaceUrl));
+        ZerobusSdk.ThrowIfHasNul(tableName, nameof(tableName), "TableName");
+        ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
+        ZerobusSdk.ThrowIfHasNul(clientSecret, nameof(clientSecret));
         var timeoutMs = ToTimeoutMilliseconds(options?.Timeout);
 
         if (cancellationToken.IsCancellationRequested)
@@ -292,9 +292,9 @@ public sealed class ProtoSchema : IDisposable
         }
     }
 
-    private static void ThrowIfContainsNul(string value, string paramName, string subject = "JSON")
+    private static void ThrowIfContainsNul(string value, string paramName)
     {
         if (value.Contains('\0'))
-            throw new ArgumentException($"The {subject} contains a NUL character.", paramName);
+            throw new ArgumentException("The JSON contains a NUL character.", paramName);
     }
 }

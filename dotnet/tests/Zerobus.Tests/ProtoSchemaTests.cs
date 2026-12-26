@@ -97,12 +97,16 @@ public class ProtoSchemaTests
 
         Assert.That(Assert.Throws<ArgumentException>(() =>
             ProtoSchema.FetchAsync(FetchWorkspaceUrl + '\0', FetchTableName, "id", "secret"))!.ParamName, Is.EqualTo("workspaceUrl"));
-        Assert.That(Assert.Throws<ArgumentException>(() =>
-            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName + '\0', "id", "secret"))!.ParamName, Is.EqualTo("tableName"));
+        var tableNul = Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName + '\0', "id", "secret"))!;
+        Assert.That(tableNul.ParamName, Is.EqualTo("tableName"));
+        Assert.That(tableNul.Message, Does.StartWith("TableName must not contain a NUL character."));
         Assert.That(Assert.Throws<ArgumentException>(() =>
             ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id\0", "secret"))!.ParamName, Is.EqualTo("clientId"));
-        Assert.That(Assert.Throws<ArgumentException>(() =>
-            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "sec\0ret"))!.ParamName, Is.EqualTo("clientSecret"));
+        var secretNul = Assert.Throws<ArgumentException>(() =>
+            ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "id", "sec\0ret"))!;
+        Assert.That(secretNul.ParamName, Is.EqualTo("clientSecret"));
+        Assert.That(secretNul.Message, Does.StartWith("Value must not contain a NUL character."));
 
         Assert.That(Assert.Throws<ArgumentException>(() =>
             ProtoSchema.FetchAsync(FetchWorkspaceUrl, FetchTableName, "", "secret"))!.ParamName, Is.EqualTo("clientId"));
