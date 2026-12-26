@@ -59,6 +59,27 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public bool IsClosed() => WithReadLock(NativeArrowInterop.IsClosed);
 
     /// <summary>
+    /// (Beta) Returns a snapshot of the stream's counters.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="StreamStats.RecordsInFlight"/> counts rows, not batches: the rows accepted by
+    /// ingest and not yet acknowledged. Counting starts when a batch is admitted, not when it
+    /// reaches the wire. A partially acknowledged batch counts only its unacknowledged rows.
+    /// Each call takes a new snapshot and does not consume data. It does not wait for the
+    /// server. It works after <see cref="Close()"/> until the stream is disposed, and waits
+    /// while a close is pending. You can call it from any thread during ingest. A stream made
+    /// by <c>RecreateStream</c> has its own counters, which start again; its
+    /// <see cref="StreamStats.RecordsInFlight"/> includes the replayed rows. This API is Beta
+    /// and can change in a minor release.
+    /// </remarks>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the native library cannot read the counters, or a recreate has claimed the
+    /// stream (InvalidState).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    public StreamStats GetStats() => WithReadLock(NativeArrowInterop.GetStats);
+
+    /// <summary>
     /// Queues one Apache.Arrow record batch and returns its offset. The SDK writes the batch as an
     /// Arrow IPC stream, so the caller can reuse or dispose the batch after this call returns.
     /// </summary>
@@ -130,7 +151,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             return RunAsync(
                 ptr =>
                 {
-                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes); }
+                    try { return NativeArrowInterop.IngestBatchAsync(ptr, ipc.WrittenBytes, nameof(IngestBatchAsync)); }
                     finally { ipc.Dispose(); }
                 },
                 cancellationToken, ipc);
@@ -179,7 +200,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// the batch may still be queued, so a retry can send it twice.
     /// </exception>
     public Task<long> IngestIpcBatchAsync(ReadOnlyMemory<byte> ipc, CancellationToken cancellationToken = default) =>
-        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc), cancellationToken);
+        RunAsync(ptr => NativeArrowInterop.IngestBatchAsync(ptr, ipc, nameof(IngestIpcBatchAsync)), cancellationToken);
 
     /// <summary>
     /// Waits until the server acknowledges the batch at <paramref name="offset"/>.
@@ -341,7 +362,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<byte[][]> GetUnackedIpcBatchesAsync(CancellationToken cancellationToken = default) =>
-        RunAsync(NativeArrowInterop.GetUnackedBatchesAsync, cancellationToken);
+        GetUnackedIpcBatchesAsync(nameof(GetUnackedIpcBatchesAsync), cancellationToken);
+
+    // The feature is the public method name that a missing-export error reports.
+    private Task<byte[][]> GetUnackedIpcBatchesAsync(string feature, CancellationToken cancellationToken) =>
+        RunAsync(ptr => NativeArrowInterop.GetUnackedBatchesAsync(ptr, feature), cancellationToken);
 
     /// <summary>
     /// Returns the unacknowledged batches of a closed or failed stream as Apache.Arrow record batches.
@@ -374,7 +399,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<RecordBatch[]> GetUnackedBatchesAsync(CancellationToken cancellationToken = default) =>
-        ToBatchesAsync(GetUnackedIpcBatchesAsync(cancellationToken));
+        ToBatchesAsync(GetUnackedIpcBatchesAsync(nameof(GetUnackedBatchesAsync), cancellationToken));
 
     private static async Task<RecordBatch[]> ToBatchesAsync(Task<byte[][]> ipcBatches) =>
         ToBatches(await ipcBatches.ConfigureAwait(false));

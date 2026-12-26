@@ -39,6 +39,12 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         return _innerStream.IsClosed();
     }
 
+    /// <inheritdoc cref="ZerobusStream.GetStats"/>
+    public StreamStats GetStats()
+    {
+        return _innerStream.GetStats();
+    }
+
     /// <inheritdoc cref="ZerobusStream.WaitForOffset"/>
     public void WaitForOffset(long offset)
     {

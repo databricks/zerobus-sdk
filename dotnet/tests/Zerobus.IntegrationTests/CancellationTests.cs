@@ -352,7 +352,7 @@ public class CancellationTests : IntegrationTestBase
         Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
         var join = stream.CloseAsync();
         var ingest = stream.IngestRecordAsync("after-close"u8.ToArray());
-        Task[] syncCalls = [Task.Run(stream.IsClosed), Task.Run(stream.Flush)];
+        Task[] syncCalls = [Task.Run(stream.IsClosed), Task.Run(stream.Flush), Task.Run(stream.GetStats)];
         await Task.Delay(300);
         Assert.That(join.IsCompleted, Is.False, "async close must join the sync close");
         Assert.That(ingest.IsCompleted, Is.False, "ingest must wait for the sync close");

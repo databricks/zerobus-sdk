@@ -49,6 +49,17 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 // Wait once for the entire batch to be acknowledged.
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
+
+// Read a snapshot of the stream counters.
+var stats = stream.GetStats();
+Console.WriteLine(
+    $"Stream stats: {stats.RecordsInFlight} records in flight, "
+    + $"last acked offset {stats.LastAckedOffset?.ToString() ?? "none"}, {stats.Reconnects} reconnects");
+if (stats.LastError is { } error)
+{
+    Console.WriteLine($"Last stream error: {error.Message}");
+}
+
 stream.Dispose(); // Drain pending callbacks before reading their count.
 Console.WriteLine($"Flush completed; received {ackCallback.AckCount} ack callback(s) for the batch.");
 
