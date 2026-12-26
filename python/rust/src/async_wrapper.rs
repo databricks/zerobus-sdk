@@ -9,8 +9,8 @@ use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
-    PersistentStream as RustPersistentStream, StreamBuilder, ZerobusSdk as RustSdk,
-    ZerobusStream as RustStream,
+    PersistentStream as RustPersistentStream, StreamBuilder, StreamStatsReader,
+    ZerobusSdk as RustSdk, ZerobusStream as RustStream,
 };
 
 use crate::arrow;
@@ -21,6 +21,7 @@ use crate::common::{
     map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
+use crate::stats::{self, StreamStats};
 use crate::unary::{build_unary_client_async, UnaryAuthArgs, UnaryClientOptions};
 
 // =============================================================================
@@ -97,6 +98,7 @@ impl PyAckFuture {
 #[pyclass]
 pub struct ZerobusStream {
     pub(crate) inner: Arc<RwLock<RustStream>>,
+    stats_reader: StreamStatsReader,
     format: RecordFormat,
     /// For a federated stream, a strong reference to the IdP callback holder (the
     /// native supplier holds only a weak one). Exposed to the cyclic GC via
@@ -268,6 +270,14 @@ impl ZerobusStream {
         })
     }
 
+    /// (Beta) Returns a snapshot of the stream's counters.
+    ///
+    /// Doesn't wait on the stream: it can be called from any thread, while `flush()` or
+    /// `close()` runs, and after the stream is closed, when it reports the last values.
+    fn stats(&self, py: Python<'_>) -> PyResult<StreamStats> {
+        stats::snapshot(py, &self.stats_reader)
+    }
+
     /// Get unacknowledged records
     fn get_unacked_records<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = self.inner.clone();
@@ -316,6 +326,7 @@ impl ZerobusStream {
 #[pyclass(name = "PersistentStream")]
 pub struct PersistentStream {
     inner: Arc<RwLock<RustPersistentStream>>,
+    stats_reader: StreamStatsReader,
     format: RecordFormat,
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
@@ -336,6 +347,14 @@ impl PersistentStream {
     #[getter]
     fn resume_watermark(&self) -> Option<i64> {
         self.resume_watermark
+    }
+
+    /// (Beta) Returns a snapshot of the stream's counters.
+    ///
+    /// Doesn't wait on the stream: it can be called from any thread, while `flush()` or
+    /// `close()` runs, and after the stream is closed, when it reports the last values.
+    fn stats(&self, py: Python<'_>) -> PyResult<StreamStats> {
+        stats::snapshot(py, &self.stats_reader)
     }
 
     /// Whether the stream is closed. A close that is in progress counts as closed.
@@ -497,6 +516,7 @@ impl ZerobusSdk {
             let builder = apply_grpc_options(builder, &opts)?;
             let stream = builder.build().await.map_err(map_error)?;
             Ok(ZerobusStream {
+                stats_reader: stream.stats_reader(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
                 idp_holder: None,
@@ -527,6 +547,7 @@ impl ZerobusSdk {
             let builder = apply_grpc_options(builder, &opts)?;
             let stream = builder.build().await.map_err(map_error)?;
             Ok(ZerobusStream {
+                stats_reader: stream.stats_reader(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
                 idp_holder: None,
@@ -556,6 +577,7 @@ impl ZerobusSdk {
             let builder = apply_grpc_options(builder, &opts)?;
             let stream = builder.build().await.map_err(map_error)?;
             Ok(ZerobusStream {
+                stats_reader: stream.stats_reader(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
                 idp_holder: None,
@@ -609,6 +631,7 @@ impl ZerobusSdk {
             let builder = apply_grpc_options(builder, &opts)?;
             let stream = builder.build().await.map_err(map_error)?;
             Ok(ZerobusStream {
+                stats_reader: stream.stats_reader(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
                 idp_holder: Some(idp_holder),
@@ -668,6 +691,7 @@ impl ZerobusSdk {
                 .await
                 .map_err(map_error)?;
             Ok(PersistentStream {
+                stats_reader: stream.stats_reader(),
                 stream_id: stream.stream_id().map(str::to_owned),
                 resume_watermark: stream.resume_watermark(),
                 inner: Arc::new(RwLock::new(stream)),
@@ -749,6 +773,7 @@ impl ZerobusSdk {
                 .map_err(map_error)?;
 
             Ok(ZerobusStream {
+                stats_reader: new_stream.stats_reader(),
                 inner: Arc::new(RwLock::new(new_stream)),
                 format,
                 idp_holder,

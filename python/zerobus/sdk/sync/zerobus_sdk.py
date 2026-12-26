@@ -138,6 +138,14 @@ class ZerobusStream:
         """Close the stream."""
         return self._inner.close()
 
+    def stats(self) -> "_core.StreamStats":
+        """(Beta) Return a snapshot of the stream's counters as a ``StreamStats``.
+
+        Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+        ``close()`` runs, and after the stream is closed, when it reports the last values.
+        """
+        return self._inner.stats()
+
     def get_unacked_records(self) -> Iterator[bytes]:
         """
         Get iterator of unacknowledged records.
@@ -225,6 +233,14 @@ class ZerobusArrowStream:
     def is_closed(self) -> bool:
         """Check if the stream has been closed."""
         return self._inner.is_closed
+
+    def stats(self) -> "_core.StreamStats":
+        """(Beta) Return a snapshot of the stream's counters as a ``StreamStats``.
+
+        Doesn't wait on the stream: it can be called from any thread, while ``flush()`` or
+        ``close()`` runs, and after the stream is closed, when it reports the last values.
+        """
+        return self._inner.stats()
 
     @property
     def table_name(self) -> str:
@@ -580,6 +596,8 @@ HeadersProvider = _core.HeadersProvider
 RecordType = _core.RecordType
 StreamConfigurationOptions = _core.StreamConfigurationOptions
 TableProperties = _core.TableProperties
+StreamStats = _core.StreamStats
+LastStreamError = _core.LastStreamError
 AckCallback = _core.AckCallback
 ZerobusException = _core.ZerobusException
 NonRetriableException = _core.NonRetriableException
@@ -593,6 +611,8 @@ __all__ = [
     "RecordAcknowledgment",
     "TableProperties",
     "StreamConfigurationOptions",
+    "StreamStats",
+    "LastStreamError",
     "UnaryClient",
     "UnaryClientOptions",
     "UnaryIngestResult",

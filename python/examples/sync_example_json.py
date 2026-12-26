@@ -185,6 +185,7 @@ def main():
             logger.info("\nFlushing stream...")
             stream.flush()
             logger.info("✓ Stream flushed")
+            logger.info(f"Stream stats: {stream.stats()}")
 
             end_time = time.time()
             duration_seconds = end_time - start_time

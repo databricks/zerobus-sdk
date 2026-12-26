@@ -72,6 +72,8 @@ __version__ = "1.6.1"
 # Re-export common types
 TableProperties = _core.TableProperties
 StreamConfigurationOptions = _core.StreamConfigurationOptions
+StreamStats = _core.StreamStats
+LastStreamError = _core.LastStreamError
 RecordType = _core.RecordType
 AckCallback = _core.AckCallback
 ZerobusException = _core.ZerobusException
@@ -92,6 +94,8 @@ __all__ = [
     # Common types
     "TableProperties",
     "StreamConfigurationOptions",
+    "StreamStats",
+    "LastStreamError",
     "UnaryClient",
     "UnaryClientOptions",
     "UnaryIngestResult",

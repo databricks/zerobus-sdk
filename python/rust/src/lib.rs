@@ -8,6 +8,7 @@ mod async_wrapper;
 mod auth;
 mod common;
 mod persistent;
+mod stats;
 mod sync_wrapper;
 mod token;
 mod unary;
@@ -33,6 +34,8 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<common::RecordType>()?;
     m.add_class::<common::StreamConfigurationOptions>()?;
     m.add_class::<common::TableProperties>()?;
+    m.add_class::<stats::StreamStats>()?;
+    m.add_class::<stats::LastStreamError>()?;
     m.add_class::<common::AckCallback>()?;
     m.add_class::<persistent::PersistentStreamSettings>()?;
     m.add_class::<unary::UnaryClientOptions>()?;

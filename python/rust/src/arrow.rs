@@ -10,12 +10,13 @@ use pyo3::types::PyBytes;
 use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, StreamBuilder, ZerobusArrowStream as RustZerobusArrowStream,
-    ZerobusError as RustError, ZerobusSdk as RustSdk,
+    ArrowCompression, StreamBuilder, StreamStatsReader,
+    ZerobusArrowStream as RustZerobusArrowStream, ZerobusError as RustError, ZerobusSdk as RustSdk,
 };
 
 use crate::auth::HeadersProviderWrapper;
 use crate::common::{fmt_create_retries, map_error};
+use crate::stats::{self, StreamStats};
 
 // =============================================================================
 // IPC HELPERS
@@ -332,6 +333,7 @@ impl ArrowStreamConfigurationOptions {
 #[pyclass]
 pub struct ZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
+    stats_reader: StreamStatsReader,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
 }
 
@@ -415,6 +417,14 @@ impl ZerobusArrowStream {
         })
     }
 
+    /// (Beta) Returns a snapshot of the stream's counters.
+    ///
+    /// Doesn't wait on the stream: it can be called from any thread, while `flush()` or
+    /// `close()` runs, and after the stream is closed, when it reports the last values.
+    fn stats(&self, py: Python<'_>) -> PyResult<StreamStats> {
+        stats::snapshot(py, &self.stats_reader)
+    }
+
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
     fn get_unacked_batches(&self, py: Python) -> PyResult<Vec<Py<PyAny>>> {
         let stream = self.inner.clone();
@@ -447,6 +457,7 @@ impl ZerobusArrowStream {
 #[pyclass(name = "AsyncZerobusArrowStream")]
 pub struct AsyncZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
+    stats_reader: StreamStatsReader,
 }
 
 #[pymethods]
@@ -518,6 +529,14 @@ impl AsyncZerobusArrowStream {
                 "Cannot read stream state: lock is held by another operation",
             )),
         }
+    }
+
+    /// (Beta) Returns a snapshot of the stream's counters.
+    ///
+    /// Doesn't wait on the stream: it can be called from any thread, while `flush()` or
+    /// `close()` runs, and after the stream is closed, when it reports the last values.
+    fn stats(&self, py: Python<'_>) -> PyResult<StreamStats> {
+        stats::snapshot(py, &self.stats_reader)
     }
 
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
@@ -605,6 +624,7 @@ pub fn create_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        stats_reader: stream.stats_reader(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -643,6 +663,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        stats_reader: stream.stats_reader(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -672,6 +693,7 @@ pub fn recreate_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        stats_reader: stream.stats_reader(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -704,6 +726,7 @@ pub fn create_arrow_stream_async<'py>(
         )?;
         let stream = builder.build_arrow().await.map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
+            stats_reader: stream.stats_reader(),
             inner: Arc::new(RwLock::new(stream)),
         })
     })
@@ -734,6 +757,7 @@ pub fn create_arrow_stream_with_headers_provider_async<'py>(
         )?;
         let stream = builder.build_arrow().await.map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
+            stats_reader: stream.stats_reader(),
             inner: Arc::new(RwLock::new(stream)),
         })
     })
@@ -756,6 +780,7 @@ pub fn recreate_arrow_stream_async<'py>(
             .await
             .map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
+            stats_reader: stream.stats_reader(),
             inner: Arc::new(RwLock::new(stream)),
         })
     })
