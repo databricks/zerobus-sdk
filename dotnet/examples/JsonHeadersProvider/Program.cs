@@ -84,7 +84,8 @@ sealed class FileTokenHeadersProvider(string tokenFile, string tableName) : IHea
     public async ValueTask<IDictionary<string, string>> GetHeadersAsync(
         CancellationToken cancellationToken = default)
     {
-        // The SDK passes no cancellation, so bound the read here.
+        // The SDK passes the token given to StreamAuth.Headers(provider, cancellationToken), or
+        // none with StreamAuth.Headers(provider), so bound the read here.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         string token;

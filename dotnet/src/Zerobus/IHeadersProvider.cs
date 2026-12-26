@@ -91,12 +91,15 @@ public interface IHeadersProvider
     /// <see cref="GetHeaders"/>, when authentication is needed, and an SDK blocking-pool
     /// thread waits for the returned value either way: the native callback is synchronous
     /// and blocks until the headers are ready. Implement this method to await I/O.
-    /// The SDK currently passes <see cref="CancellationToken.None"/>, so bound your own
-    /// wait, for example with a timeout on each request. A timeout is a permanent failure
-    /// unless you rethrow it as a retryable <see cref="ZerobusException"/>.
+    /// The SDK passes the token given to <see cref="StreamAuth.Headers"/>, or
+    /// <see cref="CancellationToken.None"/> when none was given.
+    /// Bound your own wait as well, for example with a timeout on each request. A timeout is a
+    /// permanent failure unless you rethrow it as a retryable <see cref="ZerobusException"/>.
     /// </summary>
     /// <param name="cancellationToken">
-    /// A token for the implementation to observe. The SDK currently passes <see cref="CancellationToken.None"/>.
+    /// A token for the implementation to observe: the one given to
+    /// <see cref="StreamAuth.Headers"/>, or <see cref="CancellationToken.None"/> when none was given.
+    /// Once it is canceled, the SDK does not call the provider again.
     /// </param>
     /// <returns>A value task that completes with the headers to use.</returns>
     /// <remarks>

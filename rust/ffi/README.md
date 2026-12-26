@@ -715,7 +715,8 @@ callback does not block a runtime worker. It holds one blocking-pool thread
 until it returns. A stream runs one callback at a time: a call that starts
 while an earlier one still runs waits for it. The SDK cannot interrupt a
 callback, so one that does not return blocks later header fetches for that
-stream and delays `free_user_data`; put a timeout inside the callback.
+stream and delays `free_user_data`; put a timeout inside the callback. Avoid reentering the
+stream from the callback.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with

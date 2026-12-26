@@ -126,6 +126,18 @@
   none is set. Except for `CloseAsync`, passing no token adds
   no extra cancellation task or registration. See the README "Cancellation"
   section.
+- Added asynchronous credential suppliers: `StreamAuth.Federated` overloads that take a
+  `Func<CancellationToken, Task<string>>`, and `StreamAuth.Headers(provider, cancellationToken)`,
+  which passes its token to `IHeadersProvider.GetHeadersAsync`. Cancelling the token stops new
+  calls to the supplier. For the federated supplier, a still-valid cached token keeps serving
+  creates and recoveries until it expires, or longer with workload identity while another value
+  with the same client ID refreshes it.
+- Added `ZerobusSdkBuilder.TokenCacheEnabled(bool)`, which turns off the per-SDK OAuth and
+  federated token cache (so creates and recoveries that start after a federated supplier is
+  canceled fail at once), and
+  `TokenRefreshBuffer(TimeSpan)`, which sets the proactive refresh window (fractions of a
+  millisecond are dropped). The lead time is at most this window and at most half the token's
+  lifetime; the default is five minutes.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
@@ -236,7 +248,8 @@
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
   synchronous, so an SDK blocking-pool thread waits for the returned value either way. The
-  SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
+  SDK passes the token given to `StreamAuth.Headers(provider, cancellationToken)`, or
+  `CancellationToken.None` with `StreamAuth.Headers(provider)`. Bound your own wait. A timeout is a
   permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
   from either method is handled the same way. See `examples/JsonHeadersProvider`.
 
@@ -575,3 +588,8 @@
 - Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
   `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
   `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
+- Added `StreamAuth.Headers(provider, cancellationToken)`, `StreamAuth.Federated(tokenSupplier, cancellationToken)`
+  and `StreamAuth.Federated(tokenSupplier, clientId, cancellationToken)`, which take an
+  asynchronous supplier. `ZerobusSdkBuilder.TokenCacheEnabled(bool)` and
+  `ZerobusSdkBuilder.TokenRefreshBuffer(TimeSpan)` call the zerobus-ffi 2.0.0 exports
+  `zerobus_sdk_builder_token_cache_enabled` and `zerobus_sdk_builder_token_refresh_buffer_ms`.
