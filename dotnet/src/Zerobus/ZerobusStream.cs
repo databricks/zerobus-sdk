@@ -15,7 +15,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     internal ZerobusStream(IntPtr ptr)
     {
-        _lifetime = new StreamLifetime(this, ptr, NativeInterop.StreamIsClosed, NativeInterop.StreamClose, NativeInterop.StreamCloseAsync, NativeInterop.StreamFree);
+        _lifetime = new StreamLifetime(this, ptr, NativeInterop.StreamIsClosed, NativeInterop.StreamClose, NativeInterop.StreamCloseAsync, NativeInterop.StreamFree, closeAlreadyClosed: false);
     }
 
     /// <summary>
