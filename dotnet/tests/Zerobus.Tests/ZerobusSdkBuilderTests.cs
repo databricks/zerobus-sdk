@@ -1,4 +1,5 @@
 using Databricks.Zerobus;
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -289,6 +290,95 @@ public class ZerobusSdkBuilderTests
         using var sdk = builder.Build();
 
         Assert.Throws<ObjectDisposedException>(() => builder.Endpoint("https://other.databricks.com"));
+    }
+
+    // -------------------------------------------------------------------------
+    // TLS settings
+    // -------------------------------------------------------------------------
+
+    private const string Pem = "-----BEGIN CERTIFICATE-----\n";
+
+    private static IEnumerable<TestCaseData> TlsSetters()
+    {
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsCaCertificatePem(Pem)))
+            .SetName("TlsCaCertificatePem");
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsCaCertificateFile("/etc/ca.pem")))
+            .SetName("TlsCaCertificateFile");
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsClientIdentityPem(Pem, Pem)))
+            .SetName("TlsClientIdentityPem");
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsClientIdentityFiles("/etc/c.pem", "/etc/k.pem")))
+            .SetName("TlsClientIdentityFiles");
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsDomainName("zerobus.internal")))
+            .SetName("TlsDomainName");
+        yield return new TestCaseData((Func<ZerobusSdkBuilder, ZerobusSdkBuilder>)(b => b.TlsWithoutNativeRoots()))
+            .SetName("TlsWithoutNativeRoots");
+    }
+
+    [TestCaseSource(nameof(TlsSetters))]
+    public void TlsSetter_ReturnsSameBuilderAndBuildSucceeds(Func<ZerobusSdkBuilder, ZerobusSdkBuilder> set)
+    {
+        var builder = ZerobusSdk.CreateBuilder()
+            .Endpoint("https://zerobus.databricks.com")
+            .UnityCatalogUrl("https://workspace.databricks.com");
+
+        Assert.That(set(builder), Is.SameAs(builder));
+        using var sdk = builder.Build();
+        Assert.That(sdk, Is.Not.Null);
+    }
+
+    [TestCaseSource(nameof(TlsSetters))]
+    public void TlsSetter_AfterDispose_ThrowsObjectDisposedException(Func<ZerobusSdkBuilder, ZerobusSdkBuilder> set)
+    {
+        var builder = ZerobusSdk.CreateBuilder();
+        builder.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => set(builder));
+    }
+
+    [Test]
+    public void TlsSetters_RejectNullEmptyAndNulArguments()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+        var cases = new (string Param, Action<string> Set)[]
+        {
+            ("path", v => builder.TlsCaCertificateFile(v)),
+            ("certificatePath", v => builder.TlsClientIdentityFiles(v, "/k.pem")),
+            ("privateKeyPath", v => builder.TlsClientIdentityFiles("/c.pem", v)),
+            ("domainName", v => builder.TlsDomainName(v)),
+            ("pem", v => builder.TlsCaCertificatePem(v)),
+            ("certificate", v => builder.TlsClientIdentityPem(v, Pem)),
+            ("privateKey", v => builder.TlsClientIdentityPem(Pem, v)),
+        };
+        foreach (var (param, set) in cases)
+        {
+            Assert.That(Assert.Throws<ArgumentNullException>(() => set(null!))!.ParamName, Is.EqualTo(param));
+            Assert.That(Assert.Throws<ArgumentException>(() => set(""))!.ParamName, Is.EqualTo(param));
+            Assert.That(Assert.Throws<ArgumentException>(() => set("a\0b"))!.ParamName, Is.EqualTo(param));
+        }
+    }
+
+    [Test]
+    public void ApplyTlsStep_MissingExport_ThrowsNonRetryable()
+    {
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdkBuilder.ApplyTlsStep(IntPtr.Zero,
+            (IntPtr _, ref CResult _) => throw new EntryPointNotFoundException("zerobus_sdk_builder_tls_domain_name")));
+
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.Message, Does.Contain("zerobus-ffi 2.0.0"));
+    }
+
+    [Test]
+    public void TlsDomainName_NotAHostName_ThrowsNonRetryableAtOnce()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        var ex = Assert.Throws<ZerobusException>(() => builder.TlsDomainName("https://localhost:443"));
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Does.Contain(
+            "TLS domain name \"https://localhost:443\" is not a DNS name or an IP address"));
     }
 
     // -------------------------------------------------------------------------

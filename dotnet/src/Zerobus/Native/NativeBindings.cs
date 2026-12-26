@@ -1033,6 +1033,42 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_disable_tls")]
     public static extern void SdkBuilderDisableTls(IntPtr builder);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_ca_certificate_pem")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsCaCertificatePem(
+        IntPtr builder, byte[] pem, nuint pemLength, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_ca_certificate_file")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsCaCertificateFile(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_client_identity_pem")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsClientIdentityPem(
+        IntPtr builder, byte[] cert, nuint certLength, byte[] key, nuint keyLength, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_client_identity_files")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsClientIdentityFiles(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string certPath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string keyPath,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_domain_name")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsDomainName(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string domainName,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_tls_without_native_roots")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SdkBuilderTlsWithoutNativeRoots(IntPtr builder, ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_build")]
     public static extern IntPtr SdkBuilderBuild(IntPtr builder, ref CResult result);
 

@@ -303,6 +303,71 @@ last call wins. A NUL character throws `ArgumentException`. A `User-Agent` value
 returned by an `IHeadersProvider` is sent before the SDK value in the same
 header.
 
+#### TLS settings
+
+TLS is on by default and uses the system CA certificates. To trust a private CA,
+use mutual TLS, or check the server certificate against another name, call the
+`Tls*` builder methods. These settings apply to the Zerobus gRPC channel, not to
+the OAuth token request to the workspace URL.
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .TlsCaCertificateFile("/etc/zerobus/ca.pem")
+    .TlsClientIdentityFiles("/etc/zerobus/client.pem", "/etc/zerobus/client.key")
+    .TlsDomainName("zerobus.example.com")
+    .Build();
+```
+
+- `TlsCaCertificatePem(pem)` and `TlsCaCertificateFile(path)` add CA certificates.
+  Call them again to add more.
+- `TlsClientIdentityPem(certificate, privateKey)` and
+  `TlsClientIdentityFiles(certificatePath, privateKeyPath)` set the client
+  identity for mutual TLS. A later call replaces it.
+- `TlsDomainName(name)` sets the name the server certificate is checked against:
+  a DNS name or an IP address, with no scheme or port. A later call replaces it.
+  It checks the value at once: a value such as `https://host:443` throws a
+  non-retryable `ZerobusException` (`InvalidArgument`) that names the value.
+- `TlsWithoutNativeRoots()` stops trusting the system CA certificates. Add a CA
+  certificate when you use it: with no CA, stream creation fails with a
+  non-retryable `InvalidArgument` error. No method turns them on again. It does
+  not change the OAuth token request to the workspace URL.
+
+The PEM methods take the PEM text as a string. The methods copy their values
+before they return. A null value throws `ArgumentNullException`; an empty value
+or a NUL character throws `ArgumentException`.
+
+The SDK checks PEM data and files when a stream connects:
+
+- Invalid PEM data fails with a non-retryable `InvalidArgument` error. CA PEM
+  data with no certificate is ignored. It fails only when no trusted CA is left.
+- A file that is missing, unreadable, not a regular file, or larger than 1 MiB
+  fails with a non-retryable `InvalidArgument` error.
+- File content the SDK cannot use, such as a certificate that does not match its
+  key, fails with a retryable `ChannelCreation` error, because a rotation may be
+  in progress. A CA file with no certificate is ignored like PEM data, unless it
+  leaves no trusted CA; then it fails with this retryable error. When the settings
+  mix files and PEM data and the SDK cannot tell which input it cannot use, the
+  error is also retryable.
+
+The SDK reads the files again on each connect, so a changed file is used on the
+next connect or reconnect. If the SDK cannot read or use the files when it
+reuses a gRPC channel, it keeps that channel and logs a warning. Replace a
+client certificate and its key together: write both into a new directory, then
+switch a symbolic link to that directory. Use absolute paths, because the SDK
+resolves a relative path when it opens the channel.
+
+The last call between `DisableTls()` and a `Tls*` method wins. A `Tls*` method
+after `DisableTls()` turns TLS on again with the settings of all earlier `Tls*`
+methods. `DisableTls()` after a `Tls*` method selects a plaintext channel.
+TLS settings apply to an `https://` endpoint or one with no scheme. An
+`http://` endpoint is always plaintext: TLS settings do not protect it, but TLS
+settings the SDK cannot read or use still fail stream creation.
+With TLS disabled, stream creation works only for an `http://` endpoint. An
+endpoint with no scheme becomes `https://` at build, so stream creation fails.
+See [`examples/JsonTls`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonTls) for a runnable version.
+
 #### `CreateJsonStream`
 
 Creates a JSON-only stream that authenticates with a [`StreamAuth`](#streamauth).
@@ -1470,7 +1535,8 @@ dotnet/
     ├── JsonFederated/                         # JSON ingestion with federated auth
     ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
     ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)
-    └── JsonPat/                               # JSON ingestion with a personal access token
+    ├── JsonPat/                               # JSON ingestion with a personal access token
+    └── JsonTls/                               # JSON ingestion over TLS with optional CA and client certificates
 ```
 
 ## Architecture
