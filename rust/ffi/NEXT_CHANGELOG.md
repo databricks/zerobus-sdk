@@ -151,6 +151,12 @@
   producer id, and the last call wins. A null value is a no-op and keeps the
   earlier id.
 
+- Added stream stats snapshots (Beta) for gRPC, Arrow and persistent streams.
+  `zerobus_persistent_stream_get_stats` needs the `eos` feature. The minimum
+  `CStreamStats.struct_size` is 80 bytes on 64-bit targets, the end of
+  `reserved0`. On success, bytes beyond `sizeof(CStreamStats)`, up to
+  `struct_size`, are set to zero.
+
 ### Bug Fixes
 
 - Async functions now reject a NULL callback with a non-retryable
@@ -516,3 +522,10 @@
   creation with a non-retryable error. The struct ends at `reserved0`, with no
   tail padding.
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
+
+- Added `CStreamStats` (Beta), `ZEROBUS_STRUCT_STREAM_STATS`,
+  `zerobus_stream_get_stats`, `zerobus_arrow_stream_get_stats` and
+  `zerobus_persistent_stream_get_stats` (`eos`, under `ZEROBUS_EOS`). The minimum
+  `struct_size` is 80 bytes on 64-bit targets, the end of `reserved0`. On
+  success, bytes beyond `sizeof(CStreamStats)`, up to `struct_size`, are set to
+  zero.

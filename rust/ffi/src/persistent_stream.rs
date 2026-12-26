@@ -17,7 +17,7 @@ use crate::common::*;
 use crate::stream::{begin_stream_auth, clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
-    ZerobusError, ZerobusResult, ZerobusSdk,
+    StreamStatsReader, ZerobusError, ZerobusResult, ZerobusSdk,
 };
 use prost::Message;
 use std::ffi::CString;
@@ -55,6 +55,8 @@ pub(crate) struct NativePersistentStream {
     closing: AtomicBool,
     stream_id: CString,
     resume_watermark: Option<OffsetId>,
+    // Read without taking the lock held by close.
+    stats_reader: StreamStatsReader,
     // Set when the stream has an ack callback; free closes it.
     ack_gate: Option<Arc<AckGate>>,
 }
@@ -165,11 +167,13 @@ impl NativePersistentStream {
             ZerobusError::InvalidStateError("persistent stream_id contains a NUL byte".to_string())
         })?;
         let resume_watermark = stream.resume_watermark();
+        let stats_reader = stream.stats_reader();
         let native = NativePersistentStream {
             stream: RwLock::new(stream),
             closing: AtomicBool::new(false),
             stream_id,
             resume_watermark,
+            stats_reader,
             ack_gate,
         };
         Ok(Box::into_raw(Box::new(native)) as *mut CZerobusPersistentStream)
@@ -904,6 +908,28 @@ pub extern "C" fn zerobus_persistent_stream_resume_watermark(
     })
 }
 
+/// (Beta) Writes a snapshot of persistent stream counters to `out`.
+///
+/// See `zerobus_stream_get_stats` for the output and error contract. Safe to
+/// call from any thread, including during close, but not during free.
+#[no_mangle]
+pub extern "C" fn zerobus_persistent_stream_get_stats(
+    stream: *mut CZerobusPersistentStream,
+    out: *mut CStreamStats,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_persistent_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        write_stream_stats(out, result, || stream.stats_reader.stats())
+    })
+}
+
 /// Frees a persistent stream handle. Close the stream first, so that pending
 /// records are flushed. No other call on this handle may still be running.
 /// If an ack callback runs now, free waits until it returns; no ack callback
@@ -924,4 +950,88 @@ pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistent
             drop(native);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls};
+    use crate::{zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new, zerobus_sdk_free};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use zerobus_test_support::grpc::start_mock_server;
+
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
+        }
+    }
+
+    /// A get_stats call returns while another thread holds the lock that close
+    /// holds, so a stats read never waits for a close.
+    #[test]
+    fn get_stats_returns_while_close_lock_is_held() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_server, url) = rt.block_on(start_mock_server()).unwrap();
+        let endpoint = CString::new(url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut result = CResult::success();
+        let sdk = zerobus_sdk_builder_build(builder, &mut result);
+        assert!(result.success);
+
+        let mut opts = crate::tests::default_config();
+        opts.record_type = 2;
+        let table = CString::new("catalog.schema.table").unwrap();
+        let mut result = CResult::success();
+        let stream = zerobus_sdk_create_persistent_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            empty_headers,
+            ptr::null_mut(),
+            None,
+            ptr::null(),
+            &opts,
+            &mut result,
+        );
+        assert!(!stream.is_null(), "create failed");
+
+        let native = validate_persistent_ptr(stream).unwrap();
+        let close_lock = native.stream.try_write().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let stream_address = stream as usize;
+        let getter = std::thread::spawn(move || {
+            let mut stats: CStreamStats = unsafe { std::mem::zeroed() };
+            stats.struct_size = std::mem::size_of::<CStreamStats>();
+            let mut result = CResult::success();
+            let ok = zerobus_persistent_stream_get_stats(
+                stream_address as *mut CZerobusPersistentStream,
+                &mut stats,
+                &mut result,
+            );
+            done_tx.send((ok, stats.records_in_flight)).unwrap();
+        });
+        // A long watchdog: a getter that waits for the lock fails here instead of hanging.
+        let outcome = done_rx.recv_timeout(Duration::from_secs(30));
+        drop(close_lock);
+        getter.join().unwrap();
+        assert_eq!(
+            outcome,
+            Ok((true, 0)),
+            "get_stats waited for the close lock"
+        );
+
+        let mut result = CResult::success();
+        assert!(zerobus_persistent_stream_close(stream, &mut result));
+        zerobus_persistent_stream_free(stream);
+        zerobus_sdk_free(sdk);
+    }
 }
