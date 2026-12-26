@@ -1584,13 +1584,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         zerobus_sdk_free(sdk);
     }
 
-    // Freeing the stream while another thread is blocked in flush must not lose
-    // the flush: the call holds its own stream reference, so the late ack still
-    // completes it.
-    #[tokio::test]
-    async fn test_ffi_flush_succeeds_when_stream_is_freed_during_the_flush() {
-        use zerobus_ffi::zerobus_stream_flush;
-
+    async fn check_blocking_call_then_free(
+        call: fn(*mut zerobus_ffi::CZerobusStream, *mut zerobus_ffi::CResult) -> bool,
+    ) {
         let (mock_server, server_url) = start_mock_server().await.unwrap();
         let ack_gate = Arc::new(grpc::MockResponseGate::new());
         mock_server
@@ -1598,11 +1594,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 TABLE_NAME,
                 vec![
                     MockResponse::CreateStream {
-                        stream_id: "test_stream_ffi_flush_free".to_string(),
+                        stream_id: "test_stream_ffi_free".to_string(),
                         delay_ms: 0,
                     },
                     // Acks offset 2 only after the free opens the gate, so
-                    // the flush blocks until then.
+                    // the blocking call must retain the stream.
                     MockResponse::GatedRecordAck {
                         ack_up_to_offset: 2,
                         gate: Arc::clone(&ack_gate),
@@ -1611,44 +1607,34 @@ mod stream_initialization_and_basic_lifecycle_tests {
             )
             .await;
         tokio::task::spawn_blocking(move || {
-            run_blocking_call_then_free(&server_url, ack_gate, |stream, result| {
-                zerobus_stream_flush(stream, result)
-            });
+            run_blocking_call_then_free(&server_url, ack_gate, call);
         })
         .await
         .unwrap();
     }
 
-    // Same free-during-the-call race for wait_for_offset: the call keeps its own
-    // stream reference, so the late ack still completes the wait.
+    #[tokio::test]
+    async fn test_ffi_flush_succeeds_when_stream_is_freed_during_the_flush() {
+        check_blocking_call_then_free(|stream, result| {
+            zerobus_ffi::zerobus_stream_flush(stream, result)
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_ffi_close_succeeds_when_stream_is_freed_during_close() {
+        check_blocking_call_then_free(|stream, result| {
+            zerobus_ffi::zerobus_stream_close(stream, result)
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn test_ffi_wait_for_offset_succeeds_when_stream_is_freed_during_the_wait() {
-        use zerobus_ffi::zerobus_stream_wait_for_offset;
-
-        let (mock_server, server_url) = start_mock_server().await.unwrap();
-        let ack_gate = Arc::new(grpc::MockResponseGate::new());
-        mock_server
-            .inject_responses(
-                TABLE_NAME,
-                vec![
-                    MockResponse::CreateStream {
-                        stream_id: "test_stream_ffi_wait_free".to_string(),
-                        delay_ms: 0,
-                    },
-                    MockResponse::GatedRecordAck {
-                        ack_up_to_offset: 2,
-                        gate: Arc::clone(&ack_gate),
-                    },
-                ],
-            )
-            .await;
-        tokio::task::spawn_blocking(move || {
-            run_blocking_call_then_free(&server_url, ack_gate, |stream, result| {
-                zerobus_stream_wait_for_offset(stream, 2, result)
-            });
+        check_blocking_call_then_free(|stream, result| {
+            zerobus_ffi::zerobus_stream_wait_for_offset(stream, 2, result)
         })
-        .await
-        .unwrap();
+        .await;
     }
 
     // The FFI entry point surfaces the server's rejection as non-retryable after a
