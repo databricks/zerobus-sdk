@@ -23,9 +23,14 @@ namespace Databricks.Zerobus;
 /// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>. A call can still be running
 /// after a failed create returns; state it uses must stay valid until it returns.
 /// <para>
-/// Do not call the stream that this provider authenticates from <see cref="GetHeaders"/>
-/// or <see cref="GetHeadersAsync"/>. A recreate or close of that stream can wait for
-/// the call to return (deadlock).
+/// While a recreate opens a replacement for the stream that this provider authenticates,
+/// the provider may close or dispose that source stream, but keep it until the recreate
+/// returns if you may need to retry; a retry can write some records twice.
+/// Arrow streams are an exception: an Arrow recreate holds the source until the replacement
+/// opens, and the open waits for this call, so do not call an Arrow source stream from here.
+/// At other times, do not call that stream from
+/// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>: a close can wait for a
+/// running Flush that is waiting for this call to return.
 /// </para>
 /// <para>
 /// Blocking: while <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/> runs, it

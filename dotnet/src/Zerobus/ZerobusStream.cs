@@ -475,8 +475,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     internal T WithNativeOperation<T>(Func<IntPtr, T> call) => _lifetime.WithReadLock(call);
 
     // The token cancels only the wait for a pending close, before the call starts.
+    // Native recreation retains the source before the call returns, so it isn't a tracked operation.
     internal Task<T> WithNativeOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default) =>
-        _lifetime.WithReadLockAsync(call, cancellationToken);
+        _lifetime.WithReadLockAsync(call, cancellationToken, trackOperation: false);
 
     internal void ValidateNotDisposed() => _lifetime.ThrowIfDisposed();
 

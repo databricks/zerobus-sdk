@@ -17,9 +17,13 @@ namespace Databricks.Zerobus.Native;
 /// </summary>
 internal sealed unsafe class AckCallbackRegistration
 {
+    [ThreadStatic] private static bool t_inCallback;
+
     private readonly IAckCallback _callback;
     private GCHandle _handle;
     private int _refCount;
+
+    internal static bool InCallback => t_inCallback;
 
     private AckCallbackRegistration(IAckCallback callback)
     {
@@ -70,6 +74,8 @@ internal sealed unsafe class AckCallbackRegistration
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void OnAckNative(long offset, IntPtr userData)
     {
+        var wasInCallback = t_inCallback;
+        t_inCallback = true;
         try
         {
             Resolve(userData)?._callback.OnAck(offset);
@@ -78,11 +84,17 @@ internal sealed unsafe class AckCallbackRegistration
         {
             ReportFailure("OnAck", offset, ex);
         }
+        finally
+        {
+            t_inCallback = wasInCallback;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void OnErrorNative(long offset, IntPtr message, IntPtr userData)
     {
+        var wasInCallback = t_inCallback;
+        t_inCallback = true;
         try
         {
             var text = Marshal.PtrToStringUTF8(message) ?? string.Empty;
@@ -91,6 +103,10 @@ internal sealed unsafe class AckCallbackRegistration
         catch (Exception ex)
         {
             ReportFailure("OnError", offset, ex);
+        }
+        finally
+        {
+            t_inCallback = wasInCallback;
         }
     }
 

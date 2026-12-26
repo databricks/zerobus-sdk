@@ -15,6 +15,7 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         public ConcurrentQueue<long> Acks { get; } = new();
         public ConcurrentQueue<(long Offset, string Message)> Errors { get; } = new();
         public Action<long>? OnAckHook { get; set; }
+        public Action<long, string>? OnErrorHook { get; set; }
 
         public void OnAck(long offset)
         {
@@ -22,7 +23,11 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
             OnAckHook?.Invoke(offset);
         }
 
-        public void OnError(long offset, string message) => Errors.Enqueue((offset, message));
+        public void OnError(long offset, string message)
+        {
+            Errors.Enqueue((offset, message));
+            OnErrorHook?.Invoke(offset, message);
+        }
     }
 
     // Hang guard only: waits for a condition with a generous deadline, and never asserts elapsed time.
@@ -268,5 +273,70 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         var error = callback.Errors.ToArray().First();
         Assert.That(error.Offset, Is.EqualTo(0L));
         Assert.That(error.Message, Is.Not.Empty.And.Contains(statusText));
+    }
+
+    [Test]
+    public async Task OnError_SynchronousRecreateFailsWithBlockingInAckCallback()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("ack_error_recreate"),
+            MockResponses.ErrorResponse(StatusCode.Internal, "error callback recreate"),
+            MockResponses.CreateStreamResponse("ack_error_recreate_replacement"),
+        ]);
+        var sdk = CreateDefaultSdk(fixture);
+        var callbackResult = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonZerobusStream? source = null;
+        JsonZerobusStream? replacement = null;
+        var callback = new RecordingAckCallback
+        {
+            OnErrorHook = (_, _) =>
+            {
+                try
+                {
+                    replacement = sdk.RecreateStream(source!);
+                    callbackResult.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    callbackResult.TrySetResult(ex);
+                }
+            },
+        };
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        source = sdk.CreateJsonStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
+        var callbackReturned = false;
+        try
+        {
+            _ = source.IngestRecord("{\"id\":0}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try
+            {
+                await source.FlushAsync(timeout.Token);
+            }
+            catch (ZerobusException)
+            {
+                // The flush failure is expected; OnError exercises the sync recreate guard.
+            }
+
+            var ex = await callbackResult.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            callbackReturned = true;
+            Assert.That(ex, Is.TypeOf<ZerobusException>());
+            Assert.That(((ZerobusException)ex!).ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        }
+        finally
+        {
+            // If the guard regresses on a single-worker runtime, the callback can be stuck
+            // waiting for the recreate it scheduled. Do not block cleanup on that callback.
+            if (callbackReturned)
+            {
+                if (replacement is not null)
+                    await replacement.DisposeAsync();
+                await source.DisposeAsync();
+                sdk.Dispose();
+            }
+        }
     }
 }
