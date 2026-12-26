@@ -281,8 +281,9 @@ internal sealed class StreamLifetime
         IntPtr ptr;
         bool shouldClose;
         // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
-        // calls this stream against the docs cannot deadlock with native free. For a
-        // failed (closed) stream, close is skipped and free can drop queued ack and error calls.
+        // calls this stream against the docs cannot deadlock with native free. When NeedsClose
+        // is false (a closed gRPC stream, or an Arrow stream that a close already ran on), close
+        // is skipped and free can drop queued ack and error calls.
         using (WithWriteLock())
         {
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
@@ -312,6 +313,8 @@ internal sealed class StreamLifetime
             ExceptionDispatchInfo.Capture(closeError).Throw();
     }
 
+    // With closeAlreadyClosed (Arrow) and no close attempt, close even a closed stream, so a
+    // background failure is reported.
     private bool NeedsClose(IntPtr ptr) =>
         (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
 
