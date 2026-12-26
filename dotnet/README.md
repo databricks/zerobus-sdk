@@ -68,7 +68,9 @@ workspace URL must use `https`. `http` is accepted only for a loopback IP addres
 for tests. `SchemaFetchOptions.Timeout` sets the timeout for each HTTP
 request. The default is 30 seconds. The fetch sends two requests (token, then
 table), so `FetchAsync` can take up to twice the timeout: 60 seconds by
-default. See the `ProtoSchema` API reference for errors and cancellation.
+default. The fetch does not use `ZerobusSdkBuilder` settings: it uses the operating
+system's certificate store and the `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`
+environment variables. See the `ProtoSchema` API reference for errors and cancellation.
 
 Alternative: if your code already has the table JSON from
 `GET /api/2.1/unity-catalog/tables/{table}`, where `{table}` is the full
@@ -781,7 +783,7 @@ public sealed class ProtoSchema : IDisposable
     public void Dispose();
 }
 
-public sealed class SchemaFetchOptions
+public sealed record SchemaFetchOptions
 {
     public TimeSpan? Timeout { get; init; }   // null: 30 seconds
 }
@@ -789,10 +791,14 @@ public sealed class SchemaFetchOptions
 
 - `FetchAsync` runs the token request and the table request on an SDK runtime thread.
   The task returns the schema, or a `ZerobusException` with the native `ErrorCode`
-  and `IsRetryable`. Errors: `InvalidTableName` and `InvalidUcEndpoint` are not retryable;
-  `TokenFetch` and `TokenTemporarilyUnavailable` are retryable; `InvalidUcToken` is not
-  retryable; `SchemaFetch` is retryable for network errors, timeouts, HTTP 408 and 429,
-  and HTTP 5xx except 501. A column type the SDK cannot map gives a non-retryable `InvalidArgument`.
+  and `IsRetryable`. Errors: `InvalidTableName` (the name is not `catalog.schema.table`)
+  and `InvalidUcEndpoint` are not retryable; `TokenFetch` and `TokenTemporarilyUnavailable`
+  are retryable; `InvalidUcToken` is not retryable; `SchemaFetch` is retryable for network
+  errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501. A missing or unreadable
+  table, a malformed response or a table with no columns gives a non-retryable `SchemaFetch`.
+  A column type the SDK cannot map gives a non-retryable `InvalidArgument`. A panic in the
+  native library gives `Panic`. `FetchAsync` makes one attempt. If `IsRetryable` is true,
+  call it again.
 - `Timeout` applies to each HTTP request. `FetchAsync` sends two requests, so it can
   take up to twice the timeout: 60 seconds by default. It must be greater than zero and at most
   4,294,967,295 milliseconds. A fraction rounds up to the next whole millisecond. Otherwise,

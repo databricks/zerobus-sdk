@@ -41,10 +41,25 @@ public sealed class ProtoSchema : IDisposable
     /// 60 seconds by default.
     /// </para>
     /// <para>
-    /// Errors: <c>InvalidTableName</c> and <c>InvalidUcEndpoint</c> are not retryable. <c>TokenFetch</c>
-    /// and <c>TokenTemporarilyUnavailable</c> are retryable. <c>InvalidUcToken</c> is not retryable.
-    /// <c>SchemaFetch</c> is retryable for network errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501.
-    /// A column type the SDK cannot map gives a non-retryable <c>InvalidArgument</c>.
+    /// The fetch does not use <see cref="ZerobusSdkBuilder"/> settings. It uses the operating
+    /// system's certificate store and the <c>HTTPS_PROXY</c>, <c>HTTP_PROXY</c> and <c>NO_PROXY</c>
+    /// environment variables.
+    /// </para>
+    /// <para>
+    /// Errors: <see cref="ZerobusErrorCode.InvalidTableName"/> means the name is not
+    /// <c>catalog.schema.table</c>; it and <see cref="ZerobusErrorCode.InvalidUcEndpoint"/> are not
+    /// retryable. <see cref="ZerobusErrorCode.TokenFetch"/> and
+    /// <see cref="ZerobusErrorCode.TokenTemporarilyUnavailable"/> are retryable.
+    /// <see cref="ZerobusErrorCode.InvalidUcToken"/> is not retryable.
+    /// <see cref="ZerobusErrorCode.SchemaFetch"/> is retryable for network errors, timeouts, HTTP 408
+    /// and 429, and HTTP 5xx except 501. A missing or unreadable table, a malformed response or a
+    /// table with no columns gives a non-retryable <see cref="ZerobusErrorCode.SchemaFetch"/>.
+    /// A column type the SDK cannot map gives a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>.
+    /// A panic in the native library gives <see cref="ZerobusErrorCode.Panic"/>.
+    /// </para>
+    /// <para>
+    /// <c>FetchAsync</c> makes one attempt. If <see cref="ZerobusException.IsRetryable"/> is true,
+    /// call it again.
     /// </para>
     /// <para>
     /// The fetch runs on an SDK runtime thread. Cancellation ends the task with
@@ -234,7 +249,7 @@ public sealed class ProtoSchema : IDisposable
 
     // Maps the timeout to whole milliseconds, rounding up. The FFI reads 0 as the 30 s default,
     // so a positive value must never become 0.
-    private static uint ToTimeoutMilliseconds(TimeSpan? timeout)
+    internal static uint ToTimeoutMilliseconds(TimeSpan? timeout)
     {
         if (timeout is not { } value)
             return 0;

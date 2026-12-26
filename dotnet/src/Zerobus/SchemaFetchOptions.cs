@@ -3,7 +3,7 @@ namespace Databricks.Zerobus;
 /// <summary>
 /// Options for <see cref="ProtoSchema.FetchAsync(string, string, string, string, SchemaFetchOptions?, CancellationToken)"/>.
 /// </summary>
-public sealed class SchemaFetchOptions
+public sealed record SchemaFetchOptions
 {
     /// <summary>
     /// Timeout for each HTTP request the fetch makes: the token request and the table request.

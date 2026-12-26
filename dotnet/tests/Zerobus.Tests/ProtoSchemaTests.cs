@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
@@ -127,13 +129,61 @@ public class ProtoSchemaTests
     }
 
     [Test]
+    public void FetchAsyncAcceptedTimeoutRoundsUpToWholeMilliseconds()
+    {
+        Assert.That(ProtoSchema.ToTimeoutMilliseconds(null), Is.Zero);
+        Assert.That(ProtoSchema.ToTimeoutMilliseconds(TimeSpan.FromTicks(1)), Is.EqualTo(1));
+        Assert.That(ProtoSchema.ToTimeoutMilliseconds(TimeSpan.FromMilliseconds(1)), Is.EqualTo(1));
+        Assert.That(ProtoSchema.ToTimeoutMilliseconds(TimeSpan.FromMilliseconds(1) + TimeSpan.FromTicks(1)), Is.EqualTo(2));
+        Assert.That(ProtoSchema.ToTimeoutMilliseconds(TimeSpan.FromMilliseconds(uint.MaxValue)), Is.EqualTo(uint.MaxValue));
+    }
+
+    [Test]
     public void FetchAsyncPreCanceledTokenCancelsWithoutNativeWork()
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-        // The workspace URL is invalid. A native call would fault the task instead of canceling it.
-        var task = ProtoSchema.FetchAsync("ftp://example.com", FetchTableName, "id", "secret", cancellationToken: cts.Token);
-        Assert.That(task.IsCanceled, Is.True);
+        var nativeCalls = 0;
+#if DEBUG
+        NativeInterop.BeforeProtoSchemaFetchForTest = () => Interlocked.Increment(ref nativeCalls);
+#endif
+        try
+        {
+            // The workspace URL is invalid. A native call would fault the task instead of canceling it.
+            var task = ProtoSchema.FetchAsync("ftp://example.com", FetchTableName, "id", "secret", cancellationToken: cts.Token);
+            Assert.That(task.IsCanceled, Is.True);
+            Assert.That(nativeCalls, Is.Zero);
+        }
+        finally
+        {
+#if DEBUG
+            NativeInterop.BeforeProtoSchemaFetchForTest = null;
+#endif
+        }
+    }
+
+    [Test]
+    public async Task FetchAsyncCancelWhileInFlightCancelsTheTask()
+    {
+        // The listener accepts the connection but never answers, so the fetch stays in flight.
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var options = new SchemaFetchOptions { Timeout = TimeSpan.FromSeconds(30) };
+            using var cts = new CancellationTokenSource();
+            var task = ProtoSchema.FetchAsync($"http://127.0.0.1:{port}", FetchTableName, "id", "secret", options, cts.Token);
+            using var accepted = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(task.IsCompleted, Is.False);
+
+            cts.Cancel();
+            Assert.CatchAsync<OperationCanceledException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 
     [Test]

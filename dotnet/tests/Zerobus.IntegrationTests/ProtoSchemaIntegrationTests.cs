@@ -1,3 +1,4 @@
+using System.Text;
 using Google.Protobuf.Reflection;
 using NUnit.Framework;
 
@@ -54,6 +55,9 @@ public class ProtoSchemaIntegrationTests : IntegrationTestBase
         Assert.That(schema.DescriptorProto.ToArray(), Is.EqualTo(expected.DescriptorProto.ToArray()));
         Assert.That(workspace.LastTableName, Is.EqualTo(TestTableName));
         Assert.That(workspace.LastTableAuthorization, Is.EqualTo("Bearer uc-token"));
+        var tokenAuthorization = workspace.LastAuthorization;
+        Assert.That(tokenAuthorization, Does.StartWith("Basic "));
+        Assert.That(Encoding.UTF8.GetString(Convert.FromBase64String(tokenAuthorization![6..])), Is.EqualTo("id:secret"));
 
         using var sdk = CreateDefaultSdk(fixture);
         await using var stream = sdk.CreateProtoStream(new TableProperties(TestTableName, schema.DescriptorProto),
