@@ -60,7 +60,7 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(table,
-        [MockResponses.CreateStreamResponse("source"), MockResponses.CreateStreamResponse("replacement"), MockResponses.RecordAckResponse(0)]);
+        [MockResponses.CreateStreamResponse("source"), MockResponses.CreateStreamResponse("replacement"), MockResponses.RecordAckResponse(2)]);
         using var sdk = CreateDefaultSdk(fixture);
         var source = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
         source.Close();
