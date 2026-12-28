@@ -158,10 +158,49 @@ internal struct CArrowStreamConfigurationOptions
 
     public uint CreateRetries;
 
-    // Optional stats callback (CStreamStatCallback) and its user data.
-    // Kept null for .NET for now; present so the mirror matches the native layout.
+    // Optional stats callback (CStreamStatCallback) and its user data. Null
+    // unless a metric instrument is enabled when the stream is created.
     public IntPtr StatsCallback;
     public IntPtr StatsUserData;
+}
+
+/// <summary>
+/// Arrow stream statistic passed to the stats callback. Matches CStreamStat in
+/// zerobus.h (56 bytes on 64-bit targets). Valid only during the callback. Read a
+/// field only if <see cref="StructSize"/> covers its end.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct CStreamStat
+{
+    public nuint StructSize;
+    public int Kind;            // CStreamStatKind
+    public int Reason;          // CReconnectReason, valid for a reconnect event
+    public long Offset;
+    public uint Attempt;
+    public uint Reserved0;
+    public ulong Records;
+    public ulong ApproximateWireBytes;
+    public ulong UncompressedBytes;
+}
+
+/// <summary>
+/// Values of the <c>CStreamStatKind_*</c> defines in zerobus.h, by name.
+/// </summary>
+internal static class FfiStreamStatKind
+{
+    internal const int BatchSent = 1;
+    internal const int BatchAcked = 2;
+    internal const int Reconnected = 3;
+}
+
+/// <summary>
+/// Values of the <c>CReconnectReason_*</c> defines in zerobus.h, by name.
+/// </summary>
+internal static class FfiReconnectReason
+{
+    internal const int None = 0;
+    internal const int TransientFailure = 1;
+    internal const int ServerRotation = 2;
 }
 
 /// <summary>

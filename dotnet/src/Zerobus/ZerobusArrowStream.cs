@@ -34,10 +34,29 @@ namespace Databricks.Zerobus;
 public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 {
     private readonly StreamLifetime _lifetime;
+    // The stats recorder this stream holds one reference to. Null when no stats callback was registered.
+    private StreamStatRecorder? _stats;
 
-    internal ZerobusArrowStream(IntPtr ptr)
+    internal ZerobusArrowStream(IntPtr ptr, StreamStatRecorder? stats = null)
     {
-        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, NativeArrowInterop.FreeStream, closeAlreadyClosed: true);
+        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, FreeNative, closeAlreadyClosed: true);
+        _stats = stats;
+    }
+
+    // Frees the native stream, then drops this stream's stats reference. The native free can still
+    // run the callback, so the recorder must outlive it.
+    private void FreeNative(IntPtr ptr)
+    {
+        try
+        {
+            NativeArrowInterop.FreeStream(ptr);
+        }
+        finally
+        {
+            var stats = _stats;
+            _stats = null;
+            stats?.Release();
+        }
     }
 
     /// <summary>
@@ -395,7 +414,22 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     internal Task<T> WithRecreateOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken token) =>
         _lifetime.WithRecreateOperationAsync(call, token);
 
-    internal void AdoptRecreatedPointer(IntPtr ptr) => _lifetime.AdoptRecreatedPointer(ptr);
+    // Takes the reference that AcquireRecorderForRecreate added for this recreate.
+    internal void AdoptRecreatedPointer(IntPtr ptr, StreamStatRecorder? stats)
+    {
+        _stats = stats;
+        _lifetime.AdoptRecreatedPointer(ptr);
+    }
+
+    // Adds a reference for a native recreate of this stream. A pending recreate uses the user data
+    // until it reports its result, even if the source is freed meanwhile. Call it under the lifetime
+    // lock that keeps the source handle open.
+    internal StreamStatRecorder? AcquireRecorderForRecreate()
+    {
+        var stats = _stats;
+        stats?.AddRef();
+        return stats;
+    }
 
     internal void FinishRecreate() => _lifetime.FinishRecreate();
 

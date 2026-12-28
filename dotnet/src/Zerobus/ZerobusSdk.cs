@@ -454,6 +454,22 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Runs <paramref name="release"/> when the native create fails or is canceled. A stream that the
+    /// create delivers keeps the reference, also when the caller's wait was canceled.
+    /// </summary>
+    private static void ReleaseIfCreateFails(Task<IntPtr> createTask, Action release) =>
+        _ = createTask.ContinueWith(
+            static (t, state) =>
+            {
+                if (!t.IsCompletedSuccessfully)
+                    ((Action)state!)();
+            },
+            release,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    /// <summary>
     /// Awaits a native gRPC create task. A failed create releases <paramref name="ack"/>; a stream that the
     /// caller receives takes over that reference. After a canceled wait, a stream the create still delivers
     /// is disposed with that reference.
@@ -464,18 +480,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         AckCallbackRegistration? ack)
     {
         if (ack is not null)
-        {
-            _ = createTask.ContinueWith(
-                static (t, state) =>
-                {
-                    if (!t.IsCompletedSuccessfully)
-                        ((AckCallbackRegistration)state!).Release();
-                },
-                ack,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+            ReleaseIfCreateFails(createTask, ack.Release);
 
         return AwaitStreamCreationAsync(
             createTask, cancellationToken, ptr => new ZerobusStream(ptr, ack).DisposeAsync());
@@ -1517,6 +1522,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
+    /// <para>The stream reports metrics only if a listener for <see cref="ZerobusMetrics.MeterName"/>
+    /// is enabled when it is created. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
     /// <param name="auth">How the stream authenticates.</param>
@@ -1536,12 +1543,23 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateArrowStream(tableProperties, auth, options);
 
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
-        var streamPtr = NativeArrowInterop.CreateStreamWithAuth(
-            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
+        NativeArrowInterop.AttachStats(ref nativeOpts, stats);
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeArrowInterop.CreateStreamWithAuth(
+                _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        }
+        catch
+        {
+            stats?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusArrowStream(streamPtr);
+        return new ZerobusArrowStream(streamPtr, stats);
     }
 
     /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
@@ -1575,15 +1593,30 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+        var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
+        NativeArrowInterop.AttachStats(ref nativeOpts, stats);
 
-        var createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
-            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
+                _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        }
+        catch
+        {
+            stats?.Release();
+            throw;
+        }
+        // A failed create delivers no stream, so it drops the creating reference here. A stream that the
+        // create delivers takes that reference, also when the wait was canceled.
+        if (stats is not null)
+            ReleaseIfCreateFails(createTask, stats.Release);
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(
-            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr).DisposeAsync()).ConfigureAwait(false);
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats).DisposeAsync()).ConfigureAwait(false);
 
-        return new ZerobusArrowStream(streamPtr);
+        return new ZerobusArrowStream(streamPtr, stats);
     }
 
     private ZerobusStream CreateStreamWithAuthCore(
@@ -1778,6 +1811,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// <para>The synchronous method fails with Panic in a native callback on an SDK runtime thread.
     /// Use the async method there.</para>
     /// </remarks>
@@ -1792,6 +1827,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
+        StreamStatRecorder? stats = null;
         IntPtr ptr;
         try
         {
@@ -1800,18 +1836,23 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             ptr = stream.WithRecreateOperation(source =>
             {
                 var sdk = EnterRecreate();
-                try { return NativeArrowInterop.RecreateStream(sdk, source); }
+                try
+                {
+                    stats = stream.AcquireRecorderForRecreate();
+                    return NativeArrowInterop.RecreateStream(sdk, source);
+                }
                 finally { ExitRecreate(); }
             });
         }
         catch
         {
+            stats?.Release();
             if (claimed) stream.ReleaseRecreate();
             GC.SuppressFinalize(replacement);
             throw;
         }
         GC.KeepAlive(this);
-        replacement.AdoptRecreatedPointer(ptr);
+        replacement.AdoptRecreatedPointer(ptr, stats);
         try
         {
             stream.FinishRecreate();
@@ -1832,6 +1873,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
@@ -1855,6 +1898,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
+        StreamStatRecorder? stats = null;
         IntPtr ptr;
         try
         {
@@ -1866,6 +1910,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    // The reference belongs to the replacement. It is taken before the native call, so
+                    // each exit below releases it once or hands it to the replacement.
+                    stats = stream.AcquireRecorderForRecreate();
                     return NativeArrowInterop.RecreateStreamAsync(sdk, source);
                 }
                 finally { ExitRecreate(); }
@@ -1875,11 +1922,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch
         {
+            stats?.Release();
             if (claimed) stream.ReleaseRecreate();
             GC.SuppressFinalize(replacement);
             throw;
         }
-        replacement.AdoptRecreatedPointer(ptr);
+        replacement.AdoptRecreatedPointer(ptr, stats);
         try
         {
             stream.FinishRecreate();

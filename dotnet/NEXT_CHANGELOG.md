@@ -249,6 +249,12 @@
   snapshot with records in flight (rows for an Arrow stream), the last
   acknowledged offset, completed reconnects, and the last error the stream
   recorded. It works after `Close()` until the stream is disposed.
+- Added Arrow stream metrics (Beta). Arrow Flight streams report counters through
+  `System.Diagnostics.Metrics` on the meter `ZerobusMetrics.MeterName`
+  (`Databricks.Zerobus`): records and bytes sent, batches acknowledged, and reconnects,
+  tagged with the table name and, for reconnects, the reason. A stream reports them only
+  if a listener for the meter is enabled when the stream is created. See the README
+  "Metrics" section.
 
 ### Deprecations
 
@@ -518,6 +524,8 @@
   `zerobus_arrow_stream_get_stats`, which need zerobus-ffi 2.0.0 or later. A library
   that lacks the export gets a non-retryable `ZerobusException` that names the
   required FFI version.
+- Added the static class `ZerobusMetrics` (Beta) with the constant `MeterName`.
+  Arrow stream metrics need zerobus-ffi 2.0.0 or later.
 - Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
   Tracks the new FFI function `zerobus_set_log_callback`, which needs
   zerobus-ffi 2.0.0 or later. An older native library fails the ABI version

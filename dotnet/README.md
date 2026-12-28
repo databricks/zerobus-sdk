@@ -1436,6 +1436,71 @@ To stop routing, pass `null`:
 ZerobusSdk.SetLoggerFactory(null);
 ```
 
+## Metrics (Beta)
+
+Beta: this API may change in a minor release before it is stable.
+
+The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
+`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). Only Arrow Flight streams report them.
+
+A stream reports metrics only if a listener for the meter is enabled when the stream
+is created. Enable the listener before you create the stream. A stream created before
+that sends no counters, even after a listener is added. An enabled listener adds native
+per-batch accounting work to each Arrow stream created while it is enabled. It also adds
+per-frame and per-ack work in the native layer; see
+[Arrow stream stats](https://github.com/databricks/zerobus-sdk/blob/main/rust/ffi/README.md#arrow-stream-stats-beta)
+in the FFI README.
+A recreated stream reports metrics only if its source stream did; the listener state at
+recreate time has no effect.
+
+A listener's measurement callback runs inline on an SDK IO thread, while the stream sends
+batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
+callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
+a stream: the last free waits for running callbacks. Aggregating listeners, such as the
+OpenTelemetry SDK, are safe. Do not hold a lock that your `InstrumentPublished` callback needs
+while you create an Arrow stream: the first create runs that callback, and other creates wait
+for it. An Arrow stream that the callback creates during that first create reports no counters.
+
+On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
+Call `DisableMeasurementEvents` on each of them before you dispose the listener.
+
+| Instrument | Type | Unit | Meaning |
+| --- | --- | --- | --- |
+| `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts the records it resends. |
+| `zerobus.client.bytes.sent` | Counter, `long` | `By` | Encoded payload bytes handed to the transport, excluding transport framing and schema. With `ArrowIpcCompression.Lz4Frame` or `Zstd` (the default), the size after IPC compression. |
+| `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
+| `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
+| `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
+
+Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
+also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
+`unknown`. The
+`unknown` value covers a reconnect with no reason, and a reason that this SDK version does
+not know. Each reconnect still counts.
+
+The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
+canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.
+An acknowledged batch can have no send report.
+
+To export the counters with OpenTelemetry, add the meter to the meter provider. This example
+needs the `OpenTelemetry.Exporter.Console` package:
+
+```csharp
+using Databricks.Zerobus;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+
+using var meterProvider = Sdk.CreateMeterProviderBuilder()
+    .AddMeter(ZerobusMetrics.MeterName)
+    .AddConsoleExporter()
+    .Build();
+
+// Create the Arrow stream after the meter provider is built.
+```
+
+See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
+for a `MeterListener` that totals the counters of one stream.
+
 ## OAuth tokens for other clients
 
 `ZerobusSdk.GetToken` mints the same table-scoped OAuth token the SDK uses for its

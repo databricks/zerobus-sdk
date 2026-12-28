@@ -248,7 +248,7 @@ public class StreamLifetimeTests
         try
         {
             stream.ClaimRecreate();
-            replacement.AdoptRecreatedPointer(target);
+            replacement.AdoptRecreatedPointer(target, stats: null);
             stream.FinishRecreate();
 
             Assert.That(frees, Is.EqualTo(new[] { source }));

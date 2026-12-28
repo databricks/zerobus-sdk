@@ -73,6 +73,15 @@ internal static class NativeArrowInterop
         return config;
     }
 
+    // Registers the stats callback only for a recorder, so a stream without one keeps null fields.
+    internal static unsafe void AttachStats(ref CArrowStreamConfigurationOptions config, StreamStatRecorder? stats)
+    {
+        if (stats is null)
+            return;
+        config.StatsCallback = (IntPtr)NativeStreamStatBridge.NativeCallback;
+        config.StatsUserData = stats.UserData;
+    }
+
     internal static int ToNativeCompression(ArrowIpcCompression compression) => compression switch
     {
         ArrowIpcCompression.None => FfiArrowCompression.None,

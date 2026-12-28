@@ -1,3 +1,5 @@
+using System.Diagnostics.Metrics;
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -49,6 +51,53 @@ public class ArrowStreamIntegrationTests
         Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.RawMessage, Is.EqualTo("Invalid argument: max_inflight_batches must be greater than 0."));
     }
+
+#if DEBUG
+    [Test]
+    public void CreateArrowStream_NativeRejection_ReleasesStatsRecorder(
+        [Values] bool useAsync, [Values] bool zeroInflight)
+    {
+        // A table name of its own, so parallel tests do not change the counts.
+        var tableName = $"test_catalog.test_schema.stats_{Guid.NewGuid():N}";
+        // Disposing a MeterListener leaves its instruments enabled, so they are disabled explicitly.
+        var enabled = new List<Instrument>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name != ZerobusMetrics.MeterName)
+                return;
+            enabled.Add(instrument);
+            l.EnableMeasurementEvents(instrument);
+        };
+        listener.Start();
+        try
+        {
+            RunRejectedCreate(tableName, useAsync, zeroInflight);
+        }
+        finally
+        {
+            foreach (var instrument in enabled)
+                listener.DisableMeasurementEvents(instrument);
+        }
+    }
+
+    private static void RunRejectedCreate(string tableName, bool useAsync, bool zeroInflight)
+    {
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(UnreachableEndpoint).DisableTls().Build();
+        // Both inputs are rejected by the native create, after the recorder exists.
+        var table = new ArrowTableProperties(tableName, zeroInflight ? SchemaIpc : new byte[] { 1, 2, 3 });
+        var auth = StreamAuth.Headers(new StaticHeadersProvider());
+        var options = new ArrowStreamConfigurationOptions { CreateRetries = 0, MaxInflightBatches = zeroInflight ? 0 : null };
+        if (useAsync)
+            Assert.ThrowsAsync<ZerobusException>(async () => await sdk.CreateArrowStreamAsync(table, auth, options));
+        else
+            Assert.Throws<ZerobusException>(() => sdk.CreateArrowStream(table, auth, options));
+
+        Assert.That(StreamStatRecorder.CreatedCountForTests(tableName), Is.EqualTo(1), "the create made no recorder");
+        // The async path releases in a continuation of the native task, so allow it to run.
+        Assert.That(() => StreamStatRecorder.LiveCountForTests(tableName), Is.Zero.After(5000, 10));
+    }
+#endif
 
     private sealed class StaticHeadersProvider : IHeadersProvider
     {
