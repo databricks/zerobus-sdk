@@ -386,25 +386,17 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 cancellationToken));
     }
 
-    // If metric registration fails, release the native handle before reporting the failure.
+    // Registration does not throw: a stream without metrics still works.
     private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, RecordType kind)
     {
-        try { stream.RegisterMetrics(table, kind); return stream; }
-        catch
-        {
-            try { stream.Dispose(); } catch { }
-            throw;
-        }
+        stream.RegisterMetrics(table, kind);
+        return stream;
     }
 
     private static ZerobusArrowStream RegisterMetrics(ZerobusArrowStream stream, string table)
     {
-        try { stream.RegisterMetrics(table); return stream; }
-        catch
-        {
-            try { stream.Dispose(); } catch { }
-            throw;
-        }
+        stream.RegisterMetrics(table);
+        return stream;
     }
 
     private ZerobusStream CreateStreamCore(
@@ -1549,8 +1541,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
-    /// <para>The stream reports metrics only if a listener for <see cref="ZerobusMetrics.MeterName"/>
-    /// is enabled when it is created. See <see cref="ZerobusMetrics"/>.</para>
+    /// <para>The stream reports the Arrow event counters only if a listener for
+    /// <see cref="ZerobusMetrics.MeterName"/> is enabled when it is created. The gauge and errors
+    /// counter need no listener at create. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
     /// <param name="auth">How the stream authenticates.</param>
@@ -1886,8 +1879,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         try
         {
             stream.FinishRecreate();
-            if (table is not null) replacement.RegisterMetrics(table);
-            return replacement;
         }
         catch (Exception handoffError)
         {
@@ -1896,6 +1887,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
+        // After the handoff, so it cannot fail the recreate; registration does not throw.
+        if (table is not null) replacement.RegisterMetrics(table);
+        return replacement;
     }
 
     /// <inheritdoc cref="RecreateStream(ZerobusArrowStream)" path="/summary"/>
@@ -1963,8 +1957,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         try
         {
             stream.FinishRecreate();
-            if (table is not null) replacement.RegisterMetrics(table);
-            return replacement;
         }
         catch (Exception handoffError)
         {
@@ -1973,6 +1965,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             catch (Exception closeError) { throw new AggregateException(handoffError, closeError); }
             throw;
         }
+        // After the handoff, so it cannot fail the recreate; registration does not throw.
+        if (table is not null) replacement.RegisterMetrics(table);
+        return replacement;
     }
 
     /// <summary>

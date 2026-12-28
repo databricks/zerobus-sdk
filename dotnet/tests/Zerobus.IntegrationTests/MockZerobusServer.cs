@@ -23,6 +23,8 @@ public sealed class MockResponse
     public MockResponseType Type { get; init; }
     public string? StreamId { get; init; }
     public long DelayMs { get; init; }
+    /// <summary>A record ack waits for this task after <see cref="DelayMs"/>, so a test controls when it is sent.</summary>
+    public Task? Release { get; init; }
     public long AckUpToOffset { get; init; }
     public long DurationSeconds { get; init; }
     public StatusCode? GrpcStatusCode { get; init; }
@@ -398,6 +400,10 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                     if (mockResp.DelayMs > 0)
                     {
                         await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
+                    }
+                    if (mockResp.Release is not null)
+                    {
+                        await mockResp.Release;
                     }
 
                     await responseStream.WriteAsync(new EphemeralStreamResponse

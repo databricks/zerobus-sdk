@@ -7,18 +7,42 @@ namespace Databricks.Zerobus;
 internal static class StreamMetricsRegistry
 {
     private static readonly ConcurrentDictionary<Entry, byte> s_entries = new();
-    private static readonly ObservableGauge<long> InFlight = ZerobusMetrics.Meter.CreateObservableGauge(
-        "zerobus.client.records.in_flight", Observe, "{record}",
-        "Records accepted by ingest and not yet acknowledged.");
+    private static readonly object s_instrumentsLock = new();
+    private static volatile bool s_instrumentsCreated;
+    private static Counter<long>? s_errors;
 
-    private static readonly Counter<long> Errors = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
+    // Creating an instrument publishes it to the listeners, and a listener can throw. Metrics are
+    // optional, so a failure leaves that instrument off instead of failing the stream call. The
+    // instruments are created once: a second attempt would publish a duplicate instrument.
+    private static void EnsureInstruments()
+    {
+        if (s_instrumentsCreated) return;
+        lock (s_instrumentsLock)
+        {
+            if (s_instrumentsCreated) return;
+            try
+            {
+                s_errors = ZerobusMetrics.Meter.CreateCounter<long>(
+                    "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
+            }
+            catch { /* Report no errors. */ }
+            try
+            {
+                ZerobusMetrics.Meter.CreateObservableGauge(
+                    "zerobus.client.records.in_flight", Observe, "{record}",
+                    "Records accepted by ingest and not yet acknowledged.");
+            }
+            catch { /* Report no gauge. */ }
+            s_instrumentsCreated = true;
+        }
+    }
 
     internal static void RecordError(string table, string kind, ZerobusException error)
     {
         try
         {
-            Errors.Add(1, new("zerobus.table", table), new("zerobus.stream.kind", kind),
+            EnsureInstruments();
+            s_errors?.Add(1, new("zerobus.table", table), new("zerobus.stream.kind", kind),
                 new("error.type", error.ErrorCode.ToString()));
         }
         catch { /* A listener must not replace the stream error. */ }
@@ -28,15 +52,15 @@ internal static class StreamMetricsRegistry
         Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy)
     {
         internal readonly WeakReference<StreamLifetime> Lifetime = new(lifetime);
+        internal readonly (string Table, string Kind) Key = (table, kind);
         internal readonly Func<IntPtr, StreamStats> GetStats = getStats;
         internal readonly Func<bool>? IsBusy = isBusy;
-        internal readonly KeyValuePair<string, object?>[] Tags =
-            [new("zerobus.table", table), new("zerobus.stream.kind", kind)];
     }
 
     internal static Entry Register(StreamLifetime lifetime, string table, string kind,
         Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy = null)
     {
+        EnsureInstruments();
         var entry = new Entry(lifetime, table, kind, getStats, isBusy);
         s_entries.TryAdd(entry, 0);
         return entry;
@@ -44,9 +68,11 @@ internal static class StreamMetricsRegistry
 
     internal static void Remove(Entry entry) => s_entries.TryRemove(entry, out _);
 
+    // One point per table and stream kind: a callback must not return two points with the same
+    // tags, because an aggregator keeps only one of them.
     internal static IEnumerable<Measurement<long>> Observe()
     {
-        var result = new List<Measurement<long>>();
+        var sums = new Dictionary<(string Table, string Kind), long>();
         foreach (var (entry, _) in s_entries)
         {
             if (!entry.Lifetime.TryGetTarget(out var lifetime))
@@ -57,10 +83,13 @@ internal static class StreamMetricsRegistry
             try
             {
                 if (lifetime.TryGetRecordsInFlight(entry.GetStats, entry.IsBusy, out var value))
-                    result.Add(new Measurement<long>(value, entry.Tags));
+                    sums[entry.Key] = checked(sums.GetValueOrDefault(entry.Key) + value);
             }
             catch { /* A failed stream must not stop collection of other streams. */ }
         }
+        var result = new List<Measurement<long>>(sums.Count);
+        foreach (var ((table, kind), sum) in sums)
+            result.Add(new Measurement<long>(sum, new("zerobus.table", table), new("zerobus.stream.kind", kind)));
         return result;
     }
 }

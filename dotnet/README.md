@@ -1373,7 +1373,8 @@ the stream sends batches and handles acks. Return from it at once, and do not ca
 from it. A slow callback delays acks and `Flush`. Do not hold a lock that the callback needs
 while you dispose a stream: the last free waits for running callbacks. Aggregating listeners,
 such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread
-reporting the error. They must also return at once and must not call SDK methods.
+reporting the error, after the stream released its locks. They must also return at once and
+must not call SDK methods.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
@@ -1390,12 +1391,13 @@ also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`.
 `unknown` value covers a reconnect with no reason, and a reason that this SDK version does
 not know. Each reconnect still counts. The gauge and errors counter also have
 `zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
-`ZerobusErrorCode` name.
+`ZerobusErrorCode` name; a new error code adds a value.
 
-The gauge reads each stream only when a listener collects. It skips a stream that is busy
-closing or whose lifetime lock is held. Reading the gauge takes only the stream's short internal
-stats lock, so collection never waits for a close or a flush. It does not keep abandoned streams
-alive.
+The gauge reads the streams only when a listener collects. It reports one value per table and
+stream kind: the sum over the open streams of that kind on that table. A stream that is closing,
+closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. Collection
+never waits for a close or a flush, and does not keep abandoned streams alive. The gauge and
+errors counter also cover streams created before the listener was enabled.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.

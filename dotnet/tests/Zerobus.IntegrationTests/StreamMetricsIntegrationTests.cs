@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using System.Reflection;
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -11,24 +12,50 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
     private const string Gauge = "zerobus.client.records.in_flight";
     private const string Errors = "zerobus.client.errors";
 
-    [Test]
-    public async Task Gauge_ReportsInFlightThenRemovesClosedStream()
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    public async Task Gauge_ReportsInFlightThenRemovesClosedStream(bool createAsync, bool json)
     {
         var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(table,
-        [MockResponses.CreateStreamResponse("metrics"), MockResponses.RecordAckResponse(1, delayMs: 500)]);
+        [MockResponses.CreateStreamResponse("metrics"), MockResponses.RecordAckResponse(1, release: ack.Task)]);
         using var sdk = CreateDefaultSdk(fixture);
-        using var stream = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        using TypedZerobusStream stream = (createAsync, json) switch
+        {
+            (false, true) => sdk.CreateJsonStream(new TableProperties(table), auth, CreateDefaultOptions()),
+            (true, true) => await sdk.CreateJsonStreamAsync(new TableProperties(table), auth, CreateDefaultOptions()),
+            (false, false) => sdk.CreateProtoStream(new TableProperties(table, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions()),
+            (true, false) => await sdk.CreateProtoStreamAsync(new TableProperties(table, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions()),
+        };
         using var listener = new MetricListener(table, Gauge);
-        for (var i = 0; i < 2; i++)
-            stream.IngestRecord($"{{\"id\":{i}}}");
-        listener.Collect();
-        Assert.That(listener.Snapshot().Select(m => m.Value), Does.Contain(2));
+        // Release the ack before the stream is disposed, so a failed assert cannot hang the close.
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                if (stream is JsonZerobusStream jsonStream)
+                    jsonStream.IngestRecord($"{{\"id\":{i}}}");
+                else
+                    ((ProtoZerobusStream)stream).IngestRecord(new[] { (byte)i });
+            }
+            listener.Collect();
+            var inFlight = listener.Snapshot().Single();
+            Assert.That(inFlight.Value, Is.EqualTo(2));
+            Assert.That(inFlight.Tags["zerobus.stream.kind"], Is.EqualTo(json ? "json" : "proto"));
+        }
+        finally
+        {
+            ack.TrySetResult();
+        }
         stream.Flush();
         listener.Clear();
         listener.Collect();
-        Assert.That(listener.Snapshot().Select(m => m.Value), Does.Contain(0));
+        Assert.That(listener.Snapshot().Single().Value, Is.Zero);
         stream.Close();
         listener.Clear();
         listener.Collect();
@@ -45,9 +72,17 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         using var stream = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
         using var listener = new MetricListener(table, Errors);
+        var lifetime = (StreamLifetime)stream.InnerStream.GetType()
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream.InnerStream)!;
+        var rw = (ReaderWriterLockSlim)typeof(StreamLifetime)
+            .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
+        bool? lockHeld = null;
+        // The listener runs after the stream released its lock, so it cannot deadlock a dispose.
+        listener.OnMeasurement = () => lockHeld = rw.IsReadLockHeld || rw.IsWriteLockHeld;
         for (var i = 0; i < 3; i++)
             stream.IngestRecord($"{{\"id\":{i}}}");
         var ex = Assert.Throws<ZerobusException>(() => stream.Flush())!;
+        Assert.That(lockHeld, Is.False);
         var errors = listener.Snapshot();
         Assert.That(errors, Has.Length.EqualTo(1));
         Assert.That(errors[0].Tags["zerobus.stream.kind"], Is.EqualTo("json"));
@@ -84,6 +119,9 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         private readonly List<Instrument> _enabled = [];
         private bool _disposed;
 
+        // Runs on the thread that reports each measurement, before it is stored.
+        internal Action? OnMeasurement { get; set; }
+
         internal MetricListener(string table, string instrumentName)
         {
             _listener.InstrumentPublished = (instrument, listener) =>
@@ -103,6 +141,7 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
                 var copy = tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value);
                 if (!Equals(copy.GetValueOrDefault("zerobus.table"), table))
                     return;
+                OnMeasurement?.Invoke();
                 lock (_lock)
                     _measurements.Add((value, copy));
             });

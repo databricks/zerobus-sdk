@@ -154,6 +154,8 @@ public class ArrowBatchTests
     public void IngestBatch_DecimalScaleMismatch_IsNonRetryableInvalidArgument()
     {
         using var batch = DecimalScaleMismatchBatch();
+        var table = $"metrics.unit.arrow_decimal.{Guid.NewGuid():N}";
+        using var errors = new MetricListener(table, "zerobus.client.errors");
 
         // Direct serialization is safe to check without a native stream and protects the regression test.
         var serializationEx = Assert.Throws<ZerobusException>(() => ArrowIpc.SerializeBatch(batch));
@@ -163,16 +165,25 @@ public class ArrowBatchTests
         Assert.That(serializationEx.Message, Does.Contain("Decimal128(10, 2)"));
 
         using var syncStream = new ZerobusArrowStream(IntPtr.Zero);
+        syncStream.RegisterMetrics(table);
         var syncEx = Assert.Throws<ZerobusException>(() => syncStream.IngestBatch(batch));
         AssertInvalidBatch(syncEx);
         Assert.That(syncEx!.Message, Is.EqualTo(serializationEx.Message));
 
+        Assert.That(errors.Snapshot(), Has.Length.EqualTo(1));
+
         using var asyncStream = new ZerobusArrowStream(IntPtr.Zero);
+        asyncStream.RegisterMetrics(table);
         var task = asyncStream.IngestBatchAsync(batch);
         Assert.That(task.IsFaulted, Is.True);
         var asyncEx = Assert.ThrowsAsync<ZerobusException>(async () => await task);
         AssertInvalidBatch(asyncEx);
         Assert.That(asyncEx!.Message, Is.EqualTo(serializationEx.Message));
+
+        var counted = errors.Snapshot();
+        Assert.That(counted, Has.Length.EqualTo(2));
+        Assert.That(counted.Select(m => (m.Value, m.Tags["zerobus.stream.kind"], m.Tags["error.type"])),
+            Is.All.EqualTo((1L, (object)"arrow", (object)"InvalidArgument")));
     }
 
     [Test]

@@ -11,15 +11,17 @@ namespace Databricks.Zerobus;
 /// Only Arrow Flight streams report the five event counters. They report them only if a
 /// listener for <see cref="MeterName"/> is enabled when the stream is created. A recreated
 /// stream reports those counters only if its source did. All stream kinds report the errors
-/// counter and records-in-flight gauge. The gauge reads streams only when a listener collects,
-/// and skips streams that are busy closing. See the README "Metrics" section.
+/// counter and records-in-flight gauge. The gauge reads streams only when a listener collects.
+/// It reports one value per table and stream kind, and skips a stream that is closing, closed,
+/// failed, being recreated or disposed. See the README "Metrics" section.
 /// </para>
 /// <para>
 /// An Arrow event counter listener's measurement callback runs inline on an SDK IO thread. Return
 /// from it at once, and do not call SDK methods from it. Do not hold a lock that the callback needs
 /// while you dispose a stream, because the last free waits for running callbacks. Aggregating
 /// listeners, such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the
-/// thread reporting the error; they must also return at once and must not call SDK methods.
+/// thread reporting the error, after the stream released its locks; they must also return at
+/// once and must not call SDK methods.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can

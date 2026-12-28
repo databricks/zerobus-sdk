@@ -33,8 +33,8 @@ using var recordBatch = new RecordBatch.Builder()
     .Build();
 
 // Total the SDK metrics (Beta). Start the listener before you create the stream: a stream
-// reports metrics only if a listener is enabled when it is created. The callback runs on an
-// SDK IO thread, so it only adds to a total and returns.
+// reports the Arrow event counters only if a listener is enabled when it is created. The
+// callback runs on an SDK IO thread, so it only adds to a total and returns.
 var totals = new ConcurrentDictionary<string, long>();
 using var meterListener = new MeterListener();
 meterListener.InstrumentPublished = (instrument, listener) =>

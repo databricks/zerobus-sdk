@@ -88,11 +88,12 @@ public static class MockResponses
         DelayMs = delayMs,
     };
 
-    public static MockResponse RecordAckResponse(long offset, long delayMs = 0) => new()
+    public static MockResponse RecordAckResponse(long offset, long delayMs = 0, Task? release = null) => new()
     {
         Type = MockResponseType.RecordAck,
         AckUpToOffset = offset,
         DelayMs = delayMs,
+        Release = release,
     };
 
     public static MockResponse ErrorResponse(StatusCode code, string message, long delayMs = 0) => new()

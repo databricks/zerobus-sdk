@@ -115,7 +115,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(batch);
         PooledBufferStream ipc;
         try { ipc = ArrowIpc.SerializeBatchPooled(batch); }
-        catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
         using var buffer = ipc;
         return IngestIpcBatch(ipc.WrittenBytes.AsSpan());
     }
@@ -198,7 +198,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             using var handle = _lifetime.WithReadLock();
             return NativeArrowInterop.IngestBatch(_lifetime.GetNativePointerForCall(), ipc);
         }
-        catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <summary>
@@ -231,7 +231,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public void WaitForOffset(long offset)
     {
         try { _lifetime.WithReadLock(ptr => NativeArrowInterop.WaitForOffset(ptr, offset)); }
-        catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception or self::param)]"/>
@@ -264,7 +264,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public void Flush()
     {
         try { _lifetime.WithReadLock(NativeArrowInterop.Flush); }
-        catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
@@ -297,7 +297,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     public void Close()
     {
         try { _lifetime.Close(); }
-        catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>

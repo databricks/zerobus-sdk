@@ -39,7 +39,7 @@ internal static unsafe class NativeStreamStatBridge
         "zerobus.client.reconnects", "{reconnect}",
         "Stream reconnects. The reason tag is transient_failure, server_rotation, or unknown.");
 
-    /// <summary>True when a listener enabled at least one instrument of the meter.</summary>
+    /// <summary>True when a listener enabled at least one Arrow event counter.</summary>
     internal static bool AnyEnabled =>
         RecordsSent.Enabled || BytesSent.Enabled || BytesUncompressed.Enabled
         || BatchesAcked.Enabled || Reconnects.Enabled;

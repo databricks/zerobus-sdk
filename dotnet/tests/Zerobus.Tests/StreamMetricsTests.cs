@@ -12,8 +12,15 @@ public class StreamMetricsTests
     private const string Gauge = "zerobus.client.records.in_flight";
     private const string Errors = "zerobus.client.errors";
 
-    private static StreamLifetime Lifetime() => new(new object(), (IntPtr)1, _ => false,
-        _ => { }, _ => Task.CompletedTask, _ => { }, false);
+    private static StreamLifetime Lifetime(Action<IntPtr>? close = null, Func<IntPtr, Task>? closeAsync = null) =>
+        new(new object(), (IntPtr)1, _ => false, close ?? (_ => { }), closeAsync ?? (_ => Task.CompletedTask),
+            _ => { }, false);
+
+    private static ZerobusException Error(ZerobusErrorCode code = ZerobusErrorCode.StreamClosed) =>
+        new("failure", false, code, null);
+
+    private static T Field<T>(StreamLifetime lifetime, string name) =>
+        (T)typeof(StreamLifetime).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
 
     private static StreamStats Stats(IntPtr _) => new(7, null, 0, null);
 
@@ -61,7 +68,6 @@ public class StreamMetricsTests
         GC.Collect();
         listener.Collect();
         Assert.That(stream.IsAlive, Is.False);
-        Assert.That(listener.Snapshot(), Is.Empty);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -91,12 +97,104 @@ public class StreamMetricsTests
             StreamMetricsRegistry.Remove(entries[i]);
         });
         listener.Collect();
-        Assert.That(listener.Snapshot(), Has.Length.EqualTo(count / 2));
+        var point = listener.Snapshot().Single();
+        Assert.That(point.Value, Is.EqualTo(count / 2 * 7));
         Parallel.For(count / 2, count, i =>
         {
             StreamMetricsRegistry.Remove(entries[i]);
         });
         GC.KeepAlive(lifetimes);
+    }
+
+    [Test]
+    public void Observe_SumsStreamsPerTableAndKind()
+    {
+        const string table = "metrics.unit.sum";
+        using var listener = new MetricListener(table, Gauge);
+        var lifetimes = new[] { Lifetime(), Lifetime(), Lifetime() };
+        var entries = new[]
+        {
+            StreamMetricsRegistry.Register(lifetimes[0], table, "json", Stats),
+            StreamMetricsRegistry.Register(lifetimes[1], table, "json", Stats),
+            StreamMetricsRegistry.Register(lifetimes[2], table, "proto", Stats),
+        };
+        try
+        {
+            listener.Collect();
+            var points = listener.Snapshot().ToDictionary(m => (string)m.Tags["zerobus.stream.kind"]!, m => m.Value);
+            Assert.That(points, Is.EqualTo(new Dictionary<string, long> { ["json"] = 14, ["proto"] = 7 }));
+        }
+        finally
+        {
+            foreach (var entry in entries)
+                StreamMetricsRegistry.Remove(entry);
+        }
+        GC.KeepAlive(lifetimes);
+    }
+
+    [Test]
+    public void Observe_FailingStreamDoesNotHideOthers()
+    {
+        const string table = "metrics.unit.isolation";
+        using var listener = new MetricListener(table, Gauge);
+        var failing = Lifetime();
+        var healthy = Lifetime();
+        var entries = new[]
+        {
+            StreamMetricsRegistry.Register(failing, table, "json", _ => throw Error()),
+            StreamMetricsRegistry.Register(healthy, table, "json", Stats),
+        };
+        try
+        {
+            listener.Collect();
+            Assert.That(listener.Snapshot().Single().Value, Is.EqualTo(7));
+        }
+        finally
+        {
+            foreach (var entry in entries)
+                StreamMetricsRegistry.Remove(entry);
+        }
+        GC.KeepAlive(failing);
+        GC.KeepAlive(healthy);
+    }
+
+    [Test]
+    public void Gauge_CloseFailedBeforeNativeCloseKeepsReportingUntilClosed()
+    {
+        const string table = "metrics.unit.close_retry";
+        using var listener = new MetricListener(table, Gauge);
+        var fail = true;
+        var lifetime = Lifetime(close: _ =>
+        {
+            if (fail) throw Error(ZerobusErrorCode.ConnectionTimeout);
+        });
+        lifetime.RegisterMetrics(table, "json", Stats);
+        Assert.Throws<ZerobusException>(lifetime.Close);
+        listener.Collect();
+        Assert.That(listener.Snapshot().Single().Value, Is.EqualTo(7));
+
+        fail = false;
+        lifetime.Close();
+        listener.Clear();
+        listener.Collect();
+        Assert.That(listener.Snapshot(), Is.Empty);
+        Assert.That(Field<StreamMetricsRegistry.Entry?>(lifetime, "_metrics"), Is.Null);
+    }
+
+    [Test]
+    public async Task Gauge_SkipsRunningClose()
+    {
+        const string table = "metrics.unit.closing";
+        using var listener = new MetricListener(table, Gauge);
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = Lifetime(closeAsync: _ => close.Task);
+        lifetime.RegisterMetrics(table, "json", Stats);
+        var closing = lifetime.CloseAsync(default);
+        listener.Collect();
+        Assert.That(listener.Snapshot(), Is.Empty);
+        close.SetResult();
+        await closing;
+        Assert.That(Field<StreamMetricsRegistry.Entry?>(lifetime, "_metrics"), Is.Null);
     }
 
     [Test]
@@ -199,74 +297,120 @@ public class StreamMetricsTests
         source.Cancel();
         Assert.ThrowsAsync<TaskCanceledException>(async () => await canceled);
         canceledCompletion.SetException(new ZerobusException("late", false, ZerobusErrorCode.StreamClosed, null));
-        try
-        {
-            await canceledCompletion.Task;
-        }
-        catch (ZerobusException)
-        {
-        }
+        // Dispose waits for the late failure's async operation to end, so its count is final.
+        await lifetime.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(1));
-        lifetime.RemoveMetrics();
     }
 
-    private sealed class MetricListener : IDisposable
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Dispose_CloseErrorCountsOnce(bool async)
     {
-        private readonly object _lock = new();
-        private readonly List<(long Value, Dictionary<string, object?> Tags)> _measurements = [];
-        private readonly MeterListener _listener = new();
-        // Disposing a MeterListener leaves its instruments enabled, so disable them explicitly.
-        private readonly List<Instrument> _enabled = [];
-        private bool _disposed;
+        const string table = "metrics.unit.dispose_close";
+        using var listener = new MetricListener(table, Errors);
+        var lifetime = Lifetime(close: _ => throw Error(ZerobusErrorCode.ConnectionTimeout),
+            closeAsync: _ => Task.FromException(Error(ZerobusErrorCode.ConnectionTimeout)));
+        lifetime.RegisterMetrics(table, "json", Stats);
+        if (async)
+            Assert.ThrowsAsync<ZerobusException>(async () => await lifetime.DisposeAsync());
+        else
+            Assert.Throws<ZerobusException>(() => lifetime.Dispose(disposing: true));
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Value, Is.EqualTo(1));
+        Assert.That(error.Tags["error.type"], Is.EqualTo("ConnectionTimeout"));
+    }
 
-        internal MetricListener(string table, string instrumentName)
+    [Test]
+    public void CloseAsync_FailureCountsOnce()
+    {
+        const string table = "metrics.unit.close_async";
+        using var listener = new MetricListener(table, Errors);
+        var lifetime = Lifetime(closeAsync: _ => Task.FromException(Error()));
+        lifetime.RegisterMetrics(table, "json", Stats);
+        Assert.ThrowsAsync<ZerobusException>(() => lifetime.CloseAsync(default));
+        Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task ClaimedLifetime_CountsOnceWithoutNativeCall()
+    {
+        const string table = "metrics.unit.claimed_error";
+        using var listener = new MetricListener(table, Errors);
+        var lifetime = Lifetime();
+        lifetime.RegisterMetrics(table, "arrow", Stats);
+        lifetime.ClaimRecreate();
+        var called = false;
+        var ex = Assert.ThrowsAsync<ZerobusException>(() => lifetime.RunCancelableAsync(_ =>
         {
-            _listener.InstrumentPublished = (instrument, listener) =>
-            {
-                if (instrument.Meter.Name != ZerobusMetrics.MeterName || instrument.Name != instrumentName)
-                    return;
-                lock (_lock)
-                {
-                    if (_disposed)
-                        return;
-                    _enabled.Add(instrument);
-                    listener.EnableMeasurementEvents(instrument);
-                }
-            };
-            _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
-            {
-                var copy = tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value);
-                if (!Equals(copy.GetValueOrDefault("zerobus.table"), table))
-                    return;
-                lock (_lock)
-                    _measurements.Add((value, copy));
-            });
-            _listener.Start();
-        }
+            called = true;
+            return Task.FromResult(0L);
+        }, default));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(called, Is.False);
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Value, Is.EqualTo(1));
+        Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
+        lifetime.ReleaseRecreate();
+        await lifetime.DisposeAsync();
+    }
 
-        internal void Collect() => _listener.RecordObservableInstruments();
+    [Test]
+    public async Task CallAfterPendingClose_FailureCountsOnce()
+    {
+        const string table = "metrics.unit.after_close";
+        using var listener = new MetricListener(table, Errors);
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = Lifetime(closeAsync: _ => close.Task);
+        lifetime.RegisterMetrics(table, "json", Stats);
+        var closing = lifetime.CloseAsync(default);
+        var call = lifetime.RunCancelableAsync(_ => Task.FromException<long>(Error()), default);
+        Assert.That(call.IsCompleted, Is.False);
+        close.SetResult();
+        await closing;
+        Assert.ThrowsAsync<ZerobusException>(() => call);
+        await lifetime.DisposeAsync();
+        Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(1));
+    }
 
-        internal (long Value, Dictionary<string, object?> Tags)[] Snapshot()
-        {
-            lock (_lock)
-                return _measurements.ToArray();
-        }
+    [Test]
+    public async Task Errors_ListenerRunsAfterLockAndDrain()
+    {
+        const string table = "metrics.unit.listener_locks";
+        using var listener = new MetricListener(table, Errors);
+        var lifetime = Lifetime();
+        lifetime.RegisterMetrics(table, "json", Stats);
+        var rw = Field<ReaderWriterLockSlim>(lifetime, "_lifetimeLock");
+        var drained = Field<ManualResetEventSlim>(lifetime, "_asyncOperationsDrained");
+        var states = new List<(bool LockHeld, bool Drained)>();
+        listener.OnMeasurement = () => states.Add((rw.IsReadLockHeld || rw.IsWriteLockHeld, drained.IsSet));
 
-        internal void Clear()
-        {
-            lock (_lock)
-                _measurements.Clear();
-        }
+        // A call that throws at once is counted after the read lock is released.
+        Assert.ThrowsAsync<ZerobusException>(() => lifetime.RunCancelableAsync<long>(_ => throw Error(), default));
+        // A failed native task is counted after its async operation ended, which a dispose waits for.
+        var completion = new TaskCompletionSource<long>();
+        var task = lifetime.RunCancelableAsync(_ => completion.Task, default);
+        completion.SetException(Error());
+        Assert.ThrowsAsync<ZerobusException>(() => task);
 
-        public void Dispose()
-        {
-            lock (_lock)
-            {
-                _disposed = true;
-                foreach (var instrument in _enabled)
-                    _listener.DisableMeasurementEvents(instrument);
-            }
-            _listener.Dispose();
-        }
+        Assert.That(states, Is.EqualTo(new[] { (false, true), (false, true) }));
+        await lifetime.DisposeAsync();
+    }
+
+    [Test]
+    public void ArrowStream_RegistersArrowKindUntilDisposed()
+    {
+        const string table = "metrics.unit.arrow_registration";
+        using var listener = new MetricListener(table, Errors);
+        var stream = new ZerobusArrowStream(IntPtr.Zero);
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+        Assert.That(stream.MetricsTable, Is.Null);
+        stream.RegisterMetrics(table);
+        Assert.That(stream.MetricsTable, Is.EqualTo(table));
+        Assert.That(Field<StreamMetricsRegistry.Entry?>(lifetime, "_metrics")?.Key, Is.EqualTo((table, "arrow")));
+        lifetime.RecordError(Error());
+        Assert.That(listener.Snapshot().Single().Tags["zerobus.stream.kind"], Is.EqualTo("arrow"));
+        stream.Dispose();
+        Assert.That(Field<StreamMetricsRegistry.Entry?>(lifetime, "_metrics"), Is.Null);
     }
 }
