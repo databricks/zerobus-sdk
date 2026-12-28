@@ -265,8 +265,9 @@ public unsafe class NativeStreamStatBridgeTests
                 refsDuringSchedule = recorder.RefCountForTests;
                 throw new InvalidOperationException("schedule failed");
             };
-            Assert.ThrowsAsync<InvalidOperationException>(
-                async () => await sdk.RecreateStreamAsync(source).WaitAsync(TimeSpan.FromSeconds(10)));
+            // The fixture is unsafe, so the lambda cannot await.
+            Assert.Throws<InvalidOperationException>(
+                () => sdk.RecreateStreamAsync(source).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
         }
         finally
         {
