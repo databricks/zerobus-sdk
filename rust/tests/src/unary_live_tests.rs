@@ -164,7 +164,7 @@ async fn wrong_client_secret_is_rejected_without_retry() {
 
     // The token endpoint answers 401 before anything reaches Zerobus.
     assert!(
-        matches!(error, ZerobusError::InvalidUCTokenError(_)),
+        matches!(error, ZerobusError::TokenRequestRejectedError(_)),
         "{error:?}"
     );
     assert!(!error.is_retryable());

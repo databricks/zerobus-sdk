@@ -163,7 +163,7 @@ mod token_minting_and_caching_tests {
             .await
             .expect_err("a 4xx response must fail the mint");
         assert!(
-            matches!(err, ZerobusError::InvalidUCTokenError(_)),
+            matches!(err, ZerobusError::TokenRequestRejectedError(_)),
             "got {err:?}"
         );
         assert!(!err.is_retryable(), "a 4xx token error is not retryable");
@@ -425,14 +425,14 @@ mod direct_token_tests {
 
         let client_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
         assert!(
-            matches!(client_err, ZerobusError::InvalidUCTokenError(_)),
+            matches!(client_err, ZerobusError::TokenRequestRejectedError(_)),
             "got {client_err:?}"
         );
         assert!(!client_err.is_retryable());
 
         let auth_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
         assert!(
-            matches!(auth_err, ZerobusError::InvalidUCTokenError(_)),
+            matches!(auth_err, ZerobusError::TokenRequestRejectedError(_)),
             "got {auth_err:?}"
         );
         assert!(!auth_err.is_retryable());
@@ -1077,7 +1077,7 @@ mod stream_creation_tests {
             .err()
             .expect("a 4xx mint error must fail stream creation");
         assert!(
-            matches!(err, ZerobusError::InvalidUCTokenError(_)),
+            matches!(err, ZerobusError::TokenRequestRejectedError(_)),
             "got {err:?}"
         );
         assert_eq!(

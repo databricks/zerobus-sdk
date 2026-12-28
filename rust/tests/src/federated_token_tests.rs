@@ -741,7 +741,7 @@ mod lifecycle_tests {
                 .expect("a 4xx exchange must fail the build");
 
             assert!(
-                matches!(err, ZerobusError::InvalidUCTokenError(_)),
+                matches!(err, ZerobusError::TokenRequestRejectedError(_)),
                 "HTTP {status}: got {err:?}"
             );
             assert!(!err.is_retryable(), "HTTP {status} is permanent");

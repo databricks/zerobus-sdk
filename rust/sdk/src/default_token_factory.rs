@@ -101,7 +101,8 @@ impl DefaultTokenFactory {
     /// # Errors
     ///
     /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
-    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenRequestRejectedError` - If the token endpoint rejects the request with a non-temporary 4xx status
+    /// * `InvalidUCTokenError` - If the token response is invalid or missing `access_token`
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -163,7 +164,8 @@ impl DefaultTokenFactory {
     /// malformed or non-`https` `workspace_url`, and `InvalidArgument` for a zero
     /// timeout. Otherwise:
     ///
-    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenRequestRejectedError` - If the token endpoint rejects the request with a non-temporary 4xx status
+    /// * `InvalidUCTokenError` - If the token response is invalid or missing `access_token`
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -660,7 +662,7 @@ impl DefaultTokenFactory {
 
     /// Maps a status to its error: 408/429 give `TokenTemporarilyUnavailable`
     /// without a hint (these callers have no response headers), 5xx give
-    /// `TokenFetchError`, other statuses give `InvalidUCTokenError`.
+    /// `TokenFetchError`, other 4xx give `TokenRequestRejectedError`.
     fn classify_status_code(status_code: u16, message: String) -> ZerobusError {
         if status_code == 408 || status_code == 429 {
             ZerobusError::TokenTemporarilyUnavailable {
@@ -673,10 +675,7 @@ impl DefaultTokenFactory {
                 status_code, message
             ))
         } else {
-            ZerobusError::InvalidUCTokenError(format!(
-                "Client error ({}): {}",
-                status_code, message
-            ))
+            ZerobusError::TokenRequestRejectedError(format!("HTTP {status_code}: {message}"))
         }
     }
 
@@ -931,14 +930,26 @@ mod tests {
     #[test]
     fn classify_4xx_client_errors_are_not_retryable() {
         // 408 and 429 are the only 4xx statuses treated as temporary; the other
-        // 4xx statuses, including near neighbors of 408/429, stay non-retryable.
+        // 4xx statuses, including near neighbors of 408/429, stay non-retryable
+        // and are reported as rejected requests, not malformed tokens.
         for status in [400, 401, 403, 407, 409, 428, 430] {
             let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
             assert!(
-                matches!(err, ZerobusError::InvalidUCTokenError(_)),
+                matches!(err, ZerobusError::TokenRequestRejectedError(_)),
                 "status {status}: {err:?}"
             );
             assert!(!err.is_retryable(), "status {status}");
+            let text = err.to_string();
+            assert!(
+                text.contains("Token request rejected"),
+                "status {status}: {text}"
+            );
+            assert!(
+                text.contains(&status.to_string()),
+                "status {status}: {text}"
+            );
+            assert!(text.contains("body"), "status {status}: {text}");
+            assert!(!text.contains("invalid format"), "status {status}: {text}");
         }
     }
 
