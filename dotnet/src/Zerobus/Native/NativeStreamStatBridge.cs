@@ -17,7 +17,7 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly Meter s_meter = new(ZerobusMetrics.MeterName);
+    private static readonly Meter s_meter = new(ZerobusMetrics.MeterName, SdkVersion.Version);
 
     internal static readonly Counter<long> RecordsSent = s_meter.CreateCounter<long>(
         "zerobus.client.records.sent", "{record}",
@@ -25,7 +25,8 @@ internal static unsafe class NativeStreamStatBridge
 
     internal static readonly Counter<long> BytesSent = s_meter.CreateCounter<long>(
         "zerobus.client.bytes.sent", "By",
-        "Encoded payload bytes handed to the transport, excluding transport framing and schema.");
+        "Encoded payload bytes handed to the transport, excluding transport framing and schema. "
+        + "With ArrowIpcCompression.Lz4Frame or Zstd (the default), the size after IPC compression.");
 
     internal static readonly Counter<long> BytesUncompressed = s_meter.CreateCounter<long>(
         "zerobus.client.bytes.uncompressed", "By",

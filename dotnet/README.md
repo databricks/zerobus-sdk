@@ -1364,11 +1364,13 @@ A stream reports metrics only if a listener for the meter is enabled when the st
 is created. Enable the listener before you create the stream. A stream created before
 that sends no counters, even after a listener is added. An enabled listener adds native
 per-batch accounting work to each Arrow stream created while it is enabled.
+A recreated stream reports metrics only if its source stream did; the listener state at
+recreate time has no effect.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
 | `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts the records it resends. |
-| `zerobus.client.bytes.sent` | Counter, `long` | `By` | Encoded payload bytes handed to the transport, excluding transport framing and schema. With gRPC compression, the compressed size. |
+| `zerobus.client.bytes.sent` | Counter, `long` | `By` | Encoded payload bytes handed to the transport, excluding transport framing and schema. With `ArrowIpcCompression.Lz4Frame` or `Zstd` (the default), the size after IPC compression. |
 | `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
@@ -1377,6 +1379,10 @@ Every instrument has the tag `zerobus.table`, the target table name. `zerobus.cl
 also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`. The
 `unknown` value covers a reconnect with no reason, and a reason that this SDK version does
 not know. Each reconnect still counts.
+
+The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
+canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.
+An acknowledged batch can have no send report.
 
 To export the counters with OpenTelemetry, add the meter to the meter provider. This example
 needs the `OpenTelemetry.Exporter.Console` package:

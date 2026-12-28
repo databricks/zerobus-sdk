@@ -127,11 +127,16 @@ public unsafe class NativeStreamStatBridgeTests
     [Test]
     public void ThrowingListener_DoesNotEscapeTrampoline()
     {
-        using var listener = new StatListener(_ => throw new InvalidOperationException("listener failed"));
-        WithRecorder(recorder =>
+        var threw = false;
+        using var listener = new StatListener(_ =>
         {
-            Assert.DoesNotThrow(() => Deliver(recorder, Event(FfiStreamStatKind.BatchAcked)));
+            threw = true;
+            throw new InvalidOperationException("listener failed");
         });
+        // An exception that left the [UnmanagedCallersOnly] trampoline would end the process,
+        // so reaching the assert shows the trampoline caught it.
+        WithRecorder(recorder => Deliver(recorder, Event(FfiStreamStatKind.BatchAcked)));
+        Assert.That(threw, Is.True, "the listener did not run");
     }
 
     [Test]
@@ -243,6 +248,36 @@ public unsafe class NativeStreamStatBridgeTests
         });
 
         Assert.That(recorder.HandleAllocatedForTests, Is.False, "handle kept after the failed recreate");
+    }
+
+    [Test]
+    public void RecreateAsync_SchedulingFailure_ReleasesPendingReference()
+    {
+        using var listener = new StatListener();
+        var recorder = StreamStatRecorder.TryCreate(Table)!;
+        var source = new ZerobusArrowStream(new IntPtr(42), recorder);
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var refsDuringSchedule = 0;
+        try
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = () =>
+            {
+                refsDuringSchedule = recorder.RefCountForTests;
+                throw new InvalidOperationException("schedule failed");
+            };
+            Assert.ThrowsAsync<InvalidOperationException>(
+                async () => await sdk.RecreateStreamAsync(source).WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            NativeArrowInterop.BeforeAsyncScheduleForTest = null;
+        }
+
+        Assert.That(refsDuringSchedule, Is.EqualTo(2), "the recreate did not take its own reference");
+        Assert.That(recorder.RefCountForTests, Is.EqualTo(1), "the failed recreate kept its reference");
+
+        UseFreeHook(_ => { }, () => FreeNative(source));
+        Assert.That(recorder.HandleAllocatedForTests, Is.False, "handle kept after the source's free");
     }
 
 #endif

@@ -54,6 +54,18 @@ public class NativeAbiTests
     }
 
     [Test]
+    public void StreamStat_KindAndReasonValuesMatchNative()
+    {
+        // CStreamStatKind_* and CReconnectReason_* in zerobus.h.
+        Assert.That(FfiStreamStatKind.BatchSent, Is.EqualTo(1));
+        Assert.That(FfiStreamStatKind.BatchAcked, Is.EqualTo(2));
+        Assert.That(FfiStreamStatKind.Reconnected, Is.EqualTo(3));
+        Assert.That(FfiReconnectReason.None, Is.EqualTo(0));
+        Assert.That(FfiReconnectReason.TransientFailure, Is.EqualTo(1));
+        Assert.That(FfiReconnectReason.ServerRotation, Is.EqualTo(2));
+    }
+
+    [Test]
     public void SchemaFetchOptions_LayoutMatchesNative()
     {
         Assert.That(Marshal.OffsetOf<CSchemaFetchOptions>(nameof(CSchemaFetchOptions.StructSize)).ToInt32(), Is.Zero);

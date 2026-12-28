@@ -1815,6 +1815,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// <para>The synchronous method fails with Panic in a native callback on an SDK runtime thread.
     /// Use the async method there.</para>
     /// </remarks>
@@ -1875,6 +1877,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
+    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
