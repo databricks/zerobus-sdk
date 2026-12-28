@@ -88,6 +88,12 @@ pub enum ZerobusError {
     /// Returned when the specified Unity Catalog token is invalid.
     #[error("Specified UC token is in invalid format: {0}.")]
     InvalidUCTokenError(String),
+    /// Returned when the OAuth token endpoint rejects a token request with a
+    /// non-temporary 4xx status. No token was returned, so the problem is the
+    /// request (for example a wrong client secret or table name), not a
+    /// malformed token. Non-retryable.
+    #[error("Token request rejected: {0}.")]
+    TokenRequestRejectedError(String),
     /// Returned when the stream is closed, usually by a transport or server
     /// failure; retryability follows the carried gRPC status. Ingest after the
     /// caller's `close()` returns [`ZerobusError::InvalidStateError`] instead.
@@ -322,6 +328,7 @@ impl ZerobusError {
             ZerobusError::InvalidTableName(_) => false,
             ZerobusError::InvalidUCEndpointError(_) => false,
             ZerobusError::InvalidUCTokenError(_) => false,
+            ZerobusError::TokenRequestRejectedError(_) => false,
             ZerobusError::UnexpectedStreamResponseError(_) => true,
             ZerobusError::InvalidStateError(_) => false,
             ZerobusError::ConnectionTimeout(_) => true,

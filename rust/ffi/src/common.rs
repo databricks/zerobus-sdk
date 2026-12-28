@@ -229,7 +229,9 @@ pub(crate) fn c_error_code(err: &ZerobusError) -> i32 {
         ZerobusError::InvalidZerobusEndpointError(_) => ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
         ZerobusError::InvalidTableName(_) => ZEROBUS_ERROR_INVALID_TABLE_NAME,
         ZerobusError::InvalidUCEndpointError(_) => ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
-        ZerobusError::InvalidUCTokenError(_) => ZEROBUS_ERROR_INVALID_UC_TOKEN,
+        ZerobusError::InvalidUCTokenError(_) | ZerobusError::TokenRequestRejectedError(_) => {
+            ZEROBUS_ERROR_INVALID_UC_TOKEN
+        }
         ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
         ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
         ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,

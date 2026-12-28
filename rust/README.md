@@ -1540,7 +1540,8 @@ Auto-recovered if `recovery` is enabled:
 
 ### Non-Retryable Errors
 Require manual intervention:
-- `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
+- `InvalidUCTokenError` - Invalid or unusable token response (for example missing `access_token` or a token that cannot be an HTTP header value)
+- `TokenRequestRejectedError` - The OAuth token endpoint rejected the token request with a non-temporary 4xx status (for example a wrong client secret or table name); the message includes the HTTP status and endpoint error text. A token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))

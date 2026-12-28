@@ -8,6 +8,8 @@
 
 ### Bug Fixes
 
+- Report non-temporary 4xx OAuth token endpoint responses as a non-retryable `TokenRequestRejectedError` (with HTTP status and error body) instead of `InvalidUCTokenError`, so a rejected token request no longer claims the UC token has an invalid format.
+
 ### Documentation
 
 ### Internal Changes
