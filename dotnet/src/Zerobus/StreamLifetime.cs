@@ -1,3 +1,4 @@
+#pragma warning disable ZEROBUS0001 // The lifetime also owns legacy streams.
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -16,6 +17,8 @@ internal sealed class StreamLifetime
     private readonly object _drainLock = new();
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
+    private StreamMetricsRegistry.Entry? _metrics;
+    private (string Table, string Kind)? _metricsTags;
     private readonly object _owner;
     private readonly Func<IntPtr, bool> _isClosed;
     private readonly Action<IntPtr> _close;
@@ -34,6 +37,41 @@ internal sealed class StreamLifetime
         _closeAsync = closeAsync;
         _free = free;
         _closeAlreadyClosed = closeAlreadyClosed;
+    }
+
+    internal (string Table, string Kind)? MetricsTags => _metricsTags;
+
+    internal void RegisterMetrics(string table, string kind, Func<IntPtr, StreamStats> getStats)
+    {
+        _metricsTags = (table, kind);
+        _metrics = StreamMetricsRegistry.Register(this, table, kind, getStats);
+    }
+
+    internal bool RecordError(ZerobusException error)
+    {
+        if (_metricsTags is { } tags) StreamMetricsRegistry.RecordError(tags.Table, tags.Kind, error);
+        return false;
+    }
+
+    internal void RemoveMetrics()
+    {
+        var entry = Interlocked.Exchange(ref _metrics, null);
+        if (entry is not null) StreamMetricsRegistry.Remove(entry);
+    }
+
+    internal bool TryGetRecordsInFlight(Func<IntPtr, StreamStats> getStats, out long value)
+    {
+        value = 0;
+        if (!_lifetimeLock.TryEnterReadLock(0)) return false;
+        try
+        {
+            if (_disposed != 0 || _ptr == IntPtr.Zero || Volatile.Read(ref _recreateClaimed) != 0
+                || (_owner is ZerobusStream grpc && grpc.IsRecreateClaimed)
+                || Volatile.Read(ref _pendingClose) is not null || _isClosed(_ptr)) return false;
+            value = checked((long)getStats(_ptr).RecordsInFlight);
+            return true;
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
     }
 
     internal IntPtr GetNativePointerForCall(bool allowRecreate = false)
@@ -75,8 +113,18 @@ internal sealed class StreamLifetime
             return Task.FromCanceled(cancellationToken);
         // Before the write lock, so a claimed stream does not block the caller thread.
         if (Volatile.Read(ref _recreateClaimed) != 0)
-            return Task.FromException(ClaimedError());
-        return StartClose(cancellationToken);
+        {
+            var error = ClaimedError();
+            RecordError(error);
+            return Task.FromException(error);
+        }
+        return ReportCloseErrorAsync(StartClose(cancellationToken));
+    }
+
+    private async Task ReportCloseErrorAsync(Task close)
+    {
+        try { await close.ConfigureAwait(false); }
+        catch (ZerobusException ex) when (RecordError(ex)) { throw; }
     }
 
     /// <summary>
@@ -88,7 +136,7 @@ internal sealed class StreamLifetime
     /// every path that never invokes the delegate releases it here.
     /// </remarks>
     internal Task<T> RunCancelableAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
-        IDisposable? lease = null)
+        IDisposable? lease = null, bool countErrors = true)
     {
         try
         {
@@ -103,7 +151,9 @@ internal sealed class StreamLifetime
             if (Volatile.Read(ref _recreateClaimed) != 0)
             {
                 lease?.Dispose();
-                return Task.FromException<T>(ClaimedError());
+                var error = ClaimedError();
+                if (countErrors) RecordError(error);
+                return Task.FromException<T>(error);
             }
         }
         catch
@@ -111,18 +161,22 @@ internal sealed class StreamLifetime
             lease?.Dispose();
             throw;
         }
-        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true, lease: lease);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true, lease: lease, countErrors: countErrors);
     }
 
-    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken, IDisposable)" path="/summary"/>
-    internal Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken)
+    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken, IDisposable, bool)" path="/summary"/>
+    internal Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken, bool countErrors = true)
     {
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
         if (Volatile.Read(ref _recreateClaimed) != 0)
-            return Task.FromException(ClaimedError());
-        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true);
+        {
+            var error = ClaimedError();
+            if (countErrors) RecordError(error);
+            return Task.FromException(error);
+        }
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true, countErrors: countErrors);
     }
 
     private Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
@@ -136,6 +190,7 @@ internal sealed class StreamLifetime
         {
             if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
             ptr = GetNativePointerForCall();
+            RemoveMetrics();
             pending = _pendingClose!;
             if (pending is { IsCompleted: true } && IsCloseObserved(pending))
             {
@@ -429,6 +484,7 @@ internal sealed class StreamLifetime
 
     private bool BeginDispose()
     {
+        RemoveMetrics();
         _lifetimeLock.EnterWriteLock();
         try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
         finally { _lifetimeLock.ExitWriteLock(); }
@@ -464,17 +520,17 @@ internal sealed class StreamLifetime
     /// Returns the task as-is when the token cannot cancel. The default path has no extra allocation.
     /// Otherwise, cancellation stops the wait only; the native work continues.
     /// </summary>
-    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken cancellationToken)
+    private Task<T> WithCancellation<T>(Task<T> task, CancellationToken cancellationToken, bool countErrors = false)
     {
-        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken) : task;
+        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken, countErrors) : task;
     }
 
-    private static Task WithCancellation(Task task, CancellationToken cancellationToken)
+    private Task WithCancellation(Task task, CancellationToken cancellationToken, bool countErrors = false)
     {
-        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken) : task;
+        return cancellationToken.CanBeCanceled ? WaitWithCancellationAsync(task, cancellationToken, countErrors) : task;
     }
 
-    private static async Task<T> WaitWithCancellationAsync<T>(Task<T> task, CancellationToken token)
+    private async Task<T> WaitWithCancellationAsync<T>(Task<T> task, CancellationToken token, bool countErrors)
     {
         try { return await task.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -482,9 +538,10 @@ internal sealed class StreamLifetime
             ObserveFault(task);
             throw;
         }
+        catch (ZerobusException ex) when (countErrors && RecordError(ex)) { throw; }
     }
 
-    private static async Task WaitWithCancellationAsync(Task task, CancellationToken token)
+    private async Task WaitWithCancellationAsync(Task task, CancellationToken token, bool countErrors)
     {
         try { await task.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -492,6 +549,7 @@ internal sealed class StreamLifetime
             ObserveFault(task);
             throw;
         }
+        catch (ZerobusException ex) when (countErrors && RecordError(ex)) { throw; }
     }
 
     private static void ObserveFault(Task task)
@@ -519,18 +577,18 @@ internal sealed class StreamLifetime
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
-        bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false)
+        bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false, bool countErrors = false)
     {
         _lifetimeLock.EnterReadLock();
         try
         {
             IntPtr ptr;
             try { ptr = GetNativePointerForCall(allowRecreate); }
-            catch (ZerobusException ex) { lease?.Dispose(); return Task.FromException<T>(ex); }
+            catch (ZerobusException ex) { lease?.Dispose(); if (countErrors) RecordError(ex); return Task.FromException<T>(ex); }
             catch { lease?.Dispose(); throw; }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate, countErrors: countErrors);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
             {
@@ -539,41 +597,41 @@ internal sealed class StreamLifetime
             }
             BeginAsyncOperation();
             Task<T> task;
-            try { task = CompleteAsyncOperation(call(ptr)); }
-            catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
+            try { task = CompleteAsyncOperation(call(ptr), countErrors && !(cancelResultWait && cancellationToken.CanBeCanceled)); }
+            catch (ZerobusException ex) { EndAsyncOperation(); if (countErrors) RecordError(ex); return Task.FromException<T>(ex); }
             catch { EndAsyncOperation(); throw; }
-            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
+            return cancelResultWait ? WithCancellation(task, cancellationToken, countErrors) : task;
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Task WithReadLockAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken = default,
-        bool cancelResultWait = false)
+        bool cancelResultWait = false, bool countErrors = false)
     {
         _lifetimeLock.EnterReadLock();
         try
         {
             IntPtr ptr;
             try { ptr = GetNativePointerForCall(); }
-            catch (ZerobusException ex) { return Task.FromException(ex); }
+            catch (ZerobusException ex) { if (countErrors) RecordError(ex); return Task.FromException(ex); }
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait);
+                return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, countErrors: countErrors);
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled(cancellationToken);
             BeginAsyncOperation();
             Task task;
-            try { task = CompleteAsyncOperation(call(ptr)); }
-            catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException(ex); }
+            try { task = CompleteAsyncOperation(call(ptr), countErrors && !(cancelResultWait && cancellationToken.CanBeCanceled)); }
+            catch (ZerobusException ex) { EndAsyncOperation(); if (countErrors) RecordError(ex); return Task.FromException(ex); }
             catch { EndAsyncOperation(); throw; }
-            return cancelResultWait ? WithCancellation(task, cancellationToken) : task;
+            return cancelResultWait ? WithCancellation(task, cancellationToken, countErrors) : task;
         }
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
     private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
-        bool cancelResultWait, IDisposable? lease, bool allowRecreate)
+        bool cancelResultWait, IDisposable? lease, bool allowRecreate, bool countErrors)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -584,16 +642,16 @@ internal sealed class StreamLifetime
         }
         catch { /* run against the closed stream */ }
         return await WithReadLockAsync(call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease,
-            allowRecreate: allowRecreate).ConfigureAwait(false);
+            allowRecreate: allowRecreate, countErrors: countErrors).ConfigureAwait(false);
     }
 
     private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call, CancellationToken cancellationToken,
-        bool cancelResultWait)
+        bool cancelResultWait, bool countErrors)
     {
         try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { /* run against the closed stream */ }
-        await WithReadLockAsync(call, cancellationToken, cancelResultWait: cancelResultWait).ConfigureAwait(false);
+        await WithReadLockAsync(call, cancellationToken, cancelResultWait: cancelResultWait, countErrors: countErrors).ConfigureAwait(false);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -645,12 +703,13 @@ internal sealed class StreamLifetime
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private async Task<T> CompleteAsyncOperation<T>(Task<T> task)
+    private async Task<T> CompleteAsyncOperation<T>(Task<T> task, bool countErrors)
     {
         try
         {
             return await task.ConfigureAwait(false);
         }
+        catch (ZerobusException ex) when (countErrors && RecordError(ex)) { throw; }
         finally
         {
             EndAsyncOperation();
@@ -658,12 +717,13 @@ internal sealed class StreamLifetime
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private async Task CompleteAsyncOperation(Task task)
+    private async Task CompleteAsyncOperation(Task task, bool countErrors)
     {
         try
         {
             await task.ConfigureAwait(false);
         }
+        catch (ZerobusException ex) when (countErrors && RecordError(ex)) { throw; }
         finally
         {
             EndAsyncOperation();

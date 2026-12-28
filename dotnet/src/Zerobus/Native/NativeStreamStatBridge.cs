@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 namespace Databricks.Zerobus.Native;
 
 /// <summary>
-/// Owns the SDK meter and its Arrow stream counters, and the trampoline the native stats callback calls.
+/// Owns the Arrow stream counters, and the trampoline the native stats callback calls.
 /// </summary>
 /// <remarks>
 /// The trampoline runs on native IO threads and may run concurrently. It only adds to counters with
@@ -18,26 +18,24 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly Meter s_meter = new(ZerobusMetrics.MeterName, SdkVersion.Version);
-
-    internal static readonly Counter<long> RecordsSent = s_meter.CreateCounter<long>(
+    internal static readonly Counter<long> RecordsSent = ZerobusMetrics.Meter.CreateCounter<long>(
         "zerobus.client.records.sent", "{record}",
         "Records in Arrow batches handed to the transport. A retry counts the records it resends.");
 
-    internal static readonly Counter<long> BytesSent = s_meter.CreateCounter<long>(
+    internal static readonly Counter<long> BytesSent = ZerobusMetrics.Meter.CreateCounter<long>(
         "zerobus.client.bytes.sent", "By",
         "Encoded payload bytes handed to the transport, excluding transport framing and schema. "
         + "With ArrowIpcCompression.Lz4Frame or Zstd (the default), the size after IPC compression.");
 
-    internal static readonly Counter<long> BytesUncompressed = s_meter.CreateCounter<long>(
+    internal static readonly Counter<long> BytesUncompressed = ZerobusMetrics.Meter.CreateCounter<long>(
         "zerobus.client.bytes.uncompressed", "By",
         "Arrow IPC buffer bytes before compression, excluding metadata and padding.");
 
-    internal static readonly Counter<long> BatchesAcked = s_meter.CreateCounter<long>(
+    internal static readonly Counter<long> BatchesAcked = ZerobusMetrics.Meter.CreateCounter<long>(
         "zerobus.client.batches.acked", "{batch}",
         "Batches acknowledged by the server.");
 
-    internal static readonly Counter<long> Reconnects = s_meter.CreateCounter<long>(
+    internal static readonly Counter<long> Reconnects = ZerobusMetrics.Meter.CreateCounter<long>(
         "zerobus.client.reconnects", "{reconnect}",
         "Stream reconnects. The reason tag is transient_failure, server_rotation, or unknown.");
 

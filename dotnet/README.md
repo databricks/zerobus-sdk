@@ -1357,21 +1357,23 @@ ZerobusSdk.SetLoggerFactory(null);
 
 Beta: this API may change in a minor release before it is stable.
 
-The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
-`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). Only Arrow Flight streams report them.
+The SDK publishes metrics through `System.Diagnostics.Metrics`, on the meter
+`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). The five event counters are reported only
+by Arrow Flight streams. The in-flight gauge and errors counter cover every stream kind.
 
-A stream reports metrics only if a listener for the meter is enabled when the stream
-is created. Enable the listener before you create the stream. A stream created before
-that sends no counters, even after a listener is added. An enabled listener adds native
+An Arrow stream reports event counters only if a listener for the meter is enabled when it
+is created. Enable the listener before you create the stream. An Arrow stream created before
+that sends no event counters, even after a listener is added. An enabled listener adds native
 per-batch accounting work to each Arrow stream created while it is enabled.
-A recreated stream reports metrics only if its source stream did; the listener state at
+A recreated stream reports event counters only if its source stream did; the listener state at
 recreate time has no effect.
 
-A listener's measurement callback runs inline on an SDK IO thread, while the stream sends
+An Arrow event counter listener's measurement callback runs inline on an SDK IO thread, while the stream sends
 batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
 callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
 a stream: the last free waits for running callbacks. Aggregating listeners, such as the
-OpenTelemetry SDK, are safe.
+OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread reporting the
+error. They must also return at once and must not call SDK methods.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
@@ -1380,11 +1382,18 @@ OpenTelemetry SDK, are safe.
 | `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
+| `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
+| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`. The
 `unknown` value covers a reconnect with no reason, and a reason that this SDK version does
-not know. Each reconnect still counts.
+not know. Each reconnect still counts. The gauge and errors counter also have
+`zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
+`ZerobusErrorCode` name.
+
+The gauge reads each stream only when a listener collects. It skips a stream that is busy
+closing or whose lifetime lock is held. It does not keep abandoned streams alive.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.

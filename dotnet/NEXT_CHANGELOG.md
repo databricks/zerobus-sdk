@@ -254,7 +254,10 @@
   (`Databricks.Zerobus`): records and bytes sent, batches acknowledged, and reconnects,
   tagged with the table name and, for reconnects, the reason. A stream reports them only
   if a listener for the meter is enabled when the stream is created. See the README
-  "Metrics" section.
+  "Metrics" section. All stream kinds also report records in flight through an
+  observable gauge, and `ZerobusException` errors from ingest, flush, wait and close
+  through a counter. These instruments have table and stream kind tags; errors also
+  have an error type tag.
 
 ### Deprecations
 

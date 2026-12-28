@@ -386,6 +386,27 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 cancellationToken));
     }
 
+    // If metric registration fails, release the native handle before reporting the failure.
+    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, RecordType kind)
+    {
+        try { stream.RegisterMetrics(table, kind); return stream; }
+        catch
+        {
+            try { stream.Dispose(); } catch { }
+            throw;
+        }
+    }
+
+    private static ZerobusArrowStream RegisterMetrics(ZerobusArrowStream stream, string table)
+    {
+        try { stream.RegisterMetrics(table); return stream; }
+        catch
+        {
+            try { stream.Dispose(); } catch { }
+            throw;
+        }
+    }
+
     private ZerobusStream CreateStreamCore(
         TableProperties tableProperties,
         string clientId,
@@ -416,7 +437,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     private async Task<ZerobusStream> CreateStreamCoreAsync(
@@ -450,7 +472,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     /// <summary>
@@ -808,7 +831,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     private async Task<ZerobusStream> CreateStreamWithHeadersProviderCoreAsync(
@@ -862,7 +886,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     /// <summary>
@@ -1209,7 +1234,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
@@ -1241,7 +1267,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     /// <summary>
@@ -1557,7 +1584,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusArrowStream(streamPtr, stats);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
     }
 
     /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
@@ -1614,7 +1641,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var streamPtr = await AwaitStreamCreationAsync(
             createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats).DisposeAsync()).ConfigureAwait(false);
 
-        return new ZerobusArrowStream(streamPtr, stats);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
     }
 
     private ZerobusStream CreateStreamWithAuthCore(
@@ -1645,7 +1672,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     private async Task<ZerobusStream> CreateStreamWithAuthCoreAsync(
@@ -1677,7 +1705,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusStream(streamPtr, ack);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
+            options?.RecordType ?? RecordType.Proto);
     }
 
     /// <summary>
@@ -1809,7 +1838,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
-    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// <para>The replacement reports Arrow event counters only if the source did; the listener state at
     /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// <para>The synchronous method fails with Panic in a native callback on an SDK runtime thread.
     /// Use the async method there.</para>
@@ -1823,6 +1852,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
         // Allocate the wrapper before native recreation can produce an owned handle.
+        var table = stream.MetricsTable;
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
         StreamStatRecorder? stats = null;
@@ -1854,6 +1884,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         try
         {
             stream.FinishRecreate();
+            if (table is not null) replacement.RegisterMetrics(table);
             return replacement;
         }
         catch (Exception handoffError)
@@ -1871,7 +1902,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
-    /// <para>The replacement reports metrics only if the source did; the listener state at
+    /// <para>The replacement reports Arrow event counters only if the source did; the listener state at
     /// recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
@@ -1894,6 +1925,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         // Allocate the wrapper before native recreation can produce an owned handle.
+        var table = stream.MetricsTable;
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
         StreamStatRecorder? stats = null;
@@ -1929,6 +1961,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         try
         {
             stream.FinishRecreate();
+            if (table is not null) replacement.RegisterMetrics(table);
             return replacement;
         }
         catch (Exception handoffError)
