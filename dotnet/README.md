@@ -68,7 +68,8 @@ for (int id = 1; id <= 100; id++)
 stream.Flush();
 ```
 
-Change the JSON to match your table.
+Change the JSON to match your table. Later snippets use `serverEndpoint`, `workspaceUrl`,
+`tableName`, `clientId` and `clientSecret` for these values.
 
 ### Protobuf from a Unity Catalog table
 
@@ -1101,6 +1102,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidArgument` | An argument or setting is invalid, or the native library does not match this SDK. | No |
 | `InvalidSchema` | The schema does not match the table, or it uses a feature the SDK does not support. | No |
 | `InvalidState` | The call is not valid in the stream's current state. | No |
+| `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | Any other kind, including kinds added in later releases. | Check `IsRetryable`. |
 
@@ -1468,8 +1470,8 @@ rest of the producer setup.
 The native core reads the standard proxy environment variables. The SDK has no proxy option
 in code. Set the variables before you create the SDK or its streams, because the core reads
 them when it opens a connection. This applies to the gRPC and Arrow Flight connections.
-[`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table) uses a separate HTTP client.
-It does not read `grpc_proxy` or `no_grpc_proxy`.
+The OAuth token request and [`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table)
+use a separate HTTP client. They do not read `grpc_proxy` or `no_grpc_proxy`.
 
 - **Proxy URL:** the first non-empty value of `grpc_proxy`, `GRPC_PROXY`, `https_proxy`,
   `HTTPS_PROXY`, `http_proxy` or `HTTP_PROXY`.

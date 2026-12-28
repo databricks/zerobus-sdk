@@ -95,7 +95,8 @@ exercise the SDK through the native FFI layer.
 
 The integration tests connect to loopback addresses, and the core does not bypass the proxy for
 them. If a proxy variable is set in your shell, unset it before you run the tests, or set
-`NO_PROXY=localhost,127.0.0.1`. `ProxyIntegrationTests` clears and sets these variables itself
+`no_grpc_proxy=localhost,127.0.0.1`. The core reads `no_grpc_proxy` first, so it wins over
+`no_proxy` and `NO_PROXY`. `ProxyIntegrationTests` clears and sets these variables itself
 and restores them afterwards.
 
 ## Working with the Native FFI Layer
