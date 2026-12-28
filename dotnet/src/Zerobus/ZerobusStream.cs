@@ -25,8 +25,13 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     internal bool IsRecreateClaimed => Volatile.Read(ref _recreateClaimed) != 0;
 
-    internal void RegisterMetrics(string table, RecordType kind) =>
-        _lifetime.RegisterMetrics(table, kind == RecordType.Json ? "json" : "proto", NativeInterop.StreamGetStats);
+    internal void RegisterMetrics(string table, RecordType kind)
+    {
+        // The registry must not keep the stream or its lifetime alive through this check.
+        var stream = new WeakReference<ZerobusStream>(this);
+        _lifetime.RegisterMetrics(table, kind == RecordType.Json ? "json" : "proto", NativeInterop.StreamGetStats,
+            () => !stream.TryGetTarget(out var target) || target.IsRecreateClaimed);
+    }
 
     // Frees the native stream and then drops this stream's reference to its ack callback,
     // so the managed callback outlives every native call that can reach it.
@@ -117,7 +122,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ArgumentNullException.ThrowIfNull(payload);
             return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -152,7 +156,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ArgumentNullException.ThrowIfNull(payload);
             return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -187,7 +190,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             using var handle = _lifetime.WithReadLock();
             return NativeInterop.StreamIngestProtoRecord(_lifetime.GetNativePointerForCall(), payload);
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -223,7 +225,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ArgumentNullException.ThrowIfNull(records);
             return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -272,7 +273,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ArgumentNullException.ThrowIfNull(records);
             return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -326,7 +326,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         try
         {
             _lifetime.WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }
@@ -369,7 +368,6 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         try
         {
             _lifetime.WithReadLock(NativeInterop.StreamFlush);
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }

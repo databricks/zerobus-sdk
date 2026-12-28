@@ -1368,12 +1368,12 @@ per-batch accounting work to each Arrow stream created while it is enabled.
 A recreated stream reports event counters only if its source stream did; the listener state at
 recreate time has no effect.
 
-An Arrow event counter listener's measurement callback runs inline on an SDK IO thread, while the stream sends
-batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
-callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
-a stream: the last free waits for running callbacks. Aggregating listeners, such as the
-OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread reporting the
-error. They must also return at once and must not call SDK methods.
+An Arrow event counter listener's measurement callback runs inline on an SDK IO thread, while
+the stream sends batches and handles acks. Return from it at once, and do not call SDK methods
+from it. A slow callback delays acks and `Flush`. Do not hold a lock that the callback needs
+while you dispose a stream: the last free waits for running callbacks. Aggregating listeners,
+such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread
+reporting the error. They must also return at once and must not call SDK methods.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
@@ -1393,7 +1393,9 @@ not know. Each reconnect still counts. The gauge and errors counter also have
 `ZerobusErrorCode` name.
 
 The gauge reads each stream only when a listener collects. It skips a stream that is busy
-closing or whose lifetime lock is held. It does not keep abandoned streams alive.
+closing or whose lifetime lock is held. Reading the gauge takes only the stream's short internal
+stats lock, so collection never waits for a close or a flush. It does not keep abandoned streams
+alive.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.

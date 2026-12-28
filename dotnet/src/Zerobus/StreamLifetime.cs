@@ -1,4 +1,3 @@
-#pragma warning disable ZEROBUS0001 // The lifetime also owns legacy streams.
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -41,10 +40,11 @@ internal sealed class StreamLifetime
 
     internal (string Table, string Kind)? MetricsTags => _metricsTags;
 
-    internal void RegisterMetrics(string table, string kind, Func<IntPtr, StreamStats> getStats)
+    internal void RegisterMetrics(string table, string kind, Func<IntPtr, StreamStats> getStats,
+        Func<bool>? isBusy = null)
     {
         _metricsTags = (table, kind);
-        _metrics = StreamMetricsRegistry.Register(this, table, kind, getStats);
+        _metrics = StreamMetricsRegistry.Register(this, table, kind, getStats, isBusy);
     }
 
     internal bool RecordError(ZerobusException error)
@@ -59,14 +59,14 @@ internal sealed class StreamLifetime
         if (entry is not null) StreamMetricsRegistry.Remove(entry);
     }
 
-    internal bool TryGetRecordsInFlight(Func<IntPtr, StreamStats> getStats, out long value)
+    internal bool TryGetRecordsInFlight(Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy, out long value)
     {
         value = 0;
         if (!_lifetimeLock.TryEnterReadLock(0)) return false;
         try
         {
             if (_disposed != 0 || _ptr == IntPtr.Zero || Volatile.Read(ref _recreateClaimed) != 0
-                || (_owner is ZerobusStream grpc && grpc.IsRecreateClaimed)
+                || isBusy?.Invoke() == true
                 || Volatile.Read(ref _pendingClose) is not null || _isClosed(_ptr)) return false;
             value = checked((long)getStats(_ptr).RecordsInFlight);
             return true;

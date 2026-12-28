@@ -197,7 +197,6 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             _lifetime.ThrowIfClaimed();
             using var handle = _lifetime.WithReadLock();
             return NativeArrowInterop.IngestBatch(_lifetime.GetNativePointerForCall(), ipc);
-
         }
         catch (ZerobusException ex) when (_lifetime.RecordError(ex)) { throw; }
     }

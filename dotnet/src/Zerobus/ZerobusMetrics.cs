@@ -15,11 +15,11 @@ namespace Databricks.Zerobus;
 /// and skips streams that are busy closing. See the README "Metrics" section.
 /// </para>
 /// <para>
-/// An Arrow event counter listener's measurement callback runs inline on an SDK IO thread. Return from it at once, and
-/// do not call SDK methods from it. Do not hold a lock that the callback needs while you dispose a
-/// stream, because the last free waits for running callbacks. Aggregating listeners, such as the
-/// OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread reporting the error;
-/// they must also return at once and must not call SDK methods.
+/// An Arrow event counter listener's measurement callback runs inline on an SDK IO thread. Return
+/// from it at once, and do not call SDK methods from it. Do not hold a lock that the callback needs
+/// while you dispose a stream, because the last free waits for running callbacks. Aggregating
+/// listeners, such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the
+/// thread reporting the error; they must also return at once and must not call SDK methods.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can

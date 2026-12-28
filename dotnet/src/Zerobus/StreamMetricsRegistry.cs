@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 
 namespace Databricks.Zerobus;
@@ -5,7 +6,7 @@ namespace Databricks.Zerobus;
 // The registry holds only weak references to lifetimes. Collection prunes abandoned streams.
 internal static class StreamMetricsRegistry
 {
-    private static Entry? s_head;
+    private static readonly ConcurrentDictionary<Entry, byte> s_entries = new();
     private static readonly ObservableGauge<long> InFlight = ZerobusMetrics.Meter.CreateObservableGauge(
         "zerobus.client.records.in_flight", Observe, "{record}",
         "Records accepted by ingest and not yet acknowledged.");
@@ -23,66 +24,39 @@ internal static class StreamMetricsRegistry
         catch { /* A listener must not replace the stream error. */ }
     }
 
-    internal sealed class Entry(StreamLifetime lifetime, string table, string kind, Func<IntPtr, StreamStats> getStats)
+    internal sealed class Entry(StreamLifetime lifetime, string table, string kind,
+        Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy)
     {
-        internal Entry? Next;
-        internal int Removed;
         internal readonly WeakReference<StreamLifetime> Lifetime = new(lifetime);
         internal readonly Func<IntPtr, StreamStats> GetStats = getStats;
+        internal readonly Func<bool>? IsBusy = isBusy;
         internal readonly KeyValuePair<string, object?>[] Tags =
             [new("zerobus.table", table), new("zerobus.stream.kind", kind)];
     }
 
-    internal static Entry Register(StreamLifetime lifetime, string table, string kind, Func<IntPtr, StreamStats> getStats)
+    internal static Entry Register(StreamLifetime lifetime, string table, string kind,
+        Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy = null)
     {
-        var entry = new Entry(lifetime, table, kind, getStats);
-        Entry? head;
-        do
-        {
-            head = Volatile.Read(ref s_head);
-            entry.Next = head;
-        }
-        while (Interlocked.CompareExchange(ref s_head, entry, head) != head);
+        var entry = new Entry(lifetime, table, kind, getStats, isBusy);
+        s_entries.TryAdd(entry, 0);
         return entry;
     }
 
-    internal static void Remove(Entry entry)
-    {
-        Volatile.Write(ref entry.Removed, 1);
-        Prune();
-    }
-
-    // A failed compare-exchange means another traversal changed the list. Leave the entry
-    // for a later pass rather than waiting. A removed predecessor may itself be unlinked.
-    private static void Prune()
-    {
-        Entry? previous = null;
-        var entry = Volatile.Read(ref s_head);
-        while (entry is not null)
-        {
-            var next = Volatile.Read(ref entry.Next);
-            if (Volatile.Read(ref entry.Removed) != 0 || !entry.Lifetime.TryGetTarget(out _))
-            {
-                var removed = previous is null
-                    ? Interlocked.CompareExchange(ref s_head, next, entry) == entry
-                    : Interlocked.CompareExchange(ref previous.Next, next, entry) == entry;
-                if (!removed) previous = entry;
-            }
-            else previous = entry;
-            entry = next;
-        }
-    }
+    internal static void Remove(Entry entry) => s_entries.TryRemove(entry, out _);
 
     internal static IEnumerable<Measurement<long>> Observe()
     {
-        Prune();
         var result = new List<Measurement<long>>();
-        for (var entry = Volatile.Read(ref s_head); entry is not null; entry = Volatile.Read(ref entry.Next))
+        foreach (var (entry, _) in s_entries)
         {
-            if (Volatile.Read(ref entry.Removed) != 0 || !entry.Lifetime.TryGetTarget(out var lifetime)) continue;
+            if (!entry.Lifetime.TryGetTarget(out var lifetime))
+            {
+                s_entries.TryRemove(entry, out _);
+                continue;
+            }
             try
             {
-                if (lifetime.TryGetRecordsInFlight(entry.GetStats, out var value))
+                if (lifetime.TryGetRecordsInFlight(entry.GetStats, entry.IsBusy, out var value))
                     result.Add(new Measurement<long>(value, entry.Tags));
             }
             catch { /* A failed stream must not stop collection of other streams. */ }
