@@ -1036,9 +1036,10 @@ public sealed record SchemaFetchOptions
 
 ### `StreamConfigurationOptions`
 
-`new StreamConfigurationOptions()` leaves every nullable field null, so the native defaults
-apply (`Recovery` is `true`, `RecordType` is `Proto`).
-`StreamConfigurationOptions.Default` sets the values in the table below in managed code.
+`new StreamConfigurationOptions()` leaves every nullable property null, so the native defaults
+apply. `Recovery` (`true`) and `RecordType` (`Proto`) are not nullable and start with those values.
+`StreamConfigurationOptions.Default` sets the values in the table below in managed code, except
+`CallbackMaxWaitTime`, which stays null and uses the native 5 seconds.
 
 Use C# record `with` expressions to customise:
 
@@ -1098,11 +1099,11 @@ a default switch arm: new error codes may be added in any release.
 | `TlsConnection` | The TLS connection failed. | Yes |
 | `ConnectionTimeout` | A connection timed out. | Yes |
 | `UnexpectedStreamResponse` | The server response was unexpected. | Yes |
-| `TokenFetch`, `TokenTemporarilyUnavailable` | The token request failed. | Yes |
-| `SchemaFetch` | The schema fetch failed. | Depends on the HTTP status. See [`ProtoSchema`](#protoschema). |
+| `TokenFetch`, `TokenTemporarilyUnavailable` | The token request failed, or a headers provider or token supplier reported a temporary failure. | Yes |
+| `SchemaFetch` | The schema fetch failed. | Depends on the failure. See [`ProtoSchema`](#protoschema). |
 | `InvalidZerobusEndpoint`, `InvalidTableName`, `InvalidUcEndpoint`, `InvalidUcToken` | A value is invalid. | No |
-| `InvalidArgument` | An argument or setting is invalid, or the native library does not match this SDK. | No |
-| `InvalidSchema` | The schema does not match the table, or it uses a feature the SDK does not support. | No |
+| `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
+| `InvalidSchema` | Arrow streams only. The server rejected the stream's schema: it does not match the table, or it uses a feature Zerobus does not support yet, such as dictionary columns. | No |
 | `InvalidState` | The call is not valid in the stream's current state. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
@@ -1479,9 +1480,11 @@ them when it opens a connection.
 
 The rules below apply to the gRPC and Arrow Flight connections. The OAuth token request and
 [`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table) use a separate HTTP client.
-That client reads `https_proxy`, `http_proxy` and `no_proxy` with its own matching rules, and
-it does not read `grpc_proxy` or `no_grpc_proxy`. To send both through the proxy, set
-`https_proxy` and `no_proxy`.
+That client checks the uppercase names first (`HTTPS_PROXY`, then `https_proxy`; `NO_PROXY`,
+then `no_proxy`), also reads `ALL_PROXY` and `all_proxy`, and uses `http_proxy` only for
+`http://` URLs. It does not read `grpc_proxy` or `no_grpc_proxy`. To send both through the
+proxy, set `https_proxy` and `no_proxy`, and give `HTTPS_PROXY` and `NO_PROXY` the same values
+or unset them.
 
 - **Proxy URL:** the first non-empty value of `grpc_proxy`, `GRPC_PROXY`, `https_proxy`,
   `HTTPS_PROXY`, `http_proxy` or `HTTP_PROXY`.
