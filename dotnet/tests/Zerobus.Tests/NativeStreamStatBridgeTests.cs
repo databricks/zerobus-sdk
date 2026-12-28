@@ -144,9 +144,7 @@ public unsafe class NativeStreamStatBridgeTests
     public void InstrumentPublishedThatCreatesAStream_GetsNoCountersInsteadOfRecursing()
     {
         using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
-        var init = new OnceInitializer();
-        ArrowCounters? created = null;
-        ArrowCounters Counters() => init.Ensure(() => created = new ArrowCounters(meter)) ? created! : ArrowCounters.None;
+        var lazy = new LazyArrowCounters(meter);
         var published = 0;
         var nested = new List<ArrowCounters>();
         using var listener = new MeterListener
@@ -158,18 +156,18 @@ public unsafe class NativeStreamStatBridgeTests
                 published++;
                 meterListener.EnableMeasurementEvents(instrument);
                 // As a stream create from the callback asks for the counters on the same thread.
-                nested.Add(Counters());
+                nested.Add(lazy.Get());
             },
         };
         listener.Start();
 
-        var counters = Counters();
+        var counters = lazy.Get();
         Assert.That(published, Is.EqualTo(5));
         Assert.That(nested, Has.Count.EqualTo(5).And.All.SameAs(ArrowCounters.None));
         Assert.That(StreamStatRecorder.TryCreate(Table, ArrowCounters.None), Is.Null);
-        Assert.That(counters, Is.SameAs(created));
+        Assert.That(counters, Is.Not.SameAs(ArrowCounters.None));
         Assert.That(counters.AnyEnabled, Is.True);
-        Assert.That(Counters(), Is.SameAs(created));
+        Assert.That(lazy.Get(), Is.SameAs(counters));
         Assert.That(published, Is.EqualTo(5));
     }
 
@@ -186,8 +184,11 @@ public unsafe class NativeStreamStatBridgeTests
             },
         };
         listener.Start();
-        // The first trace listener records each failure; the second throws, which must not fail the create.
-        var traced = new RecordingTraceListener();
+        var lazy = new LazyArrowCounters(meter);
+        // The first trace listener records each failure and asks for the counters again, as a listener
+        // that creates a stream would. The second throws, which must not fail the create.
+        var fromTrace = new List<ArrowCounters>();
+        var traced = new RecordingTraceListener(onLine: () => fromTrace.Add(lazy.Get()));
         var throwing = new RecordingTraceListener(throws: true);
         Trace.Listeners.Add(traced);
         Trace.Listeners.Add(throwing);
@@ -195,7 +196,7 @@ public unsafe class NativeStreamStatBridgeTests
         ArrowCounters counters = null!;
         try
         {
-            Assert.DoesNotThrow(() => counters = new ArrowCounters(meter));
+            Assert.DoesNotThrow(() => counters = lazy.Get());
         }
         finally
         {
@@ -207,6 +208,8 @@ public unsafe class NativeStreamStatBridgeTests
         var failures = traced.Lines.Where(line => line.Contains("listener failed")).ToArray();
         Assert.That(failures, Has.Length.EqualTo(5));
         Assert.That(failures[0], Does.Contain("zerobus.client.records.sent"));
+        // The failures are traced after the create finished: inside it, the nested call would get no counters.
+        Assert.That(fromTrace, Is.Not.Empty.And.All.SameAs(counters));
         // No counter is on, so a create registers no stats callback.
         Assert.That(StreamStatRecorder.TryCreate(Table, counters), Is.Null);
     }
@@ -230,7 +233,7 @@ public unsafe class NativeStreamStatBridgeTests
         listener.SetMeasurementEventCallback<long>((instrument, value, _, _) => measured.Add($"{instrument.Name} {value}"));
         listener.Start();
 
-        var counters = new ArrowCounters(meter);
+        var counters = new LazyArrowCounters(meter).Get();
         Assert.That(counters.RecordsSent, Is.Null);
         var recorder = StreamStatRecorder.TryCreate(Table, counters)!;
         Assert.That(recorder, Is.Not.Null);
@@ -546,7 +549,7 @@ public unsafe class NativeStreamStatBridgeTests
         }
     }
 
-    private sealed class RecordingTraceListener(bool throws = false) : TraceListener
+    private sealed class RecordingTraceListener(bool throws = false, Action? onLine = null) : TraceListener
     {
         internal readonly List<string> Lines = [];
         public override void Write(string? message)
@@ -557,6 +560,7 @@ public unsafe class NativeStreamStatBridgeTests
         {
             if (throws) throw new InvalidOperationException("trace listener failed");
             Lines.Add(message ?? "");
+            onLine?.Invoke();
         }
     }
 }

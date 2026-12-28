@@ -18,16 +18,10 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly OnceInitializer s_countersInit = new();
-    private static ArrowCounters? s_counters;
+    private static readonly LazyArrowCounters s_counters = new(ZerobusMetrics.Meter);
 
-    /// <summary>
-    /// The Arrow counters, created on first use. They are created once: a second attempt would
-    /// publish duplicate instruments. A stream created from an <c>InstrumentPublished</c> callback
-    /// during that create gets no counters.
-    /// </summary>
-    internal static ArrowCounters Counters =>
-        s_countersInit.Ensure(static () => s_counters = new ArrowCounters(ZerobusMetrics.Meter)) ? s_counters! : ArrowCounters.None;
+    /// <summary>The Arrow counters of the SDK meter, created on first use.</summary>
+    internal static ArrowCounters Counters => s_counters.Get();
 
     /// <summary>The trampoline function pointer, the value passed to the native options.</summary>
     internal static delegate* unmanaged[Cdecl]<CStreamStat*, void*, void> NativeCallback =>
@@ -59,6 +53,34 @@ internal static unsafe class NativeStreamStatBridge
 }
 
 /// <summary>
+/// Creates the Arrow counters of one meter on first use. They are created once: a second attempt
+/// would publish duplicate instruments. A stream created from an <c>InstrumentPublished</c> callback
+/// during that create gets no counters.
+/// </summary>
+internal sealed class LazyArrowCounters
+{
+    private readonly Meter _meter;
+    private readonly OnceInitializer _init = new();
+    private ArrowCounters? _counters;
+
+    internal LazyArrowCounters(Meter meter) => _meter = meter;
+
+    internal ArrowCounters Get()
+    {
+        List<(string Name, Exception Error)>? failures = null;
+        var created = _init.Ensure(() => _counters = new ArrowCounters(_meter, failures = new()));
+        // Traced after the lock is released: a trace listener that takes an application lock must not
+        // deadlock with another thread that waits here to create a stream.
+        if (failures != null)
+        {
+            foreach (var (name, error) in failures)
+                ZerobusMetrics.TraceInstrumentFailure(name, error);
+        }
+        return created ? _counters! : ArrowCounters.None;
+    }
+}
+
+/// <summary>
 /// The Arrow event counters of one meter. Creating an instrument publishes it to the listeners, and
 /// a listener can throw. Metrics are optional, so a counter that fails to publish stays off
 /// (<c>null</c>) instead of failing the stream create.
@@ -76,18 +98,19 @@ internal sealed class ArrowCounters
 
     private ArrowCounters() { }
 
-    internal ArrowCounters(Meter meter)
+    /// <summary>Creates the counters and adds each one that failed to publish to <paramref name="failures"/>.</summary>
+    internal ArrowCounters(Meter meter, List<(string Name, Exception Error)> failures)
     {
-        RecordsSent = TryCreate(meter, "zerobus.client.records.sent", "{record}",
+        RecordsSent = TryCreate(meter, failures, "zerobus.client.records.sent", "{record}",
             "Records in Arrow batches handed to the transport. A retry counts the records it resends.");
-        BytesSent = TryCreate(meter, "zerobus.client.bytes.sent", "By",
+        BytesSent = TryCreate(meter, failures, "zerobus.client.bytes.sent", "By",
             "Encoded payload bytes handed to the transport, excluding transport framing and schema. "
             + "With ArrowIpcCompression.Lz4Frame or Zstd (the default), the size after IPC compression.");
-        BytesUncompressed = TryCreate(meter, "zerobus.client.bytes.uncompressed", "By",
+        BytesUncompressed = TryCreate(meter, failures, "zerobus.client.bytes.uncompressed", "By",
             "Arrow IPC buffer bytes before compression, excluding metadata and padding.");
-        BatchesAcked = TryCreate(meter, "zerobus.client.batches.acked", "{batch}",
+        BatchesAcked = TryCreate(meter, failures, "zerobus.client.batches.acked", "{batch}",
             "Batches acknowledged by the server.");
-        Reconnects = TryCreate(meter, "zerobus.client.reconnects", "{reconnect}",
+        Reconnects = TryCreate(meter, failures, "zerobus.client.reconnects", "{reconnect}",
             "Stream reconnects. The zerobus.reconnect.reason tag is transient_failure, server_rotation, or unknown.");
     }
 
@@ -96,12 +119,13 @@ internal sealed class ArrowCounters
         RecordsSent?.Enabled == true || BytesSent?.Enabled == true || BytesUncompressed?.Enabled == true
         || BatchesAcked?.Enabled == true || Reconnects?.Enabled == true;
 
-    private static Counter<long>? TryCreate(Meter meter, string name, string unit, string description)
+    private static Counter<long>? TryCreate(
+        Meter meter, List<(string Name, Exception Error)> failures, string name, string unit, string description)
     {
         try { return meter.CreateCounter<long>(name, unit, description); }
         catch (Exception ex)
         {
-            ZerobusMetrics.TraceInstrumentFailure(name, ex);
+            failures.Add((name, ex));
             return null;
         }
     }
