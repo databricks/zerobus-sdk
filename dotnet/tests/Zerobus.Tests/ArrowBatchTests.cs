@@ -653,9 +653,9 @@ public class ArrowBatchTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
-        var ptr = typeof(ZerobusArrowStream).GetField("_ptr", flags)!;
+        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
         var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(ZerobusArrowStream).GetField("_pendingClose", flags)!.SetValue(stream, pending.Task);
+        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(ArrowRecreateTests.Lifetime(stream), pending.Task);
         var pool = new CountingPool();
         using var batch = TestBatch();
         using var cts = new CancellationTokenSource();
@@ -672,7 +672,7 @@ public class ArrowBatchTests
         }
         finally
         {
-            ptr.SetValue(stream, IntPtr.Zero);
+            ptr.SetValue(ArrowRecreateTests.Lifetime(stream), IntPtr.Zero);
             pending.TrySetResult();
             await stream.DisposeAsync();
         }
