@@ -31,7 +31,7 @@ For the endpoint and workspace URL formats on each cloud, see the
 using System;
 using Databricks.Zerobus;
 
-var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+var serverEndpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
     ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
 var workspaceUrl = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")
     ?? throw new InvalidOperationException("DATABRICKS_WORKSPACE_URL not set");
@@ -44,7 +44,7 @@ var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET"
 
 // 1. Create SDK instance.
 using var sdk = ZerobusSdk.CreateBuilder()
-    .Endpoint(endpoint)
+    .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
     .Build();
 

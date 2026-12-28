@@ -93,11 +93,12 @@ exercise the SDK through the native FFI layer.
 
 ### Proxy settings for local runs
 
-The integration tests connect to loopback addresses, and the core does not bypass the proxy for
-them. If a proxy variable is set in your shell, unset it before you run the tests, or set
-`no_grpc_proxy=localhost,127.0.0.1`. The core reads `no_grpc_proxy` first, so it wins over
-`no_proxy` and `NO_PROXY`. `ProxyIntegrationTests` clears and sets these variables itself
-and restores them afterwards.
+The unit and integration tests connect to loopback addresses, and the core does not bypass the
+proxy for them. The token request and schema fetch tests use a separate HTTP client, which does
+not read `no_grpc_proxy`. If a proxy variable is set in your shell, unset it before you run the
+tests. Or add `localhost,127.0.0.1` to `no_grpc_proxy`, `no_proxy` and `NO_PROXY`: the core
+reads `no_grpc_proxy` first, and the HTTP client reads `no_proxy` and `NO_PROXY`.
+`ProxyIntegrationTests` clears and sets these variables itself and restores them afterwards.
 
 ## Working with the Native FFI Layer
 
@@ -156,8 +157,9 @@ The .NET checks run in `.github/workflows/ci-dotnet.yml`:
   `make examples`.
   - Compatibility step (Linux, last step of **test**): rebuilds the native library without the
     `pat-auth` feature and runs `MissingPatFeatureIntegrationTests`.
-- **user-experience** (Linux and Windows): builds the SDK and the examples. It runs only when the
-  workflow input `run_published_artifact_tests` is set.
+- **user-experience** (Linux and Windows): builds the SDK and the examples. It runs by default.
+  It is skipped when `push.yml` calls the workflow with `run_published_artifact_tests: false`
+  (the run that a Rust change starts).
 
 You can view CI results in the GitHub Actions tab of your pull request.
 
