@@ -354,7 +354,7 @@ async def main(server_endpoint, workspace_url, client_id, client_secret):
 - A successful call means the records are durable.
 - With recovery on (the default), a retried batch can be written more than once if an earlier attempt reached the server (at-least-once). Set `recovery=False` in `UnaryClientOptions` to disable automatic retries. After an error that follows the send, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off.
 - If an async call is cancelled, for example by `asyncio.wait_for` timing out or `task.cancel()`, it is unknown whether the batch was written. Sending it again can write it twice, even with recovery off. Async record conversion and the request start when the coroutine runs.
-- All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. A record that is not one JSON object raises `NonRetriableException`, and the error names its 0-based index. Errors from `json.dumps` pass through: a value that is not JSON-serializable raises `TypeError`, and a circular reference raises `ValueError`. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
+- All-or-nothing: one invalid record rejects the whole batch. Each record must be one JSON object, as JSON text (`str`) or a JSON-serializable value. A record that is not one JSON object raises `NonRetriableException`, and the error names its 0-based index. A value that `json.dumps` cannot convert keeps its exception type (`TypeError` for a value that is not JSON-serializable, `ValueError` for a circular reference), names the record's 0-based index (`record 1: ...`), and keeps the original exception as `__cause__`. Client-side validation errors, such as a bad record or a payload that is too large, happen before anything is sent. Other errors, including terminal server rejections, do not guarantee that nothing was sent.
 - An empty batch returns at once without sending anything. `ingest_records` and `ingest_record` return an empty `UnaryIngestResult`.
 - Each call waits for the server, so one record per call is slow. For continuous or high-volume ingestion, use a stream and `flush()`.
 - One sync unary client can be shared across threads. Calls release the GIL while sending and can run in parallel; record conversion happens under the GIL. This does not apply to sync streams, which are single-threaded. An async unary client can be shared by many tasks on the event loop that created it. A custom headers provider or token supplier must also be safe for concurrent use.
@@ -882,6 +882,12 @@ await client.ingest_record(record)  # -> UnaryIngestResult
 
 - **JSON mode**: `dict` (SDK serializes) or `str` (pre-serialized JSON)
 - **Protobuf mode**: `Message` object (SDK serializes) or `bytes` (pre-serialized)
+
+Records in a batch are converted before anything is queued. If one cannot be converted
+(for example a non-JSON-serializable value, a protobuf message whose `SerializeToString()`
+raises, or an Avro dict that does not match the schema), the error keeps its exception type,
+names the failing record's 0-based index (`record 1: ...`), and keeps the original exception
+as `__cause__`. This applies to both sync and async streams and to unary batches.
 
 **Offset tracking** (use to confirm a specific record before continuing; for bulk
 durability, ingest in a loop and `flush()` once):

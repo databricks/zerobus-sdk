@@ -181,6 +181,26 @@ async def test_record_conversion_waits_until_coroutine_runs(method, records, exc
         assert endpoint.attempts == 0
 
 
+async def test_batch_conversion_errors_name_record_index_and_keep_cause():
+    cases = [
+        ([{"id": 1}, object()], TypeError, 1, "Object of type object is not JSON serializable"),
+        (iter([{"id": 1}, {"id": 2}, object()]), TypeError, 2, "Object of type object is not JSON serializable"),
+        ([{"id": 1}, CIRCULAR], ValueError, 1, "Circular reference detected"),
+        (iter([{"id": 1}, CIRCULAR]), ValueError, 1, "Circular reference detected"),
+    ]
+    with RefusingEndpoint() as endpoint:
+        client = await make_client(endpoint.port, UnaryClientOptions(recovery=False))
+        for records, expected_type, index, detail in cases:
+            with pytest.raises(expected_type) as info:
+                await client.ingest_records(records)
+            exc = info.value
+            assert type(exc) is expected_type
+            assert str(exc) == f"record {index}: {detail}"
+            assert type(exc.__cause__) is expected_type
+            assert str(exc.__cause__) == detail
+        assert endpoint.attempts == 0
+
+
 @pytest.mark.parametrize(
     "status, options, exception, attempts",
     [

@@ -22,6 +22,15 @@ except ImportError:
 
 pytestmark = pytest.mark.skipif(not AVRO_AVAILABLE, reason="fastavro not installed")
 
+SCHEMA_JSON = json.dumps({"type": "record", "name": "V", "fields": [{"name": "value", "type": "int"}]})
+
+
+def _assert_batch_error(exc_info, expected_type, index=1):
+    exc = exc_info.value
+    assert type(exc) is expected_type
+    assert type(exc.__cause__) is expected_type
+    assert str(exc) == f"record {index}: {exc.__cause__}"
+
 
 class TestAvroEncoding:
     """Test Avro encoding functions."""
@@ -125,6 +134,53 @@ class TestAvroEncodingFlow:
         out = enc.encode_batch([{"value": 2}, pre_encoded])
         assert out[1] == pre_encoded
         assert isinstance(out[0], bytes) and out[0] != pre_encoded
+
+    def test_encode_batch_names_failing_index_and_keeps_cause(self):
+        enc = AvroEncoder(SCHEMA_JSON)
+        for batch in (
+            [{"value": 1}, {"value": "not-an-int"}],
+            iter([{"value": 1}, {"value": "not-an-int"}]),
+        ):
+            with pytest.raises(TypeError) as info:
+                enc.encode_batch(batch)
+            _assert_batch_error(info, TypeError)
+
+        with pytest.raises(ValueError) as info:
+            enc.encode_batch([{"value": 1}, {"wrong": 2}])
+        _assert_batch_error(info, ValueError)
+
+        with pytest.raises(ValueError) as info:
+            enc.encode_batch([{"value": 1}, {"value": 2}, {"wrong": 3}])
+        _assert_batch_error(info, ValueError, index=2)
+
+    def test_encode_batch_helper_names_failing_index_and_keeps_cause(self):
+        parsed = _parse_schema(SCHEMA_JSON)
+        with pytest.raises(TypeError) as info:
+            _encode_batch(parsed, [{"value": 1}, {"value": "not-an-int"}])
+        _assert_batch_error(info, TypeError)
+
+    def test_sync_and_async_stream_batch_conversion_names_index(self):
+        import asyncio
+
+        from zerobus.sdk.aio import ZerobusStream as AsyncZerobusStream
+        from zerobus.sdk.sync import ZerobusStream as SyncZerobusStream
+
+        class NeverIngest:
+            def ingest_records_offset(self, payloads):
+                raise AssertionError("conversion should fail before ingest")
+
+        enc = AvroEncoder(SCHEMA_JSON)
+        batch = [{"value": 1}, {"value": "not-an-int"}]
+
+        sync_stream = SyncZerobusStream(NeverIngest(), avro_encoder=enc)
+        with pytest.raises(TypeError) as info:
+            sync_stream.ingest_records_offset(batch)
+        _assert_batch_error(info, TypeError)
+
+        async_stream = AsyncZerobusStream(NeverIngest(), avro_encoder=enc)
+        with pytest.raises(TypeError) as info:
+            asyncio.run(async_stream.ingest_records_offset(batch))
+        _assert_batch_error(info, TypeError)
 
 
 class TestAvroSchemaVariations:

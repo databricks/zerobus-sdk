@@ -385,7 +385,9 @@ impl UnaryClient {
     /// Send the records in one call and return once they are durable.
     ///
     /// Each record is JSON text (`str`) or a JSON-serializable value. A retried
-    /// batch can be written more than once (at-least-once).
+    /// batch can be written more than once (at-least-once). If a record cannot be
+    /// converted, the error keeps its exception type, names the record's zero-based
+    /// index, and keeps the original exception as its cause.
     fn ingest_records(
         &self,
         py: Python,
@@ -441,7 +443,9 @@ impl AsyncUnaryClient {
     }
 
     /// Send the records in one call and resolve once they are durable. A retried
-    /// batch can be written more than once (at-least-once).
+    /// batch can be written more than once (at-least-once). If a record cannot be
+    /// converted, the error keeps its exception type, names the record's zero-based
+    /// index, and keeps the original exception as its cause.
     fn ingest_records<'py>(
         &self,
         py: Python<'py>,

@@ -104,7 +104,11 @@ class ZerobusStream:
         return self._inner.ingest_record_nowait(payload)
 
     def ingest_records_offset(self, payloads):
-        """Submit batch of records and return final offset."""
+        """Submit batch of records and return final offset.
+
+        If a record cannot be converted, the error names its zero-based index and
+        keeps the original exception as ``__cause__``.
+        """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_offset(payloads)
 
@@ -112,7 +116,8 @@ class ZerobusStream:
         """Submit batch of records without waiting.
 
         Same detached-task caveats as ``ingest_record_nowait()``. Prefer
-        ``ingest_records_offset()``.
+        ``ingest_records_offset()``. Conversion errors name the failing record's
+        zero-based index and keep the original exception as ``__cause__``.
         """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_nowait(payloads)
