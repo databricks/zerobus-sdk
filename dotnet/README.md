@@ -1363,7 +1363,10 @@ The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
 A stream reports metrics only if a listener for the meter is enabled when the stream
 is created. Enable the listener before you create the stream. A stream created before
 that sends no counters, even after a listener is added. An enabled listener adds native
-per-batch accounting work to each Arrow stream created while it is enabled.
+per-batch accounting work to each Arrow stream created while it is enabled. It also adds
+per-frame and per-ack work in the native layer; see
+[Arrow stream stats](https://github.com/databricks/zerobus-sdk/blob/main/rust/ffi/README.md#arrow-stream-stats-beta)
+in the FFI README.
 A recreated stream reports metrics only if its source stream did; the listener state at
 recreate time has no effect.
 
@@ -1372,6 +1375,9 @@ batches and handles acks. Return from it at once, and do not call SDK methods fr
 callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
 a stream: the last free waits for running callbacks. Aggregating listeners, such as the
 OpenTelemetry SDK, are safe.
+
+On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
+Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
@@ -1382,7 +1388,8 @@ OpenTelemetry SDK, are safe.
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
-also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`. The
+also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
+`unknown`. The
 `unknown` value covers a reconnect with no reason, and a reason that this SDK version does
 not know. Each reconnect still counts.
 
