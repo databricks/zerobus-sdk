@@ -1,7 +1,7 @@
 namespace Databricks.Zerobus;
 
 /// <summary>
-/// Names of the <c>System.Diagnostics.Metrics</c> instruments that the SDK publishes (Beta).
+/// The meter of the <c>System.Diagnostics.Metrics</c> instruments that the SDK publishes (Beta).
 /// </summary>
 /// <remarks>
 /// <para>Beta: this API may change in a minor release.</para>

@@ -21,7 +21,7 @@ internal static unsafe class NativeStreamStatBridge
 
     internal static readonly Counter<long> RecordsSent = s_meter.CreateCounter<long>(
         "zerobus.client.records.sent", "{record}",
-        "Records in Arrow batches handed to the transport. A retry counts its records again.");
+        "Records in Arrow batches handed to the transport. A retry counts the records it resends.");
 
     internal static readonly Counter<long> BytesSent = s_meter.CreateCounter<long>(
         "zerobus.client.bytes.sent", "By",
@@ -53,7 +53,8 @@ internal static unsafe class NativeStreamStatBridge
     {
         try
         {
-            // The native side frees user data only after the last callback returns, so the target is alive.
+            // The recorder frees its handle only after the last native free returns, and no callback runs after
+            // that, so the target is alive.
             var recorder = (StreamStatRecorder?)GCHandle.FromIntPtr((IntPtr)userData).Target;
             recorder?.Record(stat);
         }

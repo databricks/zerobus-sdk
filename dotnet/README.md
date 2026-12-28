@@ -1297,11 +1297,12 @@ The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
 
 A stream reports metrics only if a listener for the meter is enabled when the stream
 is created. Enable the listener before you create the stream. A stream created before
-that sends no counters, even after a listener is added.
+that sends no counters, even after a listener is added. An enabled listener adds native
+per-batch accounting work to each Arrow stream created while it is enabled.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
-| `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts its records again. |
+| `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts the records it resends. |
 | `zerobus.client.bytes.sent` | Counter, `long` | `By` | Encoded payload bytes handed to the transport, excluding transport framing and schema. With gRPC compression, the compressed size. |
 | `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
