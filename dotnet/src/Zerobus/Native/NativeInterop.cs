@@ -18,6 +18,19 @@ internal static class NativeInterop
 
     private static readonly ulong MaxUnixTimeMs = (ulong)DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
+#if DEBUG
+    // Runs inside each async operation's scheduling try, just before the P/Invoke.
+    internal static Action? BeforeAsyncScheduleForTest;
+#endif
+
+    // A scheduling call threw, so the callback never runs: free its handle and name a missing export.
+    internal static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception)
+    {
+        handle.Free();
+        if (exception is EntryPointNotFoundException missing)
+            throw NativeMethods.RequiresNewerFfi(export, feature, missing);
+    }
+
     private static unsafe void ApplyResult(TaskCompletionSource tcs, CResult* result)
     {
         if (result->Success)
@@ -296,10 +309,16 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callbackDelegate);
 
-        fixed (byte* descPtr = descriptorProto)
+        var result = CResult.Create();
+        bool scheduled;
+        try
         {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamAsync(
+            fixed (byte* descPtr = descriptorProto)
+            {
+#if DEBUG
+                BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                scheduled = NativeMethods.SdkCreateStreamAsync(
                     sdkPtr,
                     tableName,
                     descPtr,
@@ -309,12 +328,20 @@ internal static class NativeInterop
                     ref options,
                     callbackDelegate,
                     IntPtr.Zero,
-                    ref result))
-            {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
-                tcs.TrySetException(ex);
+                    ref result);
             }
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_sdk_create_stream_async", "CreateStreamAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            var ex = ToException(ref result)
+                     ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
+            tcs.TrySetException(ex);
         }
 
         _ = tcs.Task.ContinueWith(
@@ -508,10 +535,16 @@ internal static class NativeInterop
 
         var callbackHandle = GCHandle.Alloc(completionCallback);
 
-        fixed (byte* descPtr = descriptorProto)
+        var result = CResult.Create();
+        bool scheduled;
+        try
         {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
+            fixed (byte* descPtr = descriptorProto)
+            {
+#if DEBUG
+                BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                scheduled = NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
                     sdkPtr,
                     tableName,
                     descPtr,
@@ -522,12 +555,23 @@ internal static class NativeInterop
                     ref options,
                     completionCallback,
                     IntPtr.Zero,
-                    ref result))
-            {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
-                tcs.TrySetException(ex);
+                    ref result);
             }
+        }
+        catch (Exception e)
+        {
+            // A missing export fails before entry, so the FFI has not taken user_data.
+            if (NotEntered(entered: true, e))
+                HeadersProviderBridge.NativeFree(userData);
+            ScheduleThrew(callbackHandle, "zerobus_sdk_create_stream_with_headers_provider_async", "CreateStreamWithHeadersProviderAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            var ex = ToException(ref result)
+                     ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
+            tcs.TrySetException(ex);
         }
 
         _ = tcs.Task.ContinueWith(
@@ -893,12 +937,26 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callbackDelegate);
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.SdkRecreateStreamAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.SdkRecreateStreamAsync(
                 sdkPtr,
                 streamPtr,
                 callbackDelegate,
                 IntPtr.Zero,
-                ref scheduleResult))
+                ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_sdk_recreate_stream_async", "RecreateStreamAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async stream recreation", isRetryable: false);
@@ -964,28 +1022,42 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        unsafe
+        var scheduleResult = CResult.Create();
+        bool scheduled;
+        try
         {
-            // An empty record is valid; `fixed` yields a null pointer for it, which the FFI
-            // rejects, so pass a non-null pointer with length 0 for the empty case (see the
-            // sync StreamIngestProtoRecord). The FFI copies the bytes before it returns.
-            byte sentinel = 0;
-            fixed (byte* dataPtr = data)
+            unsafe
             {
-                var scheduleResult = CResult.Create();
-                if (!NativeMethods.StreamIngestProtoRecordAsync(
+                // An empty record is valid; `fixed` yields a null pointer for it, which the FFI
+                // rejects, so pass a non-null pointer with length 0 for the empty case (see the
+                // sync StreamIngestProtoRecord). The FFI copies the bytes before it returns.
+                byte sentinel = 0;
+                fixed (byte* dataPtr = data)
+                {
+#if DEBUG
+                    BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                    scheduled = NativeMethods.StreamIngestProtoRecordAsync(
                         streamPtr,
                         data.Length == 0 ? &sentinel : dataPtr,
                         (nuint)data.Length,
                         callback,
                         IntPtr.Zero,
-                        ref scheduleResult))
-                {
-                    var ex = ToException(ref scheduleResult)
-                             ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
-                    tcs.TrySetException(ex);
+                        ref scheduleResult);
                 }
             }
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_ingest_proto_record_async", "IngestRecordAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            var ex = ToException(ref scheduleResult)
+                     ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
+            tcs.TrySetException(ex);
         }
 
         _ = tcs.Task.ContinueWith(
@@ -1035,12 +1107,26 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamIngestJsonRecordAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.StreamIngestJsonRecordAsync(
                 streamPtr,
                 jsonData,
                 callback,
                 IntPtr.Zero,
-                ref scheduleResult))
+                ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_ingest_json_record_async", "IngestRecordAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async ingest", isRetryable: false);
@@ -1148,38 +1234,45 @@ internal static class NativeInterop
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
+        var scheduleResult = CResult.Create();
+        bool scheduled;
         try
         {
             for (var i = 0; i < records.Length; i++)
             {
-                // ThrowIfNullRecord ran at the call.
-                var record = records[i]!;
+                // Checked again here: a call deferred behind a pending close runs later.
+                var record = records[i] ?? throw NullBatchRecord(i);
                 handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
                 lens[i] = (nuint)record.Length;
             }
 
             callbackHandle = GCHandle.Alloc(callback);
-            unsafe
+            try
             {
-                fixed (IntPtr* pointers = ptrs)
-                fixed (nuint* lengths = lens)
+                unsafe
                 {
-                    var scheduleResult = CResult.Create();
-                    if (!NativeMethods.StreamIngestProtoRecordsAsync(
+                    fixed (IntPtr* pointers = ptrs)
+                    fixed (nuint* lengths = lens)
+                    {
+#if DEBUG
+                        BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                        scheduled = NativeMethods.StreamIngestProtoRecordsAsync(
                             streamPtr,
                             (byte**)pointers,
                             lengths,
                             numRecords,
                             callback,
                             IntPtr.Zero,
-                            ref scheduleResult))
-                    {
-                        var ex = ToException(ref scheduleResult)
-                                 ?? new ZerobusException("Failed to schedule async batch ingest", isRetryable: false);
-                        tcs.TrySetException(ex);
+                            ref scheduleResult);
                     }
                 }
+            }
+            catch (Exception e)
+            {
+                ScheduleThrew(callbackHandle, "zerobus_stream_ingest_proto_records_async", "IngestRecordsAsync", e);
+                throw;
             }
         }
         finally
@@ -1189,6 +1282,13 @@ internal static class NativeInterop
                 if (handles[i].IsAllocated)
                     handles[i].Free();
             }
+        }
+
+        if (!scheduled)
+        {
+            var ex = ToException(ref scheduleResult)
+                     ?? new ZerobusException("Failed to schedule async batch ingest", isRetryable: false);
+            tcs.TrySetException(ex);
         }
 
         _ = tcs.Task.ContinueWith(
@@ -1287,12 +1387,14 @@ internal static class NativeInterop
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
+        var scheduleResult = CResult.Create();
+        bool scheduled;
         try
         {
             for (var i = 0; i < records.Length; i++)
             {
-                // ThrowIfNullRecord ran at the call.
-                var record = records[i]!;
+                // Checked again here: a call deferred behind a pending close runs later.
+                var record = records[i] ?? throw NullBatchRecord(i);
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
                 Encoding.UTF8.GetBytes(record, utf8);
@@ -1301,24 +1403,29 @@ internal static class NativeInterop
             }
 
             callbackHandle = GCHandle.Alloc(callback);
-            unsafe
+            try
             {
-                fixed (IntPtr* pointers = ptrs)
+                unsafe
                 {
-                    var scheduleResult = CResult.Create();
-                    if (!NativeMethods.StreamIngestJsonRecordsAsync(
+                    fixed (IntPtr* pointers = ptrs)
+                    {
+#if DEBUG
+                        BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                        scheduled = NativeMethods.StreamIngestJsonRecordsAsync(
                             streamPtr,
                             (byte**)pointers,
                             numRecords,
                             callback,
                             IntPtr.Zero,
-                            ref scheduleResult))
-                    {
-                        var ex = ToException(ref scheduleResult)
-                                 ?? new ZerobusException("Failed to schedule async batch ingest", isRetryable: false);
-                        tcs.TrySetException(ex);
+                            ref scheduleResult);
                     }
                 }
+            }
+            catch (Exception e)
+            {
+                ScheduleThrew(callbackHandle, "zerobus_stream_ingest_json_records_async", "IngestRecordsAsync", e);
+                throw;
             }
         }
         finally
@@ -1328,6 +1435,13 @@ internal static class NativeInterop
                 if (handles[i].IsAllocated)
                     handles[i].Free();
             }
+        }
+
+        if (!scheduled)
+        {
+            var ex = ToException(ref scheduleResult)
+                     ?? new ZerobusException("Failed to schedule async batch ingest", isRetryable: false);
+            tcs.TrySetException(ex);
         }
 
         _ = tcs.Task.ContinueWith(
@@ -1346,7 +1460,7 @@ internal static class NativeInterop
     private static ArgumentNullException NullBatchRecord(int index) =>
         new ArgumentNullException("records", $"Batch record at index {index} is null.");
 
-    /// <summary>Throws for the first null record; the async batch marshals rely on it.</summary>
+    /// <summary>Throws at the call for the first null record; the async batch marshals check again when they run.</summary>
     internal static void ThrowIfNullRecord<T>(T[] records) where T : class
     {
         for (var i = 0; i < records.Length; i++)
@@ -1382,12 +1496,26 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamWaitForOffsetAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.StreamWaitForOffsetAsync(
                 streamPtr,
                 offset,
                 callback,
                 IntPtr.Zero,
-                ref scheduleResult))
+                ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_wait_for_offset_async", "WaitForOffsetAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async wait_for_offset", isRetryable: false);
@@ -1434,11 +1562,25 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamFlushAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.StreamFlushAsync(
                 streamPtr,
                 callback,
                 IntPtr.Zero,
-                ref scheduleResult))
+                ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_flush_async", "FlushAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async flush", isRetryable: false);
@@ -1589,11 +1731,25 @@ internal static class NativeInterop
         var handle = GCHandle.Alloc(callback);
 
         var scheduleResult = CResult.Create();
-        if (!NativeMethods.StreamGetUnackedRecordsAsync(
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = NativeMethods.StreamGetUnackedRecordsAsync(
                 streamPtr,
                 callback,
                 IntPtr.Zero,
-                ref scheduleResult))
+                ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_get_unacked_records_async", "GetUnackedRecordsAsync", e);
+            throw;
+        }
+
+        if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)
                      ?? new ZerobusException("Failed to schedule async get_unacked_records", isRetryable: false);
@@ -1669,17 +1825,27 @@ internal static class NativeInterop
 
         var scheduleResult = CResult.Create();
         bool scheduled;
-#if DEBUG
-        if (StreamCloseAsyncForTest is { } test)
+        try
         {
-            var result = test(streamPtr);
-            // This callback runs before CloseAsync returns; it does not test a suspended await.
-            unsafe { callback(result.Success, (IntPtr)(&result), IntPtr.Zero); }
-            scheduled = true;
-        }
-        else
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+            if (StreamCloseAsyncForTest is { } test)
+            {
+                var result = test(streamPtr);
+                // This callback runs before CloseAsync returns; it does not test a suspended await.
+                unsafe { callback(result.Success, (IntPtr)(&result), IntPtr.Zero); }
+                scheduled = true;
+            }
+            else
 #endif
-            scheduled = NativeMethods.StreamCloseAsync(streamPtr, callback, IntPtr.Zero, ref scheduleResult);
+                scheduled = NativeMethods.StreamCloseAsync(streamPtr, callback, IntPtr.Zero, ref scheduleResult);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, "zerobus_stream_close_async", "CloseAsync", e);
+            throw;
+        }
+
         if (!scheduled)
         {
             var ex = ToException(ref scheduleResult)

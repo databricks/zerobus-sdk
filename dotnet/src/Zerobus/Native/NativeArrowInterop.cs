@@ -108,12 +108,8 @@ internal static class NativeArrowInterop
         NativeMethods.RequiresNewerFfi(export, feature, exception);
 
     // A scheduling call threw: free the callback handle, which Track would free, and name a missing export.
-    private static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception)
-    {
-        handle.Free();
-        if (exception is EntryPointNotFoundException missing)
-            throw RequiresNewerFfi(export, feature, missing);
-    }
+    private static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception) =>
+        NativeInterop.ScheduleThrew(handle, export, feature, exception);
 
     internal static unsafe IntPtr CreateStreamWithAuth(
         IntPtr sdkPtr,
