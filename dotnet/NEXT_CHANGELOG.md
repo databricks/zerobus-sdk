@@ -80,6 +80,13 @@
 - Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
   Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
+- Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
+  `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
+  `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a
+  client identity for mutual TLS, override the checked server name, or stop
+  trusting the system CA certificates. The PEM methods take the PEM text as a
+  string. The last call between `DisableTls()` and a TLS method wins.
+
 - `IHeadersProvider` can send binary gRPC metadata. Return the bytes in standard
   base64 (padding optional) under a key that ends in lowercase `-bin`, for example
   with `Convert.ToBase64String`. The SDK sends the decoded bytes. A value that is
@@ -524,6 +531,14 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `ZerobusSdkBuilder.TlsCaCertificatePem(string)`,
+  `TlsCaCertificateFile(string)`, `TlsClientIdentityPem(string, string)`,
+  `TlsClientIdentityFiles(string, string)`, `TlsDomainName(string)`, and
+  `TlsWithoutNativeRoots()`. They need zerobus-ffi 2.0.0 or later. An older
+  native library with a missing or different ABI version fails the ABI check
+  first with a non-retryable `ZerobusException`. If the library passes the
+  check but lacks a TLS export, the SDK reports the required FFI version from
+  `Build()` or, for `TlsDomainName`, from the call.
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.

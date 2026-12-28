@@ -6,6 +6,7 @@
     <Project Path="examples/JsonHeadersProvider/JsonHeadersProvider.csproj" />
     <Project Path="examples/JsonPat/JsonPat.csproj" />
     <Project Path="examples/JsonSingle/JsonSingle.csproj" />
+    <Project Path="examples/JsonTls/JsonTls.csproj" />
     <Project Path="examples/ProtoDynamic/ProtoDynamic.csproj" />
     <Project Path="examples/ProtoSingle/ProtoSingle.csproj" />
   </Folder>
