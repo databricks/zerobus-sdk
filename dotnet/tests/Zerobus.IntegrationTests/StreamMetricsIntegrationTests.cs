@@ -1,6 +1,6 @@
-using System.Diagnostics.Metrics;
 using System.Reflection;
 using Grpc.Core;
+using Databricks.Zerobus.Tests;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -79,14 +79,46 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         bool? lockHeld = null;
         // The listener runs after the stream released its lock, so it cannot deadlock a dispose.
         listener.OnMeasurement = () => lockHeld = rw.IsReadLockHeld || rw.IsWriteLockHeld;
-        for (var i = 0; i < 3; i++)
-            stream.IngestRecord($"{{\"id\":{i}}}");
+        // One record: the mock fails on the first record, so a later ingest could fail and count too.
+        stream.IngestRecord("{\"id\":0}");
         var ex = Assert.Throws<ZerobusException>(() => stream.Flush())!;
         Assert.That(lockHeld, Is.False);
         var errors = listener.Snapshot();
         Assert.That(errors, Has.Length.EqualTo(1));
         Assert.That(errors[0].Tags["zerobus.stream.kind"], Is.EqualTo("json"));
         Assert.That(errors[0].Tags["error.type"], Is.EqualTo(ex.ErrorCode.ToString()));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task SyncCallsOnClosedStream_CountOneErrorEach(bool json)
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(table, [MockResponses.CreateStreamResponse("closed")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        using TypedZerobusStream stream = json
+            ? sdk.CreateJsonStream(new TableProperties(table), auth, CreateDefaultOptions())
+            : sdk.CreateProtoStream(new TableProperties(table, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions());
+        stream.Close();
+        using var listener = new MetricListener(table, Errors);
+        var payload = new byte[] { 8, 1 };
+        // Flush on a closed stream succeeds; FlushError_ReportsOnceWithKindAndCode covers a failed flush.
+        var calls = new List<Action> { () => stream.WaitForOffset(0) };
+        if (stream is JsonZerobusStream jsonStream)
+            calls.AddRange([() => jsonStream.IngestRecord("{\"id\":1}"), () => jsonStream.IngestRecords(["{\"id\":1}"])]);
+        else
+        {
+            var protoStream = (ProtoZerobusStream)stream;
+            calls.AddRange([() => protoStream.IngestRecord(payload), () => protoStream.IngestRecord(payload.AsSpan()),
+                () => protoStream.IngestRecords([payload])]);
+        }
+        for (var i = 0; i < calls.Count; i++)
+        {
+            Assert.Throws<ZerobusException>(() => calls[i](), $"call {i}");
+            Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(i + 1), $"call {i}");
+        }
     }
 
     [Test]
@@ -108,69 +140,5 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         var values = listener.Snapshot();
         Assert.That(values, Has.Length.EqualTo(1));
         Assert.That(values[0].Tags["zerobus.stream.kind"], Is.EqualTo("json"));
-    }
-
-    private sealed class MetricListener : IDisposable
-    {
-        private readonly object _lock = new();
-        private readonly List<(long Value, Dictionary<string, object?> Tags)> _measurements = [];
-        private readonly MeterListener _listener = new();
-        // Disposing a MeterListener leaves its instruments enabled, so disable them explicitly.
-        private readonly List<Instrument> _enabled = [];
-        private bool _disposed;
-
-        // Runs on the thread that reports each measurement, before it is stored.
-        internal Action? OnMeasurement { get; set; }
-
-        internal MetricListener(string table, string instrumentName)
-        {
-            _listener.InstrumentPublished = (instrument, listener) =>
-            {
-                if (instrument.Meter.Name != ZerobusMetrics.MeterName || instrument.Name != instrumentName)
-                    return;
-                lock (_lock)
-                {
-                    if (_disposed)
-                        return;
-                    _enabled.Add(instrument);
-                    listener.EnableMeasurementEvents(instrument);
-                }
-            };
-            _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
-            {
-                var copy = tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value);
-                if (!Equals(copy.GetValueOrDefault("zerobus.table"), table))
-                    return;
-                OnMeasurement?.Invoke();
-                lock (_lock)
-                    _measurements.Add((value, copy));
-            });
-            _listener.Start();
-        }
-
-        internal void Collect() => _listener.RecordObservableInstruments();
-
-        internal (long Value, Dictionary<string, object?> Tags)[] Snapshot()
-        {
-            lock (_lock)
-                return _measurements.ToArray();
-        }
-
-        internal void Clear()
-        {
-            lock (_lock)
-                _measurements.Clear();
-        }
-
-        public void Dispose()
-        {
-            lock (_lock)
-            {
-                _disposed = true;
-                foreach (var instrument in _enabled)
-                    _listener.DisableMeasurementEvents(instrument);
-            }
-            _listener.Dispose();
-        }
     }
 }

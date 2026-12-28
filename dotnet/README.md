@@ -1409,7 +1409,7 @@ The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercoun
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.
 An acknowledged batch can have no send report.
 
-To export the counters with OpenTelemetry, add the meter to the meter provider. This example
+To export the SDK metrics with OpenTelemetry, add the meter to the meter provider. This example
 needs the `OpenTelemetry.Exporter.Console` package:
 
 ```csharp
@@ -1422,7 +1422,7 @@ using var meterProvider = Sdk.CreateMeterProviderBuilder()
     .AddConsoleExporter()
     .Build();
 
-// Create the Arrow stream after the meter provider is built.
+// Create the streams after the meter provider is built, so Arrow streams report the event counters.
 ```
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)

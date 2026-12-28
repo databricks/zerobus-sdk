@@ -387,9 +387,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     // Registration does not throw: a stream without metrics still works.
-    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, RecordType kind)
+    private static ZerobusStream RegisterMetrics(ZerobusStream stream, string table, StreamConfigurationOptions? options)
     {
-        stream.RegisterMetrics(table, kind);
+        stream.RegisterMetrics(table, options?.RecordType ?? RecordType.Proto);
         return stream;
     }
 
@@ -429,8 +429,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     private async Task<ZerobusStream> CreateStreamCoreAsync(
@@ -464,8 +463,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     /// <summary>
@@ -823,8 +821,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     private async Task<ZerobusStream> CreateStreamWithHeadersProviderCoreAsync(
@@ -878,8 +875,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     /// <summary>
@@ -1226,8 +1222,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
@@ -1259,8 +1254,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(createTask, cancellationToken, ack).ConfigureAwait(false);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     /// <summary>
@@ -1667,8 +1661,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     private async Task<ZerobusStream> CreateStreamWithAuthCoreAsync(
@@ -1700,8 +1693,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName,
-            options?.RecordType ?? RecordType.Proto);
+        return RegisterMetrics(new ZerobusStream(streamPtr, ack), tableProperties.TableName, options);
     }
 
     /// <summary>

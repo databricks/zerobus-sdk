@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Runtime.Loader;
 
 namespace Databricks.Zerobus;
 
@@ -26,6 +27,11 @@ internal static class StreamMetricsRegistry
                     "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
             }
             catch { /* Report no errors. */ }
+            // The framework's meter list holds the gauge callback, which points into this assembly.
+            // Dispose the meter on unload, so a collectible load context can unload.
+            var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
+            if (context is { IsCollectible: true })
+                context.Unloading += static _ => ZerobusMetrics.Meter.Dispose();
             try
             {
                 ZerobusMetrics.Meter.CreateObservableGauge(

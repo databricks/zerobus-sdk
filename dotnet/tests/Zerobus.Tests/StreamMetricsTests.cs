@@ -391,9 +391,50 @@ public class StreamMetricsTests
         var task = lifetime.RunCancelableAsync(_ => completion.Task, default);
         completion.SetException(Error());
         Assert.ThrowsAsync<ZerobusException>(() => task);
+        // A native task that has already failed is counted after the read lock is released too,
+        // with and without a cancelable wait.
+        Assert.ThrowsAsync<ZerobusException>(() => lifetime.RunCancelableAsync(_ => Task.FromException<long>(Error()), default));
+        using var cts = new CancellationTokenSource();
+        Assert.ThrowsAsync<ZerobusException>(() => lifetime.RunCancelableAsync(_ => Task.FromException<long>(Error()), cts.Token));
+        Assert.ThrowsAsync<ZerobusException>(() => lifetime.RunCancelableAsync(_ => Task.FromException(Error()), cts.Token));
 
-        Assert.That(states, Is.EqualTo(new[] { (false, true), (false, true) }));
+        Assert.That(states, Is.EqualTo(Enumerable.Repeat((false, true), 5)));
         await lifetime.DisposeAsync();
+    }
+
+    [TestCase("IngestBatch")]
+    [TestCase("IngestIpcBatch")]
+    [TestCase("WaitForOffset")]
+    [TestCase("Flush")]
+    [TestCase("Close")]
+    public void ArrowStream_SyncCallFailureCountsOnce(string call)
+    {
+        var table = $"metrics.unit.arrow_sync_{call}";
+        using var listener = new MetricListener(table, Errors);
+        var stream = new ZerobusArrowStream(IntPtr.Zero);
+        stream.RegisterMetrics(table);
+        var lifetime = (StreamLifetime)typeof(ZerobusArrowStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+        // A claimed stream fails each call before the native call.
+        lifetime.ClaimRecreate();
+        using var batch = ArrowBatchTests.TestBatch();
+        var ex = Assert.Throws<ZerobusException>(() =>
+        {
+            switch (call)
+            {
+                case "IngestBatch": stream.IngestBatch(batch); break;
+                case "IngestIpcBatch": stream.IngestIpcBatch(new byte[] { 1 }); break;
+                case "WaitForOffset": stream.WaitForOffset(0); break;
+                case "Flush": stream.Flush(); break;
+                default: stream.Close(); break;
+            }
+        })!;
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Value, Is.EqualTo(1));
+        Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
+        lifetime.ReleaseRecreate();
+        stream.Dispose();
     }
 
     [Test]
