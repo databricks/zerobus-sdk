@@ -346,7 +346,7 @@
   handle when an older native library lacks their export. The headers provider create
   also frees the provider handle then. The task now faults with a non-retryable
   `ZerobusException` (`InvalidArgument`) that names the export and the native library
-  version it needs, as the Arrow calls do. Before, the call threw
+  version it needs, as the Arrow calls do. Before, it failed with
   `EntryPointNotFoundException`.
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with

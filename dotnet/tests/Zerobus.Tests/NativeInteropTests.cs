@@ -518,9 +518,9 @@ public class NativeInteropTests
             "The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: missing. GetStats needs zerobus-ffi 2.0.0 or later. Install the native library that matches this SDK version."));
     }
 
-    // A call deferred behind a pending close reads the records when it runs, after the call-time check.
+    // A call deferred behind a pending close runs the marshal later, so the marshal checks each record too.
     [Test]
-    public void IngestRecordsAsync_RecordNulledAfterCall_ThrowsWithIndex([Values] bool json)
+    public void IngestRecordsAsyncMarshal_NullRecord_ThrowsWithIndex([Values] bool json)
     {
         var ex = Assert.Throws<ArgumentNullException>(() => _ = json
             ? NativeInterop.StreamIngestJsonRecordsAsync(IntPtr.Zero, ["{}", null!])
@@ -531,16 +531,17 @@ public class NativeInteropTests
     }
 
 #if DEBUG
-    // The error comes from the helper that frees the callback handle, so it also proves the free.
     [Test]
     public void AsyncSchedule_MissingExport_ReportsRequiredFfi(
         [Values("create", "recreate", "ingest_json_record", "ingest_proto_record", "ingest_json_records",
             "ingest_proto_records", "wait_for_offset", "flush", "get_unacked_records", "close")] string operation)
     {
         var options = default(CStreamConfigurationOptions);
+        var freed = new List<bool>();
         try
         {
             NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            NativeInterop.AfterScheduleThrewForTest = handle => freed.Add(!handle.IsAllocated);
             var ex = Assert.Throws<ZerobusException>(() => _ = operation switch
             {
                 "create" => NativeInterop.SdkCreateStreamAsync(IntPtr.Zero, "t", [1], "id", "secret", ref options),
@@ -568,10 +569,12 @@ public class NativeInteropTests
             Assert.That(ex!.Message, Does.Contain($"does not export {export}:")
                 .And.Contain($"{method} needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
             Assert.That(ex.InnerException, Is.TypeOf<EntryPointNotFoundException>());
+            Assert.That(freed, Is.EqualTo(new[] { true }));
         }
         finally
         {
             NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.AfterScheduleThrewForTest = null;
         }
     }
 
@@ -581,19 +584,23 @@ public class NativeInteropTests
         var provider = new EmptyHeadersProvider();
         var bridge = new HeadersProviderBridge(provider);
         var userData = HeadersProviderBridge.AllocHandle(bridge);
+        var freed = new List<bool>();
         try
         {
             NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            NativeInterop.AfterScheduleThrewForTest = handle => freed.Add(!handle.IsAllocated);
             var ex = Assert.Throws<ZerobusException>(() => _ = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
                 IntPtr.Zero, "t", [1], bridge.Callback, userData, bridge.FreeCallback, default));
 
             Assert.That(ex!.Message, Does.Contain("does not export zerobus_sdk_create_stream_with_headers_provider_async:")
                 .And.Contain("CreateStreamWithHeadersProviderAsync needs zerobus-ffi"));
             Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+            Assert.That(freed, Is.EqualTo(new[] { true }));
         }
         finally
         {
             NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.AfterScheduleThrewForTest = null;
         }
     }
 

@@ -21,12 +21,17 @@ internal static class NativeInterop
 #if DEBUG
     // Runs inside each async operation's scheduling try, just before the P/Invoke.
     internal static Action? BeforeAsyncScheduleForTest;
+    // Gets the callback handle after ScheduleThrew frees it, so a test can check the free.
+    internal static Action<GCHandle>? AfterScheduleThrewForTest;
 #endif
 
     // A scheduling call threw, so the callback never runs: free its handle and name a missing export.
     internal static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception)
     {
         handle.Free();
+#if DEBUG
+        AfterScheduleThrewForTest?.Invoke(handle);
+#endif
         if (exception is EntryPointNotFoundException missing)
             throw NativeMethods.RequiresNewerFfi(export, feature, missing);
     }
