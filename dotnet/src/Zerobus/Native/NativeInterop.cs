@@ -566,7 +566,7 @@ internal static class NativeInterop
         catch (Exception e)
         {
             // A missing export fails before entry, so the FFI has not taken user_data.
-            if (NotEntered(entered: true, e))
+            if (e is EntryPointNotFoundException or DllNotFoundException)
                 HeadersProviderBridge.NativeFree(userData);
             ScheduleThrew(callbackHandle, "zerobus_sdk_create_stream_with_headers_provider_async", "CreateStreamWithHeadersProviderAsync", e);
             throw;

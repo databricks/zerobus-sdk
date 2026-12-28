@@ -341,13 +341,6 @@
   Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
   ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - A `null` record in an async batch no longer leaks a native callback handle.
-- An async JSON or protobuf stream call, the async recreate and the async creates with
-  a client ID and secret or a headers provider no longer leak their native callback
-  handle when an older native library lacks their export. The headers provider create
-  also frees the provider handle then. The task now faults with a non-retryable
-  `ZerobusException` (`InvalidArgument`) that names the export and the native library
-  version it needs, as the Arrow calls do. Before, it failed with
-  `EntryPointNotFoundException`.
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with
   `ArgumentNullException` naming its index.
@@ -471,6 +464,10 @@
 
 ### Internal Changes
 
+- The gRPC async calls free their native callback handle, and the headers provider
+  create its provider handle, if the scheduling call throws, and report a missing
+  export as the Arrow calls do. The native ABI check already rejects libraries without
+  these exports, so no supported setup reaches this path; no API or behavior change.
 - `ZerobusStream` moves its close and dispose logic into an internal helper, and
   tests cover a failed native close; no API or behavior change.
 - `ZerobusArrowStream` uses the same internal close and dispose helper as
