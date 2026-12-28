@@ -198,11 +198,9 @@
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
-  Freeing the handle while a call is starting, or during close, is still not
-  safe. Other calls on the handle during close are not safe either: start close
-  only after every other call on the handle has returned. A `*_nowait` ingest
-  counts as running until its background task ends, and nothing signals that,
-  so do not close while one may still run.
+  Keep the handle alive while a blocking call starts and until an async scheduling call returns.
+  Before closing, wait for blocking ingests to return and for all async ingest callbacks to
+  finish. Close can miss a `*_nowait` write that has yet to enter the queue.
 - Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
   on a failing stream now return the stream's real error instead of a generic retryable
   `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.
@@ -267,6 +265,21 @@
   ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
   Migration: ack callbacks must return, and must not wait on the thread that
   frees or closes the stream.
+- Blocking and async close now retain the stream until close completes (async close: until
+  its completion callback returns), so a caller may free its handle during a blocking close
+  or once async close is scheduled. Async close writes the scheduling `CResult` before
+  queuing the task. Closing no longer requires exclusive access to the native handle, so
+  `zerobus_stream_get_stats` may run during close. Overlapping closes report the same flush
+  result.
+- `zerobus_stream_ingest_proto_record_async`,
+  `zerobus_stream_ingest_json_record_async`,
+  `zerobus_stream_ingest_proto_records_async`,
+  `zerobus_stream_ingest_json_records_async`,
+  `zerobus_stream_wait_for_offset_async`, `zerobus_stream_flush_async` and
+  `zerobus_stream_get_unacked_records_async` now write the scheduling `CResult`
+  before queuing the work, as the creates and close do. The callback could
+  previously run first, so a caller that released `result` in its callback had
+  it written to afterwards.
 
 ### Documentation
 

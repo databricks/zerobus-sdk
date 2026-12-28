@@ -397,3 +397,11 @@ pub fn check_max_inflight_requests(value: u64) -> Result<(), crate::ZerobusError
 pub fn check_max_inflight_batches(value: u64) -> Result<(), crate::ZerobusError> {
     crate::stream_options::check_max_inflight_batches(value)
 }
+
+/// Retains the stream across a blocking or asynchronous close in native bindings.
+#[doc(hidden)]
+pub fn close_stream(
+    stream: std::sync::Arc<crate::ZerobusStream>,
+) -> impl std::future::Future<Output = crate::ZerobusResult<()>> {
+    crate::ZerobusStream::close_shared(stream)
+}

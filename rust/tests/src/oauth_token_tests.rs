@@ -1947,6 +1947,149 @@ mod ffi_stream_auth_tests {
         }
     }
 
+    fn stream_with_gated_ack(
+        env: &FfiEnv,
+        flush_timeout_ms: u64,
+    ) -> (
+        *mut CZerobusStream,
+        Arc<zerobus_test_support::grpc::MockResponseGate>,
+    ) {
+        let gate = Arc::new(zerobus_test_support::grpc::MockResponseGate::new());
+        env.rt.block_on(env.grpc.inject_responses(
+            TABLE_NAME,
+            vec![
+                MockResponse::CreateStream {
+                    stream_id: "close-free".into(),
+                    delay_ms: 0,
+                },
+                MockResponse::GatedRecordAck {
+                    ack_up_to_offset: 0,
+                    gate: Arc::clone(&gate),
+                },
+            ],
+        ));
+        env.set_token_responses(vec![MockTokenResponse::ok("token-1")]);
+        let table = CString::new(TABLE_NAME).unwrap();
+        let client_id = CString::new(CLIENT_ID).unwrap();
+        let client_secret = CString::new(CLIENT_SECRET).unwrap();
+        let mut options = crate::utils::ffi_default_config();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        options.recovery = false;
+        options.flush_timeout_ms = flush_timeout_ms;
+        let mut result = new_result();
+        let stream = zerobus_ffi::zerobus_sdk_create_stream(
+            env.sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &options,
+            &mut result,
+        );
+        assert!(
+            result.success && !stream.is_null(),
+            "{:?}",
+            take_error(&mut result)
+        );
+        let record = CString::new("{}").unwrap();
+        assert_eq!(
+            zerobus_ffi::zerobus_stream_ingest_json_record(stream, record.as_ptr(), &mut result),
+            0
+        );
+        env.rt.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                gate.wait_until_entered(),
+            )
+            .await
+            .expect("the server must hold the ack during close");
+        });
+        (stream, gate)
+    }
+
+    #[test]
+    fn ffi_close_async_retains_stream_after_free() {
+        struct Completion {
+            stream: std::sync::Weak<databricks_zerobus_ingest_sdk::ZerobusStream>,
+            done: std::sync::mpsc::Sender<(bool, bool)>,
+        }
+
+        extern "C" fn closed(ok: bool, result: *const CResult, data: *mut c_void) {
+            // SAFETY: this one-shot callback owns the box and may read result until it returns.
+            let completion = unsafe { Box::from_raw(data.cast::<Completion>()) };
+            let success = ok && unsafe { (*result).success };
+            let _ = completion
+                .done
+                .send((success, completion.stream.strong_count() > 0));
+        }
+
+        let env = FfiEnv::new();
+        let (stream, gate) = stream_with_gated_ack(&env, 10_000);
+        let mut result = new_result();
+        // Observe the handle without keeping the stream alive. The FFI owns
+        // the Arc::into_raw reference and releases it in zerobus_stream_free.
+        let handle = std::mem::ManuallyDrop::new(unsafe {
+            Arc::from_raw(stream as *const databricks_zerobus_ingest_sdk::ZerobusStream)
+        });
+        let (done, rx) = std::sync::mpsc::channel();
+        let completion = Box::new(Completion {
+            stream: Arc::downgrade(&handle),
+            done,
+        });
+        assert!(zerobus_ffi::zerobus_stream_close_async(
+            stream,
+            Some(closed),
+            Box::into_raw(completion).cast(),
+            &mut result,
+        ));
+        zerobus_stream_free(stream);
+        zerobus_sdk_free(env.sdk);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+        gate.release();
+        let (success, alive) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(success);
+        assert!(alive, "the stream must outlive the close callback");
+    }
+
+    #[test]
+    fn ffi_close_async_reports_flush_timeout_to_its_callback() {
+        type Sender = std::sync::mpsc::Sender<(bool, bool, i32, i32)>;
+        extern "C" fn closed(ok: bool, result: *const CResult, data: *mut c_void) {
+            // SAFETY: the callback owns the sender and may read the result until it returns.
+            let done = unsafe { Box::from_raw(data.cast::<Sender>()) };
+            let result = unsafe { &*result };
+            let _ = done.send((ok, result.success, result.error_code, result.grpc_code));
+        }
+
+        let env = FfiEnv::new();
+        let (stream, gate) = stream_with_gated_ack(&env, 50);
+        let (done, callback) = std::sync::mpsc::channel::<(bool, bool, i32, i32)>();
+        let mut result = new_result();
+        assert!(zerobus_ffi::zerobus_stream_close_async(
+            stream,
+            Some(closed),
+            Box::into_raw(Box::new(done)).cast(),
+            &mut result,
+        ));
+        assert!(result.success);
+        let outcome = callback.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            outcome,
+            (
+                false,
+                false,
+                zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED,
+                tonic::Code::DeadlineExceeded as i32
+            ),
+        );
+        gate.release();
+        env.teardown(&[stream], &mut result);
+    }
+
     const PAT_TOKEN: &str = "dapi-test-token";
     const IDP_TOKEN: &str = "idp-jwt-token";
     const EXCHANGED_TOKEN: &str = "dbx-exchanged-token";

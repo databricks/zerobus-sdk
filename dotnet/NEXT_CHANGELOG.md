@@ -460,6 +460,9 @@
   of the SDK's blocking-pool threads while they run, and that a provider must not
   call the stream it authenticates: a recreate or close of that stream can wait for
   the call to return (deadlock).
+- Documented the SDK builder options, the HTTP proxy environment variables, the error-code
+  retry table, and the features that are not supported yet. Corrected the Arrow and gRPC
+  close and dispose order, and the test layout, in the README and CONTRIBUTING.
 
 ### Internal Changes
 
