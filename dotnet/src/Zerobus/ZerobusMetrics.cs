@@ -19,7 +19,8 @@ namespace Databricks.Zerobus;
 /// stream, because the last free waits for running callbacks. Aggregating listeners, such as the
 /// OpenTelemetry SDK, are safe. Do not hold a lock that your <c>InstrumentPublished</c> callback
 /// needs while you create an Arrow stream: the first create runs that callback, and other creates
-/// wait for it.
+/// wait for it. An Arrow stream that the callback creates during that first create reports no
+/// counters.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can

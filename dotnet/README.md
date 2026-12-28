@@ -1376,7 +1376,7 @@ callback delays acks and `Flush`. Do not hold a lock that the callback needs whi
 a stream: the last free waits for running callbacks. Aggregating listeners, such as the
 OpenTelemetry SDK, are safe. Do not hold a lock that your `InstrumentPublished` callback needs
 while you create an Arrow stream: the first create runs that callback, and other creates wait
-for it.
+for it. An Arrow stream that the callback creates during that first create reports no counters.
 
 On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
 Call `DisableMeasurementEvents` on each of them before you dispose the listener.
