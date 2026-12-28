@@ -33,6 +33,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "sync
 tokio-stream.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true, features = ["tls-native-roots", "transport"] }
+tower = { workspace = true, optional = true }
 tonic-prost.workspace = true
 tonic-types.workspace = true
 rustls-pki-types.workspace = true
@@ -79,6 +80,9 @@ default = ["webpki-version-floor"]
 # Requires the rustls-webpki and webpki-roots versions that distrust the compromised
 # eMudhra (emSign) CAs. Builds without it must get that distrust some other way.
 webpki-version-floor = ["dep:rustls-webpki", "dep:webpki-roots"]
+# Unsupported channel integration for version-pinned consumers. The ordinary
+# builder still uses tonic's transport when another crate enables this feature.
+internal-grpc-channel = ["dep:tower"]
 # Avro record format (Beta), opt-in. Requires Rust 1.89 and pulls an edition-2024
 # dependency (apache-avro 0.23). This floor applies only when `avro` is enabled;
 # the base crate keeps its lower MSRV. Keep CI's avro lane on Rust >= 1.89.

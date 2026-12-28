@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tracing::{error, info, instrument};
 
-use crate::grpc_channel::GrpcChannelSource;
+use crate::grpc_channel::{ChannelUse, GrpcChannelSource};
 use crate::proxy::ConnectorFactory;
 use crate::stream::ZerobusStream;
 use crate::{StreamBuilder, TlsConfig, ZerobusResult, ZerobusSdkBuilder};
@@ -81,6 +81,8 @@ const UNARY_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// ```
 #[non_exhaustive]
 pub struct ZerobusSdk {
+    #[cfg(feature = "internal-grpc-channel")]
+    pub(crate) channel_factory: Option<crate::internal_grpc::Factory>,
     pub zerobus_endpoint: String,
     pub unity_catalog_url: String,
     /// Created on first use, from the field values at that time.
@@ -234,6 +236,8 @@ impl ZerobusSdk {
             zerobus_endpoint,
             unity_catalog_url,
             workspace_id,
+            #[cfg(feature = "internal-grpc-channel")]
+            channel_factory: None,
             shared_stream_channel: OnceLock::new(),
             unary_channel: OnceLock::new(),
             unary_keepalive: (UNARY_KEEPALIVE_INTERVAL, UNARY_KEEPALIVE_TIMEOUT),
@@ -284,6 +288,8 @@ impl ZerobusSdk {
     /// ```
     #[instrument(level = "debug", skip_all)]
     pub async fn recreate_stream(&self, stream: &ZerobusStream) -> ZerobusResult<ZerobusStream> {
+        #[cfg(feature = "internal-grpc-channel")]
+        crate::internal_grpc::validate_origin(self, stream)?;
         let batches = stream.get_unacked_batches().await?;
         let channel = self.stream_channel_source();
         let new_stream = ZerobusStream::new_stream(
@@ -384,6 +390,7 @@ impl ZerobusSdk {
         &self,
         stream: &ZerobusArrowStream,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        self.check_arrow_transport()?;
         let batches = stream.get_unacked_batches().await?;
         self.recreate_arrow_stream_from_batches(stream, batches)
             .await
@@ -405,6 +412,7 @@ impl ZerobusSdk {
         source: ArrowRecreateSource,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        self.check_arrow_transport()?;
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),
@@ -442,6 +450,27 @@ impl ZerobusSdk {
         }
     }
 
+    #[cfg(feature = "arrow-flight")]
+    pub(crate) fn check_arrow_transport(&self) -> ZerobusResult<()> {
+        #[cfg(feature = "internal-grpc-channel")]
+        if self.channel_factory.is_some() {
+            return Err(crate::ZerobusError::InvalidArgument(
+                "custom gRPC channels do not support Arrow Flight".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_grpc_endpoint(&self) -> ZerobusResult<()> {
+        // An installed factory captured the validated endpoint at SDK build time.
+        #[cfg(feature = "internal-grpc-channel")]
+        if self.channel_factory.is_some() {
+            return Ok(());
+        }
+        crate::grpc_channel::base_endpoint(&self.zerobus_endpoint, &self.sdk_identifier)?;
+        Ok(())
+    }
+
     /// Returns a dedicated channel source or the SDK's shared one, according to
     /// the SDK's `connection_per_stream` setting.
     ///
@@ -449,11 +478,12 @@ impl ZerobusSdk {
     /// retryable setup error on the first open is retried like any other attempt.
     pub(crate) fn stream_channel_source(&self) -> Arc<GrpcChannelSource> {
         if self.connection_per_stream {
-            Arc::new(self.new_grpc_channel_source())
+            Arc::new(self.new_grpc_channel_source(ChannelUse::DedicatedStream))
         } else {
             Arc::clone(
-                self.shared_stream_channel
-                    .get_or_init(|| Arc::new(self.new_grpc_channel_source())),
+                self.shared_stream_channel.get_or_init(|| {
+                    Arc::new(self.new_grpc_channel_source(ChannelUse::SharedStream))
+                }),
             )
         }
     }
@@ -465,21 +495,29 @@ impl ZerobusSdk {
     /// so a connection that died silently between sparse calls is detected and
     /// closed during the next call, and its retry opens a new connection.
     pub(crate) fn unary_channel_source(&self) -> Arc<GrpcChannelSource> {
-        Arc::clone(self.unary_channel.get_or_init(|| {
-            Arc::new(
-                self.new_grpc_channel_source()
-                    .with_keepalive(self.unary_keepalive.0, self.unary_keepalive.1),
-            )
-        }))
+        Arc::clone(
+            self.unary_channel
+                .get_or_init(|| Arc::new(self.new_grpc_channel_source(ChannelUse::Unary))),
+        )
     }
 
-    fn new_grpc_channel_source(&self) -> GrpcChannelSource {
-        GrpcChannelSource::new(
+    fn new_grpc_channel_source(&self, purpose: ChannelUse) -> GrpcChannelSource {
+        #[cfg(feature = "internal-grpc-channel")]
+        if let Some(factory) = &self.channel_factory {
+            use crate::internal_grpc::CustomSource;
+            return GrpcChannelSource::Custom(CustomSource::new(Arc::clone(factory), purpose));
+        }
+        let mut source = crate::grpc_channel::TonicSource::new(
             self.zerobus_endpoint.clone(),
             Arc::clone(&self.sdk_identifier),
             Arc::clone(&self.tls_config),
             self.connector_factory.clone(),
-        )
+        );
+        if purpose == ChannelUse::Unary {
+            let (interval, timeout) = self.unary_keepalive;
+            source = source.with_keepalive(interval, timeout);
+        }
+        GrpcChannelSource::Native(source)
     }
 }
 

@@ -12,14 +12,13 @@ use std::sync::Arc;
 use prost::Message;
 use tokio::time::Duration;
 use tonic::metadata::MetadataMap;
-use tonic::transport::Channel;
 use tracing::{debug, error, info, instrument, warn};
 
 use super::supervisor::StreamInitInfo;
 use super::transport::{
     self, GrpcConnectionMode, InboundStream, Opened, OutboundSink, StreamOpenParams,
 };
-use crate::databricks::zerobus::zerobus_client::ZerobusClient;
+use crate::grpc_channel::RpcClient;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::grpc_metadata_from_headers;
 use crate::{HeadersProvider, TableProperties, ZerobusError, ZerobusResult};
@@ -75,7 +74,7 @@ impl super::ZerobusStream {
     /// back, rather than on the headers provider, credential invalidation or a
     /// server error.
     pub(super) async fn create_stream_connection(
-        channel: ZerobusClient<Channel>,
+        channel: RpcClient,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
@@ -108,7 +107,7 @@ impl super::ZerobusStream {
     /// retryable `DeadlineExceeded` and thereby bypass the one-shot auth-retry limit.
     /// Reconnect keeps using [`create_stream_connection`] so its behavior is unchanged.
     pub(super) async fn create_initial_stream_connection(
-        channel: ZerobusClient<Channel>,
+        channel: RpcClient,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
@@ -154,7 +153,7 @@ impl super::ZerobusStream {
 
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
     async fn create_stream_connection_inner(
-        channel: ZerobusClient<Channel>,
+        channel: RpcClient,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
@@ -185,7 +184,7 @@ impl super::ZerobusStream {
     }
 
     async fn open_on_channel(
-        mut channel: ZerobusClient<Channel>,
+        mut channel: RpcClient,
         stream_metadata: MetadataMap,
         table_properties: &TableProperties,
         record_type: RecordType,
@@ -340,7 +339,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let refused = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let channel = ZerobusClient::new(Endpoint::from_shared(refused).unwrap().connect_lazy());
+        let channel = crate::grpc_channel::native_client(
+            Endpoint::from_shared(refused).unwrap().connect_lazy(),
+        );
         let table_properties = TableProperties {
             table_name: "catalog.schema.table".into(),
             descriptor_proto: None,

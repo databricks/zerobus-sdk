@@ -287,6 +287,29 @@ impl ZerobusSdkBuilder {
         self
     }
 
+    #[cfg(feature = "internal-grpc-channel")]
+    pub(crate) fn build_for_custom_channels(self) -> ZerobusResult<ZerobusSdk> {
+        if self.tls_config.is_some() {
+            return Err(ZerobusError::InvalidArgument(
+                "custom gRPC channels cannot be combined with tls_config or no_tls".to_owned(),
+            ));
+        }
+        if self.connector_factory.is_some() {
+            return Err(ZerobusError::InvalidArgument(
+                "custom gRPC channels cannot be combined with connector_factory".to_owned(),
+            ));
+        }
+        #[cfg(feature = "testing")]
+        if self.unary_keepalive.is_some() {
+            return Err(ZerobusError::InvalidArgument(
+                "custom gRPC channels cannot be combined with unary_keepalive".to_owned(),
+            ));
+        }
+        let sdk = self.build()?;
+        sdk.validate_grpc_endpoint()?;
+        Ok(sdk)
+    }
+
     /// Builds the [`ZerobusSdk`] instance.
     ///
     /// # Errors

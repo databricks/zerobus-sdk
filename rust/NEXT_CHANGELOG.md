@@ -16,6 +16,9 @@
 
 ### Internal Changes
 
+- Added an opt-in gRPC channel factory for Rust integrations that pin compatible
+  SDK, tonic and Tower versions. The `internal-grpc-channel` feature is off by
+  default. Existing builders keep their native transport.
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
 
 ### Breaking Changes

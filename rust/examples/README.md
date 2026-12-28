@@ -54,6 +54,20 @@ The SDK supports four ingestion formats and four ingestion methods:
 | [Avro Batch](avro/README.md#batch-example) | Avro | Batch | `cd avro && cargo run --example avro_batch` |
 | [Avro Multiplexed](avro/README.md#multiplexed-example) | Avro | Multiplexed | `cd avro && cargo run --example avro_multiplexed` |
 
+### Custom gRPC channels
+
+The [channel factory integration test](../tests/src/grpc_channel_factory.rs) is a
+local example of the unsupported `internal-grpc-channel` hook (Beta). Its
+`custom_sdk` function builds a lazy tonic channel and adds a header with Tower
+middleware. The mock server receives the header once per streaming RPC,
+including each recovery attempt that reaches the server. Writing more records
+on an open stream adds no extra RPCs. Run the example from `rust/` without
+workspace credentials.
+
+```bash
+cargo test -p tests --features internal-grpc-channel --test grpc_channel_factory repeated_writes_and_flush_use_one_rpc
+```
+
 ## Prerequisites
 
 ### 1. Create a Databricks Table

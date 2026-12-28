@@ -178,7 +178,7 @@ impl ZerobusStream {
                     let result = match channel_source.client().await {
                         Err(e) => Err(e),
                         Ok(lease) => {
-                            let channel = lease.client.clone();
+                            let channel = lease.client().clone();
                             let attempt = OpenAttempt::new(Duration::from_millis(
                                 options.recovery_timeout_ms,
                             ));
