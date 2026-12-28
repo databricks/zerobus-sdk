@@ -14,9 +14,17 @@ PROTO_HEX = "0801120568656c6c6f"  # independent reference encoding of {"id":1,"m
 PLAN = Plan("rust", "grpc", "proto", Classification(None))
 
 
-def _run(body, harness, mock, fmt="proto", transport="grpc", sdk="rust"):
-    sc = Scenario("t", body, None)
-    ex = Executor(harness=harness, mock=mock, sdk=sdk, transport=transport, fmt=fmt, server_endpoint="127.0.0.1:1")
+def _run(body, harness, mock, fmt="proto", transport="grpc", sdk="rust", input_mode="object"):
+    sc = Scenario("t", body, None, input_mode)
+    ex = Executor(
+        harness=harness,
+        mock=mock,
+        sdk=sdk,
+        transport=transport,
+        fmt=fmt,
+        server_endpoint="127.0.0.1:1",
+        input_mode=input_mode,
+    )
     return asyncio.run(ex.run(sc.steps))
 
 
@@ -79,17 +87,19 @@ def test_offset_refs_resolve_to_harness_returned_offsets():
     assert ("captured_record_bytes", {"stream_id": "", "offset": 0}) in m.calls
 
 
-def test_dotnet_proto_sends_preencoded_bytes_not_json():
-    # .NET proto is a PREENCODED tuple: the orchestrator encodes the record and the harness
-    # forwards the bytes. The fake records the raw bytes, which must equal the reference encoding.
+def test_bytes_input_sends_preencoded_bytes_not_json():
+    # A bytes-input scenario: the orchestrator encodes each record and the harness forwards the
+    # bytes to the SDK's byte ingest (.NET's only proto path). The fake records the raw bytes,
+    # which must equal the reference encoding.
     def body(s):
         st = s.sdk.create_stream(schema="simple_record")
         s.sdk.ingest(st, {"id": 1, "message": "hello"})
         s.sdk.ingest_many(st, [{"id": 2, "message": "a"}, {"id": 3, "message": "b"}])
 
     h = FakeHarness()
-    _run(body, h, FakeMock(), sdk="dotnet")
+    _run(body, h, FakeMock(), sdk="dotnet", input_mode="bytes")
     assert [c[0] for c in h.calls] == ["create_stream", "ingest_record", "ingest_records", "close_stream"]
+    assert h.calls[0][1]["preencoded"] is True  # the bytes mode opens a pre-encoded stream
     assert h.calls[1] == ("ingest_record", "stream-A", bytes.fromhex(PROTO_HEX))
     # Batch carries one pre-encoded byte string per record.
     assert h.calls[2][2] == [b"\x08\x02\x12\x01a", b"\x08\x03\x12\x01b"]
@@ -103,7 +113,100 @@ def test_non_preencoded_proto_still_sends_json():
 
     h = FakeHarness()
     _run(body, h, FakeMock(), sdk="rust")
+    assert h.calls[0][1]["preencoded"] is False  # object mode, not pre-encoded
     assert h.calls[1] == ("ingest_record", "stream-A", {"id": 1, "message": "hello"})
+
+
+def _json_body(expected):
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record", json_as_object=True)
+        r = s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+        s.expect(s.mock.captured_record_json(st, r.offset), equals=expected)
+
+    return body
+
+
+def test_captured_record_json_compares_by_json_type():
+    # The SDK encoded the field as the number 1, but the scenario asserts the bool true: a JSON
+    # type swap must FAIL, even though Python treats True == 1.
+    m = FakeMock(captured_record_bytes=lambda stream_id, offset: b'{"flag": 1}')
+    checks = _run(_json_body({"flag": True}), FakeHarness(), m, fmt="json")
+    assert checks[-1].passed is False
+    # Same value and type passes.
+    m2 = FakeMock(captured_record_bytes=lambda stream_id, offset: b'{"flag": true}')
+    assert _run(_json_body({"flag": True}), FakeHarness(), m2, fmt="json")[-1].passed is True
+
+
+def test_captured_record_json_distinguishes_int_from_float():
+    m = FakeMock(captured_record_bytes=lambda stream_id, offset: b'{"n": 1.0}')
+    assert _run(_json_body({"n": 1}), FakeHarness(), m, fmt="json")[-1].passed is False
+
+
+def test_captured_record_json_float_bound_matches_int():
+    # JSON has one number type: JSON.stringify writes 0.0 as 0, so a captured int 0 matches an
+    # expected float 0.0. The reverse (expected int, captured float) still fails above.
+    m = FakeMock(captured_record_bytes=lambda stream_id, offset: b'{"n": 0}')
+    assert _run(_json_body({"n": 0.0}), FakeHarness(), m, fmt="json")[-1].passed is True
+
+
+def _object_json_body(s):
+    st = s.sdk.create_stream(schema="simple_record", json_as_object=True)
+    s.sdk.ingest(st, {"id": 1, "message": "x"})
+    s.sdk.flush(st)
+    s.expect(s.mock.captured_record_count(st), equals=1)
+
+
+def test_unwired_as_expected_is_a_proven_absence_pass():
+    # A string-only SDK answers Unwired to a json_as_object stream. The capability table expects
+    # that, so the cell passes on one "does not wire" check and the body never runs.
+    h = FakeHarness(unwired_create="json object path not implemented")
+    checks = _run(_object_json_body, h, FakeMock(), fmt="json", sdk="cpp")
+    assert [c[0] for c in h.calls] == ["create_stream"]  # body skipped, nothing to close
+    assert len(checks) == 1 and checks[0].passed
+    assert "does not wire json_object" in checks[0].description
+
+
+def test_capability_appeared_fails_to_force_a_table_update():
+    # The table says cpp has no json-object path, but the harness opened the stream: FAIL, so the
+    # author updates the capability table and wires the body.
+    h = FakeHarness()  # no unwired, create succeeds
+    checks = _run(_object_json_body, h, FakeMock(captured_record_count=1), fmt="json", sdk="cpp")
+    assert checks[0].passed is False and "now wires json_object" in checks[0].description
+    assert "create_stream" in [c[0] for c in h.calls] and "close_stream" in [c[0] for c in h.calls]
+
+
+def test_unwired_where_path_is_expected_fails():
+    # rust wires json_object, so an Unwired answer there is a regression (or an over-claiming table).
+    h = FakeHarness(unwired_create="oops")
+    checks = _run(_object_json_body, h, FakeMock(), fmt="json", sdk="rust")
+    assert checks[0].passed is False and "should wire json_object" in checks[0].description
+
+
+def test_object_proto_on_bytes_only_sdk_is_a_proven_absence():
+    # The empty-records case this PR fixes: an object-proto create on a bytes-only SDK (cpp). The
+    # harness answers Unwired, the body never runs, and the cell passes with a named DETAIL.
+    h = FakeHarness(unwired_create="no object proto path")
+    plan = Plan("cpp", "grpc", "proto", Classification(None))
+    res = asyncio.run(_run_one(Scenario("t", _happy, None), plan, h, FakeMock(), "127.0.0.1:1"))
+    assert [c[0] for c in h.calls] == ["create_stream"]
+    assert res.state is State.PASS and res.detail == "cpp does not wire proto_object (expected)"
+
+
+def test_unwired_with_no_mode_to_probe_fails():
+    # Bytes input has no object path to probe, so an Unwired answer is unexpected: the harness
+    # should open the stream.
+    checks = _run(_happy, FakeHarness(unwired_create="x"), FakeMock(), sdk="rust", input_mode="bytes")
+    assert checks[0].passed is False and "open the stream" in checks[0].description
+
+
+def test_invalid_json_fails_the_check_not_errors():
+    # Invalid JSON from the SDK's encoder is a scenario FAIL (shown with the raw text), not an
+    # infra ERROR: the check runs and fails rather than raising out of the executor.
+    m = FakeMock(captured_record_bytes=lambda stream_id, offset: b"{not json")
+    checks = _run(_json_body({"id": 1, "message": "x"}), FakeHarness(), m, fmt="json")
+    assert checks[-1].passed is False
+    assert "not json" in repr(checks[-1].actual)
 
 
 def test_sdk_error_through_await_is_one_fail_not_two():

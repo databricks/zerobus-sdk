@@ -25,9 +25,9 @@ A scenario is a function with a `@scenario` decorator. The body is a list of ste
 |---|---|
 | `@scenario()` | every valid, supported, and wired cell |
 | `gate(formats=["proto", "json"], transports=["grpc"])` | proto and json over gRPC, any SDK |
-| `gate(formats=["proto"], sdks=["rust", "python", "purego", "cpp"])` | proto only, those 4 SDKs, any transport they support |
+| `gate(formats=["json"], sdks=["rust", "python", "java", "cpp", "purego", "dotnet"])` | json on every SDK but TypeScript — a JavaScript number cannot hold an integer past 2^53 |
 
-An `sdks=[…]` list is almost always a deliberate exclusion. Read the comment next to the gate for the reason. For example, the other SDKs mis-handle the input and join the gate after a fix.
+A scenario runs on every SDK by default. The static capability list (Layer A) and the checked behaviour (Layer B) already say what each SDK should do — including the errors and absences we expect. List `sdks` only to exclude an SDK on purpose, for a reason we document: a bug pending a fix, or a known limitation. Do not use it to hide a missing capability - the create-step check proves that per cell.
 
 ## Run a scenario
 
@@ -132,27 +132,59 @@ Example:
 
 ## Read the results
 
-The summary prints one row per cell, then a totals line:
+The runner prints one row per cell, then a totals line. The `STATE` column is the **final outcome** — the one result you read:
 
 ```
   STATE    TRANSPORT  FORMAT  DETAIL
   PASS     grpc       proto   4 checks
 ```
 
-Each cell lands in one state:
+The orchestrator builds the final outcome from two layers. You do not read either layer on its own.
 
-| state | meaning |
+- **Layer A — orchestrator cell state.** What the orchestrator decides from the static capability table, before any stream opens.
+- **Layer B — harness RPC outcome.** What the harness answers when a stream does open.
+
+### Layer A: orchestrator cell state
+
+The orchestrator places each cell from the capability table:
+
+| Layer A | the orchestrator's call |
 |---|---|
-| `PASS` | the scenario ran and every check held |
-| `FAIL` | the scenario ran, but a check missed; the SDK behaved wrong |
-| `ERROR` | an infra fault (a harness or mock RPC failed, or a build, launch, or timeout); not a wrong behaviour |
-| `N-A` | valid and supported, but the gate or the schema excludes this cell, or the cell takes only pre-encoded bytes (.NET proto) and the scenario ingests record objects |
+| `INVALID` | the transport and format are not a real pair |
 | `UNSUPPORTED` | the SDK does not ship this transport or format |
-| `NOT-WIRED` | the SDK ships it, but the harness does not implement this slice yet |
-| `INVALID` | the transport and format are not a valid pair |
+| `N-A` | a scenario gate or the schema leaves this cell out |
+| `NOT-WIRED` | the SDK ships it; the harness has no path yet |
+| *runs* | the table says this cell executes |
 
-Read these distinctions:
+The first four settle the cell alone — no stream opens. Only *runs* reaches Layer B. For a *runs* cell, Layer A also holds one expectation: the table says the create's **mode** is wired, or not.
 
-- `UNSUPPORTED` vs `NOT-WIRED` — the SDK cannot, or the harness is not wired yet. Only `NOT-WIRED` is work on our side.
-- `FAIL` vs `ERROR` — a wrong SDK behaviour, or a broken harness or mock. A `FAIL` is a real finding. An `ERROR` means fix the infra and run again.
-- There is no "expected divergence" state. A cross-SDK divergence shows as `PASS` on the SDKs that behave and `FAIL` on the one that does not.
+### Layer B: harness RPC outcome
+
+When a cell runs, the orchestrator opens the stream and the harness answers:
+
+| Layer B | meaning |
+|---|---|
+| `ok` | the stream opened |
+| `unwired` | the harness has no path for this mode |
+| `sdk-error` | the SDK refused |
+| `crash` | the harness process failed |
+
+A "mode" is a capability above transport and format: a proto object stream, or a JSON object stream. An SDK with no path for a mode must answer `unwired`. It must not fall back to another path.
+
+### Final outcome: the combination you read
+
+A settled cell reads as its Layer-A state: `INVALID`, `UNSUPPORTED`, `N-A`, or `NOT-WIRED`. Only `NOT-WIRED` is our work.
+
+A cell that runs reads as the combination of Layer A's expectation (is the mode wired?) and Layer B's answer:
+
+| Layer A expects | Layer B | final outcome | what it means — what to do |
+|---|---|---|---|
+| mode wired | `ok` | run body → `PASS`/`FAIL` (`ERROR` on an infra fault) | normal. A `FAIL` is an SDK bug — read the diff |
+| mode wired | `unwired` | `FAIL` | the harness lost a wired path — fix the harness |
+| mode wired | `sdk-error` | `FAIL` | the SDK refused a stream it should open |
+| mode not wired | `unwired` | `PASS` | the absence is proven — nothing to do |
+| mode not wired | `ok` | `FAIL` | a capability appeared — update the table, wire the body |
+| mode not wired | `sdk-error` | `FAIL` | the harness called the SDK instead of answering `unwired` |
+| either | `crash` | `ERROR` | the harness process failed at create |
+
+An `ERROR` at any step — a build or launch failure, a harness or mock RPC failure, a timeout — is infra, not an SDK bug. Fix the infra and rerun.

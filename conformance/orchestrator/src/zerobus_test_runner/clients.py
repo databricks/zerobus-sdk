@@ -7,8 +7,9 @@ ERROR. An error the SDK under test reported is returned in-band as an SdkFault, 
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import grpc
 
@@ -38,6 +39,36 @@ class SdkFault:
 
     message: str
     retryable: bool
+
+
+@dataclass(frozen=True)
+class CreateResult:
+    """The outcome of CreateStream. At most one of fault/unwired is set; neither on success. unwired
+    is the harness's free-text reason when it has no code path for the requested mode (it answered
+    Unwired, not an SDK error); the orchestrator checks it against the capability table."""
+
+    stream_id: str
+    fault: Optional[SdkFault]
+    unwired: Optional[str]
+
+
+class Unparsed:
+    """Captured bytes that are not valid JSON: the SDK's JSON encoder produced invalid output -- an
+    encoding FAIL for the scenario, not an infra ERROR. captured_record_json returns this rather
+    than let json.loads raise (which the runner reports as ERROR and drops the checks). It never
+    compares equal, so the expect fails and shows the raw text."""
+
+    def __init__(self, raw: bytes):
+        self.raw = raw
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    def __hash__(self) -> int:
+        return id(self)
+
+    def __repr__(self) -> str:
+        return f"<invalid JSON: {self.raw!r}>"
 
 
 def _fault(resp) -> Optional[SdkFault]:
@@ -84,7 +115,9 @@ class HarnessClient:
         file_descriptor_proto_bytes: bytes = b"",
         avro_schema_json: str = "",
         arrow_schema_ipc: bytes = b"",
-    ) -> tuple[str, Optional[SdkFault]]:
+        json_as_object: bool = False,
+        preencoded: bool = False,
+    ) -> CreateResult:
         req = harness_pb.CreateStreamRequest(
             # Enum values are prefixed (PROTOCOL_GRPC, RECORD_FORMAT_PROTO); Value() rejects an unknown name.
             protocol=harness_pb.Protocol.Value(f"PROTOCOL_{protocol.upper()}"),
@@ -94,9 +127,12 @@ class HarnessClient:
             file_descriptor_proto_bytes=file_descriptor_proto_bytes,
             avro_schema_json=avro_schema_json,
             arrow_schema_ipc=arrow_schema_ipc,
+            json_as_object=json_as_object,
+            preencoded=preencoded,
         )
         resp = await self._call(self._stub.CreateStream(req, timeout=self._t), "harness.CreateStream")
-        return resp.stream_id, _fault(resp)
+        unwired = resp.unwired.reason or "<no reason>" if resp.HasField("unwired") else None
+        return CreateResult(resp.stream_id, _fault(resp), unwired)
 
     async def ingest_record(
         self, stream_id: str, record_json: str = "", *, record_bytes: Optional[bytes] = None
@@ -202,6 +238,22 @@ class MockAdminClient:
                 return None
             raise MockError(f"mock.GetCapturedRecordBytes failed: {e.code().name}: {e.details()}") from e
         return resp.record_bytes
+
+    async def captured_record_json(self, stream_id: str, offset: int) -> Any:
+        """The record captured at an offset, parsed from the JSON text the SDK sent, or None if the
+        mock captured nothing there. Lets a scenario assert the value the SDK's JSON encoder produced
+        without a byte-for-byte match (JSON text is not canonical across SDKs).
+
+        Invalid JSON is the SDK's encoder failing (a scenario FAIL), not an infra fault, so a decode
+        error returns an Unparsed sentinel (which no expect value equals) rather than raising (an
+        ERROR that drops the checks)."""
+        raw = await self.captured_record_bytes(stream_id, offset)
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:  # json.JSONDecodeError subclasses ValueError
+            return Unparsed(raw)
 
     async def inject_stream_error(self, after_offset: int = -1, retryable: bool = True) -> None:
         req = admin_pb.InjectStreamErrorRequest(after_offset=after_offset, retryable=retryable)

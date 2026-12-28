@@ -17,12 +17,13 @@ from typing import Any, Iterable, Optional
 
 import grpc
 
-from zerobus_test_runner.capability import needs_preencoded
+from zerobus_test_runner.capability import mode_wired, object_mode
 from zerobus_test_runner.clients import DEFAULT_RPC_TIMEOUT_S, SdkFault
 from zerobus_test_runner.data.schemas import load_schema
 from zerobus_test_runner.errors import HarnessError
 from zerobus_test_runner.proto_encode import ProtoEncoder
 from zerobus_test_runner.scenario import (
+    _JSON_RESULT_QUERIES,
     AwaitWrite,
     Close,
     CreateStream,
@@ -41,6 +42,25 @@ from zerobus_test_runner.scenario import (
 )
 
 
+def json_equal(a: Any, b: Any) -> bool:
+    """JSON value equality that respects JSON types, unlike Python ==. A JSON bool is distinct from
+    a number, so True != 1 catches a bool/number swap. JSON has one number type, so an expected
+    float (b) matches an int of equal value (an SDK may write 0.0 as 0); an expected int stays
+    strict, so an int field written as a float still fails. Recurses objects and arrays. Used only
+    for captured_record_json."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b  # a JSON bool only equals a JSON bool
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if isinstance(b, float):
+            return a == b  # one JSON number type: an expected float matches 0 or 0.0
+        return type(a) is int and a == b  # an expected int must stay an integer
+    return a == b
+
+
 @dataclass(frozen=True)
 class Check:
     description: str
@@ -52,16 +72,21 @@ class Check:
 class Executor:
     """Walks a recorded step list for one concrete (sdk, transport, format)."""
 
-    def __init__(self, *, harness, mock, sdk: str, transport: str, fmt: str, server_endpoint: str):
+    def __init__(
+        self, *, harness, mock, sdk: str, transport: str, fmt: str, server_endpoint: str, input_mode: str = "object"
+    ):
         self._h = harness
         self._m = mock
         self._sdk = sdk
         self._transport = transport
         self._fmt = fmt
         self._endpoint = server_endpoint
+        # A bytes-input scenario pre-encodes each record to proto wire bytes, sent in record_bytes;
+        # the harness forwards them to the SDK's byte-based ingest. Proto only.
+        self._preencoded = input_mode == "bytes"
         self._streams: dict[int, str] = {}  # StreamRef.index -> harness stream id
-        # StreamRef.index -> encoder, present only for a stream whose SDK needs pre-encoded records
-        # (see needs_preencoded). The orchestrator encodes and the harness forwards the bytes.
+        # StreamRef.index -> encoder, only on a pre-encoded (bytes-input) stream: the orchestrator
+        # encodes each record to proto bytes and the harness forwards them.
         self._encoders: dict[int, ProtoEncoder] = {}
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
@@ -71,20 +96,33 @@ class Executor:
         self._faults: dict[int, SdkFault] = {}  # StreamRef.index -> the SDK fault seen
         self._create_failed: set[int] = set()  # streams whose create_stream itself faulted
         self._checks: list[Check] = []
+        self._probe_done = False
 
     @property
     def checks(self) -> list[Check]:
         """Checks recorded so far. Readable after run() raises, so the runner keeps partial results."""
         return self._checks
 
+    @property
+    def probe_done(self) -> bool:
+        """True when the create step gave a capability-conformance verdict and the body did not run.
+        A PASS with this set is a proven absence (the one "does not wire ... (expected)" check)."""
+        return self._probe_done
+
     async def run(self, steps: Iterable) -> list[Check]:
         """Execute all steps in order. Assertion misses become checks; infra faults raise."""
         steps = list(steps)
         self._terminal_expected = {s.stream.index for s in steps if isinstance(s, ExpectTerminalFailure)}
         self._rejection_expected = {s.stream.index for s in steps if isinstance(s, ExpectIngestRejected)}
+        self._probe_done = False
         try:
             for step in steps:
                 await self._exec(step)
+                # A create that gives a capability-conformance verdict (unwired, or a capability
+                # that appeared) ends the scenario: with one create per scenario, the remaining
+                # steps have no stream to act on. A create fault is recorded and later steps skip.
+                if self._probe_done:
+                    break
         finally:
             await self._close_open_streams()
         return self._checks
@@ -93,7 +131,7 @@ class Executor:
         match step:
             case CreateStream():
                 art = load_schema(step.schema)
-                sid, fault = await self._h.create_stream(
+                res = await self._h.create_stream(
                     protocol=self._transport,
                     fmt=self._fmt,
                     server_endpoint=self._endpoint,
@@ -101,17 +139,64 @@ class Executor:
                     file_descriptor_proto_bytes=art.file_descriptor_proto_bytes if self._fmt == "proto" else b"",
                     avro_schema_json=art.avro_schema_json if self._fmt == "avro" else "",
                     arrow_schema_ipc=art.arrow_schema_ipc if self._fmt == "arrow" else b"",
+                    json_as_object=step.json_as_object if self._fmt == "json" else False,
+                    preencoded=self._preencoded,
                 )
-                if fault is not None:
-                    # A create failure is ALWAYS unexpected: the injected abort fires on records,
-                    # not on create, so it must never satisfy expect_terminal_failure.
-                    self._faults[step.out.index] = fault
-                    self._create_failed.add(step.out.index)
-                    self._checks.append(Check(f"stream@{step.out.index} created", passed=False, actual=fault.message))
+                idx = step.out.index
+                # The object-encoding mode this create exercises (None when there is no object path
+                # to probe), and whether the capability table expects this SDK to wire it.
+                mode = object_mode(
+                    self._fmt,
+                    "bytes" if self._preencoded else "object",
+                    step.json_as_object if self._fmt == "json" else False,
+                )
+                expected_wired = mode_wired(self._sdk, mode)
+                # Capability-conformance combination table (README, "## Read the results"). An
+                # unwired answer or a capability that appeared is a verdict on the capability, and
+                # ends the cell.
+                if res.unwired is not None:
+                    if mode is not None and not expected_wired:
+                        # Proven absence: no code path for this mode, exactly as the table expects.
+                        self._checks.append(
+                            Check(f"{self._sdk} does not wire {mode} (expected)", passed=True, actual=res.unwired)
+                        )
+                    else:
+                        want = f"wire {mode}" if mode is not None else "open the stream"
+                        self._checks.append(
+                            Check(
+                                f"stream@{idx}: harness should {want}, but reported unwired",
+                                passed=False,
+                                actual=res.unwired,
+                            )
+                        )
+                    self._probe_done = True
                     return
-                self._streams[step.out.index] = sid
-                if needs_preencoded(self._sdk, self._transport, self._fmt):
-                    self._encoders[step.out.index] = ProtoEncoder(art.file_descriptor_proto_bytes)
+                if res.fault is not None:
+                    # A create fault is ALWAYS unexpected: the injected abort fires on records, not
+                    # on create, so it never satisfies expect_terminal_failure. On a not-wired mode
+                    # it also means the harness called the SDK instead of answering unwired. Record
+                    # it and let later steps skip on the dead stream (no _probe_done, so the
+                    # scenario's own expect_terminal_failure still runs and fails).
+                    self._faults[idx] = res.fault
+                    self._create_failed.add(idx)
+                    self._checks.append(Check(f"stream@{idx} created", passed=False, actual=res.fault.message))
+                    return
+                if mode is not None and not expected_wired:
+                    # Capability appeared: the table says this SDK has no path for the mode, but the
+                    # harness opened one. The forcing function -- update the table and wire the body.
+                    self._streams[idx] = res.stream_id  # register so cleanup closes it
+                    self._checks.append(
+                        Check(
+                            f"{self._sdk} now wires {mode}; update the capability table",
+                            passed=False,
+                            actual="stream opened where unwired was expected",
+                        )
+                    )
+                    self._probe_done = True
+                    return
+                self._streams[idx] = res.stream_id
+                if self._preencoded:
+                    self._encoders[idx] = ProtoEncoder(art.file_descriptor_proto_bytes)
             case Ingest():
                 if self._dead(step.stream.index):
                     return
@@ -258,9 +343,13 @@ class Executor:
             )
         else:
             expected = self._resolve(step.equals)
-            self._checks.append(
-                Check(f"{step.target.label} == {show_value(expected)}", actual == expected, expected, actual)
-            )
+            # captured_record_json is compared by JSON type, so a bool/number swap (or invalid
+            # JSON, which arrives as an Unparsed sentinel) fails; every other query is a plain int.
+            if step.target.query in _JSON_RESULT_QUERIES:
+                passed = json_equal(actual, expected)
+            else:
+                passed = actual == expected
+            self._checks.append(Check(f"{step.target.label} == {show_value(expected)}", passed, expected, actual))
 
     @staticmethod
     def _json(record: dict) -> str:

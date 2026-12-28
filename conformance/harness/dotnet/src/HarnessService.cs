@@ -37,6 +37,25 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
     {
         EnsureSupported(request.Protocol, request.Format);
 
+        // Fail closed on an object-encoding mode this SDK does not wire: .NET proto ingest takes
+        // pre-encoded bytes (no object message), and JSON is a string pass-through (no
+        // native-object path). Answer Unwired; the orchestrator checks it against its capability
+        // table.
+        if (request.Format == RecordFormat.Proto && !request.Preencoded)
+        {
+            return new CreateStreamResponse
+            {
+                Unwired = new Unwired { Reason = ".NET proto ingest takes pre-encoded bytes, not an object message" },
+            };
+        }
+        if (request.Format == RecordFormat.Json && request.JsonAsObject)
+        {
+            return new CreateStreamResponse
+            {
+                Unwired = new Unwired { Reason = ".NET JSON ingest is a string pass-through, no native-object path" },
+            };
+        }
+
         logger.LogInformation("CreateStream endpoint={Endpoint} table={Table} format={Format}",
             request.ServerEndpoint, request.TablePath, request.Format);
 

@@ -236,6 +236,19 @@ def test_captured_record_bytes_rejected_for_arrow():
     assert any("gRPC-only" in p for p in validate(_make(bad)))
 
 
+def test_captured_record_json_rejected_without_json_gate():
+    def bad(s):
+        st = s.sdk.create_stream(schema="simple_record", json_as_object=True)
+        r = s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+        s.expect(s.mock.captured_record_json(st, r.offset), equals={"id": 1, "message": "x"})
+
+    # Ungated: admits proto/avro tuples, where the mock holds binary and json.loads raises.
+    assert any("JSON-only" in p for p in validate(_make(bad)))
+    # Gated to json: no complaint.
+    assert validate(_make(bad, applies=gate(formats=["json"]))) == []
+
+
 def test_offset_assert_after_retryable_inject_flagged():
     def bad(s):
         s.mock.inject_stream_error(retryable=True)
@@ -388,3 +401,21 @@ def test_committed_scenarios_load_and_validate():
     assert scenarios
     for name, sc in scenarios.items():
         assert validate(sc) == [], name
+
+
+def test_scenario_rejects_unknown_input_mode():
+    with pytest.raises(ScenarioError):
+        scenario(input_mode="bogus")
+
+
+def test_expect_json_bound_must_be_a_json_value():
+    # captured_record_json compares a JSON value, so a non-JSON bound (a set) is rejected at record
+    # time, before any run.
+    def bad(s):
+        st = s.sdk.create_stream(schema="simple_record", json_as_object=True)
+        r = s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+        s.expect(s.mock.captured_record_json(st, r.offset), equals={1, 2})
+
+    with pytest.raises(ScenarioError, match="JSON value"):
+        _make(bad).steps

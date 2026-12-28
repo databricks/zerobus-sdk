@@ -10,6 +10,13 @@
 // Error model: every RPC returns OK. When the SDK under test rejects an action, the
 // response's SdkError is set; otherwise it is absent. A non-OK gRPC status means the
 // harness process itself failed, which the orchestrator treats as an infra error.
+//
+// CreateStream has a fourth outcome, Unwired: the harness wires no code path for the
+// requested (format, mode) on this SDK -- json_as_object on a string-only SDK, or an
+// object proto stream on a bytes-only SDK. It differs from SdkError (the SDK rejects a
+// valid request) and from a crash. A harness MUST answer Unwired for a mode it does not
+// wire, and MUST NOT take another path. The orchestrator checks the answer against its
+// capability table.
 
 package pb
 
@@ -200,8 +207,16 @@ type CreateStreamRequest struct {
 	FileDescriptorProtoBytes []byte `protobuf:"bytes,5,opt,name=file_descriptor_proto_bytes,json=fileDescriptorProtoBytes,proto3" json:"file_descriptor_proto_bytes,omitempty"` // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
 	AvroSchemaJson           string `protobuf:"bytes,6,opt,name=avro_schema_json,json=avroSchemaJson,proto3" json:"avro_schema_json,omitempty"`                                 // AVRO: Avro writer schema JSON
 	ArrowSchemaIpc           []byte `protobuf:"bytes,7,opt,name=arrow_schema_ipc,json=arrowSchemaIpc,proto3" json:"arrow_schema_ipc,omitempty"`                                 // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
-	unknownFields            protoimpl.UnknownFields
-	sizeCache                protoimpl.SizeCache
+	// JSON only: deliver each record to the SDK as a native object (Rust JsonValue, Python dict,
+	// TypeScript object), so the SDK serializes it. Default (false) sends the record_json string to
+	// the SDK's string ingest. A string-only SDK answers Unwired. Other formats ignore it.
+	JsonAsObject bool `protobuf:"varint,8,opt,name=json_as_object,json=jsonAsObject,proto3" json:"json_as_object,omitempty"`
+	// Pre-encoded proto stream: the orchestrator sends each record's proto wire bytes in
+	// record_bytes and the harness forwards them to the SDK's byte-based ingest. Default (false)
+	// sends the record as record_json for the harness/SDK to encode. PROTO/gRPC only.
+	Preencoded    bool `protobuf:"varint,9,opt,name=preencoded,proto3" json:"preencoded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateStreamRequest) Reset() {
@@ -283,17 +298,79 @@ func (x *CreateStreamRequest) GetArrowSchemaIpc() []byte {
 	return nil
 }
 
+func (x *CreateStreamRequest) GetJsonAsObject() bool {
+	if x != nil {
+		return x.JsonAsObject
+	}
+	return false
+}
+
+func (x *CreateStreamRequest) GetPreencoded() bool {
+	if x != nil {
+		return x.Preencoded
+	}
+	return false
+}
+
+// The harness wires no code path for the requested (format, mode) on this SDK. Presence (like
+// SdkError) marks the outcome; reason is free text for logs, since the orchestrator knows the
+// mode it requested. Set it instead of taking another path.
+type Unwired struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Unwired) Reset() {
+	*x = Unwired{}
+	mi := &file_test_harness_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Unwired) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Unwired) ProtoMessage() {}
+
+func (x *Unwired) ProtoReflect() protoreflect.Message {
+	mi := &file_test_harness_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Unwired.ProtoReflect.Descriptor instead.
+func (*Unwired) Descriptor() ([]byte, []int) {
+	return file_test_harness_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Unwired) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type CreateStreamResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	StreamId      string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"` // harness-local stream handle (unset when error is set)
+	StreamId      string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"` // harness-local stream handle (unset when error or unwired is set)
 	Error         *SdkError              `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	Unwired       *Unwired               `protobuf:"bytes,3,opt,name=unwired,proto3" json:"unwired,omitempty"` // the harness has no code path for the requested mode (see top comment)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateStreamResponse) Reset() {
 	*x = CreateStreamResponse{}
-	mi := &file_test_harness_proto_msgTypes[2]
+	mi := &file_test_harness_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -305,7 +382,7 @@ func (x *CreateStreamResponse) String() string {
 func (*CreateStreamResponse) ProtoMessage() {}
 
 func (x *CreateStreamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[2]
+	mi := &file_test_harness_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -318,7 +395,7 @@ func (x *CreateStreamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateStreamResponse.ProtoReflect.Descriptor instead.
 func (*CreateStreamResponse) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{2}
+	return file_test_harness_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CreateStreamResponse) GetStreamId() string {
@@ -335,6 +412,13 @@ func (x *CreateStreamResponse) GetError() *SdkError {
 	return nil
 }
 
+func (x *CreateStreamResponse) GetUnwired() *Unwired {
+	if x != nil {
+		return x.Unwired
+	}
+	return nil
+}
+
 type IngestRecordRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
@@ -342,13 +426,11 @@ type IngestRecordRequest struct {
 	// record type and submits it via the SDK.
 	// Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
 	RecordJson string `protobuf:"bytes,2,opt,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
-	// Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
-	// whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
-	// message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
-	// the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
-	// encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
-	// record_json otherwise -- not by checking which one is set, since record_bytes is empty for
-	// an all-default record (proto3 omits an empty bytes field).
+	// Pre-encoded record payload (proto wire bytes), supplied instead of record_json on a
+	// pre-encoded proto stream (CreateStreamRequest.preencoded). The harness forwards these bytes
+	// to the SDK's byte-based ingest and never encodes. The preencoded flag picks the field -- not
+	// a check of which one is set, since record_bytes is empty for an all-default record (proto3
+	// omits an empty bytes field).
 	RecordBytes   []byte `protobuf:"bytes,3,opt,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -356,7 +438,7 @@ type IngestRecordRequest struct {
 
 func (x *IngestRecordRequest) Reset() {
 	*x = IngestRecordRequest{}
-	mi := &file_test_harness_proto_msgTypes[3]
+	mi := &file_test_harness_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -368,7 +450,7 @@ func (x *IngestRecordRequest) String() string {
 func (*IngestRecordRequest) ProtoMessage() {}
 
 func (x *IngestRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[3]
+	mi := &file_test_harness_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -381,7 +463,7 @@ func (x *IngestRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IngestRecordRequest.ProtoReflect.Descriptor instead.
 func (*IngestRecordRequest) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{3}
+	return file_test_harness_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *IngestRecordRequest) GetStreamId() string {
@@ -415,7 +497,7 @@ type IngestRecordResponse struct {
 
 func (x *IngestRecordResponse) Reset() {
 	*x = IngestRecordResponse{}
-	mi := &file_test_harness_proto_msgTypes[4]
+	mi := &file_test_harness_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -427,7 +509,7 @@ func (x *IngestRecordResponse) String() string {
 func (*IngestRecordResponse) ProtoMessage() {}
 
 func (x *IngestRecordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[4]
+	mi := &file_test_harness_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -440,7 +522,7 @@ func (x *IngestRecordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IngestRecordResponse.ProtoReflect.Descriptor instead.
 func (*IngestRecordResponse) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{4}
+	return file_test_harness_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *IngestRecordResponse) GetOffset() int64 {
@@ -463,8 +545,8 @@ type IngestRecordsRequest struct {
 	// Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
 	RecordJson []string `protobuf:"bytes,2,rep,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
 	// Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
-	// record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
-	// The stream's format picks the field, not a check of which one is set.
+	// record_json on a pre-encoded proto stream (see IngestRecordRequest and
+	// CreateStreamRequest.preencoded). The stream's preencoded flag picks the field.
 	RecordBytes   [][]byte `protobuf:"bytes,3,rep,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -472,7 +554,7 @@ type IngestRecordsRequest struct {
 
 func (x *IngestRecordsRequest) Reset() {
 	*x = IngestRecordsRequest{}
-	mi := &file_test_harness_proto_msgTypes[5]
+	mi := &file_test_harness_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -484,7 +566,7 @@ func (x *IngestRecordsRequest) String() string {
 func (*IngestRecordsRequest) ProtoMessage() {}
 
 func (x *IngestRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[5]
+	mi := &file_test_harness_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -497,7 +579,7 @@ func (x *IngestRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IngestRecordsRequest.ProtoReflect.Descriptor instead.
 func (*IngestRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{5}
+	return file_test_harness_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *IngestRecordsRequest) GetStreamId() string {
@@ -531,7 +613,7 @@ type IngestRecordsResponse struct {
 
 func (x *IngestRecordsResponse) Reset() {
 	*x = IngestRecordsResponse{}
-	mi := &file_test_harness_proto_msgTypes[6]
+	mi := &file_test_harness_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -543,7 +625,7 @@ func (x *IngestRecordsResponse) String() string {
 func (*IngestRecordsResponse) ProtoMessage() {}
 
 func (x *IngestRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[6]
+	mi := &file_test_harness_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -556,7 +638,7 @@ func (x *IngestRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IngestRecordsResponse.ProtoReflect.Descriptor instead.
 func (*IngestRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{6}
+	return file_test_harness_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *IngestRecordsResponse) GetOffset() int64 {
@@ -583,7 +665,7 @@ type AwaitRequest struct {
 
 func (x *AwaitRequest) Reset() {
 	*x = AwaitRequest{}
-	mi := &file_test_harness_proto_msgTypes[7]
+	mi := &file_test_harness_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -595,7 +677,7 @@ func (x *AwaitRequest) String() string {
 func (*AwaitRequest) ProtoMessage() {}
 
 func (x *AwaitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[7]
+	mi := &file_test_harness_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -608,7 +690,7 @@ func (x *AwaitRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AwaitRequest.ProtoReflect.Descriptor instead.
 func (*AwaitRequest) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{7}
+	return file_test_harness_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AwaitRequest) GetStreamId() string {
@@ -634,7 +716,7 @@ type AwaitResponse struct {
 
 func (x *AwaitResponse) Reset() {
 	*x = AwaitResponse{}
-	mi := &file_test_harness_proto_msgTypes[8]
+	mi := &file_test_harness_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -646,7 +728,7 @@ func (x *AwaitResponse) String() string {
 func (*AwaitResponse) ProtoMessage() {}
 
 func (x *AwaitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[8]
+	mi := &file_test_harness_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -659,7 +741,7 @@ func (x *AwaitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AwaitResponse.ProtoReflect.Descriptor instead.
 func (*AwaitResponse) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{8}
+	return file_test_harness_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AwaitResponse) GetError() *SdkError {
@@ -678,7 +760,7 @@ type FlushRequest struct {
 
 func (x *FlushRequest) Reset() {
 	*x = FlushRequest{}
-	mi := &file_test_harness_proto_msgTypes[9]
+	mi := &file_test_harness_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -690,7 +772,7 @@ func (x *FlushRequest) String() string {
 func (*FlushRequest) ProtoMessage() {}
 
 func (x *FlushRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[9]
+	mi := &file_test_harness_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -703,7 +785,7 @@ func (x *FlushRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlushRequest.ProtoReflect.Descriptor instead.
 func (*FlushRequest) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{9}
+	return file_test_harness_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *FlushRequest) GetStreamId() string {
@@ -722,7 +804,7 @@ type CloseRequest struct {
 
 func (x *CloseRequest) Reset() {
 	*x = CloseRequest{}
-	mi := &file_test_harness_proto_msgTypes[10]
+	mi := &file_test_harness_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -734,7 +816,7 @@ func (x *CloseRequest) String() string {
 func (*CloseRequest) ProtoMessage() {}
 
 func (x *CloseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[10]
+	mi := &file_test_harness_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -747,7 +829,7 @@ func (x *CloseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseRequest.ProtoReflect.Descriptor instead.
 func (*CloseRequest) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{10}
+	return file_test_harness_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *CloseRequest) GetStreamId() string {
@@ -766,7 +848,7 @@ type ActionResponse struct {
 
 func (x *ActionResponse) Reset() {
 	*x = ActionResponse{}
-	mi := &file_test_harness_proto_msgTypes[11]
+	mi := &file_test_harness_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -778,7 +860,7 @@ func (x *ActionResponse) String() string {
 func (*ActionResponse) ProtoMessage() {}
 
 func (x *ActionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[11]
+	mi := &file_test_harness_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -791,7 +873,7 @@ func (x *ActionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionResponse.ProtoReflect.Descriptor instead.
 func (*ActionResponse) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{11}
+	return file_test_harness_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ActionResponse) GetError() *SdkError {
@@ -809,7 +891,7 @@ type Empty struct {
 
 func (x *Empty) Reset() {
 	*x = Empty{}
-	mi := &file_test_harness_proto_msgTypes[12]
+	mi := &file_test_harness_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -821,7 +903,7 @@ func (x *Empty) String() string {
 func (*Empty) ProtoMessage() {}
 
 func (x *Empty) ProtoReflect() protoreflect.Message {
-	mi := &file_test_harness_proto_msgTypes[12]
+	mi := &file_test_harness_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -834,7 +916,7 @@ func (x *Empty) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Empty.ProtoReflect.Descriptor instead.
 func (*Empty) Descriptor() ([]byte, []int) {
-	return file_test_harness_proto_rawDescGZIP(), []int{12}
+	return file_test_harness_proto_rawDescGZIP(), []int{13}
 }
 
 var File_test_harness_proto protoreflect.FileDescriptor
@@ -844,7 +926,7 @@ const file_test_harness_proto_rawDesc = "" +
 	"\x12test_harness.proto\x12\x1bzerobus.conformance.harness\"B\n" +
 	"\bSdkError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1c\n" +
-	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xf6\x02\n" +
+	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xbc\x03\n" +
 	"\x13CreateStreamRequest\x12A\n" +
 	"\bprotocol\x18\x01 \x01(\x0e2%.zerobus.conformance.harness.ProtocolR\bprotocol\x12A\n" +
 	"\x06format\x18\x02 \x01(\x0e2).zerobus.conformance.harness.RecordFormatR\x06format\x12'\n" +
@@ -853,10 +935,17 @@ const file_test_harness_proto_rawDesc = "" +
 	"table_path\x18\x04 \x01(\tR\ttablePath\x12=\n" +
 	"\x1bfile_descriptor_proto_bytes\x18\x05 \x01(\fR\x18fileDescriptorProtoBytes\x12(\n" +
 	"\x10avro_schema_json\x18\x06 \x01(\tR\x0eavroSchemaJson\x12(\n" +
-	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\"p\n" +
+	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\x12$\n" +
+	"\x0ejson_as_object\x18\b \x01(\bR\fjsonAsObject\x12\x1e\n" +
+	"\n" +
+	"preencoded\x18\t \x01(\bR\n" +
+	"preencoded\"!\n" +
+	"\aUnwired\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\xb0\x01\n" +
 	"\x14CreateStreamResponse\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12;\n" +
-	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"v\n" +
+	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\x12>\n" +
+	"\aunwired\x18\x03 \x01(\v2$.zerobus.conformance.harness.UnwiredR\aunwired\"v\n" +
 	"\x13IngestRecordRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1f\n" +
 	"\vrecord_json\x18\x02 \x01(\tR\n" +
@@ -917,51 +1006,53 @@ func file_test_harness_proto_rawDescGZIP() []byte {
 }
 
 var file_test_harness_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_test_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_test_harness_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_test_harness_proto_goTypes = []any{
 	(Protocol)(0),                 // 0: zerobus.conformance.harness.Protocol
 	(RecordFormat)(0),             // 1: zerobus.conformance.harness.RecordFormat
 	(*SdkError)(nil),              // 2: zerobus.conformance.harness.SdkError
 	(*CreateStreamRequest)(nil),   // 3: zerobus.conformance.harness.CreateStreamRequest
-	(*CreateStreamResponse)(nil),  // 4: zerobus.conformance.harness.CreateStreamResponse
-	(*IngestRecordRequest)(nil),   // 5: zerobus.conformance.harness.IngestRecordRequest
-	(*IngestRecordResponse)(nil),  // 6: zerobus.conformance.harness.IngestRecordResponse
-	(*IngestRecordsRequest)(nil),  // 7: zerobus.conformance.harness.IngestRecordsRequest
-	(*IngestRecordsResponse)(nil), // 8: zerobus.conformance.harness.IngestRecordsResponse
-	(*AwaitRequest)(nil),          // 9: zerobus.conformance.harness.AwaitRequest
-	(*AwaitResponse)(nil),         // 10: zerobus.conformance.harness.AwaitResponse
-	(*FlushRequest)(nil),          // 11: zerobus.conformance.harness.FlushRequest
-	(*CloseRequest)(nil),          // 12: zerobus.conformance.harness.CloseRequest
-	(*ActionResponse)(nil),        // 13: zerobus.conformance.harness.ActionResponse
-	(*Empty)(nil),                 // 14: zerobus.conformance.harness.Empty
+	(*Unwired)(nil),               // 4: zerobus.conformance.harness.Unwired
+	(*CreateStreamResponse)(nil),  // 5: zerobus.conformance.harness.CreateStreamResponse
+	(*IngestRecordRequest)(nil),   // 6: zerobus.conformance.harness.IngestRecordRequest
+	(*IngestRecordResponse)(nil),  // 7: zerobus.conformance.harness.IngestRecordResponse
+	(*IngestRecordsRequest)(nil),  // 8: zerobus.conformance.harness.IngestRecordsRequest
+	(*IngestRecordsResponse)(nil), // 9: zerobus.conformance.harness.IngestRecordsResponse
+	(*AwaitRequest)(nil),          // 10: zerobus.conformance.harness.AwaitRequest
+	(*AwaitResponse)(nil),         // 11: zerobus.conformance.harness.AwaitResponse
+	(*FlushRequest)(nil),          // 12: zerobus.conformance.harness.FlushRequest
+	(*CloseRequest)(nil),          // 13: zerobus.conformance.harness.CloseRequest
+	(*ActionResponse)(nil),        // 14: zerobus.conformance.harness.ActionResponse
+	(*Empty)(nil),                 // 15: zerobus.conformance.harness.Empty
 }
 var file_test_harness_proto_depIdxs = []int32{
 	0,  // 0: zerobus.conformance.harness.CreateStreamRequest.protocol:type_name -> zerobus.conformance.harness.Protocol
 	1,  // 1: zerobus.conformance.harness.CreateStreamRequest.format:type_name -> zerobus.conformance.harness.RecordFormat
 	2,  // 2: zerobus.conformance.harness.CreateStreamResponse.error:type_name -> zerobus.conformance.harness.SdkError
-	2,  // 3: zerobus.conformance.harness.IngestRecordResponse.error:type_name -> zerobus.conformance.harness.SdkError
-	2,  // 4: zerobus.conformance.harness.IngestRecordsResponse.error:type_name -> zerobus.conformance.harness.SdkError
-	2,  // 5: zerobus.conformance.harness.AwaitResponse.error:type_name -> zerobus.conformance.harness.SdkError
-	2,  // 6: zerobus.conformance.harness.ActionResponse.error:type_name -> zerobus.conformance.harness.SdkError
-	3,  // 7: zerobus.conformance.harness.TestHarness.CreateStream:input_type -> zerobus.conformance.harness.CreateStreamRequest
-	5,  // 8: zerobus.conformance.harness.TestHarness.IngestRecord:input_type -> zerobus.conformance.harness.IngestRecordRequest
-	7,  // 9: zerobus.conformance.harness.TestHarness.IngestRecords:input_type -> zerobus.conformance.harness.IngestRecordsRequest
-	9,  // 10: zerobus.conformance.harness.TestHarness.AwaitWriteCompleted:input_type -> zerobus.conformance.harness.AwaitRequest
-	11, // 11: zerobus.conformance.harness.TestHarness.Flush:input_type -> zerobus.conformance.harness.FlushRequest
-	12, // 12: zerobus.conformance.harness.TestHarness.Close:input_type -> zerobus.conformance.harness.CloseRequest
-	14, // 13: zerobus.conformance.harness.TestHarness.Shutdown:input_type -> zerobus.conformance.harness.Empty
-	4,  // 14: zerobus.conformance.harness.TestHarness.CreateStream:output_type -> zerobus.conformance.harness.CreateStreamResponse
-	6,  // 15: zerobus.conformance.harness.TestHarness.IngestRecord:output_type -> zerobus.conformance.harness.IngestRecordResponse
-	8,  // 16: zerobus.conformance.harness.TestHarness.IngestRecords:output_type -> zerobus.conformance.harness.IngestRecordsResponse
-	10, // 17: zerobus.conformance.harness.TestHarness.AwaitWriteCompleted:output_type -> zerobus.conformance.harness.AwaitResponse
-	13, // 18: zerobus.conformance.harness.TestHarness.Flush:output_type -> zerobus.conformance.harness.ActionResponse
-	13, // 19: zerobus.conformance.harness.TestHarness.Close:output_type -> zerobus.conformance.harness.ActionResponse
-	14, // 20: zerobus.conformance.harness.TestHarness.Shutdown:output_type -> zerobus.conformance.harness.Empty
-	14, // [14:21] is the sub-list for method output_type
-	7,  // [7:14] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	4,  // 3: zerobus.conformance.harness.CreateStreamResponse.unwired:type_name -> zerobus.conformance.harness.Unwired
+	2,  // 4: zerobus.conformance.harness.IngestRecordResponse.error:type_name -> zerobus.conformance.harness.SdkError
+	2,  // 5: zerobus.conformance.harness.IngestRecordsResponse.error:type_name -> zerobus.conformance.harness.SdkError
+	2,  // 6: zerobus.conformance.harness.AwaitResponse.error:type_name -> zerobus.conformance.harness.SdkError
+	2,  // 7: zerobus.conformance.harness.ActionResponse.error:type_name -> zerobus.conformance.harness.SdkError
+	3,  // 8: zerobus.conformance.harness.TestHarness.CreateStream:input_type -> zerobus.conformance.harness.CreateStreamRequest
+	6,  // 9: zerobus.conformance.harness.TestHarness.IngestRecord:input_type -> zerobus.conformance.harness.IngestRecordRequest
+	8,  // 10: zerobus.conformance.harness.TestHarness.IngestRecords:input_type -> zerobus.conformance.harness.IngestRecordsRequest
+	10, // 11: zerobus.conformance.harness.TestHarness.AwaitWriteCompleted:input_type -> zerobus.conformance.harness.AwaitRequest
+	12, // 12: zerobus.conformance.harness.TestHarness.Flush:input_type -> zerobus.conformance.harness.FlushRequest
+	13, // 13: zerobus.conformance.harness.TestHarness.Close:input_type -> zerobus.conformance.harness.CloseRequest
+	15, // 14: zerobus.conformance.harness.TestHarness.Shutdown:input_type -> zerobus.conformance.harness.Empty
+	5,  // 15: zerobus.conformance.harness.TestHarness.CreateStream:output_type -> zerobus.conformance.harness.CreateStreamResponse
+	7,  // 16: zerobus.conformance.harness.TestHarness.IngestRecord:output_type -> zerobus.conformance.harness.IngestRecordResponse
+	9,  // 17: zerobus.conformance.harness.TestHarness.IngestRecords:output_type -> zerobus.conformance.harness.IngestRecordsResponse
+	11, // 18: zerobus.conformance.harness.TestHarness.AwaitWriteCompleted:output_type -> zerobus.conformance.harness.AwaitResponse
+	14, // 19: zerobus.conformance.harness.TestHarness.Flush:output_type -> zerobus.conformance.harness.ActionResponse
+	14, // 20: zerobus.conformance.harness.TestHarness.Close:output_type -> zerobus.conformance.harness.ActionResponse
+	15, // 21: zerobus.conformance.harness.TestHarness.Shutdown:output_type -> zerobus.conformance.harness.Empty
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_test_harness_proto_init() }
@@ -975,7 +1066,7 @@ func file_test_harness_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_test_harness_proto_rawDesc), len(file_test_harness_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
