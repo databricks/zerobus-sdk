@@ -26,7 +26,7 @@ internal static class StreamMetricsRegistry
                 s_errors = ZerobusMetrics.Meter.CreateCounter<long>(
                     "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
             }
-            catch { /* Report no errors. */ }
+            catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.errors", ex); }
             // The framework's meter list holds the gauge callback, which points into this assembly.
             // Dispose the meter on unload, so a collectible load context can unload.
             var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
@@ -38,7 +38,7 @@ internal static class StreamMetricsRegistry
                     "zerobus.client.records.in_flight", Observe, "{record}",
                     "Records accepted by ingest and not yet acknowledged.");
             }
-            catch { /* Report no gauge. */ }
+            catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.records.in_flight", ex); }
             s_instrumentsCreated = true;
         }
     }

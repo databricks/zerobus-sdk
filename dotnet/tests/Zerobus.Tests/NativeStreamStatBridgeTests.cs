@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -152,11 +153,27 @@ public unsafe class NativeStreamStatBridgeTests
             },
         };
         listener.Start();
+        // The first trace listener records each failure; the second throws, which must not fail the create.
+        var traced = new RecordingTraceListener();
+        var throwing = new RecordingTraceListener(throws: true);
+        Trace.Listeners.Add(traced);
+        Trace.Listeners.Add(throwing);
 
         ArrowCounters counters = null!;
-        Assert.DoesNotThrow(() => counters = new ArrowCounters(meter));
+        try
+        {
+            Assert.DoesNotThrow(() => counters = new ArrowCounters(meter));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(traced);
+            Trace.Listeners.Remove(throwing);
+        }
         Assert.That(new[] { counters.RecordsSent, counters.BytesSent, counters.BytesUncompressed, counters.BatchesAcked, counters.Reconnects },
             Is.All.Null);
+        var failures = traced.Lines.Where(line => line.Contains("listener failed")).ToArray();
+        Assert.That(failures, Has.Length.EqualTo(5));
+        Assert.That(failures[0], Does.Contain("zerobus.client.records.sent"));
         // No counter is on, so a create registers no stats callback.
         Assert.That(StreamStatRecorder.TryCreate(Table, counters), Is.Null);
     }
@@ -493,6 +510,20 @@ public unsafe class NativeStreamStatBridgeTests
             foreach (var instrument in _enabled)
                 _listener.DisableMeasurementEvents(instrument);
             _listener.Dispose();
+        }
+    }
+
+    private sealed class RecordingTraceListener(bool throws = false) : TraceListener
+    {
+        internal readonly List<string> Lines = [];
+        public override void Write(string? message)
+        {
+            if (throws) throw new InvalidOperationException("trace listener failed");
+        }
+        public override void WriteLine(string? message)
+        {
+            if (throws) throw new InvalidOperationException("trace listener failed");
+            Lines.Add(message ?? "");
         }
     }
 }

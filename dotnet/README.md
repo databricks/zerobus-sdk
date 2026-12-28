@@ -1377,7 +1377,8 @@ from it. A slow callback delays acks and `Flush`. Do not hold a lock that the ca
 while you dispose a stream: the last free waits for running callbacks. Aggregating listeners,
 such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread
 reporting the error, after the stream released its locks. They must also return at once and
-must not call SDK methods.
+must not call SDK methods. Do not hold a lock that your `InstrumentPublished` callback needs
+while you create a stream: the first create runs that callback, and other creates wait for it.
 
 On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
 Call `DisableMeasurementEvents` on each of them before you dispose the listener.

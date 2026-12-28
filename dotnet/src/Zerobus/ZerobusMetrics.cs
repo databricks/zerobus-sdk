@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 
 namespace Databricks.Zerobus;
@@ -21,7 +22,9 @@ namespace Databricks.Zerobus;
 /// while you dispose a stream, because the last free waits for running callbacks. Aggregating
 /// listeners, such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the
 /// thread reporting the error, after the stream released its locks; they must also return at
-/// once and must not call SDK methods.
+/// once and must not call SDK methods. Do not hold a lock that your <c>InstrumentPublished</c>
+/// callback needs while you create a stream: the first create runs that callback, and other
+/// creates wait for it.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can
@@ -38,4 +41,18 @@ public static class ZerobusMetrics
     public const string MeterName = "Databricks.Zerobus";
 
     internal static readonly Meter Meter = new(MeterName, SdkVersion.Version);
+
+    // Metrics are optional, so an instrument that fails to publish stays off; trace why.
+    // A failing trace listener must not fail the stream call either.
+    internal static void TraceInstrumentFailure(string name, Exception error)
+    {
+        try
+        {
+            Trace.TraceError($"Zerobus: metric {name} is off, creating it threw: {error}");
+        }
+        catch
+        {
+            // Ignored: nothing else can report this failure.
+        }
+    }
 }
