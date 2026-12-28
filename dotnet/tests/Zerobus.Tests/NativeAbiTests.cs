@@ -36,6 +36,7 @@ public class NativeAbiTests
     public void StreamStat_LayoutMatchesNative()
     {
         // Offsets of CStreamStat in zerobus.h on 64-bit targets.
+        Assume.That(IntPtr.Size, Is.EqualTo(8), "offsets below are for 64-bit targets");
         Assert.That(Marshal.SizeOf<CStreamStat>(), Is.EqualTo(56));
         var offsets = new (string Name, int Offset)[]
         {

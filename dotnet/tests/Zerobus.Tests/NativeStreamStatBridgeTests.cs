@@ -191,6 +191,7 @@ public unsafe class NativeStreamStatBridgeTests
         using var listener = new StatListener();
         var recorder = StreamStatRecorder.TryCreate(Table)!;
         var stream = new ZerobusArrowStream(new IntPtr(42), recorder);
+        using var guard = new FakePointerGuard(stream);
         var handleDuringFree = false;
         UseFreeHook(ptr =>
         {
@@ -209,6 +210,7 @@ public unsafe class NativeStreamStatBridgeTests
         var recorder = StreamStatRecorder.TryCreate(Table)!;
         var source = new ZerobusArrowStream(new IntPtr(42), recorder);
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        using var guard = new FakePointerGuard(source, replacement);
         var freed = new List<IntPtr>();
 
         UseFreeHook(freed.Add, () =>
@@ -235,6 +237,7 @@ public unsafe class NativeStreamStatBridgeTests
         using var listener = new StatListener();
         var recorder = StreamStatRecorder.TryCreate(Table)!;
         var source = new ZerobusArrowStream(new IntPtr(42), recorder);
+        using var guard = new FakePointerGuard(source);
 
         UseFreeHook(_ => { }, () =>
         {
@@ -256,6 +259,7 @@ public unsafe class NativeStreamStatBridgeTests
         using var listener = new StatListener();
         var recorder = StreamStatRecorder.TryCreate(Table)!;
         var source = new ZerobusArrowStream(new IntPtr(42), recorder);
+        using var guard = new FakePointerGuard(source);
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var refsDuringSchedule = 0;
         try
@@ -351,6 +355,18 @@ public unsafe class NativeStreamStatBridgeTests
         var ptr = (IntPtr)ptrField.GetValue(lifetime)!;
         ptrField.SetValue(lifetime, IntPtr.Zero);
         typeof(ZerobusArrowStream).GetMethod("FreeNative", Flags)!.Invoke(stream, new object[] { ptr });
+    }
+
+    // Clears the fake native pointers on every exit, so a failed assert does not leave them
+    // to the finalizer, which would pass them to the real native free.
+    private sealed class FakePointerGuard(params ZerobusArrowStream[] streams) : IDisposable
+    {
+        public void Dispose()
+        {
+            var ptrField = typeof(StreamLifetime).GetField("_ptr", Flags)!;
+            foreach (var stream in streams)
+                ptrField.SetValue(typeof(ZerobusArrowStream).GetField("_lifetime", Flags)!.GetValue(stream)!, IntPtr.Zero);
+        }
     }
 
     // Collects the meter's long measurements as "name value tags" strings, in callback order.

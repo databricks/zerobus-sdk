@@ -1549,6 +1549,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
+    /// <para>The stream reports metrics only if a listener for <see cref="ZerobusMetrics.MeterName"/>
+    /// is enabled when it is created. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
     /// <param name="auth">How the stream authenticates.</param>
