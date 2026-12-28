@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -30,10 +31,10 @@ public class StreamMetricsTests
         const string table = "metrics.unit.live";
         using var listener = new MetricListener(table, Gauge);
         var lifetime = Lifetime();
-        var entry = StreamMetricsRegistry.Register(lifetime, table, "json", Stats);
+        var entry = StreamMetricsRegistry.Default.Register(lifetime, table, "json", Stats);
         listener.Collect();
         Assert.That(listener.Snapshot(), Has.Length.EqualTo(1));
-        StreamMetricsRegistry.Remove(entry);
+        StreamMetricsRegistry.Default.Remove(entry);
         listener.Clear();
         listener.Collect();
         Assert.That(listener.Snapshot(), Is.Empty);
@@ -53,7 +54,7 @@ public class StreamMetricsTests
     private static (WeakReference, WeakReference) RegisterAbandoned()
     {
         var lifetime = Lifetime();
-        var entry = StreamMetricsRegistry.Register(lifetime, "metrics.unit.dead", "proto", Stats);
+        var entry = StreamMetricsRegistry.Default.Register(lifetime, "metrics.unit.dead", "proto", Stats);
         return (new WeakReference(lifetime), new WeakReference(entry));
     }
 
@@ -90,18 +91,18 @@ public class StreamMetricsTests
         var entries = new StreamMetricsRegistry.Entry[count];
         Parallel.For(0, count, i =>
         {
-            entries[i] = StreamMetricsRegistry.Register(lifetimes[i], table, "json", Stats);
+            entries[i] = StreamMetricsRegistry.Default.Register(lifetimes[i], table, "json", Stats);
         });
         Parallel.For(0, count / 2, i =>
         {
-            StreamMetricsRegistry.Remove(entries[i]);
+            StreamMetricsRegistry.Default.Remove(entries[i]);
         });
         listener.Collect();
         var point = listener.Snapshot().Single();
         Assert.That(point.Value, Is.EqualTo(count / 2 * 7));
         Parallel.For(count / 2, count, i =>
         {
-            StreamMetricsRegistry.Remove(entries[i]);
+            StreamMetricsRegistry.Default.Remove(entries[i]);
         });
         GC.KeepAlive(lifetimes);
     }
@@ -114,9 +115,9 @@ public class StreamMetricsTests
         var lifetimes = new[] { Lifetime(), Lifetime(), Lifetime() };
         var entries = new[]
         {
-            StreamMetricsRegistry.Register(lifetimes[0], table, "json", Stats),
-            StreamMetricsRegistry.Register(lifetimes[1], table, "json", Stats),
-            StreamMetricsRegistry.Register(lifetimes[2], table, "proto", Stats),
+            StreamMetricsRegistry.Default.Register(lifetimes[0], table, "json", Stats),
+            StreamMetricsRegistry.Default.Register(lifetimes[1], table, "json", Stats),
+            StreamMetricsRegistry.Default.Register(lifetimes[2], table, "proto", Stats),
         };
         try
         {
@@ -127,7 +128,7 @@ public class StreamMetricsTests
         finally
         {
             foreach (var entry in entries)
-                StreamMetricsRegistry.Remove(entry);
+                StreamMetricsRegistry.Default.Remove(entry);
         }
         GC.KeepAlive(lifetimes);
     }
@@ -141,8 +142,8 @@ public class StreamMetricsTests
         var healthy = Lifetime();
         var entries = new[]
         {
-            StreamMetricsRegistry.Register(failing, table, "json", _ => throw Error()),
-            StreamMetricsRegistry.Register(healthy, table, "json", Stats),
+            StreamMetricsRegistry.Default.Register(failing, table, "json", _ => throw Error()),
+            StreamMetricsRegistry.Default.Register(healthy, table, "json", Stats),
         };
         try
         {
@@ -152,7 +153,7 @@ public class StreamMetricsTests
         finally
         {
             foreach (var entry in entries)
-                StreamMetricsRegistry.Remove(entry);
+                StreamMetricsRegistry.Default.Remove(entry);
         }
         GC.KeepAlive(failing);
         GC.KeepAlive(healthy);
@@ -203,7 +204,7 @@ public class StreamMetricsTests
         const string table = "metrics.unit.busy";
         using var listener = new MetricListener(table, Gauge);
         var lifetime = Lifetime();
-        var entry = StreamMetricsRegistry.Register(lifetime, table, "proto", Stats);
+        var entry = StreamMetricsRegistry.Default.Register(lifetime, table, "proto", Stats);
         var field = typeof(StreamLifetime).GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var rw = (ReaderWriterLockSlim)field.GetValue(lifetime)!;
         using var held = new ManualResetEventSlim();
@@ -233,7 +234,7 @@ public class StreamMetricsTests
         {
             release.Set();
             await holder;
-            StreamMetricsRegistry.Remove(entry);
+            StreamMetricsRegistry.Default.Remove(entry);
         }
     }
 
@@ -244,7 +245,7 @@ public class StreamMetricsTests
         using var listener = new MetricListener(table, Gauge);
         var lifetime = Lifetime();
         var busy = true;
-        var entry = StreamMetricsRegistry.Register(lifetime, table, "json", Stats, () => busy);
+        var entry = StreamMetricsRegistry.Default.Register(lifetime, table, "json", Stats, () => busy);
         try
         {
             listener.Collect();
@@ -255,9 +256,86 @@ public class StreamMetricsTests
         }
         finally
         {
-            StreamMetricsRegistry.Remove(entry);
+            StreamMetricsRegistry.Default.Remove(entry);
         }
         GC.KeepAlive(lifetime);
+    }
+
+    [Test]
+    public void Registry_InstrumentPublishedThatRegistersAStream_DoesNotRecurse()
+    {
+        const string table = "metrics.unit.nested";
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        var registry = new StreamMetricsRegistry(meter);
+        var lifetime = Lifetime();
+        var published = 0;
+        var errors = 0L;
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter != meter)
+                    return;
+                published++;
+                meterListener.EnableMeasurementEvents(instrument);
+                // As a stream create from the callback registers on the same thread.
+                registry.Register(lifetime, table, "json", Stats);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, _, _) =>
+        {
+            if (instrument.Name == Errors) errors += value;
+        });
+        listener.Start();
+
+        registry.Register(lifetime, table, "json", Stats);
+        Assert.That(published, Is.EqualTo(2));
+        registry.Register(lifetime, table, "json", Stats);
+        Assert.That(published, Is.EqualTo(2));
+        registry.RecordError(table, "json", Error());
+        Assert.That(errors, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Registry_ThrowingInstrumentPublished_LeavesInstrumentsOffAndTracesAfterLock()
+    {
+        const string table = "metrics.unit.throwing";
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, _) =>
+            {
+                if (instrument.Meter == meter)
+                    throw new InvalidOperationException("listener failed");
+            },
+        };
+        listener.Start();
+        var initLock = new object();
+        var registry = new StreamMetricsRegistry(meter, initLock);
+        // The first trace listener records whether the create still holds the lock. The second
+        // throws, which must not fail the register.
+        var lockHeld = new List<bool>();
+        var traced = new NativeStreamStatBridgeTests.RecordingTraceListener(
+            onLine: () => lockHeld.Add(Monitor.IsEntered(initLock)));
+        var throwing = new NativeStreamStatBridgeTests.RecordingTraceListener(throws: true);
+        Trace.Listeners.Add(traced);
+        Trace.Listeners.Add(throwing);
+        try
+        {
+            Assert.DoesNotThrow(() => registry.Register(Lifetime(), table, "json", Stats));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(traced);
+            Trace.Listeners.Remove(throwing);
+        }
+        var failures = traced.Lines.Where(line => line.Contains("listener failed")).ToArray();
+        Assert.That(failures, Has.Length.EqualTo(2));
+        Assert.That(failures[0], Does.Contain(Errors));
+        Assert.That(failures[1], Does.Contain(Gauge));
+        Assert.That(lockHeld, Is.Not.Empty.And.All.False);
+        // The errors counter is off, so an error counts nothing and does not throw.
+        Assert.DoesNotThrow(() => registry.RecordError(table, "json", Error()));
     }
 
     [Test]

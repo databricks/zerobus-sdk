@@ -43,6 +43,9 @@ public static class ZerobusMetrics
 
     internal static readonly Meter Meter = new(MeterName, SdkVersion.Version);
 
+    // The one lock for every instrument create on Meter (see OnceInitializer).
+    internal static readonly object InstrumentLock = new();
+
     // Metrics are optional, so an instrument that fails to publish stays off; trace why.
     // A failing trace listener must not fail the stream call either.
     internal static void TraceInstrumentFailure(string name, Exception error)

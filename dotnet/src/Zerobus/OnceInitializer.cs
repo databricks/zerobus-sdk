@@ -7,9 +7,14 @@ namespace Databricks.Zerobus;
 /// <c>false</c> (no instruments) instead of creating them again and recursing. Other threads wait
 /// for the first create.
 /// </summary>
-internal sealed class OnceInitializer
+/// <remarks>
+/// Initializers of one meter share a lock: a callback of one create can start the other create, so
+/// two locks would deadlock when two threads start them in the opposite order. Each initializer
+/// keeps its own done flag, so the other create runs inside the first one.
+/// </remarks>
+internal sealed class OnceInitializer(object? sharedLock = null)
 {
-    private readonly object _lock = new();
+    private readonly object _lock = sharedLock ?? new object();
     private volatile bool _done;
     private bool _running;
 

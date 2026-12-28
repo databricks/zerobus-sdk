@@ -5,20 +5,30 @@ using System.Runtime.Loader;
 namespace Databricks.Zerobus;
 
 // The registry holds only weak references to lifetimes. Collection prunes abandoned streams.
-internal static class StreamMetricsRegistry
+internal sealed class StreamMetricsRegistry
 {
-    private static readonly ConcurrentDictionary<Entry, byte> s_entries = new();
-    private static readonly OnceInitializer s_instrumentsInit = new();
-    private static Counter<long>? s_errors;
+    /// <summary>The registry of the SDK meter. It shares the instrument lock with the Arrow counters.</summary>
+    internal static readonly StreamMetricsRegistry Default = new(ZerobusMetrics.Meter, ZerobusMetrics.InstrumentLock);
+
+    private readonly Meter _meter;
+    private readonly ConcurrentDictionary<Entry, byte> _entries = new();
+    private readonly OnceInitializer _instrumentsInit;
+    private Counter<long>? _errors;
+
+    internal StreamMetricsRegistry(Meter meter, object? initLock = null)
+    {
+        _meter = meter;
+        _instrumentsInit = new(initLock);
+    }
 
     // Creating an instrument publishes it to the listeners, and a listener can throw. Metrics are
     // optional, so a failure leaves that instrument off instead of failing the stream call. The
     // instruments are created once: a second attempt would publish a duplicate instrument. A stream
     // created from an InstrumentPublished callback during the create gets no instruments yet.
-    private static void EnsureInstruments()
+    private void EnsureInstruments()
     {
         List<(string Name, Exception Error)>? failures = null;
-        s_instrumentsInit.Ensure(() => failures = CreateInstruments());
+        _instrumentsInit.Ensure(() => failures = CreateInstruments());
         // Traced after the lock is released: a trace listener that takes an application lock must not
         // deadlock with another thread that waits here to create a stream.
         if (failures != null)
@@ -28,23 +38,23 @@ internal static class StreamMetricsRegistry
         }
     }
 
-    private static List<(string Name, Exception Error)> CreateInstruments()
+    private List<(string Name, Exception Error)> CreateInstruments()
     {
         var failures = new List<(string Name, Exception Error)>();
         try
         {
-            s_errors = ZerobusMetrics.Meter.CreateCounter<long>(
-                "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
+            Volatile.Write(ref _errors, _meter.CreateCounter<long>(
+                "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller."));
         }
         catch (Exception ex) { failures.Add(("zerobus.client.errors", ex)); }
         // The framework's meter list holds the gauge callback, which points into this assembly.
         // Dispose the meter on unload, so a collectible load context can unload.
         var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
         if (context is { IsCollectible: true })
-            context.Unloading += static _ => ZerobusMetrics.Meter.Dispose();
+            context.Unloading += _ => _meter.Dispose();
         try
         {
-            ZerobusMetrics.Meter.CreateObservableGauge(
+            _meter.CreateObservableGauge(
                 "zerobus.client.records.in_flight", Observe, "{record}",
                 "Records accepted by ingest and not yet acknowledged.");
         }
@@ -52,12 +62,12 @@ internal static class StreamMetricsRegistry
         return failures;
     }
 
-    internal static void RecordError(string table, string kind, ZerobusException error)
+    // Runs only for a registered stream: Register created the instruments.
+    internal void RecordError(string table, string kind, ZerobusException error)
     {
         try
         {
-            EnsureInstruments();
-            s_errors?.Add(1, new("zerobus.table", table), new("zerobus.stream.kind", kind),
+            Volatile.Read(ref _errors)?.Add(1, new("zerobus.table", table), new("zerobus.stream.kind", kind),
                 new("error.type", error.ErrorCode.ToString()));
         }
         catch { /* A listener must not replace the stream error. */ }
@@ -72,27 +82,27 @@ internal static class StreamMetricsRegistry
         internal readonly Func<bool>? IsBusy = isBusy;
     }
 
-    internal static Entry Register(StreamLifetime lifetime, string table, string kind,
+    internal Entry Register(StreamLifetime lifetime, string table, string kind,
         Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy = null)
     {
         EnsureInstruments();
         var entry = new Entry(lifetime, table, kind, getStats, isBusy);
-        s_entries.TryAdd(entry, 0);
+        _entries.TryAdd(entry, 0);
         return entry;
     }
 
-    internal static void Remove(Entry entry) => s_entries.TryRemove(entry, out _);
+    internal void Remove(Entry entry) => _entries.TryRemove(entry, out _);
 
     // One point per table and stream kind: a callback must not return two points with the same
     // tags, because an aggregator keeps only one of them.
-    internal static IEnumerable<Measurement<long>> Observe()
+    internal IEnumerable<Measurement<long>> Observe()
     {
         var sums = new Dictionary<(string Table, string Kind), long>();
-        foreach (var (entry, _) in s_entries)
+        foreach (var (entry, _) in _entries)
         {
             if (!entry.Lifetime.TryGetTarget(out var lifetime))
             {
-                s_entries.TryRemove(entry, out _);
+                _entries.TryRemove(entry, out _);
                 continue;
             }
             try

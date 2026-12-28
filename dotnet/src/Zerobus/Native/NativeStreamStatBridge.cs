@@ -60,10 +60,14 @@ internal static unsafe class NativeStreamStatBridge
 internal sealed class LazyArrowCounters
 {
     private readonly Meter _meter;
-    private readonly OnceInitializer _init = new();
+    private readonly OnceInitializer _init;
     private ArrowCounters? _counters;
 
-    internal LazyArrowCounters(Meter meter) => _meter = meter;
+    internal LazyArrowCounters(Meter meter, object? initLock = null)
+    {
+        _meter = meter;
+        _init = new(initLock);
+    }
 
     internal ArrowCounters Get()
     {

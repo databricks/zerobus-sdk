@@ -549,7 +549,7 @@ public unsafe class NativeStreamStatBridgeTests
         }
     }
 
-    private sealed class RecordingTraceListener(bool throws = false, Action? onLine = null) : TraceListener
+    internal sealed class RecordingTraceListener(bool throws = false, Action? onLine = null) : TraceListener
     {
         internal readonly List<string> Lines = [];
         public override void Write(string? message)

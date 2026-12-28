@@ -1393,7 +1393,7 @@ Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
 | `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
-| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close. |
+| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error that `Dispose()` and `DisposeAsync()` throw. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or

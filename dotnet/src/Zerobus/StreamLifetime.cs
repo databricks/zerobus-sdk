@@ -45,20 +45,20 @@ internal sealed class StreamLifetime
         Func<bool>? isBusy = null)
     {
         _metricsTags = (table, kind);
-        _metrics = StreamMetricsRegistry.Register(this, table, kind, getStats, isBusy);
+        _metrics = StreamMetricsRegistry.Default.Register(this, table, kind, getStats, isBusy);
     }
 
     // Call it from a catch block after the stream's locks are released, never from an exception
     // filter: a filter runs before the inner finally blocks, so a listener would run under the lock.
     internal void RecordError(ZerobusException error)
     {
-        if (_metricsTags is { } tags) StreamMetricsRegistry.RecordError(tags.Table, tags.Kind, error);
+        if (_metricsTags is { } tags) StreamMetricsRegistry.Default.RecordError(tags.Table, tags.Kind, error);
     }
 
     internal void RemoveMetrics()
     {
         var entry = Interlocked.Exchange(ref _metrics, null);
-        if (entry is not null) StreamMetricsRegistry.Remove(entry);
+        if (entry is not null) StreamMetricsRegistry.Default.Remove(entry);
     }
 
     internal bool TryGetRecordsInFlight(Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy, out long value)

@@ -252,13 +252,14 @@
 - Added stream metrics (Beta) through `System.Diagnostics.Metrics` on the meter
   `ZerobusMetrics.MeterName` (`Databricks.Zerobus`). All stream kinds report the
   `zerobus.client.records.in_flight` observable gauge and the `zerobus.client.errors`
-  counter (`ZerobusException` errors from ingest, flush, wait and close). Both have table
-  and stream kind tags; errors also have an error type tag. The gauge and errors counter
-  also cover streams created before the listener was enabled. Arrow Flight streams also
-  report counters for records and bytes sent, batches acknowledged, and reconnects, tagged
-  with the table name and, for reconnects, the reason. An Arrow stream reports these
-  counters only if a listener for the meter is enabled when the stream is created. See the
-  README "Metrics" section.
+  counter (`ZerobusException` errors from ingest, flush, wait and close, including the
+  close error from `Dispose()` and `DisposeAsync()`). Both have table and stream kind
+  tags; errors also have an error type tag. The gauge and errors counter also cover
+  streams created before the listener was enabled. Arrow Flight streams also report
+  counters for records and bytes sent, batches acknowledged, and reconnects, tagged with
+  the table name and, for reconnects, the reason. An Arrow stream reports these counters
+  only if a listener for the meter is enabled when the stream is created. See the README
+  "Metrics" section.
 
 ### Deprecations
 
