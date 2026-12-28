@@ -310,9 +310,10 @@ public unsafe class NativeStreamStatBridgeTests
     // the fake handle, which needs native code. The pointer is cleared so the finalizer does not free it.
     private static void FreeNative(ZerobusArrowStream stream)
     {
-        var ptrField = typeof(ZerobusArrowStream).GetField("_ptr", Flags)!;
-        var ptr = (IntPtr)ptrField.GetValue(stream)!;
-        ptrField.SetValue(stream, IntPtr.Zero);
+        var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", Flags)!.GetValue(stream)!;
+        var ptrField = typeof(StreamLifetime).GetField("_ptr", Flags)!;
+        var ptr = (IntPtr)ptrField.GetValue(lifetime)!;
+        ptrField.SetValue(lifetime, IntPtr.Zero);
         typeof(ZerobusArrowStream).GetMethod("FreeNative", Flags)!.Invoke(stream, new object[] { ptr });
     }
 
