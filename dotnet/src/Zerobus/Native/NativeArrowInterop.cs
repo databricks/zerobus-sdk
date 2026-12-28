@@ -107,14 +107,6 @@ internal static class NativeArrowInterop
     private static ZerobusException RequiresNewerFfi(string export, string feature, EntryPointNotFoundException exception) =>
         NativeMethods.RequiresNewerFfi(export, feature, exception);
 
-    // A scheduling call threw: free the callback handle, which Track would free, and name a missing export.
-    private static void ScheduleThrew(GCHandle handle, string export, string feature, Exception exception)
-    {
-        handle.Free();
-        if (exception is EntryPointNotFoundException missing)
-            throw RequiresNewerFfi(export, feature, missing);
-    }
-
     internal static unsafe IntPtr CreateStreamWithAuth(
         IntPtr sdkPtr,
         string tableName,
@@ -227,7 +219,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception ex)
         {
-            ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_async", "RecreateStreamAsync", ex);
+            NativeInterop.ScheduleThrew(handle, "zerobus_sdk_recreate_arrow_stream_async", "RecreateStreamAsync", ex);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async Arrow stream recreation");
@@ -340,7 +332,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", feature, e);
+            NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_ingest_batch_async", feature, e);
             throw;
         }
 
@@ -370,7 +362,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_wait_for_offset_async", "WaitForOffsetAsync", e);
+            NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_wait_for_offset_async", "WaitForOffsetAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async wait_for_offset");
@@ -399,7 +391,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_flush_async", "FlushAsync", e);
+            NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_flush_async", "FlushAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async flush");
@@ -448,7 +440,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_close_async", "CloseAsync", e);
+            NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_close_async", "CloseAsync", e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async close");
@@ -483,7 +475,7 @@ internal static class NativeArrowInterop
         }
         catch (Exception e)
         {
-            ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", feature, e);
+            NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_get_unacked_batches_async", feature, e);
             throw;
         }
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async get_unacked_batches");

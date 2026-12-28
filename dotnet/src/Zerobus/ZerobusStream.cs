@@ -240,13 +240,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
     /// On an open stream with no close pending, sequential async ingest and flush calls run in
     /// call order, so offsets follow call order. Tasks can complete in a different order;
-    /// overlapping calls have no defined order.
+    /// overlapping calls have no defined order. A call that waits for a pending close reads
+    /// <paramref name="records"/> when it runs, so do not change the array until the task completes.
     /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
-    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call, or by the task when it waits for a close.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops
     /// the wait only; the records may still become durable, so a retry can write them twice.
@@ -288,13 +289,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <see cref="WaitForOffsetAsync(long, CancellationToken)"/> when acknowledgment is required.
     /// On an open stream with no close pending, sequential async ingest and flush calls run in
     /// call order, so offsets follow call order. Tasks can complete in a different order;
-    /// overlapping calls have no defined order.
+    /// overlapping calls have no defined order. A call that waits for a pending close reads
+    /// <paramref name="records"/> when it runs, so do not change the array until the task completes.
     /// </remarks>
     /// <param name="records">The protobuf record byte arrays to ingest.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task when it waits for a close.</exception>
-    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call, or by the task when it waits for a close.</exception>
     /// <exception cref="OperationCanceledException">
     /// An already-canceled token starts no native work. Otherwise, cancellation stops
     /// the wait only; the records may still become durable, so a retry can write them twice.

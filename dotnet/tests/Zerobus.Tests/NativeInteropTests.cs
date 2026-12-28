@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
@@ -517,4 +519,121 @@ public class NativeInteropTests
         Assert.That(ex.RawMessage, Is.EqualTo(
             "The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: missing. GetStats needs zerobus-ffi 2.0.0 or later. Install the native library that matches this SDK version."));
     }
+
+    // A call deferred behind a pending close reads the records when it runs, so the marshal checks each record too.
+    [Test]
+    public async Task IngestRecordsAsync_RecordSetNullDuringPendingClose_ThrowsWithIndex([Values] bool json)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
+        var inner = new ZerobusStream(new IntPtr(1), null);
+        var lifetime = typeof(ZerobusStream).GetField("_lifetime", flags)!.GetValue(inner)!;
+#pragma warning restore ZEROBUS0001
+        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
+        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
+        string[] jsonRecords = ["{}", "{}"];
+        byte[][] protoRecords = [[1], [2]];
+        try
+        {
+            // The ingest passes the call-time check and waits for the pending close.
+            var task = json
+                ? new JsonZerobusStream(inner).IngestRecordsAsync(jsonRecords)
+                : new ProtoZerobusStream(inner).IngestRecordsAsync(protoRecords);
+            Assert.That(task.IsCompleted, Is.False);
+            jsonRecords[1] = null!;
+            protoRecords[1] = null!;
+            pending.SetResult();
+
+            var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await task);
+            Assert.That(ex!.ParamName, Is.EqualTo("records"));
+            Assert.That(ex.Message, Does.Contain("index 1"));
+        }
+        finally
+        {
+            ptr.SetValue(lifetime, IntPtr.Zero);
+            pending.TrySetResult();
+            await inner.DisposeAsync();
+        }
+    }
+
+#if DEBUG
+    [Test]
+    public void AsyncSchedule_MissingExport_ReportsRequiredFfi(
+        [Values("create", "recreate", "ingest_json_record", "ingest_proto_record", "ingest_json_records",
+            "ingest_proto_records", "wait_for_offset", "flush", "get_unacked_records", "close")] string operation)
+    {
+        var options = default(CStreamConfigurationOptions);
+        var freed = new List<bool>();
+        try
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            NativeInterop.AfterScheduleThrewForTest = handle => freed.Add(!handle.IsAllocated);
+            var ex = Assert.Throws<ZerobusException>(() => _ = operation switch
+            {
+                "create" => NativeInterop.SdkCreateStreamAsync(IntPtr.Zero, "t", [1], "id", "secret", ref options),
+                "recreate" => NativeInterop.SdkRecreateStreamAsync(IntPtr.Zero, IntPtr.Zero),
+                "ingest_json_record" => NativeInterop.StreamIngestJsonRecordAsync(IntPtr.Zero, "{}"),
+                "ingest_proto_record" => NativeInterop.StreamIngestProtoRecordAsync(IntPtr.Zero, [1]),
+                "ingest_json_records" => NativeInterop.StreamIngestJsonRecordsAsync(IntPtr.Zero, ["{}"]),
+                "ingest_proto_records" => NativeInterop.StreamIngestProtoRecordsAsync(IntPtr.Zero, [[1]]),
+                "wait_for_offset" => NativeInterop.StreamWaitForOffsetAsync(IntPtr.Zero, 0),
+                "flush" => NativeInterop.StreamFlushAsync(IntPtr.Zero),
+                "get_unacked_records" => NativeInterop.StreamGetUnackedRecordsAsync(IntPtr.Zero),
+                _ => (Task)NativeInterop.StreamCloseAsync(IntPtr.Zero),
+            });
+            var (export, method) = operation switch
+            {
+                "create" => ("zerobus_sdk_create_stream_async", "CreateStreamAsync"),
+                "recreate" => ("zerobus_sdk_recreate_stream_async", "RecreateStreamAsync"),
+                "ingest_json_record" or "ingest_proto_record" => ($"zerobus_stream_{operation}_async", "IngestRecordAsync"),
+                "ingest_json_records" or "ingest_proto_records" => ($"zerobus_stream_{operation}_async", "IngestRecordsAsync"),
+                "wait_for_offset" => ("zerobus_stream_wait_for_offset_async", "WaitForOffsetAsync"),
+                "flush" => ("zerobus_stream_flush_async", "FlushAsync"),
+                "get_unacked_records" => ("zerobus_stream_get_unacked_records_async", "GetUnackedRecordsAsync"),
+                _ => ("zerobus_stream_close_async", "CloseAsync"),
+            };
+            Assert.That(ex!.Message, Does.Contain($"does not export {export}:")
+                .And.Contain($"{method} needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+            Assert.That(ex.InnerException, Is.TypeOf<EntryPointNotFoundException>());
+            Assert.That(freed, Is.EqualTo(new[] { true }));
+        }
+        finally
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.AfterScheduleThrewForTest = null;
+        }
+    }
+
+    [Test]
+    public void HeadersProviderCreateAsync_MissingExport_FreesProviderHandle()
+    {
+        var provider = new EmptyHeadersProvider();
+        var bridge = new HeadersProviderBridge(provider);
+        var userData = HeadersProviderBridge.AllocHandle(bridge);
+        var freed = new List<bool>();
+        try
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            NativeInterop.AfterScheduleThrewForTest = handle => freed.Add(!handle.IsAllocated);
+            var ex = Assert.Throws<ZerobusException>(() => _ = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
+                IntPtr.Zero, "t", [1], bridge.Callback, userData, bridge.FreeCallback, default));
+
+            Assert.That(ex!.Message, Does.Contain("does not export zerobus_sdk_create_stream_with_headers_provider_async:")
+                .And.Contain("CreateStreamWithHeadersProviderAsync needs zerobus-ffi"));
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+            Assert.That(freed, Is.EqualTo(new[] { true }));
+        }
+        finally
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.AfterScheduleThrewForTest = null;
+        }
+    }
+
+    private sealed class EmptyHeadersProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>();
+    }
+#endif
 }
