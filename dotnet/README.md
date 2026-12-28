@@ -1374,7 +1374,9 @@ A listener's measurement callback runs inline on an SDK IO thread, while the str
 batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
 callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
 a stream: the last free waits for running callbacks. Aggregating listeners, such as the
-OpenTelemetry SDK, are safe.
+OpenTelemetry SDK, are safe. Do not hold a lock that your `InstrumentPublished` callback needs
+while you create an Arrow stream: the first create runs that callback, and other creates wait
+for it.
 
 On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
 Call `DisableMeasurementEvents` on each of them before you dispose the listener.

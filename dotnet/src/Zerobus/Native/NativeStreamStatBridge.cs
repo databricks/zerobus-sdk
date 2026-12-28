@@ -105,7 +105,11 @@ internal sealed class ArrowCounters
     private static Counter<long>? TryCreate(Meter meter, string name, string unit, string description)
     {
         try { return meter.CreateCounter<long>(name, unit, description); }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            ZerobusMetrics.TraceInstrumentFailure(name, ex);
+            return null;
+        }
     }
 }
 
