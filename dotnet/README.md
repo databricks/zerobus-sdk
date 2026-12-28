@@ -1288,6 +1288,46 @@ To stop routing, pass `null`:
 ZerobusSdk.SetLoggerFactory(null);
 ```
 
+## Metrics (Beta)
+
+Beta: this API may change in a minor release before it is stable.
+
+The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
+`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). Only Arrow Flight streams report them.
+
+A stream reports metrics only if a listener for the meter is enabled when the stream
+is created. Enable the listener before you create the stream. A stream created before
+that sends no counters, even after a listener is added.
+
+| Instrument | Type | Unit | Meaning |
+| --- | --- | --- | --- |
+| `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts its records again. |
+| `zerobus.client.bytes.sent` | Counter, `long` | `By` | Encoded payload bytes handed to the transport, excluding transport framing and schema. With gRPC compression, the compressed size. |
+| `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
+| `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
+| `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
+
+Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
+also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`. The
+`unknown` value covers a reconnect with no reason, and a reason that this SDK version does
+not know. Each reconnect still counts.
+
+To export the counters with OpenTelemetry, add the meter to the meter provider. This example
+needs the `OpenTelemetry.Exporter.Console` package:
+
+```csharp
+using Databricks.Zerobus;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+
+using var meterProvider = Sdk.CreateMeterProviderBuilder()
+    .AddMeter(ZerobusMetrics.MeterName)
+    .AddConsoleExporter()
+    .Build();
+
+// Create the Arrow stream after the meter provider is built.
+```
+
 ## OAuth tokens for other clients
 
 `ZerobusSdk.GetToken` mints the same table-scoped OAuth token the SDK uses for its

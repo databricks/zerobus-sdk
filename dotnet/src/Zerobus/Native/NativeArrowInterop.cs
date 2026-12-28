@@ -73,6 +73,15 @@ internal static class NativeArrowInterop
         return config;
     }
 
+    // Registers the stats callback only for a recorder, so a stream without one keeps null fields.
+    internal static unsafe void AttachStats(ref CArrowStreamConfigurationOptions config, StreamStatRecorder? stats)
+    {
+        if (stats is null)
+            return;
+        config.StatsCallback = (IntPtr)NativeStreamStatBridge.NativeCallback;
+        config.StatsUserData = stats.UserData;
+    }
+
     internal static int ToNativeCompression(ArrowIpcCompression compression) => compression switch
     {
         ArrowIpcCompression.None => FfiArrowCompression.None,
@@ -492,7 +501,22 @@ internal static class NativeArrowInterop
         return NativeInterop.ToStreamStats(ref native);
     }
 
-    internal static void FreeStream(IntPtr stream) => NativeMethods.ArrowStreamFree(stream);
+#if DEBUG
+    // Runs in place of the native free. Tests must restore it in finally.
+    internal static Action<IntPtr>? FreeStreamForTest;
+#endif
+
+    internal static void FreeStream(IntPtr stream)
+    {
+#if DEBUG
+        if (FreeStreamForTest is { } test)
+        {
+            test(stream);
+            return;
+        }
+#endif
+        NativeMethods.ArrowStreamFree(stream);
+    }
 
     // Copies each batch into a managed array. Frees the native array on every path.
     private static byte[][] CopyAndFree(CArrowBatchArray array)

@@ -29,6 +29,28 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.ArrowBatchArray, Marshal.SizeOf<CArrowBatchArray>());
         AssertSize(FfiStructKind.SchemaFetchOptions, Marshal.SizeOf<CSchemaFetchOptions>());
         AssertSize(FfiStructKind.StreamStats, Marshal.SizeOf<CStreamStats>());
+        AssertSize(FfiStructKind.StreamStat, Marshal.SizeOf<CStreamStat>());
+    }
+
+    [Test]
+    public void StreamStat_LayoutMatchesNative()
+    {
+        // Offsets of CStreamStat in zerobus.h on 64-bit targets.
+        Assert.That(Marshal.SizeOf<CStreamStat>(), Is.EqualTo(56));
+        var offsets = new (string Name, int Offset)[]
+        {
+            (nameof(CStreamStat.StructSize), 0),
+            (nameof(CStreamStat.Kind), 8),
+            (nameof(CStreamStat.Reason), 12),
+            (nameof(CStreamStat.Offset), 16),
+            (nameof(CStreamStat.Attempt), 24),
+            (nameof(CStreamStat.Reserved0), 28),
+            (nameof(CStreamStat.Records), 32),
+            (nameof(CStreamStat.ApproximateWireBytes), 40),
+            (nameof(CStreamStat.UncompressedBytes), 48),
+        };
+        foreach (var (name, offset) in offsets)
+            Assert.That(Marshal.OffsetOf<CStreamStat>(name).ToInt32(), Is.EqualTo(offset), name);
     }
 
     [Test]

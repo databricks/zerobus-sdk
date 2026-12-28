@@ -1536,12 +1536,23 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateArrowStream(tableProperties, auth, options);
 
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
-        var streamPtr = NativeArrowInterop.CreateStreamWithAuth(
-            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
+        NativeArrowInterop.AttachStats(ref nativeOpts, stats);
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeArrowInterop.CreateStreamWithAuth(
+                _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        }
+        catch
+        {
+            stats?.Release();
+            throw;
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return new ZerobusArrowStream(streamPtr);
+        return new ZerobusArrowStream(streamPtr, stats);
     }
 
     /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
@@ -1575,15 +1586,41 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
+        var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
+        NativeArrowInterop.AttachStats(ref nativeOpts, stats);
 
-        var createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
-            _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        Task<IntPtr> createTask;
+        try
+        {
+            createTask = NativeArrowInterop.CreateStreamWithAuthAsync(
+                _ptr, tableProperties.TableName, tableProperties.SchemaIpc.Span, auth, ref nativeOpts);
+        }
+        catch
+        {
+            stats?.Release();
+            throw;
+        }
+        // A failed create delivers no stream, so it drops the creating reference here. A stream that the
+        // create delivers takes that reference, also when the wait was canceled.
+        if (stats is not null)
+        {
+            _ = createTask.ContinueWith(
+                static (t, state) =>
+                {
+                    if (!t.IsCompletedSuccessfully)
+                        ((StreamStatRecorder)state!).Release();
+                },
+                stats,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(
-            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr).DisposeAsync()).ConfigureAwait(false);
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats).DisposeAsync()).ConfigureAwait(false);
 
-        return new ZerobusArrowStream(streamPtr);
+        return new ZerobusArrowStream(streamPtr, stats);
     }
 
     private ZerobusStream CreateStreamWithAuthCore(
@@ -1792,6 +1829,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
+        StreamStatRecorder? stats = null;
         IntPtr ptr;
         try
         {
@@ -1800,18 +1838,23 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             ptr = stream.WithRecreateOperation(source =>
             {
                 var sdk = EnterRecreate();
-                try { return NativeArrowInterop.RecreateStream(sdk, source); }
+                try
+                {
+                    stats = stream.AcquireRecorderForRecreate();
+                    return NativeArrowInterop.RecreateStream(sdk, source);
+                }
                 finally { ExitRecreate(); }
             });
         }
         catch
         {
+            stats?.Release();
             if (claimed) stream.ReleaseRecreate();
             GC.SuppressFinalize(replacement);
             throw;
         }
         GC.KeepAlive(this);
-        replacement.AdoptRecreatedPointer(ptr);
+        replacement.AdoptRecreatedPointer(ptr, stats);
         try
         {
             stream.FinishRecreate();
@@ -1855,6 +1898,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         // Allocate the wrapper before native recreation can produce an owned handle.
         var replacement = new ZerobusArrowStream(IntPtr.Zero);
         var claimed = false;
+        StreamStatRecorder? stats = null;
         IntPtr ptr;
         try
         {
@@ -1866,6 +1910,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    // A sync Dispose of the source can free it while this recreate is pending, so the
+                    // recreate holds its own reference until it reports its result.
+                    stats = stream.AcquireRecorderForRecreate();
                     return NativeArrowInterop.RecreateStreamAsync(sdk, source);
                 }
                 finally { ExitRecreate(); }
@@ -1875,11 +1922,12 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch
         {
+            stats?.Release();
             if (claimed) stream.ReleaseRecreate();
             GC.SuppressFinalize(replacement);
             throw;
         }
-        replacement.AdoptRecreatedPointer(ptr);
+        replacement.AdoptRecreatedPointer(ptr, stats);
         try
         {
             stream.FinishRecreate();

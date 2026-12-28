@@ -44,10 +44,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     private readonly object _drainLock = new();
     private Task? _pendingClose;
     private List<Task>? _closeWaits;
+    // The stats recorder this stream holds one reference to. Null when no stats callback was registered.
+    private StreamStatRecorder? _stats;
 
-    internal ZerobusArrowStream(IntPtr ptr)
+    internal ZerobusArrowStream(IntPtr ptr, StreamStatRecorder? stats = null)
     {
         _ptr = ptr;
+        _stats = stats;
     }
 
     /// <summary>
@@ -514,7 +517,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             try { await NativeArrowInterop.CloseAsync(ptr).ConfigureAwait(false); }
             catch (Exception ex) { closeError ??= ex; }
         }
-        NativeArrowInterop.FreeStream(ptr);
+        FreeNative(ptr);
         GC.SuppressFinalize(this);
         if (closeError is not null)
             ExceptionDispatchInfo.Capture(closeError).Throw();
@@ -532,7 +535,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             try { NativeArrowInterop.Close(ptr); }
             catch (Exception ex) { closeError ??= ex; }
         }
-        NativeArrowInterop.FreeStream(ptr);
+        FreeNative(ptr);
         if (disposing && closeError is not null)
             ExceptionDispatchInfo.Capture(closeError).Throw();
     }
@@ -655,7 +658,22 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         return await WithReadLockAsync(call, token, allowRecreate: true).ConfigureAwait(false);
     }
 
-    internal void AdoptRecreatedPointer(IntPtr ptr) => _ptr = ptr;
+    // Takes the reference that AcquireRecorderForRecreate added for this recreate.
+    internal void AdoptRecreatedPointer(IntPtr ptr, StreamStatRecorder? stats)
+    {
+        _ptr = ptr;
+        _stats = stats;
+    }
+
+    // Adds a reference for a native recreate of this stream. A pending recreate uses the user data
+    // until it reports its result, even if the source is freed meanwhile. Call it under the lifetime
+    // lock that keeps the source handle open.
+    internal StreamStatRecorder? AcquireRecorderForRecreate()
+    {
+        var stats = _stats;
+        stats?.AddRef();
+        return stats;
+    }
 
     internal void FinishRecreate()
     {
@@ -667,8 +685,18 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         }
         using var handle = WithWriteLock();
         var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (oldPtr != IntPtr.Zero) NativeArrowInterop.FreeStream(oldPtr);
+        if (oldPtr != IntPtr.Zero) FreeNative(oldPtr);
         GC.SuppressFinalize(this);
+    }
+
+    // Frees the native stream, then drops this stream's stats reference. The native free can still
+    // run the callback, so the recorder must outlive it.
+    private void FreeNative(IntPtr ptr)
+    {
+        var stats = _stats;
+        _stats = null;
+        try { NativeArrowInterop.FreeStream(ptr); }
+        finally { stats?.Release(); }
     }
 
     private IntPtr GetNativePointerForCall(bool allowRecreate = false)
