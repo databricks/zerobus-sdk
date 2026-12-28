@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Databricks.Zerobus.Native;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -259,6 +260,22 @@ public class StreamMetricsTests
             StreamMetricsRegistry.Default.Remove(entry);
         }
         GC.KeepAlive(lifetime);
+    }
+
+    [Test]
+    public void Registry_SharesTheInstrumentLockWithArrowCounters()
+    {
+        // One lock, so a create whose callback starts the other create cannot deadlock with a thread
+        // that starts them in the opposite order.
+        static object Lock(OnceInitializer init) =>
+            typeof(OnceInitializer).GetField("_lock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(init)!;
+        static T Private<T>(Type type, object? target, string name) =>
+            (T)type.GetField(name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(target)!;
+        var registry = Private<OnceInitializer>(typeof(StreamMetricsRegistry), StreamMetricsRegistry.Default, "_instrumentsInit");
+        var counters = Private<LazyArrowCounters>(typeof(NativeStreamStatBridge), null, "s_counters");
+        var arrow = Private<OnceInitializer>(typeof(LazyArrowCounters), counters, "_init");
+        Assert.That(Lock(registry), Is.SameAs(ZerobusMetrics.InstrumentLock));
+        Assert.That(Lock(arrow), Is.SameAs(ZerobusMetrics.InstrumentLock));
     }
 
     [Test]

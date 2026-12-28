@@ -18,7 +18,7 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly LazyArrowCounters s_counters = new(ZerobusMetrics.Meter);
+    private static readonly LazyArrowCounters s_counters = new(ZerobusMetrics.Meter, ZerobusMetrics.InstrumentLock);
 
     /// <summary>The Arrow counters of the SDK meter, created on first use.</summary>
     internal static ArrowCounters Counters => s_counters.Get();
