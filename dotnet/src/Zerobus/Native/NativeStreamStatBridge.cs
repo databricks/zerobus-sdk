@@ -18,31 +18,26 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    internal static readonly Counter<long> RecordsSent = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.records.sent", "{record}",
-        "Records in Arrow batches handed to the transport. A retry counts the records it resends.");
+    private static readonly object s_countersLock = new();
+    private static ArrowCounters? s_counters;
 
-    internal static readonly Counter<long> BytesSent = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.bytes.sent", "By",
-        "Encoded payload bytes handed to the transport, excluding transport framing and schema. "
-        + "With ArrowIpcCompression.Lz4Frame or Zstd (the default), the size after IPC compression.");
-
-    internal static readonly Counter<long> BytesUncompressed = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.bytes.uncompressed", "By",
-        "Arrow IPC buffer bytes before compression, excluding metadata and padding.");
-
-    internal static readonly Counter<long> BatchesAcked = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.batches.acked", "{batch}",
-        "Batches acknowledged by the server.");
-
-    internal static readonly Counter<long> Reconnects = ZerobusMetrics.Meter.CreateCounter<long>(
-        "zerobus.client.reconnects", "{reconnect}",
-        "Stream reconnects. The reason tag is transient_failure, server_rotation, or unknown.");
-
-    /// <summary>True when a listener enabled at least one Arrow event counter.</summary>
-    internal static bool AnyEnabled =>
-        RecordsSent.Enabled || BytesSent.Enabled || BytesUncompressed.Enabled
-        || BatchesAcked.Enabled || Reconnects.Enabled;
+    /// <summary>
+    /// The Arrow counters, created on first use. They are created once: a second attempt would
+    /// publish duplicate instruments.
+    /// </summary>
+    internal static ArrowCounters Counters
+    {
+        get
+        {
+            var counters = Volatile.Read(ref s_counters);
+            if (counters is not null) return counters;
+            lock (s_countersLock)
+            {
+                s_counters ??= new ArrowCounters(ZerobusMetrics.Meter);
+                return s_counters;
+            }
+        }
+    }
 
     /// <summary>The trampoline function pointer, the value passed to the native options.</summary>
     internal static delegate* unmanaged[Cdecl]<CStreamStat*, void*, void> NativeCallback =>
@@ -74,6 +69,46 @@ internal static unsafe class NativeStreamStatBridge
 }
 
 /// <summary>
+/// The Arrow event counters of one meter. Creating an instrument publishes it to the listeners, and
+/// a listener can throw. Metrics are optional, so a counter that fails to publish stays off
+/// (<c>null</c>) instead of failing the stream create.
+/// </summary>
+internal sealed class ArrowCounters
+{
+    internal readonly Counter<long>? RecordsSent;
+    internal readonly Counter<long>? BytesSent;
+    internal readonly Counter<long>? BytesUncompressed;
+    internal readonly Counter<long>? BatchesAcked;
+    internal readonly Counter<long>? Reconnects;
+
+    internal ArrowCounters(Meter meter)
+    {
+        RecordsSent = TryCreate(meter, "zerobus.client.records.sent", "{record}",
+            "Records in Arrow batches handed to the transport. A retry counts the records it resends.");
+        BytesSent = TryCreate(meter, "zerobus.client.bytes.sent", "By",
+            "Encoded payload bytes handed to the transport, excluding transport framing and schema. "
+            + "With ArrowIpcCompression.Lz4Frame or Zstd (the default), the size after IPC compression.");
+        BytesUncompressed = TryCreate(meter, "zerobus.client.bytes.uncompressed", "By",
+            "Arrow IPC buffer bytes before compression, excluding metadata and padding.");
+        BatchesAcked = TryCreate(meter, "zerobus.client.batches.acked", "{batch}",
+            "Batches acknowledged by the server.");
+        Reconnects = TryCreate(meter, "zerobus.client.reconnects", "{reconnect}",
+            "Stream reconnects. The zerobus.reconnect.reason tag is transient_failure, server_rotation, or unknown.");
+    }
+
+    /// <summary>True when a listener enabled at least one of the counters.</summary>
+    internal bool AnyEnabled =>
+        RecordsSent?.Enabled == true || BytesSent?.Enabled == true || BytesUncompressed?.Enabled == true
+        || BatchesAcked?.Enabled == true || Reconnects?.Enabled == true;
+
+    private static Counter<long>? TryCreate(Meter meter, string name, string unit, string description)
+    {
+        try { return meter.CreateCounter<long>(name, unit, description); }
+        catch { return null; }
+    }
+}
+
+/// <summary>
 /// The per-stream counter state. It is the user data of one Arrow stream and of every stream recreated
 /// from it. A managed reference count frees its GCHandle after the last native free.
 /// </summary>
@@ -86,11 +121,14 @@ internal sealed class StreamStatRecorder
     private static readonly int ApproximateBytesEnd = Marshal.OffsetOf<CStreamStat>(nameof(CStreamStat.ApproximateWireBytes)).ToInt32() + sizeof(ulong);
     private static readonly int UncompressedBytesEnd = Marshal.OffsetOf<CStreamStat>(nameof(CStreamStat.UncompressedBytes)).ToInt32() + sizeof(ulong);
 
+    private const string ReasonTag = "zerobus.reconnect.reason";
+
     // Tags are built once per stream, so the callback path does not allocate.
     private readonly KeyValuePair<string, object?>[] _tableTags;
     private readonly KeyValuePair<string, object?>[] _transientReconnectTags;
     private readonly KeyValuePair<string, object?>[] _rotationReconnectTags;
     private readonly KeyValuePair<string, object?>[] _unknownReconnectTags;
+    private readonly ArrowCounters _counters;
 
     private int _refs;
     private GCHandle _handle;
@@ -106,12 +144,13 @@ internal sealed class StreamStatRecorder
     internal static int CreatedCountForTests(string table) => CreatedRecorders.GetValueOrDefault(table);
 #endif
 
-    private StreamStatRecorder(string table)
+    private StreamStatRecorder(string table, ArrowCounters counters)
     {
+        _counters = counters;
         _tableTags = [new("zerobus.table", table)];
-        _transientReconnectTags = [new("zerobus.table", table), new("reason", "transient_failure")];
-        _rotationReconnectTags = [new("zerobus.table", table), new("reason", "server_rotation")];
-        _unknownReconnectTags = [new("zerobus.table", table), new("reason", "unknown")];
+        _transientReconnectTags = [new("zerobus.table", table), new(ReasonTag, "transient_failure")];
+        _rotationReconnectTags = [new("zerobus.table", table), new(ReasonTag, "server_rotation")];
+        _unknownReconnectTags = [new("zerobus.table", table), new(ReasonTag, "unknown")];
         // The creating stream holds the first reference.
         _refs = 1;
         _handle = GCHandle.Alloc(this);
@@ -128,8 +167,10 @@ internal sealed class StreamStatRecorder
     /// Returns a recorder when a listener enabled one of the instruments, or <c>null</c>. A
     /// <c>null</c> result means no stats callback is registered.
     /// </summary>
-    internal static StreamStatRecorder? TryCreate(string table) =>
-        NativeStreamStatBridge.AnyEnabled ? new StreamStatRecorder(table) : null;
+    internal static StreamStatRecorder? TryCreate(string table) => TryCreate(table, NativeStreamStatBridge.Counters);
+
+    internal static StreamStatRecorder? TryCreate(string table, ArrowCounters counters) =>
+        counters.AnyEnabled ? new StreamStatRecorder(table, counters) : null;
 
     /// <summary>Adds a reference for a stream that the native side will free.</summary>
     internal void AddRef()
@@ -161,21 +202,21 @@ internal sealed class StreamStatRecorder
         {
             case FfiStreamStatKind.BatchSent:
                 if (size >= (nuint)RecordsEnd)
-                    Add(NativeStreamStatBridge.RecordsSent, stat->Records, _tableTags);
+                    Add(_counters.RecordsSent, stat->Records, _tableTags);
                 if (size >= (nuint)ApproximateBytesEnd)
-                    Add(NativeStreamStatBridge.BytesSent, stat->ApproximateWireBytes, _tableTags);
+                    Add(_counters.BytesSent, stat->ApproximateWireBytes, _tableTags);
                 if (size >= (nuint)UncompressedBytesEnd)
-                    Add(NativeStreamStatBridge.BytesUncompressed, stat->UncompressedBytes, _tableTags);
+                    Add(_counters.BytesUncompressed, stat->UncompressedBytes, _tableTags);
                 break;
 
             case FfiStreamStatKind.BatchAcked:
-                NativeStreamStatBridge.BatchesAcked.Add(1, _tableTags);
+                _counters.BatchesAcked?.Add(1, _tableTags);
                 break;
 
             case FfiStreamStatKind.Reconnected:
                 // An unreadable or unknown reason still counts the reconnect, as reason "unknown".
                 var reason = size >= (nuint)ReasonEnd ? stat->Reason : FfiReconnectReason.None;
-                NativeStreamStatBridge.Reconnects.Add(1, ReconnectTags(reason));
+                _counters.Reconnects?.Add(1, ReconnectTags(reason));
                 break;
 
             default:
@@ -191,9 +232,9 @@ internal sealed class StreamStatRecorder
         _ => _unknownReconnectTags,
     };
 
-    private static void Add(Counter<long> counter, ulong value, KeyValuePair<string, object?>[] tags)
+    private static void Add(Counter<long>? counter, ulong value, KeyValuePair<string, object?>[] tags)
     {
-        if (value == 0)
+        if (counter is null || value == 0)
             return;
         counter.Add(value > long.MaxValue ? long.MaxValue : (long)value, tags);
     }

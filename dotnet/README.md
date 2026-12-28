@@ -1364,7 +1364,10 @@ by Arrow Flight streams. The in-flight gauge and errors counter cover every stre
 An Arrow stream reports event counters only if a listener for the meter is enabled when it
 is created. Enable the listener before you create the stream. An Arrow stream created before
 that sends no event counters, even after a listener is added. An enabled listener adds native
-per-batch accounting work to each Arrow stream created while it is enabled.
+per-batch accounting work to each Arrow stream created while it is enabled. It also adds
+per-frame and per-ack work in the native layer; see
+[Arrow stream stats](https://github.com/databricks/zerobus-sdk/blob/main/rust/ffi/README.md#arrow-stream-stats-beta)
+in the FFI README.
 A recreated stream reports event counters only if its source stream did; the listener state at
 recreate time has no effect.
 
@@ -1375,6 +1378,9 @@ while you dispose a stream: the last free waits for running callbacks. Aggregati
 such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread
 reporting the error, after the stream released its locks. They must also return at once and
 must not call SDK methods.
+
+On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
+Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
@@ -1387,9 +1393,9 @@ must not call SDK methods.
 | `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
-also has the tag `reason`: `transient_failure`, `server_rotation`, or `unknown`. The
-`unknown` value covers a reconnect with no reason, and a reason that this SDK version does
-not know. Each reconnect still counts. The gauge and errors counter also have
+also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
+`unknown`. The `unknown` value covers a reconnect with no reason, and a reason that this SDK
+version does not know. Each reconnect still counts. The gauge and errors counter also have
 `zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
 `ZerobusErrorCode` name; a new error code adds a value.
 

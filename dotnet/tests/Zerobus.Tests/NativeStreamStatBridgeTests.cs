@@ -67,10 +67,10 @@ public unsafe class NativeStreamStatBridgeTests
             Deliver(recorder, Event(FfiStreamStatKind.Reconnected, reason: 99));
             Assert.That(listener.Snapshot(), Is.EqualTo(new[]
             {
-                $"{Reconnects} 1 {TableTag} reason=transient_failure",
-                $"{Reconnects} 1 {TableTag} reason=server_rotation",
-                $"{Reconnects} 1 {TableTag} reason=unknown",
-                $"{Reconnects} 1 {TableTag} reason=unknown",
+                $"{Reconnects} 1 {TableTag} zerobus.reconnect.reason=transient_failure",
+                $"{Reconnects} 1 {TableTag} zerobus.reconnect.reason=server_rotation",
+                $"{Reconnects} 1 {TableTag} zerobus.reconnect.reason=unknown",
+                $"{Reconnects} 1 {TableTag} zerobus.reconnect.reason=unknown",
             }));
         });
     }
@@ -115,7 +115,7 @@ public unsafe class NativeStreamStatBridgeTests
 
             // A reconnect without a covered reason counts as unknown.
             Deliver(recorder, Event(FfiStreamStatKind.Reconnected, reason: FfiReconnectReason.ServerRotation, size: EndOf(nameof(CStreamStat.Kind))));
-            Assert.That(listener.Snapshot(), Is.EqualTo(new[] { $"{Reconnects} 1 {TableTag} reason=unknown" }));
+            Assert.That(listener.Snapshot(), Is.EqualTo(new[] { $"{Reconnects} 1 {TableTag} zerobus.reconnect.reason=unknown" }));
             listener.Clear();
 
             // struct_size alone does not cover the kind, so the event is ignored.
@@ -137,6 +137,62 @@ public unsafe class NativeStreamStatBridgeTests
         // so reaching the assert shows the trampoline caught it.
         WithRecorder(recorder => Deliver(recorder, Event(FfiStreamStatKind.BatchAcked)));
         Assert.That(threw, Is.True, "the listener did not run");
+    }
+
+    [Test]
+    public void ThrowingInstrumentPublished_LeavesCountersOffWithoutFailing()
+    {
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, _) =>
+            {
+                if (instrument.Meter == meter)
+                    throw new InvalidOperationException("listener failed");
+            },
+        };
+        listener.Start();
+
+        ArrowCounters counters = null!;
+        Assert.DoesNotThrow(() => counters = new ArrowCounters(meter));
+        Assert.That(new[] { counters.RecordsSent, counters.BytesSent, counters.BytesUncompressed, counters.BatchesAcked, counters.Reconnects },
+            Is.All.Null);
+        // No counter is on, so a create registers no stats callback.
+        Assert.That(StreamStatRecorder.TryCreate(Table, counters), Is.Null);
+    }
+
+    [Test]
+    public void CounterThatFailedToPublish_IsSkippedWhileOthersCount()
+    {
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        var measured = new List<string>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter != meter)
+                    return;
+                if (instrument.Name == Sent)
+                    throw new InvalidOperationException("listener failed");
+                meterListener.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, _, _) => measured.Add($"{instrument.Name} {value}"));
+        listener.Start();
+
+        var counters = new ArrowCounters(meter);
+        Assert.That(counters.RecordsSent, Is.Null);
+        var recorder = StreamStatRecorder.TryCreate(Table, counters)!;
+        Assert.That(recorder, Is.Not.Null);
+        try
+        {
+            Deliver(recorder, BatchSent(records: 5, approximateBytes: 100, uncompressedBytes: 300));
+            Assert.That(measured, Is.EqualTo(new[] { $"{Bytes} 100", $"{Uncompressed} 300" }));
+        }
+        finally
+        {
+            recorder.Release();
+        }
     }
 
     [Test]
@@ -251,6 +307,24 @@ public unsafe class NativeStreamStatBridgeTests
         });
 
         Assert.That(recorder.HandleAllocatedForTests, Is.False, "handle kept after the failed recreate");
+    }
+
+    [Test]
+    public void Recreate_NativeFailure_ReleasesPendingReference()
+    {
+        using var listener = new StatListener();
+        var recorder = StreamStatRecorder.TryCreate(Table)!;
+        var source = new ZerobusArrowStream(new IntPtr(42), recorder);
+        using var guard = new FakePointerGuard(source);
+        // A null SDK handle makes the native recreate fail before it reads the source.
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+
+        var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(source));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidPointer));
+        Assert.That(recorder.RefCountForTests, Is.EqualTo(1), "the failed recreate kept its reference");
+
+        UseFreeHook(_ => { }, () => FreeNative(source));
+        Assert.That(recorder.HandleAllocatedForTests, Is.False, "handle kept after the source's free");
     }
 
     [Test]
