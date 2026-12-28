@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 
 namespace Databricks.Zerobus;
 
@@ -8,19 +9,24 @@ namespace Databricks.Zerobus;
 /// <remarks>
 /// <para>Beta: this API may change in a minor release.</para>
 /// <para>
-/// Only Arrow Flight streams report these metrics. A stream reports them only if a
-/// listener for <see cref="MeterName"/> is enabled when the stream is created. Add the
-/// meter before you create the stream. A recreated stream reports metrics only if its source
-/// stream did; the listener state at recreate time has no effect. See the README "Metrics" section.
+/// Only Arrow Flight streams report the five event counters. They report them only if a
+/// listener for <see cref="MeterName"/> is enabled when the stream is created. A recreated
+/// stream reports those counters only if its source did. All stream kinds report the errors
+/// counter and records-in-flight gauge. The gauge reads streams only when a listener collects.
+/// It reports one value per table and stream kind, and skips a stream that is closing, closed,
+/// failed, being recreated or disposed. See the README "Metrics" section.
 /// </para>
 /// <para>
-/// A listener's measurement callback runs inline on an SDK IO thread. Return from it at once, and
-/// do not call SDK methods from it. Do not hold a lock that the callback needs while you dispose a
-/// stream, because the last free waits for running callbacks. Aggregating listeners, such as the
-/// OpenTelemetry SDK, are safe. Do not hold a lock that your <c>InstrumentPublished</c> callback
-/// needs while you create an Arrow stream: the first create runs that callback, and other creates
-/// wait for it. An Arrow stream that the callback creates during that first create reports no
-/// counters.
+/// An Arrow event counter listener's measurement callback runs inline on an SDK IO thread. Return
+/// from it at once, and do not call SDK methods from it. Do not hold a lock that the callback needs
+/// while you dispose a stream, because the last free waits for running callbacks. Aggregating
+/// listeners, such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the
+/// thread reporting the error, after the stream released its locks; they must also return at
+/// once and must not call SDK methods. Do not hold a lock that your <c>InstrumentPublished</c>
+/// callback needs while you create a stream: the first create runs that callback, and other
+/// creates wait for it. The callback may create a stream, but must not wait for an async create
+/// it starts. An Arrow stream that the callback creates may report no Arrow event counters. A
+/// stream that the callback creates may count no errors until another stream is created.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can
@@ -35,6 +41,11 @@ public static class ZerobusMetrics
     /// <c>MeterProviderBuilder.AddMeter</c>.
     /// </summary>
     public const string MeterName = "Databricks.Zerobus";
+
+    internal static readonly Meter Meter = new(MeterName, SdkVersion.Version);
+
+    // The one lock for every instrument create on Meter (see OnceInitializer).
+    internal static readonly object InstrumentLock = new();
 
     // Metrics are optional, so an instrument that fails to publish stays off; trace why.
     // A failing trace listener must not fail the stream call either.

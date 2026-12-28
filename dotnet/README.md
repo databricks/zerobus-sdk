@@ -1440,26 +1440,31 @@ ZerobusSdk.SetLoggerFactory(null);
 
 Beta: this API may change in a minor release before it is stable.
 
-The SDK publishes counters through `System.Diagnostics.Metrics`, on the meter
-`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). Only Arrow Flight streams report them.
+The SDK publishes metrics through `System.Diagnostics.Metrics`, on the meter
+`Databricks.Zerobus` (`ZerobusMetrics.MeterName`). The five event counters are reported only
+by Arrow Flight streams. The in-flight gauge and errors counter cover every stream kind.
 
-A stream reports metrics only if a listener for the meter is enabled when the stream
-is created. Enable the listener before you create the stream. A stream created before
-that sends no counters, even after a listener is added. An enabled listener adds native
+An Arrow stream reports event counters only if a listener for the meter is enabled when it
+is created. Enable the listener before you create the stream. An Arrow stream created before
+that sends no event counters, even after a listener is added. An enabled listener adds native
 per-batch accounting work to each Arrow stream created while it is enabled. It also adds
 per-frame and per-ack work in the native layer; see
 [Arrow stream stats](https://github.com/databricks/zerobus-sdk/blob/main/rust/ffi/README.md#arrow-stream-stats-beta)
 in the FFI README.
-A recreated stream reports metrics only if its source stream did; the listener state at
+A recreated stream reports event counters only if its source stream did; the listener state at
 recreate time has no effect.
 
-A listener's measurement callback runs inline on an SDK IO thread, while the stream sends
-batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
-callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
-a stream: the last free waits for running callbacks. Aggregating listeners, such as the
-OpenTelemetry SDK, are safe. Do not hold a lock that your `InstrumentPublished` callback needs
-while you create an Arrow stream: the first create runs that callback, and other creates wait
-for it. An Arrow stream that the callback creates during that first create reports no counters.
+An Arrow event counter listener's measurement callback runs inline on an SDK IO thread, while
+the stream sends batches and handles acks. Return from it at once, and do not call SDK methods
+from it. A slow callback delays acks and `Flush`. Do not hold a lock that the callback needs
+while you dispose a stream: the last free waits for running callbacks. Aggregating listeners,
+such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on the thread
+reporting the error, after the stream released its locks. They must also return at once and
+must not call SDK methods. Do not hold a lock that your `InstrumentPublished` callback needs
+while you create a stream: the first create runs that callback, and other creates wait for it.
+The callback may create a stream, but must not wait for an async create it starts. An Arrow
+stream that the callback creates may report no Arrow event counters. A stream that the callback
+creates may count no errors until another stream is created.
 
 On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
 Call `DisableMeasurementEvents` on each of them before you dispose the listener.
@@ -1471,18 +1476,27 @@ Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 | `zerobus.client.bytes.uncompressed` | Counter, `long` | `By` | Arrow IPC buffer bytes before compression, excluding metadata and padding. |
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
+| `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
+| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error that `Dispose()` and `DisposeAsync()` throw. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
-`unknown`. The
-`unknown` value covers a reconnect with no reason, and a reason that this SDK version does
-not know. Each reconnect still counts.
+`unknown`. The `unknown` value covers a reconnect with no reason, and a reason that this SDK
+version does not know. Each reconnect still counts. The gauge and errors counter also have
+`zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
+`ZerobusErrorCode` name; a new error code adds a value.
+
+The gauge reads the streams only when a listener collects. It reports one value per table and
+stream kind: the sum over the open streams of that kind on that table. A stream that is closing,
+closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. Collection
+never waits for a close or a flush, and does not keep abandoned streams alive. The gauge and
+errors counter also cover streams created before the listener was enabled.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.
 An acknowledged batch can have no send report.
 
-To export the counters with OpenTelemetry, add the meter to the meter provider. This example
+To export the SDK metrics with OpenTelemetry, add the meter to the meter provider. This example
 needs the `OpenTelemetry.Exporter.Console` package:
 
 ```csharp
@@ -1495,7 +1509,7 @@ using var meterProvider = Sdk.CreateMeterProviderBuilder()
     .AddConsoleExporter()
     .Build();
 
-// Create the Arrow stream after the meter provider is built.
+// Create the streams after the meter provider is built, so Arrow streams report the event counters.
 ```
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)

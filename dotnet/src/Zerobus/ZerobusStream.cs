@@ -23,6 +23,19 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     // The ack callback registration this stream holds one reference to, if any.
     internal AckCallbackRegistration? AckRegistration => _ack;
 
+    internal bool IsRecreateClaimed => Volatile.Read(ref _recreateClaimed) != 0;
+
+    internal void RegisterMetrics(string table, RecordType kind) =>
+        RegisterMetrics(table, kind == RecordType.Json ? "json" : "proto");
+
+    private void RegisterMetrics(string table, string kind)
+    {
+        // The registry must not keep the stream or its lifetime alive through this check.
+        var stream = new WeakReference<ZerobusStream>(this);
+        _lifetime.RegisterMetrics(table, kind, NativeInterop.StreamGetStats,
+            () => !stream.TryGetTarget(out var target) || target.IsRecreateClaimed);
+    }
+
     // Frees the native stream and then drops this stream's reference to its ack callback,
     // so the managed callback outlives every native call that can reach it.
     private void FreeNative(IntPtr ptr)
@@ -108,8 +121,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </example>
     public long IngestRecord(string payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
-        return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
+        try
+        {
+            ArgumentNullException.ThrowIfNull(payload);
+            return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param or self::remarks)]"/>
@@ -138,8 +155,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="IngestRecord(string)"/>
     public long IngestRecord(byte[] payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
-        return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
+        try
+        {
+            ArgumentNullException.ThrowIfNull(payload);
+            return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
@@ -168,8 +189,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="IngestRecord(string)"/>
     public long IngestRecord(ReadOnlySpan<byte> payload)
     {
-        using var handle = _lifetime.WithReadLock();
-        return NativeInterop.StreamIngestProtoRecord(_lifetime.GetNativePointerForCall(), payload);
+        try
+        {
+            using var handle = _lifetime.WithReadLock();
+            return NativeInterop.StreamIngestProtoRecord(_lifetime.GetNativePointerForCall(), payload);
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     // ── Batch ingestion ──────────────────────────────────────────────────
@@ -199,8 +224,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </example>
     public long? IngestRecords(string[] records)
     {
-        ArgumentNullException.ThrowIfNull(records);
-        return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
+        try
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param or self::remarks)]"/>
@@ -243,8 +272,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException">Thrown if the batch or a record in it is null.</exception>
     public long? IngestRecords(byte[][] records)
     {
-        ArgumentNullException.ThrowIfNull(records);
-        return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
+        try
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            return _lifetime.WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param or self::remarks)]"/>
@@ -293,7 +326,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public void WaitForOffset(long offset)
     {
-        _lifetime.WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
+        try
+        {
+            _lifetime.WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception or self::param)]"/>
@@ -331,7 +368,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </example>
     public void Flush()
     {
-        _lifetime.WithReadLock(NativeInterop.StreamFlush);
+        try
+        {
+            _lifetime.WithReadLock(NativeInterop.StreamFlush);
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <inheritdoc cref="Flush" path="/*[not(self::exception or self::remarks)]"/>
@@ -400,7 +441,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return _lifetime.RunCancelableAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken);
+        return _lifetime.RunCancelableAsync(NativeInterop.StreamGetUnackedRecordsAsync, cancellationToken, countErrors: false);
     }
 
     // ── Close / Dispose ──────────────────────────────────────────────────
@@ -425,7 +466,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
     /// </exception>
-    public void Close() => _lifetime.Close();
+    public void Close()
+    {
+        try { _lifetime.Close(); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+    }
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -499,7 +544,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </summary>
     // The old stream drops its own ack reference when its native stream is freed; the new
     // stream holds the one taken for the recreate.
-    internal ZerobusStream Recreate(IntPtr newPtr, AckCallbackRegistration? newAck) =>
-        _lifetime.DetachForRecreate(() => new ZerobusStream(newPtr, newAck));
+    internal ZerobusStream Recreate(IntPtr newPtr, AckCallbackRegistration? newAck)
+    {
+        var tags = _lifetime.MetricsTags;
+        var replacement = _lifetime.DetachForRecreate(() => new ZerobusStream(newPtr, newAck));
+        if (tags is { } metrics) replacement.RegisterMetrics(metrics.Table, metrics.Kind);
+        return replacement;
+    }
 
 }

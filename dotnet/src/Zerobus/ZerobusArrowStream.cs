@@ -43,6 +43,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         _stats = stats;
     }
 
+    internal void RegisterMetrics(string table) => _lifetime.RegisterMetrics(table, "arrow", NativeArrowInterop.GetStats);
+
+    internal string? MetricsTable => _lifetime.MetricsTags?.Table;
+
     // Frees the native stream, then drops this stream's stats reference. The native free can still
     // run the callback, so the recorder must outlive it.
     private void FreeNative(IntPtr ptr)
@@ -109,7 +113,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     {
         _lifetime.ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
-        using var ipc = ArrowIpc.SerializeBatchPooled(batch);
+        PooledBufferStream ipc;
+        try { ipc = ArrowIpc.SerializeBatchPooled(batch); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+        using var buffer = ipc;
         return IngestIpcBatch(ipc.WrittenBytes.AsSpan());
     }
 
@@ -154,7 +161,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         // native ingest has run, and on every path that never reaches it.
         PooledBufferStream ipc;
         try { ipc = ArrowIpc.SerializeBatchPooled(batch, pool); }
-        catch (ZerobusException ex) { return Task.FromException<long>(ex); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); return Task.FromException<long>(ex); }
         try
         {
             return _lifetime.RunCancelableAsync(
@@ -185,9 +192,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestIpcBatch(ReadOnlySpan<byte> ipc)
     {
-        _lifetime.ThrowIfClaimed();
-        using var handle = _lifetime.WithReadLock();
-        return NativeArrowInterop.IngestBatch(_lifetime.GetNativePointerForCall(), ipc);
+        try
+        {
+            _lifetime.ThrowIfClaimed();
+            using var handle = _lifetime.WithReadLock();
+            return NativeArrowInterop.IngestBatch(_lifetime.GetNativePointerForCall(), ipc);
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
     }
 
     /// <summary>
@@ -217,7 +228,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <param name="offset">An offset returned by an ingest call.</param>
     /// <exception cref="ZerobusException">The wait failed, or the stream was closed or failed.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
-    public void WaitForOffset(long offset) => _lifetime.WithReadLock(ptr => NativeArrowInterop.WaitForOffset(ptr, offset));
+    public void WaitForOffset(long offset)
+    {
+        try { _lifetime.WithReadLock(ptr => NativeArrowInterop.WaitForOffset(ptr, offset)); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+    }
 
     /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception or self::param)]"/>
     /// <param name="offset">An offset returned by an ingest call.</param>
@@ -246,7 +261,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// stream.Flush();
     /// </code>
     /// </example>
-    public void Flush() => _lifetime.WithReadLock(NativeArrowInterop.Flush);
+    public void Flush()
+    {
+        try { _lifetime.WithReadLock(NativeArrowInterop.Flush); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+    }
 
     /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -275,7 +294,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
     /// </exception>
-    public void Close() => _lifetime.Close();
+    public void Close()
+    {
+        try { _lifetime.Close(); }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+    }
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -315,7 +338,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     // The feature is the public method name that a missing-export error reports.
     private Task<byte[][]> GetUnackedIpcBatchesAsync(string feature, CancellationToken cancellationToken) =>
-        _lifetime.RunCancelableAsync(ptr => NativeArrowInterop.GetUnackedBatchesAsync(ptr, feature), cancellationToken);
+        _lifetime.RunCancelableAsync(ptr => NativeArrowInterop.GetUnackedBatchesAsync(ptr, feature), cancellationToken, countErrors: false);
 
     /// <summary>
     /// Returns the unacknowledged batches of a closed or failed stream as Apache.Arrow record batches.

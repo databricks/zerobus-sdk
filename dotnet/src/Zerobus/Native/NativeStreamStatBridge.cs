@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 namespace Databricks.Zerobus.Native;
 
 /// <summary>
-/// Owns the SDK meter and its Arrow stream counters, and the trampoline the native stats callback calls.
+/// Owns the Arrow stream counters, and the trampoline the native stats callback calls.
 /// </summary>
 /// <remarks>
 /// The trampoline runs on native IO threads and may run concurrently. It only adds to counters with
@@ -18,8 +18,7 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly Meter s_meter = new(ZerobusMetrics.MeterName, SdkVersion.Version);
-    private static readonly LazyArrowCounters s_counters = new(s_meter);
+    private static readonly LazyArrowCounters s_counters = new(ZerobusMetrics.Meter, ZerobusMetrics.InstrumentLock);
 
     /// <summary>The Arrow counters of the SDK meter, created on first use.</summary>
     internal static ArrowCounters Counters => s_counters.Get();
@@ -56,15 +55,20 @@ internal static unsafe class NativeStreamStatBridge
 /// <summary>
 /// Creates the Arrow counters of one meter on first use. They are created once: a second attempt
 /// would publish duplicate instruments. A stream created from an <c>InstrumentPublished</c> callback
-/// during that create gets no counters.
+/// during any instrument create of the meter (these counters or the stream registry's) gets no
+/// counters.
 /// </summary>
 internal sealed class LazyArrowCounters
 {
     private readonly Meter _meter;
-    private readonly OnceInitializer _init = new();
+    private readonly OnceInitializer _init;
     private ArrowCounters? _counters;
 
-    internal LazyArrowCounters(Meter meter) => _meter = meter;
+    internal LazyArrowCounters(Meter meter, object? initLock = null)
+    {
+        _meter = meter;
+        _init = new(initLock);
+    }
 
     internal ArrowCounters Get()
     {

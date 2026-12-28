@@ -32,9 +32,11 @@ using var recordBatch = new RecordBatch.Builder()
     .Append("name", true, col => col.String(b => b.Append("a").Append("b")))
     .Build();
 
-// Total the SDK metrics (Beta). Start the listener before you create the stream: a stream
-// reports metrics only if a listener is enabled when it is created. The callback runs on an
-// SDK IO thread, so it only adds to a total and returns.
+// Total the SDK counters (Beta): the Arrow event counters and the errors counter. Start the
+// listener before you create the stream: a stream reports the Arrow event counters only if a
+// listener is enabled when it is created. The records-in-flight gauge reports only when a
+// listener collects, which this example does not do. The callback runs on an SDK IO thread,
+// so it only adds to a total and returns.
 var totals = new ConcurrentDictionary<string, long>();
 var enabled = new ConcurrentBag<Instrument>();
 using var meterListener = new MeterListener();
