@@ -7,18 +7,44 @@ High-performance .NET SDK for streaming data ingestion into Databricks Delta tab
 - Consumers: .NET 8 or .NET 10
 - Building from source: .NET 10 SDK and a Rust toolchain
 
+## Not supported yet
+
+- Avro records. The .NET SDK has no Avro API.
+- Multiplexed streams.
+- Persistent streams.
+- Personal access tokens for Arrow streams. The SDK rejects them.
+- A proxy option in code. Use the environment variables; see [HTTP proxy](#http-proxy).
+
 ## Quick Start
 
-In these snippets, `serverEndpoint` is your Zerobus server endpoint and `workspaceUrl` is your
-workspace URL. See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
-for the format on each cloud.
+The snippets read these environment variables:
+
+- `ZEROBUS_SERVER_ENDPOINT`: the Zerobus endpoint.
+- `DATABRICKS_WORKSPACE_URL`: the workspace URL.
+- `ZEROBUS_TABLE_NAME`: the table, as `catalog.schema.table`.
+- `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`: the OAuth client credentials.
+
+For the endpoint and workspace URL formats on each cloud, see the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
 ```csharp
+using System;
 using Databricks.Zerobus;
+
+var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+    ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
+var workspaceUrl = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")
+    ?? throw new InvalidOperationException("DATABRICKS_WORKSPACE_URL not set");
+var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
+    ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
+var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")
+    ?? throw new InvalidOperationException("DATABRICKS_CLIENT_ID not set");
+var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")
+    ?? throw new InvalidOperationException("DATABRICKS_CLIENT_SECRET not set");
 
 // 1. Create SDK instance.
 using var sdk = ZerobusSdk.CreateBuilder()
-    .Endpoint(serverEndpoint)
+    .Endpoint(endpoint)
     .UnityCatalogUrl(workspaceUrl)
     .Build();
 
@@ -30,7 +56,7 @@ var options = StreamConfigurationOptions.Default with
 
 // 3. Create stream.
 using var stream = sdk.CreateJsonStream(
-    new TableProperties("catalog.schema.table"),
+    new TableProperties(tableName),
     StreamAuth.OAuth(clientId, clientSecret),
     options);
 
@@ -41,6 +67,8 @@ for (int id = 1; id <= 100; id++)
 }
 stream.Flush();
 ```
+
+Change the JSON to match your table.
 
 ### Protobuf from a Unity Catalog table
 
@@ -250,6 +278,19 @@ await using var sdk = ZerobusSdk.CreateBuilder()
     .UnityCatalogUrl(workspaceUrl)
     .Build();
 ```
+
+#### Builder options
+
+| Method | Default | Description |
+| --- | --- | --- |
+| `Endpoint(url)` | Required | The Zerobus endpoint. See [Quick Start](#quick-start). |
+| `UnityCatalogUrl(url)` | Not set | The workspace URL. Needed for OAuth and federated auth. See [`StreamAuth`](#streamauth). |
+| `SdkIdentifier(value)` | `zerobus-sdk-dotnet/<version>` | Replaces the SDK part of the `User-Agent`. A blank value keeps the default. See [User agent](#user-agent). |
+| `ApplicationName(name)` | Not set | Adds the application name to the `User-Agent`. See [User agent](#user-agent). |
+| `ProducerId(id)` | Not set | Adds a `producer/<id>` token to the `User-Agent`. See [User agent](#user-agent). |
+| `ConnectionPerStream(enabled)` | `true` | Gives each JSON or protobuf stream its own connection. See the text below. |
+| `DisableTls()` | TLS on | Turns TLS off for the gRPC connection. See [TLS settings](#tls-settings). |
+| `TlsCaCertificatePem`, `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`, `TlsDomainName`, `TlsWithoutNativeRoots` | System CA certificates | Set the CA certificates, client identity, server name and trust roots. See [TLS settings](#tls-settings). |
 
 `ConnectionPerStream` applies to JSON/protobuf streams.
 
@@ -705,12 +746,19 @@ stream.Flush();
 
 Waits for the server to acknowledge all records through the specified offset.
 Acknowledgments are ordered, so waiting for the last offset also confirms every earlier
-record. Use this for targeted waits; for a bulk run, `Flush()` is simpler. Avoid waiting
-after every record, which limits throughput to one record per round-trip.
+record. Use `Flush()` for a bulk run. Use `WaitForOffset` only in a low-volume case, where
+one record must be durable before the next step. Waiting after every record limits
+throughput to one record per round-trip.
+
+Ingest in a loop, then wait for the last offset:
 
 ```csharp
-long offset = stream.IngestRecord("""{"type": "control"}""");
-stream.WaitForOffset(offset);
+long last = 0;
+for (int id = 1; id <= 3; id++)
+{
+    last = stream.IngestRecord($$"""{"id": {{id}}, "type": "control"}""");
+}
+stream.WaitForOffset(last);
 ```
 
 #### `Flush` (sync)
@@ -788,6 +836,8 @@ failure. Other stream calls wait for a pending close. On successful recreation w
 `RecreateStream(stream)`, the original stream object is disposed and no longer
 usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
+If the stream is still open, `Dispose()` closes it, frees it, and then throws the close error.
+If `Close()` fails, read the unacknowledged records with `GetUnackedRecords()` before you dispose.
 `using` calls `Dispose()` automatically.
 
 ```csharp
@@ -984,6 +1034,9 @@ public sealed record SchemaFetchOptions
 
 ### `StreamConfigurationOptions`
 
+`new StreamConfigurationOptions()` leaves every field null, so the native defaults apply.
+`StreamConfigurationOptions.Default` sets the values in the table below in managed code.
+
 Use C# record `with` expressions to customise:
 
 ```csharp
@@ -1033,6 +1086,27 @@ will be removed in 2.0.0. Only deprecated untyped creates use it.
 Operational errors throw `ZerobusException`. Use `IsRetryable` to check whether
 an error may succeed on retry, and `ErrorCode` to identify its kind. Always include
 a default switch arm: new error codes may be added in any release.
+
+| `ErrorCode` | Meaning | Retryable |
+| --- | --- | --- |
+| `ChannelCreation` | The gRPC channel could not be created. | Yes |
+| `CreateStream` | Stream creation failed. | Yes, unless `GrpcCode` is `InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `OutOfRange`, `Unimplemented`, `NotFound` or `FailedPrecondition`. |
+| `StreamClosed` | The server or transport ended the stream, or a flush or wait timed out. | Same rule as `CreateStream`. |
+| `TlsConnection` | The TLS connection failed. | Yes |
+| `ConnectionTimeout` | A connection timed out. | Yes |
+| `UnexpectedStreamResponse` | The server response was unexpected. | Yes |
+| `TokenFetch`, `TokenTemporarilyUnavailable` | The token request failed. | Yes |
+| `SchemaFetch` | The schema fetch failed. | Depends on the HTTP status. See [`ProtoSchema`](#protoschema). |
+| `InvalidZerobusEndpoint`, `InvalidTableName`, `InvalidUcEndpoint`, `InvalidUcToken` | A value is invalid. | No |
+| `InvalidArgument` | An argument or setting is invalid, or the native library does not match this SDK. | No |
+| `InvalidSchema` | The schema does not match the table, or it uses a feature the SDK does not support. | No |
+| `InvalidState` | The call is not valid in the stream's current state. | No |
+| `Panic` | The native library caught a panic. | No |
+| `Unknown` | Any other kind, including kinds added in later releases. | Check `IsRetryable`. |
+
+A canceled wait is not a retry signal: the record may still become durable. See
+[Cancellation](#cancellation). Other exception types, such as `ArgumentException`,
+have no `IsRetryable`. Change the call before you retry it.
 
 ```csharp
 try
@@ -1206,10 +1280,10 @@ lock wait finish.
   `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
   each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
   the calls.
-- `Dispose` waits for pending operations and closes the stream before freeing it. If close
-  fails, read `GetUnackedBatches` or `GetUnackedIpcBatches` before disposal frees the
-  unacknowledged batches. Batches that reached the server before the failure can be written twice
-  by the replay.
+- `Dispose` waits for pending operations, closes the stream, then frees it. If the close fails,
+  `Dispose` frees the stream and then throws, so the unacknowledged batches are no longer
+  readable. Call `Close()` first. If it fails, read `GetUnackedBatches` or `GetUnackedIpcBatches`,
+  then dispose. Batches that reached the server before the failure can be written twice by the replay.
 - `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
   `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
   unacknowledged rows.
@@ -1389,6 +1463,37 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the
 rest of the producer setup.
 
+## HTTP proxy
+
+The native core reads the standard proxy environment variables. The SDK has no proxy option
+in code. Set the variables before you create the SDK or its streams, because the core reads
+them when it opens a connection. This applies to the gRPC and Arrow Flight connections.
+[`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table) uses a separate HTTP client.
+It does not read `grpc_proxy` or `no_grpc_proxy`.
+
+- **Proxy URL:** the first non-empty value of `grpc_proxy`, `GRPC_PROXY`, `https_proxy`,
+  `HTTPS_PROXY`, `http_proxy` or `HTTP_PROXY`.
+- **Bypass list:** the first non-empty value of `no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`
+  or `NO_PROXY`. It is a comma-separated list of host names. A leading dot is ignored. An entry
+  matches the host exactly, or as a parent domain: `example.com` matches `api.example.com`.
+  A value of `*` alone bypasses the proxy for every host. Ports and IP ranges are not supported.
+- The core does not add `localhost` or `127.0.0.1` to the bypass list. Add them when the endpoint
+  is a loopback address.
+- The proxy is always an HTTP CONNECT tunnel. The proxy URL can use `http://` or `https://`.
+  SOCKS proxies are not supported.
+
+```bash
+export https_proxy=http://my-proxy:8080
+export no_proxy=localhost,127.0.0.1
+```
+
+On Linux and macOS, `Environment.SetEnvironmentVariable` changes only the managed copy of the
+environment, so the native core does not see it. Set these variables in the process environment
+before the process starts, for example in the shell.
+
+The top-level [HTTP Proxy Support](https://github.com/databricks/zerobus-sdk/blob/main/README.md#http-proxy-support)
+section lists the same variables.
+
 ## Best Practices
 
 1. Reuse one `ZerobusSdk` instance across multiple streams.
@@ -1449,7 +1554,8 @@ layout above.
 
 ### Unit Tests
 
-Unit tests are isolated and do not require the native library:
+Unit tests do not start a mock server. Some call the native library directly, for example
+`NativeAbiTests`, so build the native library first (see [Native Library Setup](#native-library-setup)).
 
 ```bash
 dotnet test tests/Zerobus.Tests
@@ -1457,13 +1563,15 @@ dotnet test tests/Zerobus.Tests
 
 ### Integration Tests
 
-Integration tests spin up a mock gRPC server (per test) and exercise the full SDK through the native FFI layer. They require the Rust toolchain to build the native library:
+Integration tests exercise the full SDK through the native FFI layer. Most tests start a mock
+gRPC server with `MockServerFixture` on a loopback port. Some tests, such as the Arrow tests,
+start none. They require the Rust toolchain to build the native library:
 
 ```bash
 dotnet test tests/Zerobus.IntegrationTests
 ```
 
-The integration tests cover:
+Examples of core integration tests:
 
 | Test                                                | Scenario                                   |
 | --------------------------------------------------- | ------------------------------------------ |
@@ -1479,7 +1587,8 @@ The integration tests cover:
 | `IngestBatchRecords`                                | Batch ingest of 5 records                  |
 | `IngestRecordsAfterClose`                           | Batch ingest after close throws            |
 
-Each test gets its own mock gRPC server on a unique port, so all tests run in parallel.
+Most integration tests run in parallel. Tests that change process-wide state, such as
+`ProxyIntegrationTests` and `NativeLoggingIntegrationTests`, are `[NonParallelizable]`.
 
 ### Running All Tests
 
@@ -1491,52 +1600,29 @@ dotnet test
 
 ```
 dotnet/
-├── Zerobus.slnx                              # Solution file
-├── Directory.Build.props                      # Shared build settings
-├── Directory.Packages.props                   # Central NuGet version pins
-├── build_native.sh                            # Rust FFI build script
-├── README.md
-├── src/
-│   └── Zerobus/                               # Main SDK library
-│       ├── Zerobus.csproj
-│       ├── ZerobusSdk.cs                      # SDK entry point (IDisposable)
-│       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
-│       ├── ZerobusException.cs                # Error type with ErrorCode and GrpcCode
-│       ├── ZerobusErrorCode.cs                # Stable error kinds
-│       ├── IHeadersProvider.cs                # Custom auth interface
-│       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
-│       ├── RecordType.cs                      # Proto / Json / Unspecified enum
-│       ├── StreamConfigurationOptions.cs      # Config record with defaults
-│       ├── StreamStats.cs                     # GetStats snapshot types (Beta)
-│       ├── TableProperties.cs                 # Table name + optional descriptor
-│       ├── ProtoSchema.cs                     # Dynamic protobuf descriptor and encoder
-│       ├── Properties/
-│       │   └── AssemblyInfo.cs
-│       └── Native/                            # P/Invoke layer (internal)
-│           ├── NativeBindings.cs              # Raw DllImport declarations
-│           ├── NativeInterop.cs               # Safe wrappers + marshalling
-│           ├── HeadersProviderBridge.cs       # Managed→native callback bridge
-│           ├── IdpTokenBridge.cs              # Managed→native IdP token bridge
-│           └── NativeLogBridge.cs             # Native logs → ILoggerFactory
+├── Zerobus.slnx                  # Solution file
+├── Directory.Build.props         # Shared build settings
+├── Directory.Packages.props      # Central NuGet version pins
+├── Makefile                      # build, test, fmt and lint targets
+├── build_native.sh               # Rust FFI build script
+├── src/Zerobus/                  # SDK library
+│   ├── ZerobusSdk.cs             # Entry point
+│   ├── ZerobusSdkBuilder.cs      # Builder for ZerobusSdk
+│   ├── ZerobusStream.cs          # Deprecated untyped stream
+│   ├── JsonZerobusStream.cs      # JSON and protobuf stream wrappers
+│   ├── ZerobusArrowStream.cs     # Arrow Flight stream (Beta)
+│   ├── ZerobusException.cs       # Error type
+│   ├── ZerobusErrorCode.cs       # Error kinds
+│   ├── StreamAuth.cs             # Authentication values
+│   ├── ProtoSchema.cs            # Protobuf descriptor and encoder
+│   └── Native/                   # P/Invoke layer (internal)
 ├── tests/
-│   ├── Zerobus.Tests/                         # Unit tests (NUnit)
-│   └── Zerobus.IntegrationTests/              # Integration tests (NUnit + gRPC mock)
-│       ├── Zerobus.IntegrationTests.csproj
-│       ├── IntegrationTests.cs                # 11 integration tests
-│       ├── MockZerobusServer.cs               # Mock gRPC server
-│       ├── TestHelpers.cs                     # Fixtures, response builders, interceptor
-│       └── Protos/
-│           └── zerobus_service.proto          # Proto definition for gRPC stubs
-└── examples/
-    ├── JsonSingle/                            # Single JSON record ingestion
-    ├── JsonBatch/                             # Batch JSON record ingestion
-    ├── ProtoSingle/                           # Single protobuf record ingestion
-    ├── ProtoDynamic/                          # Protobuf schema fetched from Unity Catalog
-    ├── JsonFederated/                         # JSON ingestion with federated auth
-    ├── JsonHeadersProvider/                   # JSON ingestion with an async headers provider
-    ├── ArrowBatch/                            # Arrow RecordBatch ingestion (Beta)
-    ├── JsonPat/                               # JSON ingestion with a personal access token
-    └── JsonTls/                               # JSON ingestion over TLS with optional CA and client certificates
+│   ├── Zerobus.Tests/            # Unit tests (NUnit)
+│   └── Zerobus.IntegrationTests/ # Integration tests (NUnit, mock gRPC server)
+│       ├── MockZerobusServer.cs  # Mock gRPC service
+│       ├── TestHelpers.cs        # Fixtures and response builders
+│       └── Protos/               # Proto definition for gRPC stubs
+└── examples/                     # One project per example
 ```
 
 ## Architecture
@@ -1547,6 +1633,6 @@ dotnet/
 Rust FFI (zerobus-ffi / libzerobus_ffi)
     ↓
 Rust Core (databricks-zerobus-ingest-sdk)
-    ↓ gRPC
+    ↓ gRPC (JSON and protobuf streams) or Arrow Flight (Arrow streams)
 Zerobus Service
 ```

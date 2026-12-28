@@ -88,7 +88,15 @@ This runs:
   dotnet test tests/Zerobus.IntegrationTests
   ```
 
-Integration tests use a mock gRPC server and exercise the SDK through the native FFI layer.
+Most integration tests start a mock gRPC server (`MockServerFixture`); some start none. They
+exercise the SDK through the native FFI layer.
+
+### Proxy settings for local runs
+
+The integration tests connect to loopback addresses, and the core does not bypass the proxy for
+them. If a proxy variable is set in your shell, unset it before you run the tests, or set
+`NO_PROXY=localhost,127.0.0.1`. `ProxyIntegrationTests` clears and sets these variables itself
+and restores them afterwards.
 
 ## Working with the Native FFI Layer
 
@@ -139,11 +147,16 @@ Commit the updated `packages.lock.json` files with the version change.
 
 All pull requests must pass CI checks.
 
-Typical checks include:
+The .NET checks run in `.github/workflows/ci-dotnet.yml`:
 
-- **formatting**: `dotnet format` and `cargo fmt`
-- **lint**: Rust lint (`cargo clippy`)
-- **test**: .NET and Rust test suites
+- **fmt** (Linux): runs `make fmt` and fails if that changes any file.
+- **test** (Linux and Windows): builds the FFI and the SDK, then builds the Rust FFI tests with
+  `--no-run`. On Linux it also builds the conformance harness. It runs `make test`, then
+  `make examples`.
+- **compatibility** (Linux, last step of **test**): rebuilds the native library without the
+  `pat-auth` feature and runs `MissingPatFeatureIntegrationTests`.
+- **user-experience** (Linux and Windows): builds the SDK and the examples. It runs only when the
+  workflow input `run_published_artifact_tests` is set.
 
 You can view CI results in the GitHub Actions tab of your pull request.
 
