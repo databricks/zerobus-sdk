@@ -454,6 +454,22 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Runs <paramref name="release"/> when the native create fails or is canceled. A stream that the
+    /// create delivers keeps the reference, also when the caller's wait was canceled.
+    /// </summary>
+    private static void ReleaseIfCreateFails(Task<IntPtr> createTask, Action release) =>
+        _ = createTask.ContinueWith(
+            static (t, state) =>
+            {
+                if (!t.IsCompletedSuccessfully)
+                    ((Action)state!)();
+            },
+            release,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+    /// <summary>
     /// Awaits a native gRPC create task. A failed create releases <paramref name="ack"/>; a stream that the
     /// caller receives takes over that reference. After a canceled wait, a stream the create still delivers
     /// is disposed with that reference.
@@ -464,18 +480,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         AckCallbackRegistration? ack)
     {
         if (ack is not null)
-        {
-            _ = createTask.ContinueWith(
-                static (t, state) =>
-                {
-                    if (!t.IsCompletedSuccessfully)
-                        ((AckCallbackRegistration)state!).Release();
-                },
-                ack,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+            ReleaseIfCreateFails(createTask, ack.Release);
 
         return AwaitStreamCreationAsync(
             createTask, cancellationToken, ptr => new ZerobusStream(ptr, ack).DisposeAsync());
@@ -1603,18 +1608,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         // A failed create delivers no stream, so it drops the creating reference here. A stream that the
         // create delivers takes that reference, also when the wait was canceled.
         if (stats is not null)
-        {
-            _ = createTask.ContinueWith(
-                static (t, state) =>
-                {
-                    if (!t.IsCompletedSuccessfully)
-                        ((StreamStatRecorder)state!).Release();
-                },
-                stats,
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
+            ReleaseIfCreateFails(createTask, stats.Release);
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(
@@ -1914,8 +1908,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    // A sync Dispose of the source can free it while this recreate is pending, so the
-                    // recreate holds its own reference until it reports its result.
+                    // The reference belongs to the replacement. It is taken before the native call, so
+                    // each exit below releases it once or hands it to the replacement.
                     stats = stream.AcquireRecorderForRecreate();
                     return NativeArrowInterop.RecreateStreamAsync(sdk, source);
                 }

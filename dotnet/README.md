@@ -1367,6 +1367,12 @@ per-batch accounting work to each Arrow stream created while it is enabled.
 A recreated stream reports metrics only if its source stream did; the listener state at
 recreate time has no effect.
 
+A listener's measurement callback runs inline on an SDK IO thread, while the stream sends
+batches and handles acks. Return from it at once, and do not call SDK methods from it. A slow
+callback delays acks and `Flush`. Do not hold a lock that the callback needs while you dispose
+a stream: the last free waits for running callbacks. Aggregating listeners, such as the
+OpenTelemetry SDK, are safe.
+
 | Instrument | Type | Unit | Meaning |
 | --- | --- | --- | --- |
 | `zerobus.client.records.sent` | Counter, `long` | `{record}` | Records in batches handed to the transport. A retry counts the records it resends. |
@@ -1399,6 +1405,9 @@ using var meterProvider = Sdk.CreateMeterProviderBuilder()
 
 // Create the Arrow stream after the meter provider is built.
 ```
+
+See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
+for a `MeterListener` that totals the counters of one stream.
 
 ## OAuth tokens for other clients
 

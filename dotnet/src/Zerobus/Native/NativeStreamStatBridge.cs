@@ -1,6 +1,7 @@
 // Counts Arrow stream statistics into System.Diagnostics.Metrics counters. The native stats
 // callback calls the trampoline on IO threads; the per-stream recorder is its user data.
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
@@ -96,6 +97,17 @@ internal sealed class StreamStatRecorder
     private int _refs;
     private GCHandle _handle;
 
+#if DEBUG
+    // Recorders whose handle is not yet freed, with their table; tests read them to check
+    // that every create and recreate path drops its reference.
+    private static readonly ConcurrentDictionary<StreamStatRecorder, string> LiveRecorders = new();
+    private static readonly ConcurrentDictionary<string, int> CreatedRecorders = new();
+
+    internal static int LiveCountForTests(string table) => LiveRecorders.Values.Count(t => t == table);
+
+    internal static int CreatedCountForTests(string table) => CreatedRecorders.GetValueOrDefault(table);
+#endif
+
     private StreamStatRecorder(string table)
     {
         _tableTags = [new("zerobus.table", table)];
@@ -105,6 +117,10 @@ internal sealed class StreamStatRecorder
         // The creating stream holds the first reference.
         _refs = 1;
         _handle = GCHandle.Alloc(this);
+#if DEBUG
+        LiveRecorders[this] = table;
+        CreatedRecorders.AddOrUpdate(table, 1, static (_, n) => n + 1);
+#endif
     }
 
     /// <summary>The GCHandle value to pass as the native user data. Valid until the last <see cref="Release"/>.</summary>
@@ -112,7 +128,7 @@ internal sealed class StreamStatRecorder
 
     /// <summary>
     /// Returns a recorder when a listener enabled one of the instruments, or <c>null</c>. A
-    /// <c>null</c> result means no callback is registered, as before this feature.
+    /// <c>null</c> result means no stats callback is registered.
     /// </summary>
     internal static StreamStatRecorder? TryCreate(string table) =>
         NativeStreamStatBridge.AnyEnabled ? new StreamStatRecorder(table) : null;
@@ -120,15 +136,20 @@ internal sealed class StreamStatRecorder
     /// <summary>Adds a reference for a stream that the native side will free.</summary>
     internal void AddRef()
     {
-        Debug.Assert(Volatile.Read(ref _refs) > 0, "A recorder gains a reference only while it is live.");
-        Interlocked.Increment(ref _refs);
+        if (Interlocked.Increment(ref _refs) == 1)
+            throw new InvalidOperationException("The stats recorder was already released.");
     }
 
     /// <summary>Drops a reference. Frees the GCHandle with the last one, after the native free that held it.</summary>
     internal void Release()
     {
         if (Interlocked.Decrement(ref _refs) == 0)
+        {
             _handle.Free();
+#if DEBUG
+            LiveRecorders.TryRemove(this, out _);
+#endif
+        }
     }
 
     /// <summary>Adds one native statistic. Fields the native struct_size does not cover count as zero.</summary>
