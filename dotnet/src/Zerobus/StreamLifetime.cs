@@ -585,6 +585,7 @@ internal sealed class StreamLifetime
         bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false, bool countErrors = false)
     {
         ZerobusException? error = null;
+        Task<T> task;
         _lifetimeLock.EnterReadLock();
         try
         {
@@ -602,17 +603,16 @@ internal sealed class StreamLifetime
                 return Task.FromCanceled<T>(cancellationToken);
             }
             BeginAsyncOperation();
-            Task<T> task;
             try { task = call(ptr); }
             catch (ZerobusException ex) { EndAsyncOperation(); error = ex; return Task.FromException<T>(ex); }
             catch { EndAsyncOperation(); throw; }
-            return TrackAsyncOperation(task, cancellationToken, cancelResultWait, countErrors, ref error);
         }
         finally
         {
             _lifetimeLock.ExitReadLock();
             if (countErrors && error is not null) RecordError(error);
         }
+        return TrackAsyncOperation(task, cancellationToken, cancelResultWait, countErrors);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -620,6 +620,7 @@ internal sealed class StreamLifetime
         bool cancelResultWait = false, bool countErrors = false)
     {
         ZerobusException? error = null;
+        Task task;
         _lifetimeLock.EnterReadLock();
         try
         {
@@ -632,45 +633,31 @@ internal sealed class StreamLifetime
             if (cancellationToken.IsCancellationRequested)
                 return Task.FromCanceled(cancellationToken);
             BeginAsyncOperation();
-            Task task;
             try { task = call(ptr); }
             catch (ZerobusException ex) { EndAsyncOperation(); error = ex; return Task.FromException(ex); }
             catch { EndAsyncOperation(); throw; }
-            return TrackAsyncOperation(task, cancellationToken, cancelResultWait, countErrors, ref error);
         }
         finally
         {
             _lifetimeLock.ExitReadLock();
             if (countErrors && error is not null) RecordError(error);
         }
+        return TrackAsyncOperation(task, cancellationToken, cancelResultWait, countErrors);
     }
 
-    // Ends the async operation when the task completes and counts its error once. A task that has
-    // already failed is counted by the caller after it releases the read lock, as a synchronous
-    // throw is; else the cancelable wait counts when it wraps the task, or the completion counts.
-    private Task<T> TrackAsyncOperation<T>(Task<T> task, CancellationToken token, bool cancelResultWait,
-        bool countErrors, ref ZerobusException? error)
+    // Called after the read lock is released, so a task that has already failed, or fails while
+    // this runs, is never counted under the lock; the open async operation still holds a dispose's
+    // drain. Ends the operation when the task completes and counts its error once: in the
+    // cancelable wait when it wraps the task, else in the completion.
+    private Task<T> TrackAsyncOperation<T>(Task<T> task, CancellationToken token, bool cancelResultWait, bool countErrors)
     {
-        if (task.IsFaulted)
-        {
-            EndAsyncOperation();
-            if (countErrors) error = task.Exception!.InnerException as ZerobusException;
-            return task;
-        }
         var waitCounts = cancelResultWait && token.CanBeCanceled;
         var tracked = CompleteAsyncOperation(task, countErrors && !waitCounts);
         return waitCounts ? WaitWithCancellationAsync(tracked, token, countErrors) : tracked;
     }
 
-    private Task TrackAsyncOperation(Task task, CancellationToken token, bool cancelResultWait,
-        bool countErrors, ref ZerobusException? error)
+    private Task TrackAsyncOperation(Task task, CancellationToken token, bool cancelResultWait, bool countErrors)
     {
-        if (task.IsFaulted)
-        {
-            EndAsyncOperation();
-            if (countErrors) error = task.Exception!.InnerException as ZerobusException;
-            return task;
-        }
         var waitCounts = cancelResultWait && token.CanBeCanceled;
         var tracked = CompleteAsyncOperation(task, countErrors && !waitCounts);
         return waitCounts ? WaitWithCancellationAsync(tracked, token, countErrors) : tracked;
