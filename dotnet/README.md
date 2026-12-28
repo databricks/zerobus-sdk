@@ -837,7 +837,8 @@ failure. Other stream calls wait for a pending close. On successful recreation w
 `RecreateStream(stream)`, the original stream object is disposed and no longer
 usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
-If the stream is still open, `Dispose()` closes it, frees it, and then throws the close error.
+If the stream is still open, `Dispose()` closes it and frees it. If that close fails, it throws
+the close error after the free.
 If `Close()` fails, read the unacknowledged records with `GetUnackedRecords()` before you dispose.
 `using` calls `Dispose()` automatically.
 
@@ -1035,7 +1036,8 @@ public sealed record SchemaFetchOptions
 
 ### `StreamConfigurationOptions`
 
-`new StreamConfigurationOptions()` leaves every field null, so the native defaults apply.
+`new StreamConfigurationOptions()` leaves every nullable field null, so the native defaults
+apply (`Recovery` is `true`, `RecordType` is `Proto`).
 `StreamConfigurationOptions.Default` sets the values in the table below in managed code.
 
 Use C# record `with` expressions to customise:
@@ -1104,7 +1106,11 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidState` | The call is not valid in the stream's current state. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
-| `Unknown` | Any other kind, including kinds added in later releases. | Check `IsRetryable`. |
+| `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |
+
+`UnaryIngest`, `ConcurrentHeadersCallback` and `BlockingInAckCallback` have their own values,
+but the .NET SDK does not raise them today. `IsRetryable` is the final decision for every code;
+the table above describes it.
 
 A canceled wait is not a retry signal: the record may still become durable. See
 [Cancellation](#cancellation). Other exception types, such as `ArgumentException`,
@@ -1469,9 +1475,13 @@ rest of the producer setup.
 
 The native core reads the standard proxy environment variables. The SDK has no proxy option
 in code. Set the variables before you create the SDK or its streams, because the core reads
-them when it opens a connection. This applies to the gRPC and Arrow Flight connections.
-The OAuth token request and [`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table)
-use a separate HTTP client. They do not read `grpc_proxy` or `no_grpc_proxy`.
+them when it opens a connection.
+
+The rules below apply to the gRPC and Arrow Flight connections. The OAuth token request and
+[`ProtoSchema.FetchAsync`](#protobuf-from-a-unity-catalog-table) use a separate HTTP client.
+That client reads `https_proxy`, `http_proxy` and `no_proxy` with its own matching rules, and
+it does not read `grpc_proxy` or `no_grpc_proxy`. To send both through the proxy, set
+`https_proxy` and `no_proxy`.
 
 - **Proxy URL:** the first non-empty value of `grpc_proxy`, `GRPC_PROXY`, `https_proxy`,
   `HTTPS_PROXY`, `http_proxy` or `HTTP_PROXY`.
@@ -1611,7 +1621,9 @@ dotnet/
 │   ├── ZerobusSdk.cs             # Entry point
 │   ├── ZerobusSdkBuilder.cs      # Builder for ZerobusSdk
 │   ├── ZerobusStream.cs          # Deprecated untyped stream
-│   ├── JsonZerobusStream.cs      # JSON and protobuf stream wrappers
+│   ├── TypedZerobusStream.cs     # Base of the typed streams
+│   ├── JsonZerobusStream.cs      # JSON stream
+│   ├── ProtoZerobusStream.cs     # Protobuf stream
 │   ├── ZerobusArrowStream.cs     # Arrow Flight stream (Beta)
 │   ├── ZerobusException.cs       # Error type
 │   ├── ZerobusErrorCode.cs       # Error kinds

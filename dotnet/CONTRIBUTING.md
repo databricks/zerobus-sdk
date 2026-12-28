@@ -154,8 +154,8 @@ The .NET checks run in `.github/workflows/ci-dotnet.yml`:
 - **test** (Linux and Windows): builds the FFI and the SDK, then builds the Rust FFI tests with
   `--no-run`. On Linux it also builds the conformance harness. It runs `make test`, then
   `make examples`.
-- **compatibility** (Linux, last step of **test**): rebuilds the native library without the
-  `pat-auth` feature and runs `MissingPatFeatureIntegrationTests`.
+  - Compatibility step (Linux, last step of **test**): rebuilds the native library without the
+    `pat-auth` feature and runs `MissingPatFeatureIntegrationTests`.
 - **user-experience** (Linux and Windows): builds the SDK and the examples. It runs only when the
   workflow input `run_published_artifact_tests` is set.
 

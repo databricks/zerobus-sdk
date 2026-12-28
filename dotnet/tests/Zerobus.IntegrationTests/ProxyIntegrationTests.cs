@@ -43,15 +43,31 @@ public class ProxyIntegrationTests : IntegrationTestBase
             StreamAuth.Headers(new TestHeadersProvider()),
             ProxyTestOptions());
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var client = await proxy.AcceptTcpClientAsync(cts.Token);
-        var requestLine = await ReadLineAsync(client.GetStream(), cts.Token);
-        Assert.That(requestLine, Is.EqualTo($"CONNECT localhost:{TargetPort} HTTP/1.1"));
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var client = await proxy.AcceptTcpClientAsync(cts.Token);
+            var requestLine = await ReadLineAsync(client.GetStream(), cts.Token);
+            Assert.That(requestLine, Is.EqualTo($"CONNECT localhost:{TargetPort} HTTP/1.1"));
 
-        // Close the tunnel without a reply. The create must fail.
-        client.Close();
-        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await create);
-        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+            // Close the tunnel without a reply. The create must fail.
+            client.Close();
+            var ex = Assert.ThrowsAsync<ZerobusException>(async () => await create);
+            Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        }
+        finally
+        {
+            // On every path, stop the proxy and observe the create, so a failed accept
+            // does not leave the create running or its exception unobserved.
+            proxy.Stop();
+            try
+            {
+                (await create).Dispose();
+            }
+            catch (ZerobusException)
+            {
+            }
+        }
     }
 
     [Test]
