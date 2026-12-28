@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
@@ -518,16 +520,41 @@ public class NativeInteropTests
             "The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: missing. GetStats needs zerobus-ffi 2.0.0 or later. Install the native library that matches this SDK version."));
     }
 
-    // A call deferred behind a pending close runs the marshal later, so the marshal checks each record too.
+    // A call deferred behind a pending close reads the records when it runs, so the marshal checks each record too.
     [Test]
-    public void IngestRecordsAsyncMarshal_NullRecord_ThrowsWithIndex([Values] bool json)
+    public async Task IngestRecordsAsync_RecordSetNullDuringPendingClose_ThrowsWithIndex([Values] bool json)
     {
-        var ex = Assert.Throws<ArgumentNullException>(() => _ = json
-            ? NativeInterop.StreamIngestJsonRecordsAsync(IntPtr.Zero, ["{}", null!])
-            : NativeInterop.StreamIngestProtoRecordsAsync(IntPtr.Zero, [[1], null!]));
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
+        var inner = new ZerobusStream(new IntPtr(1), null);
+        var lifetime = typeof(ZerobusStream).GetField("_lifetime", flags)!.GetValue(inner)!;
+#pragma warning restore ZEROBUS0001
+        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
+        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
+        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
+        string[] jsonRecords = ["{}", "{}"];
+        byte[][] protoRecords = [[1], [2]];
+        try
+        {
+            // The ingest passes the call-time check and waits for the pending close.
+            var task = json
+                ? new JsonZerobusStream(inner).IngestRecordsAsync(jsonRecords)
+                : new ProtoZerobusStream(inner).IngestRecordsAsync(protoRecords);
+            Assert.That(task.IsCompleted, Is.False);
+            jsonRecords[1] = null!;
+            protoRecords[1] = null!;
+            pending.SetResult();
 
-        Assert.That(ex!.ParamName, Is.EqualTo("records"));
-        Assert.That(ex.Message, Does.Contain("index 1"));
+            var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await task);
+            Assert.That(ex!.ParamName, Is.EqualTo("records"));
+            Assert.That(ex.Message, Does.Contain("index 1"));
+        }
+        finally
+        {
+            ptr.SetValue(lifetime, IntPtr.Zero);
+            pending.TrySetResult();
+            await inner.DisposeAsync();
+        }
     }
 
 #if DEBUG
