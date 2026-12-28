@@ -24,7 +24,8 @@ internal sealed class StreamMetricsRegistry
     // Creating an instrument publishes it to the listeners, and a listener can throw. Metrics are
     // optional, so a failure leaves that instrument off instead of failing the stream call. The
     // instruments are created once: a second attempt would publish a duplicate instrument. A stream
-    // created from an InstrumentPublished callback during the create gets no instruments yet.
+    // created from an InstrumentPublished callback during any instrument create of the meter (these
+    // instruments or the Arrow counters) gets no instruments yet; a later register creates them.
     private void EnsureInstruments()
     {
         List<(string Name, Exception Error)>? failures = null;
@@ -62,7 +63,8 @@ internal sealed class StreamMetricsRegistry
         return failures;
     }
 
-    // Runs only for a registered stream: Register created the instruments.
+    // Runs only for a registered stream. The counter is null until a register creates it:
+    // a stream registered from an InstrumentPublished callback can report an error before that.
     internal void RecordError(string table, string kind, ZerobusException error)
     {
         try

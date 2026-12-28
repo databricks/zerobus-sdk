@@ -55,7 +55,8 @@ internal static unsafe class NativeStreamStatBridge
 /// <summary>
 /// Creates the Arrow counters of one meter on first use. They are created once: a second attempt
 /// would publish duplicate instruments. A stream created from an <c>InstrumentPublished</c> callback
-/// during that create gets no counters.
+/// during any instrument create of the meter (these counters or the stream registry's) gets no
+/// counters.
 /// </summary>
 internal sealed class LazyArrowCounters
 {

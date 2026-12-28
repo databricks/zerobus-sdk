@@ -355,6 +355,71 @@ public class StreamMetricsTests
         Assert.DoesNotThrow(() => registry.RecordError(table, "json", Error()));
     }
 
+    [TestCase(true, TestName = "NestedCrossCreate_FromArrowCreate_GetsNoInstrumentsAndTracesAfterLock")]
+    [TestCase(false, TestName = "NestedCrossCreate_FromRegistryCreate_GetsNoInstrumentsAndTracesAfterLock")]
+    public void NestedCrossCreate_GetsNoInstrumentsAndTracesAfterLock(bool arrowFirst)
+    {
+        const string table = "metrics.unit.cross";
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        var initLock = new object();
+        var registry = new StreamMetricsRegistry(meter, initLock);
+        var arrow = new LazyArrowCounters(meter, initLock);
+        var lifetime = Lifetime();
+        var published = new List<string>();
+        var nestedArrow = new List<ArrowCounters>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, _) =>
+            {
+                if (instrument.Meter != meter)
+                    return;
+                published.Add(instrument.Name);
+                // As a callback that creates a stream of the other kind: an Arrow stream from a
+                // registry instrument, a JSON stream from an Arrow counter.
+                if (instrument.Name is Errors or Gauge)
+                    nestedArrow.Add(arrow.Get());
+                else
+                    registry.Register(lifetime, table, "json", Stats);
+                // Each failure is traced, so the trace listener sees whether the lock is still held.
+                throw new InvalidOperationException("cross listener failed");
+            },
+        };
+        listener.Start();
+        var lockHeld = new List<bool>();
+        var traced = new NativeStreamStatBridgeTests.RecordingTraceListener(
+            onLine: () => lockHeld.Add(Monitor.IsEntered(initLock)));
+        Trace.Listeners.Add(traced);
+        try
+        {
+            if (arrowFirst)
+            {
+                var counters = arrow.Get();
+                Assert.That(counters, Is.Not.SameAs(ArrowCounters.None));
+                // The nested register made no registry instruments.
+                Assert.That(published, Has.Count.EqualTo(5).And.None.EqualTo(Errors).And.None.EqualTo(Gauge));
+                registry.Register(lifetime, table, "json", Stats);
+                Assert.That(published.Skip(5), Is.EqualTo(new[] { Errors, Gauge }));
+                Assert.That(nestedArrow, Has.Count.EqualTo(2).And.All.SameAs(counters));
+            }
+            else
+            {
+                registry.Register(lifetime, table, "json", Stats);
+                Assert.That(published, Is.EqualTo(new[] { Errors, Gauge }));
+                Assert.That(nestedArrow, Has.Count.EqualTo(2).And.All.SameAs(ArrowCounters.None));
+                var counters = arrow.Get();
+                Assert.That(counters, Is.Not.SameAs(ArrowCounters.None));
+                Assert.That(published, Has.Count.EqualTo(7));
+            }
+        }
+        finally
+        {
+            Trace.Listeners.Remove(traced);
+        }
+        Assert.That(traced.Lines.Count(line => line.Contains("cross listener failed")), Is.EqualTo(7));
+        Assert.That(lockHeld, Is.Not.Empty.And.All.False);
+        GC.KeepAlive(lifetime);
+    }
+
     [Test]
     public void Errors_MapsCodeAndStreamTags()
     {
