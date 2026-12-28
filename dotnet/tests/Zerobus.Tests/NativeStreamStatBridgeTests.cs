@@ -141,6 +141,39 @@ public unsafe class NativeStreamStatBridgeTests
     }
 
     [Test]
+    public void InstrumentPublishedThatCreatesAStream_GetsNoCountersInsteadOfRecursing()
+    {
+        using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");
+        var init = new OnceInitializer();
+        ArrowCounters? created = null;
+        ArrowCounters Counters() => init.Ensure(() => created = new ArrowCounters(meter)) ? created! : ArrowCounters.None;
+        var published = 0;
+        var nested = new List<ArrowCounters>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter != meter)
+                    return;
+                published++;
+                meterListener.EnableMeasurementEvents(instrument);
+                // As a stream create from the callback asks for the counters on the same thread.
+                nested.Add(Counters());
+            },
+        };
+        listener.Start();
+
+        var counters = Counters();
+        Assert.That(published, Is.EqualTo(5));
+        Assert.That(nested, Has.Count.EqualTo(5).And.All.SameAs(ArrowCounters.None));
+        Assert.That(StreamStatRecorder.TryCreate(Table, ArrowCounters.None), Is.Null);
+        Assert.That(counters, Is.SameAs(created));
+        Assert.That(counters.AnyEnabled, Is.True);
+        Assert.That(Counters(), Is.SameAs(created));
+        Assert.That(published, Is.EqualTo(5));
+    }
+
+    [Test]
     public void ThrowingInstrumentPublished_LeavesCountersOffWithoutFailing()
     {
         using var meter = new Meter($"Databricks.Zerobus.Tests.{Guid.NewGuid():N}");

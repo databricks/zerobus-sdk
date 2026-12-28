@@ -1379,6 +1379,8 @@ such as the OpenTelemetry SDK, are safe. Error counter callbacks run inline on t
 reporting the error, after the stream released its locks. They must also return at once and
 must not call SDK methods. Do not hold a lock that your `InstrumentPublished` callback needs
 while you create a stream: the first create runs that callback, and other creates wait for it.
+An Arrow stream that the callback creates during that first create reports no Arrow event
+counters.
 
 On .NET 8, `MeterListener.Dispose` does not disable the instruments that the listener enabled.
 Call `DisableMeasurementEvents` on each of them before you dispose the listener.

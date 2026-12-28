@@ -24,7 +24,8 @@ namespace Databricks.Zerobus;
 /// thread reporting the error, after the stream released its locks; they must also return at
 /// once and must not call SDK methods. Do not hold a lock that your <c>InstrumentPublished</c>
 /// callback needs while you create a stream: the first create runs that callback, and other
-/// creates wait for it.
+/// creates wait for it. An Arrow stream that the callback creates during that first create
+/// reports no Arrow event counters.
 /// </para>
 /// <para>
 /// The <c>records.sent</c>, <c>bytes.sent</c> and <c>bytes.uncompressed</c> counters can

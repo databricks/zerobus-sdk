@@ -18,26 +18,16 @@ namespace Databricks.Zerobus.Native;
 /// </remarks>
 internal static unsafe class NativeStreamStatBridge
 {
-    private static readonly object s_countersLock = new();
+    private static readonly OnceInitializer s_countersInit = new();
     private static ArrowCounters? s_counters;
 
     /// <summary>
     /// The Arrow counters, created on first use. They are created once: a second attempt would
-    /// publish duplicate instruments.
+    /// publish duplicate instruments. A stream created from an <c>InstrumentPublished</c> callback
+    /// during that create gets no counters.
     /// </summary>
-    internal static ArrowCounters Counters
-    {
-        get
-        {
-            var counters = Volatile.Read(ref s_counters);
-            if (counters is not null) return counters;
-            lock (s_countersLock)
-            {
-                s_counters ??= new ArrowCounters(ZerobusMetrics.Meter);
-                return s_counters;
-            }
-        }
-    }
+    internal static ArrowCounters Counters =>
+        s_countersInit.Ensure(static () => s_counters = new ArrowCounters(ZerobusMetrics.Meter)) ? s_counters! : ArrowCounters.None;
 
     /// <summary>The trampoline function pointer, the value passed to the native options.</summary>
     internal static delegate* unmanaged[Cdecl]<CStreamStat*, void*, void> NativeCallback =>
@@ -80,6 +70,11 @@ internal sealed class ArrowCounters
     internal readonly Counter<long>? BytesUncompressed;
     internal readonly Counter<long>? BatchesAcked;
     internal readonly Counter<long>? Reconnects;
+
+    /// <summary>No counters: a stream that gets these registers no stats callback.</summary>
+    internal static readonly ArrowCounters None = new();
+
+    private ArrowCounters() { }
 
     internal ArrowCounters(Meter meter)
     {

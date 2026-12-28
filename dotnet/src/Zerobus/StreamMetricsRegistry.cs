@@ -8,39 +8,35 @@ namespace Databricks.Zerobus;
 internal static class StreamMetricsRegistry
 {
     private static readonly ConcurrentDictionary<Entry, byte> s_entries = new();
-    private static readonly object s_instrumentsLock = new();
-    private static volatile bool s_instrumentsCreated;
+    private static readonly OnceInitializer s_instrumentsInit = new();
     private static Counter<long>? s_errors;
 
     // Creating an instrument publishes it to the listeners, and a listener can throw. Metrics are
     // optional, so a failure leaves that instrument off instead of failing the stream call. The
-    // instruments are created once: a second attempt would publish a duplicate instrument.
-    private static void EnsureInstruments()
+    // instruments are created once: a second attempt would publish a duplicate instrument. A stream
+    // created from an InstrumentPublished callback during the create gets no instruments yet.
+    private static void EnsureInstruments() => s_instrumentsInit.Ensure(CreateInstruments);
+
+    private static void CreateInstruments()
     {
-        if (s_instrumentsCreated) return;
-        lock (s_instrumentsLock)
+        try
         {
-            if (s_instrumentsCreated) return;
-            try
-            {
-                s_errors = ZerobusMetrics.Meter.CreateCounter<long>(
-                    "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
-            }
-            catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.errors", ex); }
-            // The framework's meter list holds the gauge callback, which points into this assembly.
-            // Dispose the meter on unload, so a collectible load context can unload.
-            var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
-            if (context is { IsCollectible: true })
-                context.Unloading += static _ => ZerobusMetrics.Meter.Dispose();
-            try
-            {
-                ZerobusMetrics.Meter.CreateObservableGauge(
-                    "zerobus.client.records.in_flight", Observe, "{record}",
-                    "Records accepted by ingest and not yet acknowledged.");
-            }
-            catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.records.in_flight", ex); }
-            s_instrumentsCreated = true;
+            s_errors = ZerobusMetrics.Meter.CreateCounter<long>(
+                "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller.");
         }
+        catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.errors", ex); }
+        // The framework's meter list holds the gauge callback, which points into this assembly.
+        // Dispose the meter on unload, so a collectible load context can unload.
+        var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
+        if (context is { IsCollectible: true })
+            context.Unloading += static _ => ZerobusMetrics.Meter.Dispose();
+        try
+        {
+            ZerobusMetrics.Meter.CreateObservableGauge(
+                "zerobus.client.records.in_flight", Observe, "{record}",
+                "Records accepted by ingest and not yet acknowledged.");
+        }
+        catch (Exception ex) { ZerobusMetrics.TraceInstrumentFailure("zerobus.client.records.in_flight", ex); }
     }
 
     internal static void RecordError(string table, string kind, ZerobusException error)
