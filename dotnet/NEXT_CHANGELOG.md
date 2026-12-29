@@ -103,9 +103,10 @@
   total retry window close to the previous one, lower `RecoveryRetries`.
 - Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
   above 576,460,752,303,423,487 on a 64-bit process (from 268,435,456 to
-  4,294,967,295 on a 32-bit process) now makes stream creation throw a non-retryable `ZerobusException`. Before, on a 64-bit
-  process a value up to 1,152,921,504,606,846,975 crashed the process, and a larger one made
-  the async creates never complete and the sync creates throw a generic panic
+  4,294,967,295 on a 32-bit process) now makes stream creation throw a
+  non-retryable `ZerobusException`. Before, on a 64-bit process a value up to
+  1,152,921,504,606,846,975 crashed the process, and a larger one made the async
+  creates never complete and the sync creates throw a generic panic
   `ZerobusException`. A value below the maximum whose memory cannot be
   reserved also makes stream creation throw a non-retryable `ZerobusException`; on
   Linux, the OS can still kill the process later if it overcommits memory.
