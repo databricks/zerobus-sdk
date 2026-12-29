@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -122,6 +123,10 @@ func TestDescriptorFromUCColumns_RejectsMissingCollectionNullability(t *testing.
 	}{
 		{UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":"long"}`}, "missing containsNull"},
 		{UcColumn{Name: "items", TypeName: "MAP", TypeJSON: `{"type":"map","keyType":"string","valueType":"long"}`}, "missing valueContainsNull"},
+		{UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[` +
+			`{"name":"items","type":{"type":"array","elementType":"long"},"nullable":true}]}`}, "missing containsNull"},
+		{UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[` +
+			`{"name":"props","type":{"type":"map","keyType":"string","valueType":"long"},"nullable":true}]}`}, "missing valueContainsNull"},
 	} {
 		_, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -176,36 +181,53 @@ func TestDescriptorFromUCColumns_ReservesMapEntryNamesBeforeStructNames(t *testi
 	}
 }
 
+// Two map columns whose entries get one name share the entry when the protobuf
+// entry is the same. The null flags do not change the entry, so a difference
+// in them, also inside the map values, still shares it.
 func TestDescriptorFromUCColumns_SharesCompatibleMapEntryNameCollision(t *testing.T) {
-	desc, err := DescriptorFromUCColumns([]UcColumn{
+	structValue := func(containsNull bool) string {
+		return fmt.Sprintf(`{"type":"map","keyType":"string","valueType":{"type":"struct","fields":[`+
+			`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":%t},"nullable":true}]},`+
+			`"valueContainsNull":false}`, containsNull)
+	}
+	for _, tc := range []struct {
+		name         string
+		first, other string
+	}{
 		{
-			Name:     "a_b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 0,
+			"same flags",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
 		},
 		{
-			Name:     "a__b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 1,
+			"different valueContainsNull",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true}`,
 		},
-	}, "Message")
-	if err != nil {
-		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
-	}
-	if got := fieldByName(t, desc, "a_b").GetTypeName(); got != "ABEntry" {
-		t.Fatalf("a_b entry name = %q, want ABEntry", got)
-	}
-	if got := fieldByName(t, desc, "a__b").GetTypeName(); got != "ABEntry" {
-		t.Fatalf("a__b entry name = %q, want ABEntry", got)
-	}
-	if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Name:        proto.String("map_entry_collision_test.proto"),
-		Syntax:      proto.String("proto2"),
-		MessageType: []*descriptorpb.DescriptorProto{desc},
-	}, nil); err != nil {
-		t.Fatalf("generated descriptor is invalid: %v", err)
+		{"different containsNull inside the values", structValue(false), structValue(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desc, err := DescriptorFromUCColumns([]UcColumn{
+				{Name: "a_b", TypeName: "MAP", TypeJSON: tc.first, Position: 0},
+				{Name: "a__b", TypeName: "MAP", TypeJSON: tc.other, Position: 1},
+			}, "Message")
+			if err != nil {
+				t.Fatalf("DescriptorFromUCColumns() error = %v", err)
+			}
+			if got := fieldByName(t, desc, "a_b").GetTypeName(); got != "ABEntry" {
+				t.Fatalf("a_b entry name = %q, want ABEntry", got)
+			}
+			if got := fieldByName(t, desc, "a__b").GetTypeName(); got != "ABEntry" {
+				t.Fatalf("a__b entry name = %q, want ABEntry", got)
+			}
+			if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+				Name:        proto.String("map_entry_collision_test.proto"),
+				Syntax:      proto.String("proto2"),
+				MessageType: []*descriptorpb.DescriptorProto{desc},
+			}, nil); err != nil {
+				t.Fatalf("generated descriptor is invalid: %v", err)
+			}
+		})
 	}
 }
 
