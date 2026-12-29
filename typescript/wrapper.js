@@ -197,6 +197,14 @@ class OAuthToken {
 }
 
 async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
+  // The native conversion error would echo a non-string secret; name only the argument.
+  for (const [name, value] of [['clientId', clientId], ['clientSecret', clientSecret]]) {
+    if (typeof value !== 'string') {
+      const error = new Error(`${name} must be a string`);
+      error.code = 'StringExpected';
+      throw error;
+    }
+  }
   let raw;
   try {
     raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
