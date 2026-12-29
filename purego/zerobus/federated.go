@@ -87,10 +87,10 @@ func Federated(supplier func(ctx context.Context) (string, error), opts ...Feder
 
 func (a federatedAuth) validate() error {
 	if a.supplier == nil || *a.supplier == nil {
-		return errors.New("IdP token supplier is required")
+		return errors.New("auth: oauth: IdP token supplier is required")
 	}
 	if a.clientID != nil && *a.clientID == "" {
-		return errors.New("federated client ID must not be empty")
+		return errors.New("auth: oauth: federated client ID must not be empty")
 	}
 	return nil
 }

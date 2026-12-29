@@ -52,8 +52,8 @@ func TestAuthValidation(t *testing.T) {
 		{"nil headers", zerobus.Headers(nil), "headers provider is required"},
 		{"empty client ID", zerobus.OAuth("", "secret"), "auth: oauth: clientID is required"},
 		{"empty client secret", zerobus.OAuth("id", ""), "auth: oauth: clientSecret is required"},
-		{"nil supplier", zerobus.Federated(nil), "IdP token supplier is required"},
-		{"empty federated client ID", zerobus.Federated(idpToken("jwt"), zerobus.WithClientID(" ")), "federated client ID must not be empty"},
+		{"nil supplier", zerobus.Federated(nil), "auth: oauth: IdP token supplier is required"},
+		{"empty federated client ID", zerobus.Federated(idpToken("jwt"), zerobus.WithClientID(" ")), "auth: oauth: federated client ID must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, streamErr := sdk.CreateStreamWithAuth(context.Background(), "main.sales.orders", tc.auth, zerobus.WithJSON())

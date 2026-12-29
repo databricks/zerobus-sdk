@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -263,12 +264,68 @@ func TestFederatedExpiredSubjectExchangesAgain(t *testing.T) {
 func TestFederatedAuthRejectionExchangesAgain(t *testing.T) {
 	srv := &unaryServer{script: steps(codes.Unauthenticated)}
 	sdk, exchange := newFederatedSDK(t, srv)
-	if err := ingestUnary(t, sdk, "main.sales.orders", zerobus.Federated(idpToken("idp-jwt"))); err != nil {
+	var supplied atomic.Int64
+	supplier := func(context.Context) (string, error) {
+		return fmt.Sprintf("idp-%d", supplied.Add(1)), nil
+	}
+	if err := ingestUnary(t, sdk, "main.sales.orders", zerobus.Federated(supplier)); err != nil {
 		t.Fatal(err)
 	}
 	calls := srv.recordedCalls()
-	if len(exchange.requests()) != 2 || len(calls) != 2 || calls[1].auth != "Bearer db-token-2" {
-		t.Fatalf("token requests = %d, calls = %+v, want a new token on retry", len(exchange.requests()), calls)
+	forms := exchange.requests()
+	if supplied.Load() != 2 || len(forms) != 2 || len(calls) != 2 || calls[1].auth != "Bearer db-token-2" {
+		t.Fatalf("supplier calls = %d, token requests = %d, calls = %+v, want a new token on retry",
+			supplied.Load(), len(forms), calls)
+	}
+	for i, form := range forms {
+		if got, want := form.Get("subject_token"), fmt.Sprintf("idp-%d", i+1); got != want {
+			t.Errorf("exchange %d subject_token = %q, want %q", i+1, got, want)
+		}
+	}
+}
+
+// The token endpoint is HTTPS. Without WithHTTPClient the SDK does not trust
+// the test certificate, so the exchange never reaches the server.
+func TestFederatedExchangeOverTLS(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trusted bool
+	}{
+		{name: "trusted client", trusted: true},
+		{name: "default client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exchange := &exchangeServer{}
+			uc := httptest.NewTLSServer(exchange)
+			t.Cleanup(uc.Close)
+			var opts []zerobus.Option
+			if tc.trusted {
+				opts = append(opts, zerobus.WithHTTPClient(uc.Client()))
+			}
+			dial, _ := startUnaryServer(t, &unaryServer{})
+			sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", uc.URL, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = sdk.Close() })
+
+			err = ingestUnary(t, sdk, "main.sales.orders", zerobus.Federated(idpToken("idp-jwt")))
+			if tc.trusted {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := len(exchange.requests()); got != 1 {
+					t.Fatalf("token requests = %d, want 1", got)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "certificate signed by unknown authority") {
+				t.Fatalf("err = %v, want an unknown certificate authority error", err)
+			}
+			if got := len(exchange.requests()); got != 0 {
+				t.Fatalf("token requests = %d, want 0", got)
+			}
+		})
 	}
 }
 
