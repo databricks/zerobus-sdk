@@ -13,8 +13,8 @@
   to flush again or return `Ok(())` at once, even with records still unacknowledged.
 - The error for TLS settings that trust no CA certificate (native roots off and
   no usable CA certificate) now names the settings, not Rust methods: "TLS settings
-  trust no CA certificates: add a CA certificate or keep the system CA certificates".
-  Every SDK built on the core shows this text
+  trust no CA certificates: add a PEM CA certificate or keep the system CA
+  certificates". Wrappers that pass TLS settings to the core show this text
   ([#1524](https://github.com/databricks/zerobus-sdk/issues/1524)).
 
 ### Documentation
