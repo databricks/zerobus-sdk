@@ -66,12 +66,11 @@ public class TokenCacheIntegrationTests : IntegrationTestBase
         });
     }
 
-    private static ZerobusStream CreateStream(ZerobusSdk sdk)
+    private static JsonZerobusStream CreateStream(ZerobusSdk sdk)
     {
-        var stream = sdk.CreateStream(
-            CreateTableProperties(),
-            ClientId,
-            ClientSecret,
+        var stream = sdk.CreateJsonStream(
+            new TableProperties(TestTableName),
+            StreamAuth.OAuth(ClientId, ClientSecret),
             CreateDefaultOptions());
         Assert.That(stream, Is.Not.Null);
         return stream;
