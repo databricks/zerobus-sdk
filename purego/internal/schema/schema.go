@@ -4,7 +4,6 @@ package schema
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -132,6 +131,19 @@ func DescriptorFromUCColumns(columns []UcColumn, messageName string) (*descripto
 	}, nil
 }
 
+// labelFor returns the label of a field: repeated for an array or map,
+// otherwise optional when nullable and required when not.
+func labelFor(nullable, repeated bool) descriptorpb.FieldDescriptorProto_Label {
+	switch {
+	case repeated:
+		return descriptorpb.FieldDescriptorProto_LABEL_REPEATED
+	case nullable:
+		return descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL
+	default:
+		return descriptorpb.FieldDescriptorProto_LABEL_REQUIRED
+	}
+}
+
 func fieldDescriptor(
 	name string,
 	number int32,
@@ -140,16 +152,10 @@ func fieldDescriptor(
 	nullable bool,
 	repeated bool,
 ) *descriptorpb.FieldDescriptorProto {
-	label := descriptorpb.FieldDescriptorProto_LABEL_REQUIRED
-	if repeated {
-		label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED
-	} else if nullable {
-		label = descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL
-	}
 	out := &descriptorpb.FieldDescriptorProto{
 		Name:     stringp(name),
 		Number:   int32p(number),
-		Label:    label.Enum(),
+		Label:    labelFor(nullable, repeated).Enum(),
 		Type:     fieldType.Enum(),
 		JsonName: stringp(name),
 	}
@@ -535,7 +541,7 @@ func mapComplexTypeToProtobuf(
 			return 0, nil, schemaErrf("map entry name was not reserved for field %q", path)
 		}
 		if existing, ok := collector.mapEntryTypes[entryName]; ok {
-			if reflect.DeepEqual(existing, ct) {
+			if sameDescriptorShape(existing, ct) {
 				return descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, &entryName, nil
 			}
 			return 0, nil, schemaErrf(
@@ -569,6 +575,45 @@ func mapComplexTypeToProtobuf(
 		return descriptorpb.FieldDescriptorProto_TYPE_MESSAGE, &entryName, nil
 	}
 	return 0, nil, schemaErrf("unsupported complex shape for %q", path)
+}
+
+// sameDescriptorShape reports whether a and b generate the same descriptor,
+// so two maps can share one entry. It compares protobuf types and labels, not
+// the Unity Catalog types: LONG and TIMESTAMP are both int64, and an array or
+// map field is repeated whether or not it is nullable.
+func sameDescriptorShape(a, b *complexType) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.kind != b.kind {
+		return false
+	}
+	switch a.kind {
+	case complexKindPrimitive:
+		return primitiveProtoType(a.prim) == primitiveProtoType(b.prim)
+	case complexKindStruct:
+		if len(a.fields) != len(b.fields) {
+			return false
+		}
+		for i := range a.fields {
+			fa, fb := a.fields[i], b.fields[i]
+			if fa.name != fb.name || fieldLabel(fa) != fieldLabel(fb) ||
+				!sameDescriptorShape(fa.typ, fb.typ) {
+				return false
+			}
+		}
+		return true
+	case complexKindArray:
+		return sameDescriptorShape(a.elem, b.elem)
+	case complexKindMap:
+		return sameDescriptorShape(a.key, b.key) && sameDescriptorShape(a.value, b.value)
+	}
+	return false
+}
+
+// fieldLabel returns the label generateStructMessage gives a struct field.
+func fieldLabel(f structField) descriptorpb.FieldDescriptorProto_Label {
+	return labelFor(f.nullable, f.typ.kind == complexKindArray || f.typ.kind == complexKindMap)
 }
 
 func generateStructMessage(messageName string, fields []structField) (*descriptorpb.DescriptorProto, error) {

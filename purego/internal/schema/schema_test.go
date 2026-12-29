@@ -185,10 +185,10 @@ func TestDescriptorFromUCColumns_ReservesMapEntryNamesBeforeStructNames(t *testi
 // entry is the same. The null flags do not change the entry, so a difference
 // in them, also inside the map values, still shares it.
 func TestDescriptorFromUCColumns_SharesCompatibleMapEntryNameCollision(t *testing.T) {
-	structValue := func(containsNull bool) string {
+	structValue := func(containsNull, nullable bool) string {
 		return fmt.Sprintf(`{"type":"map","keyType":"string","valueType":{"type":"struct","fields":[`+
-			`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":%t},"nullable":true}]},`+
-			`"valueContainsNull":false}`, containsNull)
+			`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":%t},"nullable":%t}]},`+
+			`"valueContainsNull":false}`, containsNull, nullable)
 	}
 	for _, tc := range []struct {
 		name         string
@@ -204,7 +204,15 @@ func TestDescriptorFromUCColumns_SharesCompatibleMapEntryNameCollision(t *testin
 			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
 			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true}`,
 		},
-		{"different containsNull inside the values", structValue(false), structValue(true)},
+		{"different containsNull inside the values", structValue(false, true), structValue(true, true)},
+		// An array field is repeated whether or not it is nullable.
+		{"different nullable on an array inside the values", structValue(false, true), structValue(false, false)},
+		// LONG and TIMESTAMP values are both int64 in the descriptor.
+		{
+			"same protobuf value type",
+			`{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"timestamp","valueContainsNull":false}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			desc, err := DescriptorFromUCColumns([]UcColumn{
@@ -232,24 +240,34 @@ func TestDescriptorFromUCColumns_SharesCompatibleMapEntryNameCollision(t *testin
 }
 
 func TestDescriptorFromUCColumns_RejectsIncompatibleMapEntryNameCollision(t *testing.T) {
-	_, err := DescriptorFromUCColumns([]UcColumn{
+	structValue := func(nullable bool) string {
+		return fmt.Sprintf(`{"type":"map","keyType":"string","valueType":{"type":"struct","fields":[`+
+			`{"name":"id","type":"long","nullable":%t}]},"valueContainsNull":false}`, nullable)
+	}
+	for _, tc := range []struct {
+		name         string
+		first, other string
+	}{
 		{
-			Name:     "a_b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
-			Position: 0,
+			"different value types",
+			`{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false}`,
+			`{"type":"map","keyType":"string","valueType":"string","valueContainsNull":false}`,
 		},
-		{
-			Name:     "a__b",
-			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"string","valueContainsNull":false}`,
-			Position: 1,
-		},
-	}, "Message")
-	if err == nil ||
-		!strings.Contains(err.Error(), `"a_b"`) ||
-		!strings.Contains(err.Error(), `"a__b"`) {
-		t.Fatalf("collision error = %v, want both map field names", err)
+		// A nullable scalar field is optional, a non-nullable one is required.
+		{"different nullable on a scalar inside the values", structValue(true), structValue(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DescriptorFromUCColumns([]UcColumn{
+				{Name: "a_b", TypeName: "MAP", TypeJSON: tc.first, Position: 0},
+				{Name: "a__b", TypeName: "MAP", TypeJSON: tc.other, Position: 1},
+			}, "Message")
+			if err == nil ||
+				!strings.Contains(err.Error(), `incompatible protobuf entries named "ABEntry"`) ||
+				!strings.Contains(err.Error(), `"a_b"`) ||
+				!strings.Contains(err.Error(), `"a__b"`) {
+				t.Fatalf("collision error = %v, want both map field names", err)
+			}
+		})
 	}
 }
 
