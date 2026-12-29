@@ -1912,6 +1912,19 @@ pub(crate) fn write_null_callback(result: *mut CResult) {
     );
 }
 
+/// Calls a caller's `free_user_data` hook. A panic in it is caught and logged,
+/// because unwinding across the FFI boundary is undefined behavior. `owner`
+/// names the caller in the log line.
+pub(crate) fn release_user_data(
+    user_data: *mut std::ffi::c_void,
+    free: HeadersProviderFreeCallback,
+    owner: &str,
+) {
+    if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+        tracing::error!("{owner} free_user_data callback panicked; contained at FFI boundary");
+    }
+}
+
 /// Returns a create's required callback. On NULL it frees `user_data`, which the
 /// create owns from the moment it is called, and writes a non-retryable
 /// `ZEROBUS_ERROR_INVALID_POINTER` error.
@@ -1924,10 +1937,7 @@ pub(crate) fn require_callback<F>(
 ) -> Option<F> {
     if callback.is_none() {
         if let Some(free) = free_user_data {
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!("free_user_data callback panicked; contained at FFI boundary");
-            }
+            release_user_data(user_data, free, "create");
         }
         write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
     }

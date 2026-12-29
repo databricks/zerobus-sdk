@@ -122,16 +122,10 @@ pub(crate) enum StreamCreateAuth {
 // checks the result buffer. Providers take the free hook when constructed.
 pub(crate) struct StreamAuthOwner(CStreamAuth);
 
-fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
-    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
-        tracing::error!("stream auth free callback panicked; contained at FFI boundary");
-    }
-}
-
 impl Drop for StreamAuthOwner {
     fn drop(&mut self) {
         if let Some(free) = self.0.free_user_data.take() {
-            free_stream_auth_user_data(free, self.0.user_data);
+            release_user_data(self.0.user_data, free, "stream auth");
         }
     }
 }
@@ -154,7 +148,7 @@ impl StreamAuthOwner {
                             .cast::<Option<HeadersProviderFreeCallback>>()
                             .read_unaligned();
                         if let Some(free) = free {
-                            free_stream_auth_user_data(free, user_data);
+                            release_user_data(user_data, free, "stream auth");
                         }
                     }
                 }
