@@ -101,12 +101,19 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		fetchTimeout = defaultDynamicSchemaFetchTimeout
 	}
 	closeCtx, signalClose := context.WithCancel(context.Background())
+	var cacheOpts []auth.CacheOption
+	if cfg.tokenCacheEnabledSet {
+		cacheOpts = append(cacheOpts, auth.CacheEnabled(cfg.tokenCacheEnabled))
+	}
+	if cfg.tokenRefreshBufferSet {
+		cacheOpts = append(cacheOpts, auth.CacheRefreshBuffer(cfg.tokenRefreshBuffer))
+	}
 	return &SDK{
 		zerobusEndpoint:           strings.TrimSpace(zerobusEndpoint),
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
 		conn:                      conn,
 		connectionPerStream:       cfg.connectionPerStream,
-		tokenCache:                auth.NewSharedTokenCache(),
+		tokenCache:                auth.NewSharedTokenCache(cacheOpts...),
 		httpClient:                cfg.httpClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
 		streams:                   make(map[*Stream]struct{}),
@@ -140,6 +147,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 	target, err := grpcTarget(zerobusEndpoint)
 	if err != nil {
+		return nil, &Error{Op: "New", cause: err, retryable: false}
+	}
+	if err := validateTokenRefreshBuffer(cfg); err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
 
@@ -505,27 +515,49 @@ func validateApplicationName(name string) error {
 	if !utf8.ValidString(name) {
 		return fmt.Errorf("application name must be valid UTF-8")
 	}
-	for i := 0; i < len(name); i++ {
-		b := name[i]
-		if b != '\t' && (b < 0x20 || b == 0x7f || b > 0x7e) {
-			return fmt.Errorf("application name contains invalid user-agent characters")
+	return validateUserAgentField(name, "application name", true)
+}
+
+func validateSDKIdentifier(id string) error {
+	return validateUserAgentField(id, "sdk_identifier", false)
+}
+
+func validateUserAgentField(value, field string, allowTab bool) error {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if !(allowTab && b == '\t') && (b < 0x20 || b == 0x7f || b > 0x7e) {
+			return fmt.Errorf("%s contains invalid user-agent characters", field)
 		}
 	}
 	return nil
 }
 
-// userAgent validates the producer id and application name from cfg and
-// returns the user-agent value the SDK sends.
+func validateTokenRefreshBuffer(cfg sdkConfig) error {
+	if cfg.tokenRefreshBufferSet && cfg.tokenRefreshBuffer < 0 {
+		return fmt.Errorf("token_refresh_buffer must be at least 0s")
+	}
+	return nil
+}
+
+// userAgent validates the SDK identifier, producer id and application name from
+// cfg and returns the user-agent value the SDK sends.
 func userAgent(cfg sdkConfig) (string, error) {
 	name := strings.TrimSpace(cfg.applicationName)
 	if err := validateApplicationName(name); err != nil {
+		return "", err
+	}
+	if err := validateSDKIdentifier(cfg.sdkIdentifier); err != nil {
 		return "", err
 	}
 	producerID := strings.TrimSpace(cfg.producerID)
 	if err := validateProducerID(producerID); err != nil {
 		return "", err
 	}
-	ua := userAgentPrefix
+	sdkIdentifier := userAgentPrefix
+	if cfg.sdkIdentifier != "" {
+		sdkIdentifier = cfg.sdkIdentifier
+	}
+	ua := sdkIdentifier
 	if producerID != "" {
 		ua = ua + " producer/" + producerID
 	}

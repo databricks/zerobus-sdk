@@ -108,9 +108,9 @@ func WithTokenCacheEnabled(enabled bool) OAuthOption {
 }
 
 // WithRefreshBuffer sets the lead time before expiry at which the provider's own
-// cache proactively re-mints a token. Defaults to 5 minutes; a non-positive
-// value is ignored. Ignored when a shared cache is installed via
-// [WithSharedTokenCache].
+// cache proactively re-mints a token. Defaults to 5 minutes; zero disables
+// proactive refresh. Negative values are ignored. Ignored when a shared cache is
+// installed via [WithSharedTokenCache].
 func WithRefreshBuffer(d time.Duration) OAuthOption {
 	return func(p *OAuthTokenProvider) {
 		p.cacheOpts = append(p.cacheOpts, CacheRefreshBuffer(d))

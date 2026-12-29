@@ -23,3 +23,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `WithTokenCacheEnabled` to control the built-in OAuth token cache.
+- Add `WithTokenRefreshBuffer` to set the built-in OAuth token refresh buffer.
+- Add `WithSDKIdentifier` to override the SDK prefix in the gRPC user-agent.

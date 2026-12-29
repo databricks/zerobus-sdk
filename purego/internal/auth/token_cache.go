@@ -177,11 +177,11 @@ func CacheEnabled(enabled bool) CacheOption {
 }
 
 // CacheRefreshBuffer sets the lead time before a token's expiry at which it is
-// proactively re-minted; it defaults to 5 minutes. A non-positive value is
-// ignored so the default holds.
+// proactively re-minted; it defaults to 5 minutes. Zero disables proactive
+// refresh. Negative values are ignored.
 func CacheRefreshBuffer(d time.Duration) CacheOption {
 	return func(c *tokenCache) {
-		if d > 0 {
+		if d >= 0 {
 			c.refreshBuffer = d
 		}
 	}

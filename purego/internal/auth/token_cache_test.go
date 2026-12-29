@@ -1096,10 +1096,25 @@ func TestTokenCacheRefreshExpiredMintServesExistingCachedToken(t *testing.T) {
 	}
 }
 
-func TestTokenCacheNonPositiveRefreshBufferKeepsDefault(t *testing.T) {
-	c := newTokenCache(CacheRefreshBuffer(-1))
-	if c.refreshBuffer != defaultRefreshBuffer {
-		t.Fatalf("non-positive buffer should be ignored, got %v", c.refreshBuffer)
+func TestTokenCacheZeroRefreshBufferDisablesProactiveRefresh(t *testing.T) {
+	c := newTokenCache(CacheRefreshBuffer(0))
+	if c.refreshBuffer != 0 {
+		t.Fatalf("zero refresh buffer = %v, want 0", c.refreshBuffer)
+	}
+
+	mintedAt := time.Now()
+	cached := newCachedToken("tok", time.Hour, c.refreshBuffer, mintedAt)
+	if !cached.refreshAt.Equal(cached.expiresAt) {
+		t.Fatalf("zero buffer refreshAt = %v, want expiry %v", cached.refreshAt, cached.expiresAt)
+	}
+}
+
+func TestTokenCacheNegativeRefreshBufferKeepsDefault(t *testing.T) {
+	if c := newTokenCache(); c.refreshBuffer != defaultRefreshBuffer {
+		t.Fatalf("unset refresh buffer = %v, want default %v", c.refreshBuffer, defaultRefreshBuffer)
+	}
+	if c := newTokenCache(CacheRefreshBuffer(-1)); c.refreshBuffer != defaultRefreshBuffer {
+		t.Fatalf("negative refresh buffer should be ignored internally, got %v", c.refreshBuffer)
 	}
 }
 

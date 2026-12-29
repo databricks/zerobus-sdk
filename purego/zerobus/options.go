@@ -15,6 +15,11 @@ type Option func(*sdkConfig)
 type sdkConfig struct {
 	applicationName           string
 	producerID                string
+	sdkIdentifier             string
+	tokenCacheEnabled         bool
+	tokenCacheEnabledSet      bool
+	tokenRefreshBuffer        time.Duration
+	tokenRefreshBufferSet     bool
 	tlsConfig                 *tls.Config
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
@@ -31,8 +36,8 @@ func defaultSDKConfig() sdkConfig {
 // to the gRPC user-agent header. Leading and trailing whitespace is trimmed and
 // blank names are ignored. Names must be valid ASCII user-agent values; invalid
 // UTF-8, control characters, and DEL cause New to fail. The SDK's part of the
-// value is "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go
-// adds its own token after it.
+// value is "<sdk_identifier>[ producer/<id>][ <name>]"; by default the identifier
+// is "zerobus-sdk-go-purego/<version>". grpc-go adds its own token after it.
 func WithApplicationName(name string) Option {
 	return func(c *sdkConfig) { c.applicationName = name }
 }
@@ -42,9 +47,9 @@ func WithApplicationName(name string) Option {
 // software and its version (for example "my-app/1.0"), the producer id is a
 // stable name for the writer, with no version. The SDK sends it as a
 // producer/<id> token in the gRPC user-agent header, right after the SDK
-// prefix. The SDK's part of the value is
-// "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go adds its
-// own token after it.
+// identifier. The SDK's part of the value is
+// "<sdk_identifier>[ producer/<id>][ <name>]"; by default the identifier is
+// "zerobus-sdk-go-purego/<version>". grpc-go adds its own token after it.
 //
 // Leading and trailing whitespace is trimmed; a blank id means no producer id,
 // and the last WithProducerID wins. After trimming, the id must be at most 128
@@ -54,6 +59,40 @@ func WithApplicationName(name string) Option {
 // A user-agent value returned by a HeadersProvider is not sent.
 func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
+}
+
+// WithSDKIdentifier replaces the SDK prefix in the gRPC user-agent header.
+// An empty identifier keeps the default prefix. The identifier must contain
+// only printable ASCII characters; otherwise New returns a non-retryable error.
+func WithSDKIdentifier(id string) Option {
+	return func(c *sdkConfig) { c.sdkIdentifier = id }
+}
+
+// WithTokenCacheEnabled enables or disables the shared token cache. Caching is
+// enabled by default. This option applies only to the built-in OAuth client
+// credentials path used by CreateStream and NewUnaryClient. The cache is shared
+// by streams and unary clients from one SDK. CreateStreamWithProvider and PAT
+// authentication manage their own tokens.
+func WithTokenCacheEnabled(enabled bool) Option {
+	return func(c *sdkConfig) {
+		c.tokenCacheEnabled = enabled
+		c.tokenCacheEnabledSet = true
+	}
+}
+
+// WithTokenRefreshBuffer sets how long before expiry a cached token is
+// proactively refreshed. The default is 5 minutes, and the buffer is capped at
+// half of the token lifetime. Zero disables proactive refresh but still
+// refreshes at expiry. The minimum is 0. This option applies only to the
+// built-in OAuth client credentials path used by CreateStream and
+// NewUnaryClient. The cache is shared by streams and unary clients from one
+// SDK. CreateStreamWithProvider and PAT authentication manage their own tokens.
+// Negative values make New fail with a non-retryable error.
+func WithTokenRefreshBuffer(d time.Duration) Option {
+	return func(c *sdkConfig) {
+		c.tokenRefreshBuffer = d
+		c.tokenRefreshBufferSet = true
+	}
 }
 
 // WithTLSConfig replaces the default system-root TLS configuration.

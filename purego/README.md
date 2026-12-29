@@ -93,7 +93,9 @@ adds its own token after it. The id is trimmed; a blank id means no producer id,
 and the last `WithProducerID` wins. A trimmed id longer than 128 bytes, or with
 a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``, makes
 `New` return a non-retryable error. A `user-agent` value returned by a
-`HeadersProvider` is not sent.
+`HeadersProvider` is not sent. Pass `WithSDKIdentifier` to replace the default
+`zerobus-sdk-go-purego/<version>` prefix; an empty identifier keeps the default.
+The identifier must contain printable ASCII characters.
 
 ## Authentication
 
@@ -107,6 +109,15 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
+
+The built-in OAuth client-credentials path shares a token cache across streams
+and unary clients from one SDK. Caching is enabled by default, with a 5-minute
+refresh buffer, capped at half of the token lifetime. Use
+`WithTokenCacheEnabled` to turn caching off, or `WithTokenRefreshBuffer` to
+change the buffer; zero refreshes only at expiry. These options do not affect
+`CreateStreamWithProvider` or PAT authentication, which manage their own tokens.
+A negative refresh buffer makes SDK construction fail with a non-retryable
+error.
 
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
