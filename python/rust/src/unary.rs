@@ -8,7 +8,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyBool;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
-use tokio::runtime::Runtime;
 
 use databricks_zerobus_ingest_sdk::stream_options::defaults;
 use databricks_zerobus_ingest_sdk::{UnaryClient as RustUnaryClient, UnaryClientBuilder};
@@ -17,6 +16,7 @@ use crate::auth::{HeadersProviderWrapper, IdpSupplier};
 use crate::common::{
     extract_record_payload, extract_record_payloads, map_error, RecordFormat, RecordType,
 };
+use crate::sync_wrapper::OwnedRuntime;
 
 /// `RecordType.JSON`; unary clients accept no other explicit format.
 const RECORD_TYPE_JSON: i32 = 2;
@@ -321,7 +321,7 @@ fn prepare_unary_client(
 pub(crate) fn build_unary_client(
     py: Python<'_>,
     sdk: Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusSdk>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     table_name: String,
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
@@ -365,7 +365,7 @@ pub(crate) fn build_unary_client_async<'py>(
 #[pyclass]
 pub struct UnaryClient {
     inner: Arc<RustUnaryClient>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     /// For a federated or headers-provider client, the strong reference to the
     /// callback holder (the native side holds only a weak one), visible to the
     /// cyclic GC.

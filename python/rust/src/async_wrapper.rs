@@ -135,12 +135,9 @@ impl ZerobusStream {
     ) -> PyResult<Bound<'py, PyAny>> {
         let record_payload = extract_record_payload(payload, self.format)?;
         let stream_clone = self.inner.clone();
-        // Carry a strong reference to the callback holder (IdP callback or headers
-        // provider) through both the enqueue and the returned ack future. Like the native
-        // stream Arc, the returned awaitable outlives this call, and a recovery
-        // driven by `wait_for_offset` may need to mint a fresh token; keeping the
-        // holder alive means the callback stays reachable even if the caller
-        // has released the Python stream before awaiting.
+        // Carry the callback holder (IdP callback or headers provider) through the
+        // enqueue and ack future, which may outlive the Python stream. Recovery
+        // during `wait_for_offset` may need fresh headers or a fresh IdP token.
         let auth_holder = self.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
         // Stage 1: enqueue, get offset. Stage 2: lazy wait_for_offset.
@@ -155,9 +152,7 @@ impl ZerobusStream {
 
             let stream_for_ack = stream_clone.clone();
             let wait_future = async move {
-                // Held for the whole ack wait so a recovery-driven mint can still
-                // resolve the native side's weak reference; dropped when the ack
-                // future completes.
+                // Keep the native side's weak reference valid until the ack completes.
                 let _auth_holder = auth_holder;
                 let stream_guard = stream_for_ack.read().await;
                 stream_guard

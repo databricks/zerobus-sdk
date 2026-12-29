@@ -17,6 +17,7 @@ use databricks_zerobus_ingest_sdk::{
 
 use crate::auth::HeadersProviderWrapper;
 use crate::common::{fmt_create_retries, map_error};
+use crate::sync_wrapper::OwnedRuntime;
 
 // =============================================================================
 // IPC HELPERS
@@ -333,7 +334,7 @@ impl ArrowStreamConfigurationOptions {
 #[pyclass]
 pub struct ZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
-    pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    pub(crate) runtime: Arc<OwnedRuntime>,
     /// For a headers-provider stream, the strong reference to the provider's
     /// holder (the native side holds only a weak one), visible to the cyclic GC.
     /// `None` for OAuth streams.
@@ -609,7 +610,7 @@ fn build_arrow_builder<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn create_arrow_stream_sync(
     sdk: &Arc<RwLock<RustSdk>>,
-    runtime: &Arc<tokio::runtime::Runtime>,
+    runtime: &Arc<OwnedRuntime>,
     py: Python,
     table_name: String,
     schema_ipc_bytes: &[u8],
@@ -649,7 +650,7 @@ pub fn create_arrow_stream_sync(
 /// Create an Arrow stream with headers provider (sync helper).
 pub fn create_arrow_stream_with_headers_provider_sync(
     sdk: &Arc<RwLock<RustSdk>>,
-    runtime: &Arc<tokio::runtime::Runtime>,
+    runtime: &Arc<OwnedRuntime>,
     py: Python,
     table_name: String,
     schema_ipc_bytes: &[u8],
@@ -690,7 +691,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
 /// Recreate an Arrow stream from a closed stream (sync helper).
 pub fn recreate_arrow_stream_sync(
     sdk: &Arc<RwLock<RustSdk>>,
-    runtime: &Arc<tokio::runtime::Runtime>,
+    runtime: &Arc<OwnedRuntime>,
     py: Python,
     old_stream: &ZerobusArrowStream,
 ) -> PyResult<ZerobusArrowStream> {

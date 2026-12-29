@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -20,6 +21,25 @@ use crate::common::{
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
+
+pub(crate) struct OwnedRuntime(Option<Runtime>);
+
+impl Deref for OwnedRuntime {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("runtime exists until drop")
+    }
+}
+
+impl Drop for OwnedRuntime {
+    fn drop(&mut self) {
+        // A worker may be waiting for the GIL held by the thread dropping the runtime.
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
 
 // =============================================================================
 // STREAM-BUILDER HELPERS
@@ -49,7 +69,7 @@ fn apply_table_and_format<'a>(
 #[pyclass]
 pub struct RecordAcknowledgment {
     stream: Arc<RwLock<RustStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     offset: i64,
     done: bool,
     /// For a federated or headers-provider stream, a strong reference to the
@@ -57,8 +77,8 @@ pub struct RecordAcknowledgment {
     /// from the originating `ZerobusStream`. The acknowledgment keeps the native
     /// stream alive (via `stream` above) even after the caller releases the Python
     /// stream, so it must also keep the callback reachable: `wait_for_ack` can
-    /// drive a recovery that needs fresh headers. Exposed to the cyclic GC via
-    /// `__traverse__`/`__clear__` so an `owner -> acknowledgment -> holder ->
+    /// drive a recovery that needs fresh headers or a fresh IdP token. Exposed to
+    /// the cyclic GC via `__traverse__`/`__clear__` so an `owner -> acknowledgment -> holder ->
     /// callback -> owner` cycle stays collectable. `None` for OAuth and PAT
     /// streams.
     auth_holder: Option<Py<PyAny>>,
@@ -116,7 +136,7 @@ impl RecordAcknowledgment {
 #[pyclass]
 pub struct ZerobusStream {
     inner: Arc<RwLock<RustStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     format: RecordFormat,
     /// For a federated or headers-provider stream, a strong reference to the
     /// callback holder (`IdpCallbackHolder` or `HeadersProviderHolder`; the
@@ -174,9 +194,10 @@ impl ZerobusStream {
             offset,
             done: false,
             // Carry the callback holder (IdP callback or headers provider) so the
-            // acknowledgment keeps it reachable for as long as it owns the native stream: `wait_for_ack` may
-            // drive a recovery whose token mint needs a fresh IdP token, even after
-            // the caller has released the Python stream.
+            // acknowledgment keeps it reachable for as long as it owns the native
+            // stream: `wait_for_ack` may drive a recovery that needs fresh headers
+            // or a fresh IdP token, even after the caller has released the Python
+            // stream.
             auth_holder: self.auth_holder.as_ref().map(|h| h.clone_ref(py)),
         })
     }
@@ -344,7 +365,7 @@ impl ZerobusStream {
 #[pyclass(name = "PersistentStream")]
 pub struct PersistentStream {
     inner: Arc<RwLock<RustPersistentStream>>,
-    runtime: Arc<Runtime>,
+    runtime: Arc<OwnedRuntime>,
     format: RecordFormat,
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
@@ -482,7 +503,7 @@ impl PersistentStream {
 #[pyclass]
 pub struct ZerobusSdk {
     pub(crate) inner: Arc<RwLock<RustSdk>>,
-    pub(crate) runtime: Arc<Runtime>,
+    pub(crate) runtime: Arc<OwnedRuntime>,
 }
 
 #[pymethods]
@@ -498,7 +519,7 @@ impl ZerobusSdk {
         no_tls: bool,
         producer_id: Option<Bound<'_, PyString>>,
     ) -> PyResult<Self> {
-        let runtime = Arc::new(
+        let runtime = Arc::new(OwnedRuntime(Some(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -508,7 +529,7 @@ impl ZerobusSdk {
                         e
                     ))
                 })?,
-        );
+        )));
 
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
