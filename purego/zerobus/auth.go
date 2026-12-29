@@ -75,7 +75,7 @@ func (s *SDK) resolveAuth(op string, a Auth) (HeadersProvider, error) {
 		provider, err = auth.NewOAuthHeadersProvider(a.clientID, *a.clientSecret, s.zerobusEndpoint, s.ucEndpoint, s.oauthOptions()...)
 	case federatedAuth:
 		if err = a.validate(); err == nil {
-			provider, err = auth.NewFederatedHeadersProvider(a.supplier, a.clientID, a.identity,
+			provider, err = auth.NewFederatedHeadersProvider(*a.supplier, a.workloadClientID(), a.identity,
 				s.zerobusEndpoint, s.ucEndpoint, s.oauthOptions()...)
 		}
 	case headersAuth:

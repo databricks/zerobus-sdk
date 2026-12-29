@@ -16,7 +16,7 @@ func TestAuthFormatting(t *testing.T) {
 	oauth := zerobus.OAuth("client", secret)
 	// A value-type provider: fmt prints its fields unless Headers hides it.
 	headers := zerobus.Headers(secretHeaders{token: secret})
-	federated := zerobus.Federated(func(context.Context) (string, error) { return secret, nil })
+	federated := zerobus.Federated(idpToken(secret), zerobus.WithClientID(secret))
 	for _, values := range [][]any{
 		{oauth, struct{ auth zerobus.Auth }{oauth}, struct{ Auth zerobus.Auth }{oauth}},
 		{headers, struct{ auth zerobus.Auth }{headers}, struct{ Auth zerobus.Auth }{headers}},

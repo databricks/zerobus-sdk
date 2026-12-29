@@ -18,13 +18,16 @@ type FederatedOption func(*federatedAuth)
 // empty ID makes stream and unary client creation fail.
 func WithClientID(id string) FederatedOption {
 	id = strings.TrimSpace(id)
-	return func(a *federatedAuth) { a.clientID, a.hasClientID = id, true }
+	return func(a *federatedAuth) { a.clientID = &id }
 }
 
+// The supplier and the client ID are behind pointers so that fmt cannot print
+// them when an Auth is an unexported field of another struct, where Format is
+// not called.
 type federatedAuth struct {
-	supplier    func(ctx context.Context) (string, error)
-	clientID    string
-	hasClientID bool
+	supplier *func(ctx context.Context) (string, error)
+	// clientID is nil for account-level federation.
+	clientID *string
 	// identity partitions the token cache for account-level federation.
 	identity string
 }
@@ -67,7 +70,7 @@ var federatedIdentities atomic.Uint64
 // failure. A panic in supplier is recovered and is a permanent failure.
 func Federated(supplier func(ctx context.Context) (string, error), opts ...FederatedOption) Auth {
 	a := federatedAuth{
-		supplier: supplier,
+		supplier: &supplier,
 		identity: strconv.FormatUint(federatedIdentities.Add(1), 10),
 	}
 	for _, opt := range opts {
@@ -79,11 +82,20 @@ func Federated(supplier func(ctx context.Context) (string, error), opts ...Feder
 }
 
 func (a federatedAuth) validate() error {
-	if a.supplier == nil {
+	if a.supplier == nil || *a.supplier == nil {
 		return errors.New("IdP token supplier is required")
 	}
-	if a.hasClientID && a.clientID == "" {
+	if a.clientID != nil && *a.clientID == "" {
 		return errors.New("federated client ID must not be empty")
 	}
 	return nil
+}
+
+// workloadClientID returns the workload identity client ID, or "" for
+// account-level federation.
+func (a federatedAuth) workloadClientID() string {
+	if a.clientID == nil {
+		return ""
+	}
+	return *a.clientID
 }
