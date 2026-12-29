@@ -958,7 +958,8 @@ calls raise `NonRetriableException`, because they can wait:
 
 `zerobus.get_token()` works from a callback, but it blocks the callback thread for
 the whole token request. While it waits, the stream's later callbacks wait too, and
-it holds a runtime thread that the SDK's other streams use.
+their acks queue up in memory with no limit (the stream's in-flight limit does not
+cap them). It also holds a runtime thread that the SDK's other streams use.
 
 To write records from a callback, hand them to the thread that owns the stream, for
 example through a `queue.Queue`. In async code, hand them to the event loop with

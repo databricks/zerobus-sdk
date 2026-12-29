@@ -55,6 +55,8 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(token::get_token, m)?)?;
     #[cfg(feature = "testing")]
     m.add_function(wrap_pyfunction!(runtime::_run_ack_callback, m)?)?;
+    #[cfg(feature = "testing")]
+    m.add_function(wrap_pyfunction!(runtime::_block_on_noop, m)?)?;
 
     let sys_modules = py.import("sys")?.getattr("modules")?;
 

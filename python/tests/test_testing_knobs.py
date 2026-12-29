@@ -161,6 +161,7 @@ class TestCallbackGuard:
         calls = (
             lambda: sdk.create_stream(table_properties=_props(), options=options, _no_auth=True),
             lambda: sdk.create_unary_client("cat.sch.tbl", OAuthCredentials("id", "secret")),
+            lambda: core._block_on_noop(sdk._inner),
         )
         errors = []
 
@@ -181,4 +182,4 @@ class TestCallbackGuard:
                 self._check()
 
         core._run_ack_callback(Callback(), 1, "error")
-        assert errors == [("NonRetriableException", BLOCKING_CALL_IN_CALLBACK_MESSAGE)] * 4
+        assert errors == [("NonRetriableException", BLOCKING_CALL_IN_CALLBACK_MESSAGE)] * 6

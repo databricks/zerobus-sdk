@@ -102,6 +102,18 @@ pub(crate) fn _run_ack_callback(
     .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }
 
+/// TESTING ONLY: runs a no-op future through [`block_on`] on `sdk`'s runtime, so
+/// Python tests can reach its guard from a callback.
+#[cfg(feature = "testing")]
+#[pyfunction]
+pub(crate) fn _block_on_noop(
+    py: Python<'_>,
+    sdk: PyRef<'_, crate::sync_wrapper::ZerobusSdk>,
+) -> PyResult<()> {
+    let runtime = sdk.runtime.clone();
+    py.detach(|| block_on(&runtime, async { Ok(()) }))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};

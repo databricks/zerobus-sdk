@@ -72,16 +72,18 @@ class AckCallback:
     ``ingest_record_offset()`` (it can wait for queue space); ``wait_for_offset()``,
     ``wait_for_ack()``, ``flush()``, ``close()``, ``get_unacked_records()`` and
     ``get_unacked_batches()``; creating or recreating a stream or unary client, and
-    unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()`` works,
-    but it blocks the callback thread for the whole token request. While it waits,
-    the stream's later callbacks wait too, and it holds a runtime thread that the
-    SDK's other streams use. To write records from a callback, hand them to
-    the thread that owns the stream, for example through a ``queue.Queue``. In async
-    code, hand them to the event loop with ``loop.call_soon_threadsafe()`` or
-    ``asyncio.run_coroutine_threadsafe()``. Getters such as ``is_closed`` and
-    ``stream_id`` work. ``ingest_record_nowait()`` and ``ingest_records_nowait()`` also
-    work, but they drop enqueue errors, and ``flush()`` can return before they queue
-    the record, so a record can be lost with no error.
+    unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()``
+    works, but it blocks the callback thread for the whole token request. While it
+    waits, the stream's later callbacks wait too, and their acks queue up in memory
+    with no limit (the stream's in-flight limit does not cap them). It also holds a
+    runtime thread that the SDK's other streams use. To write records from a
+    callback, hand them to the thread that owns the stream, for example through a
+    ``queue.Queue``. In async code, hand them to the event loop with
+    ``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
+    Getters such as ``is_closed`` and ``stream_id`` work. ``ingest_record_nowait()``
+    and ``ingest_records_nowait()`` also work, but they drop enqueue errors, and
+    ``flush()`` can return before they queue the record, so a record can be lost
+    with no error.
 
     Example:
         class MyCallback(AckCallback):
@@ -381,6 +383,11 @@ def _run_ack_callback(callback: AckCallback, offset: int, error_message: str) ->
     """TESTING ONLY: calls ``callback.on_ack(offset)`` and then
     ``callback.on_error(offset, error_message)`` on an SDK thread, the way a stream
     does. Present only in a wheel built with ``--features testing``."""
+    ...
+
+def _block_on_noop(sdk: sync.ZerobusSdk) -> None:
+    """TESTING ONLY: blocks on a no-op future on ``sdk``'s runtime, the way a sync
+    call does. Present only in a wheel built with ``--features testing``."""
     ...
 
 # =============================================================================
