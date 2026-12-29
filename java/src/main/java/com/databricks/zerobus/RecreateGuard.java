@@ -39,6 +39,9 @@ final class RecreateGuard {
   private synchronized void complete(Claim claim) {
     if (activeClaim == claim && state == State.REPLAYING) {
       state = State.CONSUMED;
+      // The claim's future holds the new stream; a caller that keeps this stream must not keep
+      // every later replacement reachable through it.
+      activeClaim = null;
     }
   }
 

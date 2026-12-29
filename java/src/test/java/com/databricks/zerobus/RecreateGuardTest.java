@@ -47,6 +47,22 @@ class RecreateGuardTest {
   }
 
   @Test
+  void releaseOrAbandonAfterCompleteKeepsTheGuardConsumed() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim claim = guard.tryClaim().getClaim();
+    CompletableFuture<Object> result = new CompletableFuture<>();
+    claim.track(result);
+
+    assertTrue(claim.startReplay());
+    claim.complete();
+    result.complete(new Object());
+    claim.release();
+    claim.abandon();
+
+    assertEquals(RecreateGuard.CONSUMED_MESSAGE, guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
   void claimDuringTheReplayFailsAsInProgress() {
     RecreateGuard guard = new RecreateGuard();
     RecreateGuard.Claim claim = guard.tryClaim().getClaim();
