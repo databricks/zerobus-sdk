@@ -17,6 +17,11 @@
   whose elements or values may be null (`containsNull` or `valueContainsNull`
   true).
 
+- `FetchProtoDescriptorFromUC` now accepts two map columns whose entries get
+  one protobuf name (such as `a_b` and `a__b`) when their types differ only in
+  null flags or in types that map to one protobuf type (such as `BIGINT` and
+  `TIMESTAMP`); the columns share the entry. Previously it rejected the schema.
+
 - JSON ingestion on a protobuf stream reads a `null` array or map field as
   empty, so `null`, an empty collection and an omitted field encode the same.
   Previously it rejected the record. A `null` array element or map value is
