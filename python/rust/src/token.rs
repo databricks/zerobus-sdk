@@ -60,9 +60,6 @@ pub fn get_token(
     client_secret: String,
     workspace_id: String,
 ) -> PyResult<RawToken> {
-    // The mint does not need the caller's runtime, but it still holds an
-    // AckCallback's SDK thread for the whole request.
-    crate::runtime::check_not_in_callback()?;
     py.detach(|| {
         block_on_mint(DefaultTokenFactory::get_token_with_expiry(
             &workspace_url,

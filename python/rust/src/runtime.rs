@@ -149,12 +149,6 @@ mod tests {
                 .unwrap();
             locals
                 .set_item(
-                    "get_token",
-                    pyo3::wrap_pyfunction!(crate::token::get_token, py).unwrap(),
-                )
-                .unwrap();
-            locals
-                .set_item(
                     "methods",
                     Py::new(
                         py,
@@ -179,8 +173,7 @@ class Callback(AckCallback):
     def _check(self):
         for call in (methods.flush, lambda: methods.wait_for_offset(1),
                      lambda: sdk.create_stream("id", "secret", props),
-                     lambda: sdk.create_unary_client("catalog.schema.table", client_id="id", client_secret="secret"),
-                     lambda: get_token("http://localhost", "catalog.schema.table", "id", "secret", "1")):
+                     lambda: sdk.create_unary_client("catalog.schema.table", client_id="id", client_secret="secret")):
             try:
                 call()
             except BaseException as error:
@@ -230,7 +223,7 @@ callback = Callback()
                         "NonRetriableException".to_string(),
                         EXPECTED_MESSAGE.to_string()
                     );
-                    10
+                    8
                 ]
             );
             let states: Vec<(bool, bool)> = locals

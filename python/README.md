@@ -951,17 +951,20 @@ Callbacks run on SDK threads, so do not block them. From a callback, these sync
 calls raise `NonRetriableException`, because they can wait:
 
 - ingests, including `ingest_record_offset()` (it can wait for queue space);
-- `wait_for_offset()`, `flush()`, `close()`, `get_unacked_records()` and
-  `get_unacked_batches()`;
+- `wait_for_offset()`, `wait_for_ack()`, `flush()`, `close()`,
+  `get_unacked_records()` and `get_unacked_batches()`;
 - creating or recreating a stream or unary client, and unary `ingest_record()` and
-  `ingest_records()`;
-- `zerobus.get_token()`.
+  `ingest_records()`.
 
-Calls that do not wait still work from a callback: `ingest_record_nowait()`,
-`ingest_records_nowait()`, and getters such as `is_closed` and `stream_id`. Hand
-blocking work to the thread that owns the stream, for example through a
-`queue.Queue`. In async code, hand it to the event loop with
-`loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`.
+`zerobus.get_token()` works from a callback, but it blocks the callback thread for
+the whole token request.
+
+To write records from a callback, hand them to the thread that owns the stream, for
+example through a `queue.Queue`. In async code, hand them to the event loop with
+`loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`. Getters such
+as `is_closed` and `stream_id` work from a callback. `ingest_record_nowait()` and
+`ingest_records_nowait()` also work, but they drop enqueue errors, and `flush()` can
+return before they queue the record, so a record can be lost with no error.
 
 ```python
 from zerobus.sdk.shared import AckCallback
