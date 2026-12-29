@@ -600,6 +600,339 @@ extern "C" fn spoil_inputs(user_data: *mut c_void) {
     inputs.counter.frees.fetch_add(1, Ordering::SeqCst);
 }
 
+struct FreeInAck {
+    mux: AtomicUsize,
+    events: std::sync::mpsc::Sender<(i32, bool)>,
+}
+
+extern "C" fn free_in_ack(_: i64, data: *mut c_void) {
+    let state = unsafe { &*data.cast::<FreeInAck>() };
+    let mux = state.mux.load(Ordering::SeqCst) as Mux;
+    let mut result = new_result();
+    let closed = zerobus_multiplexed_stream_close(mux, &mut result);
+    let code = result.error_code;
+    take_message(&mut result);
+    zerobus_multiplexed_stream_free(mux);
+    let _ = state.events.send((code, closed));
+}
+
+extern "C" fn free_in_ack_data(data: *mut c_void) {
+    let state = unsafe { Box::from_raw(data.cast::<FreeInAck>()) };
+    let _ = state.events.send((0, false));
+}
+
+/// Free from an ack callback does not wait for that callback itself.
+#[test]
+fn ack_callback_can_free_mux() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let data = Box::into_raw(Box::new(FreeInAck {
+        mux: AtomicUsize::new(0),
+        events: sender,
+    }));
+    let ack_callback = MuxAck {
+        on_ack: Some(free_in_ack),
+        on_error: None,
+        user_data: data.cast(),
+        free_user_data: Some(free_in_ack_data),
+    };
+    let f = Fixture::new(
+        "ffi.mux.free.in.ack",
+        vec![ack(0)],
+        1,
+        &json_options(),
+        ack_callback,
+    );
+    unsafe { (*data).mux.store(f.mux as usize, Ordering::SeqCst) };
+    ok("ingest", |r| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c"{}".as_ptr(), r)
+    });
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(120)).unwrap(),
+        (zerobus_ffi::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, false)
+    );
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(120)).unwrap(),
+        (0, false)
+    );
+    zerobus_sdk_free(f.sdk);
+}
+
+#[derive(Default)]
+struct NestedOrdinaryCreate {
+    sdk: usize,
+    nested: Mutex<Option<(usize, bool, i32)>>,
+}
+
+extern "C" fn create_ordinary_stream_in_headers(data: *mut c_void, out: *mut CHeaders) {
+    let state = unsafe { &*data.cast::<NestedOrdinaryCreate>() };
+    let options = json_options();
+    let mut result = new_result();
+    let stream = zerobus_ffi::zerobus_sdk_create_stream_with_headers_provider(
+        state.sdk as *mut CZerobusSdk,
+        c"ffi.mux.ordinary.headers.nested".as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        ptr::null_mut(),
+        None,
+        &options,
+        &mut result,
+    );
+    let completion = (stream as usize, result.success, result.error_code);
+    take_message(&mut result);
+    *state.nested.lock().unwrap() = Some(completion);
+    empty_headers(data, out);
+}
+
+/// A blocking create from an ordinary headers provider still works.
+#[test]
+fn ordinary_headers_callback_can_create_stream() {
+    let (_runtime, _server, url) = start_server();
+    let sdk = create_sdk(&url);
+    let state = Box::leak(Box::new(NestedOrdinaryCreate {
+        sdk: sdk as usize,
+        nested: Mutex::new(None),
+    }));
+    let options = json_options();
+    let outer = ok("ordinary outer create", |result| {
+        zerobus_ffi::zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            c"ffi.mux.ordinary.headers.outer".as_ptr(),
+            ptr::null(),
+            0,
+            create_ordinary_stream_in_headers,
+            state as *const NestedOrdinaryCreate as *mut c_void,
+            None,
+            &options,
+            result,
+        )
+    });
+    assert!(!outer.is_null());
+    let (nested, success, code) = state.nested.lock().unwrap().take().unwrap();
+    assert!(success, "nested create failed with error code {code}");
+    assert_ne!(nested, 0);
+    zerobus_ffi::zerobus_stream_free(nested as *mut zerobus_ffi::CZerobusStream);
+    zerobus_ffi::zerobus_stream_free(outer);
+    zerobus_sdk_free(sdk);
+}
+
+/// A sync create from the mux headers provider fails with the blocking-call
+/// error, through both the sync and the async mux create.
+#[test]
+fn mux_headers_callback_rejects_sync_create() {
+    let (_runtime, _server, url) = start_server();
+    let sdk = create_sdk(&url);
+    let state = Box::leak(Box::new(NestedOrdinaryCreate {
+        sdk: sdk as usize,
+        nested: Mutex::new(None),
+    }));
+    let mut auth = headers_auth(None);
+    auth.headers_callback = Some(create_ordinary_stream_in_headers);
+    auth.user_data = state as *const NestedOrdinaryCreate as *mut c_void;
+    let check_nested = |what: &str| {
+        let (nested, success, code) = state.nested.lock().unwrap().take().unwrap();
+        assert!(!success, "{what}: nested create succeeded");
+        assert_eq!(nested, 0, "{what}");
+        assert_eq!(
+            code,
+            zerobus_ffi::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK,
+            "{what}"
+        );
+    };
+
+    let mux = create_auth_mux(sdk, c"ffi.mux.headers.nested".as_ptr(), &auth);
+    check_nested("sync mux create");
+    close_ok(mux);
+    zerobus_multiplexed_stream_free(mux);
+
+    let options = json_options();
+    let (sender, receiver) = std::sync::mpsc::channel::<(usize, bool, i32)>();
+    let data = Box::into_raw(Box::new(sender)).cast();
+    assert!(ok("async mux create", |r| {
+        zerobus_sdk_create_multiplexed_stream_async(
+            sdk,
+            c"ffi.mux.headers.nested.async".as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            2,
+            &options,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+            Some(pat_create_complete),
+            data,
+            r,
+        )
+    }));
+    let (mux, success, _) = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert!(success);
+    check_nested("async mux create");
+    let mux = mux as Mux;
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
+struct CallbackRejectedMuxOps {
+    mux: AtomicUsize,
+    started: AtomicBool,
+    events: std::sync::mpsc::Sender<(bool, i32, bool, i32, usize)>,
+}
+
+extern "C" fn reject_mux_ops_in_ack(_: i64, data: *mut c_void) {
+    let state = unsafe { &*data.cast::<CallbackRejectedMuxOps>() };
+    if state.started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mux = state.mux.load(Ordering::SeqCst) as Mux;
+
+    let mut close_result = new_result();
+    let close_success = zerobus_multiplexed_stream_close(mux, &mut close_result);
+    let close_code = close_result.error_code;
+    take_message(&mut close_result);
+
+    let mut recovery_result = new_result();
+    let records = zerobus_multiplexed_stream_get_unacked_records(mux, &mut recovery_result);
+    let recovery_success = recovery_result.success;
+    let recovery_code = recovery_result.error_code;
+    let len = records.len;
+    zerobus_free_record_array(records);
+    take_message(&mut recovery_result);
+
+    let _ = state.events.send((
+        close_success,
+        close_code,
+        recovery_success,
+        recovery_code,
+        len,
+    ));
+}
+
+#[test]
+fn callback_rejected_close_and_recovery_leave_mux_open() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let state = Box::leak(Box::new(CallbackRejectedMuxOps {
+        mux: AtomicUsize::new(0),
+        started: AtomicBool::new(false),
+        events: sender,
+    }));
+    let f = Fixture::new(
+        "ffi.mux.rejected.close.recovery",
+        vec![ack(0), ack(1)],
+        1,
+        &json_options(),
+        MuxAck {
+            on_ack: Some(reject_mux_ops_in_ack),
+            on_error: None,
+            user_data: state as *const CallbackRejectedMuxOps as *mut c_void,
+            free_user_data: None,
+        },
+    );
+    state.mux.store(f.mux as usize, Ordering::SeqCst);
+
+    ok("first ingest", |result| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c"{}".as_ptr(), result)
+    });
+    let (close_success, close_code, recovery_success, recovery_code, len) =
+        receiver.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert!(!close_success);
+    assert_eq!(
+        close_code,
+        zerobus_ffi::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK
+    );
+    assert!(!recovery_success);
+    assert_eq!(
+        recovery_code,
+        zerobus_ffi::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK
+    );
+    assert_eq!(len, 0);
+    assert!(!zerobus_multiplexed_stream_is_closed(f.mux));
+
+    ok("ingest after rejected calls", |result| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c"{}".as_ptr(), result)
+    });
+    assert!(ok("flush after rejected calls", |result| {
+        zerobus_multiplexed_stream_flush(f.mux, result)
+    }));
+    assert_eq!(f.runtime.block_on(f.server.get_write_count()), 2);
+    close_ok(f.mux);
+    f.free();
+}
+
+struct CreateInFree {
+    sdk: usize,
+    sender: std::sync::mpsc::Sender<(usize, i32)>,
+}
+
+extern "C" fn create_in_free(data: *mut c_void) {
+    let state = unsafe { Box::from_raw(data.cast::<CreateInFree>()) };
+    let auth = headers_auth(None);
+    let options = json_options();
+    let mut result = new_result();
+    let mux = zerobus_sdk_create_multiplexed_stream(
+        state.sdk as *mut CZerobusSdk,
+        c"ffi.mux.create.in.free".as_ptr(),
+        ptr::null(),
+        0,
+        &auth,
+        1,
+        &options,
+        None,
+        None,
+        ptr::null_mut(),
+        None,
+        &mut result,
+    );
+    let code = result.error_code;
+    take_message(&mut result);
+    let _ = state.sender.send((mux as usize, code));
+}
+
+/// An auth free hook on the caller thread can still create a mux.
+#[test]
+fn free_callback_can_create_mux() {
+    let (_runtime, _server, url) = start_server();
+    let sdk = create_sdk(&url);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let data = Box::into_raw(Box::new(CreateInFree {
+        sdk: sdk as usize,
+        sender,
+    }))
+    .cast();
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::OAUTH;
+    auth.client_id = c"id".as_ptr();
+    auth.client_secret = c"secret".as_ptr();
+    auth.user_data = data;
+    auth.free_user_data = Some(create_in_free);
+    let mut result = new_result();
+    let outer = zerobus_sdk_create_multiplexed_stream(
+        ptr::null_mut(),
+        ptr::null(),
+        ptr::null(),
+        0,
+        &auth,
+        1,
+        ptr::null(),
+        None,
+        None,
+        ptr::null_mut(),
+        None,
+        &mut result,
+    );
+    assert!(outer.is_null());
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+    take_message(&mut result);
+    let (mux, code) = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert_eq!(code, 0);
+    let mux = mux as Mux;
+    assert!(!mux.is_null());
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
 /// OAuth mints a token and sends it on each mux lane.
 #[test]
 fn oauth_create_mints_token_and_opens_mux() {
@@ -632,6 +965,120 @@ fn oauth_create_mints_token_and_opens_mux() {
     for lane in headers {
         assert_eq!(lane.authorization.as_deref(), Some("Bearer token-1"));
         assert_eq!(lane.table_name.as_deref(), Some(TABLE));
+    }
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
+struct PatOwner {
+    token: [u8; 9],
+    frees: usize,
+}
+
+extern "C" fn poison_pat(data: *mut c_void) {
+    let owner = unsafe { &mut *data.cast::<PatOwner>() };
+    owner.token.copy_from_slice(b"bad-pat!\0");
+    owner.frees += 1;
+}
+
+/// PAT auth is copied before release and sent on every mux lane.
+#[test]
+fn pat_create_opens_mux_and_sends_token() {
+    const TABLE: &CStr = c"ffi.mux.pat";
+    let (runtime, server, url) = start_server();
+    let builder = zerobus_sdk_builder_new();
+    let endpoint = CString::new(url).unwrap();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let sdk = ok("build SDK without workspace URL", |r| {
+        zerobus_sdk_builder_build(builder, r)
+    });
+    let mut owner = PatOwner {
+        token: *b"test-pat\0",
+        frees: 0,
+    };
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::PAT;
+    auth.token = owner.token.as_ptr().cast();
+    auth.user_data = (&mut owner as *mut PatOwner).cast();
+    auth.free_user_data = Some(poison_pat);
+    let mux = create_auth_mux(sdk, TABLE.as_ptr(), &auth);
+    assert_eq!(owner.frees, 1);
+    assert_eq!(&owner.token, b"bad-pat!\0");
+    let headers = runtime.block_on(server.get_auth_headers());
+    assert_eq!(headers.len(), 2);
+    for lane in headers {
+        assert_eq!(lane.authorization.as_deref(), Some("Bearer test-pat"));
+        assert_eq!(lane.table_name.as_deref(), TABLE.to_str().ok());
+    }
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
+extern "C" fn pat_create_complete(mux: Mux, result: *const CResult, data: *mut c_void) {
+    let sender =
+        unsafe { Box::from_raw(data.cast::<std::sync::mpsc::Sender<(usize, bool, i32)>>()) };
+    let success = unsafe { (*result).success };
+    let mut blocking = new_result();
+    zerobus_ffi::zerobus_sdk_create_stream(
+        ptr::null_mut(),
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        &mut blocking,
+    );
+    let code = blocking.error_code;
+    take_message(&mut blocking);
+    let _ = sender.send((mux as usize, success, code));
+}
+
+/// The async create also sends PAT auth on each lane.
+#[test]
+fn pat_async_create_opens_mux_and_sends_token() {
+    let (runtime, server, url) = start_server();
+    let sdk = create_sdk(&url);
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::PAT;
+    auth.token = c"test-pat".as_ptr();
+    let options = json_options();
+    let (sender, receiver) = std::sync::mpsc::channel::<(usize, bool, i32)>();
+    let data = Box::into_raw(Box::new(sender)).cast();
+    let accepted = ok("async PAT create", |r| {
+        zerobus_sdk_create_multiplexed_stream_async(
+            sdk,
+            c"ffi.mux.pat.async".as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            2,
+            &options,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+            Some(pat_create_complete),
+            data,
+            r,
+        )
+    });
+    assert!(accepted);
+    let (mux, success, blocking_code) = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert!(success);
+    assert_eq!(
+        blocking_code,
+        zerobus_ffi::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK
+    );
+    let mux = mux as Mux;
+    assert!(!mux.is_null());
+    let headers = runtime.block_on(server.get_auth_headers());
+    assert_eq!(headers.len(), 2);
+    for lane in headers {
+        assert_eq!(lane.authorization.as_deref(), Some("Bearer test-pat"));
     }
     close_ok(mux);
     free_both(sdk, mux);
@@ -810,11 +1257,11 @@ fn sync_create_failures_report_and_free_once() {
             "cache_identity must be a non-null UTF-8 string",
         ),
         (
-            "auth kind=PAT",
+            "auth kind=PAT with headers callback",
             |c| c.auth_edit = |a| a.as_mut().unwrap().kind = CStreamAuthKind(3),
             false,
             zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "CStreamAuthKind_PAT is not supported",
+            "must be NULL for CStreamAuthKind_PAT",
         ),
     ];
     let sdk = unreachable_sdk();
@@ -1637,11 +2084,11 @@ fn async_create_failures_report_and_free_once() {
             NULL_AUTH,
         ),
         (
-            "auth kind=PAT",
+            "auth kind=PAT with headers callback",
             |c| c.auth_edit = |a| a.as_mut().unwrap().kind = CStreamAuthKind(3),
             true,
             ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "CStreamAuthKind_PAT is not supported",
+            "must be NULL for CStreamAuthKind_PAT",
         ),
         (
             "descriptor malformed",
@@ -1996,6 +2443,72 @@ fn async_mux_ingests_wait_and_flush_cross_abi() {
     assert_eq!(f.runtime.block_on(f.server.get_write_count()), 3);
     assert!(single.one("json").success);
     assert!(batch.one("json batch").success);
+    f.free();
+}
+
+struct AsyncIngestFromAck {
+    mux: AtomicUsize,
+    completion_sink: usize,
+    started: AtomicBool,
+    events: std::sync::mpsc::Sender<(bool, bool, i32)>,
+}
+
+extern "C" fn async_ingest_from_first_ack(_: i64, data: *mut c_void) {
+    let state = unsafe { &*data.cast::<AsyncIngestFromAck>() };
+    if state.started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let mut result = new_result();
+    let accepted = zerobus_ffi::zerobus_multiplexed_stream_ingest_json_record_async(
+        state.mux.load(Ordering::SeqCst) as Mux,
+        c"from ack callback".as_ptr(),
+        Some(sink_offset),
+        state.completion_sink as *mut c_void,
+        &mut result,
+    );
+    let outcome = (accepted, result.success, result.error_code);
+    take_message(&mut result);
+    let _ = state.events.send(outcome);
+}
+
+#[test]
+fn async_json_ingest_from_ack_callback_is_accepted_and_completed() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let completion = AsyncSink::leaked();
+    let state = Box::leak(Box::new(AsyncIngestFromAck {
+        mux: AtomicUsize::new(0),
+        completion_sink: completion.user_data() as usize,
+        started: AtomicBool::new(false),
+        events: sender,
+    }));
+    let f = Fixture::new(
+        "ffi.mux.async.from.ack",
+        vec![ack(0), ack(1)],
+        1,
+        &json_options(),
+        MuxAck {
+            on_ack: Some(async_ingest_from_first_ack),
+            on_error: None,
+            user_data: state as *const AsyncIngestFromAck as *mut c_void,
+            free_user_data: None,
+        },
+    );
+    state.mux.store(f.mux as usize, Ordering::SeqCst);
+
+    ok("first ingest", |result| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c"first".as_ptr(), result)
+    });
+    let (accepted, success, code) = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
+    assert!(accepted, "async ingest was rejected with code {code}");
+    assert!(success, "async ingest scheduling failed with code {code}");
+    assert_eq!(code, 0);
+    let done = completion.one("async ingest from ack");
+    assert!(done.success, "{done:?}");
+    assert!(ok("flush", |result| {
+        zerobus_multiplexed_stream_flush(f.mux, result)
+    }));
+    assert_eq!(f.runtime.block_on(f.server.get_write_count()), 2);
+    close_ok(f.mux);
     f.free();
 }
 

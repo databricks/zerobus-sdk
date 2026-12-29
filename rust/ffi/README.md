@@ -306,9 +306,11 @@ the re-sent batches are queued, not necessarily durable; flush the new stream to
 durability. After success, recover from the new stream; recreating from the same source
 again re-sends its batches. A failed recreation can have re-sent batches already; a retry
 can send them twice. To retry after a failure, keep the source until the callback reports
-success. The callback runs on an SDK runtime thread. Blocking FFI calls, such as flush,
-close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand
-that work to another thread.
+success. The callback runs on an SDK runtime thread. Synchronous stream creates and
+recreates, and blocking mux calls, from this callback fail with
+`ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`. Other blocking FFI calls, such as flush,
+close, and wait, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
+another thread.
 
 `zerobus_sdk_recreate_arrow_stream_with_copy` and
 `zerobus_sdk_recreate_arrow_stream_with_copy_async` are Beta: their names and shapes may
@@ -487,7 +489,7 @@ and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
 `zerobus_sdk_create_multiplexed_stream` and its `_async` variant accept headers
-provider, OAuth, and federated auth; PAT is not supported.
+provider, OAuth, federated auth, and PAT (with `pat-auth`).
 
 For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
 streams with one record batch each. The schema must match the target table.
@@ -1056,10 +1058,13 @@ if (zerobus_stream_get_stats(stream, &stats, &result)) {
 Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each
 call. A `struct_size` below the end of `grpc_code` or above 4096 bytes fails
 without writing. `error_code` uses `ZEROBUS_ERROR_*` in `zerobus.h`; treat
-unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
-blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
-available. Free `error_message` with `zerobus_free_error_message` in a result
-you pass in. In a callback's `CResult`, copy it instead; don't free it.
+unknown values as `ZEROBUS_ERROR_UNKNOWN`.
+`ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK` is reserved.
+`ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means a synchronous stream create or
+recreate, or a blocking mux call, ran in a covered callback; the Multiplexed
+streams section lists the covered callbacks. `grpc_code` is -1 when no gRPC
+status is available. Free `error_message` with `zerobus_free_error_message` in
+a result you pass in. In a callback's `CResult`, copy it instead; don't free it.
 An async call with a NULL callback returns false at once with a non-retryable
 `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
 
@@ -1198,24 +1203,25 @@ zerobus_multiplexed_stream_free(mux);
   the auth `free_user_data`) may run on an FFI runtime thread, including inside
   the create call, so they must only release the data and must not call any
   blocking `zerobus_*` function.
-  Callbacks must not call `zerobus_multiplexed_stream_*` functions except
-  `_free`, or block on a thread that waits for callbacks to drain. A free called
-  from a callback returns before that callback ends. Free does not wait for a
-  headers-provider or IdP token callback: one can still be running when free
-  returns, and `free_user_data` runs after it returns.
+  A free called from a callback returns before that callback ends, but it
+  waits for ack callbacks running on other lanes, so that callback must not
+  hold anything those callbacks need. Do not block a callback on a thread that
+  waits for callbacks to drain. Free does not wait for a headers-provider or
+  IdP token callback: one can still be running when free returns, and
+  `free_user_data` runs after it returns.
 - `CStreamAuth` selects the authentication. Zero it with `memset` (padding
   too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
   that kind uses. The mux create accepts `CStreamAuthKind_HEADERS_PROVIDER`,
-  `CStreamAuthKind_OAUTH`, and `CStreamAuthKind_FEDERATED`, with the same fields
+  `CStreamAuthKind_OAUTH`, `CStreamAuthKind_FEDERATED`, and
+  `CStreamAuthKind_PAT` when built with `pat-auth`. They use the same fields
   and ownership as `zerobus_sdk_create_stream_with_auth`. See the authentication
-  table above for the fields. It rejects `CStreamAuthKind_PAT` with
-  `ZEROBUS_ERROR_INVALID_ARGUMENT`. For a
+  table above for the fields. For a
   non-NULL `auth` with `struct_size` in range, the FFI owns `user_data` when
   `free_user_data` is set. It calls the hook once, even if an unknown field or
   auth kind fails validation. A NULL `auth`, or a size below the minimum or
   above 4096, leaves `user_data` with the caller. The FFI still owns
-  `ack_user_data`. Auth errors are reported before other errors, so the error
-  tells whether the FFI took `user_data`.
+  `ack_user_data`. Auth errors are reported before other errors, except in a
+  covered callback. The ownership rules still apply in a callback.
 - The mux rejects `has_offset_id_seed` with
   `ZEROBUS_ERROR_INVALID_ARGUMENT`. The seed only applies to persistent
   streams.
@@ -1225,7 +1231,28 @@ zerobus_multiplexed_stream_free(mux);
   slow call counts against every sub-stream's open deadline, and a hung call
   stops token refresh for the whole mux. With many sub-streams, a slow callback
   can make late sub-streams time out and fail the whole create, so keep it
-  fast. Auth callbacks must not call `zerobus_multiplexed_stream_*` functions.
+  fast. Auth callbacks must not call blocking `zerobus_multiplexed_stream_*`
+  functions; the `_async` functions and `zerobus_multiplexed_stream_is_closed`
+  do not block.
+- The blocking-call scope covers mux ack callbacks, the mux headers provider
+  callback, and every async completion callback. It excludes ordinary stream
+  ack callbacks, C log callbacks, and ordinary, Arrow, and persistent headers
+  provider callbacks. IdP, free, and Arrow C Data release callbacks do not set
+  the scope; when nested in a covered callback, they remain in that callback's
+  scope.
+- In a covered callback, synchronous stream creates and recreates, and these
+  blocking mux calls, fail with non-retryable
+  `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`:
+  `zerobus_multiplexed_stream_ingest_proto_record`,
+  `zerobus_multiplexed_stream_ingest_json_record`,
+  `zerobus_multiplexed_stream_ingest_proto_records`,
+  `zerobus_multiplexed_stream_ingest_json_records`,
+  `zerobus_multiplexed_stream_wait_for_message_id`,
+  `zerobus_multiplexed_stream_flush`, `zerobus_multiplexed_stream_close`, and
+  `zerobus_multiplexed_stream_get_unacked_records`. A rejected ingest did not
+  queue its record; send it with an `_async` ingest or from another thread. A
+  rejected close or recovery call leaves the mux open. Other blocking FFI calls
+  on an SDK runtime thread can still fail with `ZEROBUS_ERROR_PANIC`.
 - `zerobus_sdk_create_multiplexed_stream_async` takes the sync create inputs,
   plus a `CreateMultiplexedStreamAsyncCallback` and `callback_user_data`. The
   callback and its user data must remain valid until the callback runs. Auth
@@ -1372,9 +1399,10 @@ not the return value:
 
 A true return means the callback runs exactly once on an SDK runtime thread,
 possibly before the call returns. Keep `user_data` valid until the callback
-runs. Blocking FFI calls, such as `zerobus_sdk_create_stream`, flush, close, or
-wait, fail with `ZEROBUS_ERROR_PANIC` in the callback; use
-`zerobus_sdk_create_stream_async` or hand that work to another thread. Free a
+runs. Synchronous stream creates and recreates, and blocking mux calls, fail
+with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in this callback. Other blocking
+FFI calls, such as flush, close, or wait, fail with `ZEROBUS_ERROR_PANIC`; use
+an async call or hand that work to another thread. Free a
 successful schema with `zerobus_proto_schema_free`. The callback result and its
 error message are borrowed; copy the message during the callback and do not
 free it.
