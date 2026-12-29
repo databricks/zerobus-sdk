@@ -208,11 +208,13 @@ error, `(*Error).RetryAfter()` gives the wait the server asked for (0 if none).
 For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
 Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
 can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
-connection, so the callback reuses one until a minute before it expires:
+connection, so the callback reuses one until a minute before it expires. On a
+retryable error it waits the `RetryAfter` delay and tries once more:
 
 ```go
 import (
     "context"
+    "errors"
     "sync"
     "time"
 
@@ -224,11 +226,25 @@ var (
     tok zerobus.OAuthToken
 )
 
+getToken := func(ctx context.Context) (zerobus.OAuthToken, error) {
+    fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+    var zerr *zerobus.Error
+    if err == nil || !zerobus.Retryable(err) || !errors.As(err, &zerr) {
+        return fresh, err
+    }
+    select {
+    case <-time.After(zerr.RetryAfter()):
+    case <-ctx.Done():
+        return zerobus.OAuthToken{}, ctx.Err()
+    }
+    return zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+}
+
 mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
     mu.Lock()
     defer mu.Unlock()
     if time.Until(tok.ExpiresAt) < time.Minute {
-        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        fresh, err := getToken(ctx)
         if err != nil {
             return oauth.Auth{}, err
         }

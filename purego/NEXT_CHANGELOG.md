@@ -22,15 +22,6 @@
   batch that is too large, an exhausted offset space, an unsupported record type
   and an invalid header from the headers provider, which a retry can never fix.
 
-- `Flush`, `WaitForOffset` and `Close` now report `Retryable` as `true` when the
-  flush timeout runs out, because a later call can succeed once the server
-  acknowledges. The error still matches `context.DeadlineExceeded`. After `Flush`
-  or `WaitForOffset` the stream is still open: retry with another `Flush` or
-  `WaitForOffset`, not by ingesting the records again, which writes them twice.
-  A second `Close` returns the same error, so after `Close` replay
-  `GetUnackedBatches` on a new stream. A deadline of your own context stays not
-  retryable.
-
 - After a send fails, the stream now applies a cumulative acknowledgment that
   covers the records sent before the failed one, and recovery replays only the
   rest. Previously recovery replayed those acknowledged records too, so they
@@ -78,6 +69,16 @@
   call should retry and that is not one of these, such as a plain `errors.New`
   value, add `IsRetryable() bool { return true }` to its error type. The SDK
   then reconnects or retries as before.
+
+- `Flush`, `WaitForOffset` and `Close` now report `Retryable` as `true` when the
+  flush timeout runs out, because a later call can succeed once the server
+  acknowledges. Previously they reported `false`. The error still matches
+  `context.DeadlineExceeded`. A second `Close` returns the same error. A
+  deadline of your own context stays not retryable.
+  Migration: after a flush timeout from `Flush` or `WaitForOffset`, call `Flush`
+  or `WaitForOffset` again; do not ingest the records again, which writes them
+  twice. After a flush timeout from `Close`, replay `GetUnackedBatches` on a new
+  stream.
 
 ### Deprecations
 
