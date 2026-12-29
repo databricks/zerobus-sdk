@@ -862,7 +862,7 @@ const stream = await sdk.createStream(
 );
 ```
 
-The callback runs once, when the stream is created, and may be async. If it throws or rejects, `createStream()` rejects with `Headers callback failed: <message>`, and the error's `cause` is the thrown value. If it returns anything other than `[name, value]` string pairs, `createStream()` rejects too.
+The callback runs once, when the stream is created, and may be async. If it throws or rejects, `createStream()` rejects with `Headers callback failed: <message>`, and the error's `cause` is the thrown value. If it returns anything other than an array of string arrays, `createStream()` rejects too. In each pair, elements after the first two are ignored, and a pair with fewer than two elements is skipped.
 
 `createStream()` waits for the callback with no time limit. A callback that fetches a token over the network needs its own timeout, for example `fetch(url, { signal: AbortSignal.timeout(10_000) })`. See [`examples/json/headers_callback.ts`](examples/json/headers_callback.ts).
 

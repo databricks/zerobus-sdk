@@ -3,7 +3,9 @@
  *
  * The native adapter calls `getHeadersCallback` once during stream creation,
  * awaits it if it returns a Promise, and stores the returned tuples. If it
- * throws, rejects or returns anything else, `createStream()` rejects. It
+ * throws, rejects or returns anything other than an array of string arrays,
+ * `createStream()` rejects. In each pair, elements after the first two are
+ * ignored, and a pair with fewer than two elements is skipped. It
  * waits for the Promise with no time limit, so a callback that fetches a token
  * over the network needs its own timeout, for example
  * `fetch(url, { signal: AbortSignal.timeout(10_000) })`. Token refresh is not
