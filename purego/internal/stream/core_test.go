@@ -1230,6 +1230,59 @@ func TestCoreStreamRecoversAfterAckDuringFailedSend(t *testing.T) {
 	}
 }
 
+// A cumulative ack can arrive after the completion of a failed Send. It covers
+// the failed record, which the core cannot account for, but also the records
+// sent before it. Those are durable on the server, so recovery must replay only
+// the failed record, or the earlier ones are written twice.
+func TestCoreStreamLateAckAfterFailedSendKeepsTheSubmittedPrefix(t *testing.T) {
+	first := newControlledSendRPC()
+	second := newFakeRPC()
+	opener := &controlledThenPlainOpener{first: first, second: second}
+
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	// The receiver keeps reading for this long after a Send fails with io.EOF,
+	// which is when the late ack arrives.
+	cfg.DrainTimeout = 2 * time.Second
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Terminate() })
+
+	if _, err := cs.Ingest(context.Background(), []byte(`{"sent":true}`)); err != nil {
+		t.Fatalf("first Ingest: %v", err)
+	}
+	failed, err := cs.Ingest(context.Background(), []byte(`{"failed":true}`))
+	if err != nil {
+		t.Fatalf("second Ingest: %v", err)
+	}
+	<-first.started
+	first.result <- nil
+	waitCondition(t, func() bool { return len(first.sends) == 1 }, time.Second)
+	// gRPC reports a server abort to Send as io.EOF.
+	first.result <- io.EOF
+	// Let the receiver consume the failed completion before the ack arrives.
+	// The receiver is idle, so it takes the completion at once; the drain
+	// window above keeps the connection open for the ack.
+	time.Sleep(100 * time.Millisecond)
+	first.ack(1)
+	first.close()
+
+	waitCondition(t, func() bool { return len(second.sends) > 0 }, 3*time.Second)
+	replayed := <-second.sends
+	if got := replayed.GetIngestRecord().GetJsonRecord(); got != `{"failed":true}` {
+		t.Fatalf("recovery replayed %q first, want only the failed record: "+
+			"the acknowledged record is written twice", got)
+	}
+	second.ack(0)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := cs.WaitForOffset(ctx, failed); err != nil {
+		t.Fatalf("WaitForOffset after recovery: %v (terminal=%v)", err, cs.terminalErr())
+	}
+	if n := len(second.sends); n != 0 {
+		t.Fatalf("recovery replayed %d more record(s), want none", n)
+	}
+}
+
 // mixedOpener hands out pre-built connections of differing fake types in order.
 type mixedOpener struct {
 	mu      sync.Mutex

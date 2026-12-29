@@ -1546,6 +1546,20 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		if err != nil {
 			if sendFailed {
 				// The send failure drives recovery, which replays the record.
+				// A cumulative ack still covers the records submitted before the
+				// failed one: apply that prefix first, or recovery replays
+				// records the server already has.
+				if _, custom := cs.ackMdl.(resolvingAckModel[Resp]); !custom && legacyOffset >= 0 {
+					if acked := min(uint64(legacyOffset)+1, submittedUnits); acked > lastAckedUnits {
+						prefix, prefixErr := ResolveAcknowledgedUnits(acked, ackState(false))
+						if prefixErr != nil {
+							return &temporaryError{cause: err}
+						}
+						if applyErr := applyResolution(prefix); applyErr != nil {
+							return applyErr
+						}
+					}
+				}
 				return &temporaryError{cause: err}
 			}
 			// An acknowledgment the submitted ranges can't support will not
