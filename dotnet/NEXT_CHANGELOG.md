@@ -182,7 +182,8 @@
   default native allocator and is consumed after export starts, including on errors. An empty batch
   or a batch whose schema differs from the stream schema is rejected before export and stays usable.
   Column length and buffer size checks also run before export. Pre-export `ZerobusException` errors
-  set `Data["Zerobus.CDataBatchUsable"]` to `true` (Beta); errors after export starts do not set it.
+  set `Data[ZerobusArrowStream.CDataBatchUsableKey]` (`"Zerobus.CDataBatchUsable"`) to `true`
+  (Beta); errors after export starts do not set it.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
   Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
@@ -567,6 +568,8 @@
   zerobus-ffi 2.0.0 or later: `zerobus_arrow_stream_ingest_c_data_async` is new in it
   (`zerobus_arrow_stream_ingest_c_data` shipped in 1.6.0). A missing export gives a non-retryable
   `ZerobusException` (`InvalidArgument`) naming the export and required FFI version.
+- Added `ZerobusArrowStream.CDataBatchUsableKey` (Beta), the `Exception.Data` key that marks a
+  C Data ingest error raised before export, when the batch stays usable.
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.

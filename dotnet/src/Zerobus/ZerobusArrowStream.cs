@@ -33,6 +33,14 @@ namespace Databricks.Zerobus;
 /// </remarks>
 public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 {
+    /// <summary>
+    /// The <see cref="Exception.Data"/> key that marks a <see cref="ZerobusException"/> from
+    /// <see cref="IngestCDataBatch(RecordBatch)"/> or <see cref="IngestCDataBatchAsync(RecordBatch, CancellationToken)"/>
+    /// as a pre-export rejection. Its value is <c>true</c>, and the batch stays usable.
+    /// </summary>
+    /// <remarks>Beta: this API may change in a minor release.</remarks>
+    public const string CDataBatchUsableKey = "Zerobus.CDataBatchUsable";
+
     private readonly StreamLifetime _lifetime;
     // The stats recorder this stream holds one reference to. Null when no stats callback was registered.
     private StreamStatRecorder? _stats;
@@ -215,8 +223,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// replay. Send the rebuilt batch on the new stream after the replayed batches.
     /// </para>
     /// <para>
-    /// Beta: a pre-export <see cref="ZerobusException"/> has
-    /// <c>Data["Zerobus.CDataBatchUsable"]</c> set to <c>true</c>. The batch stays usable. Errors after
+    /// Beta: a pre-export <see cref="ZerobusException"/> has <see cref="Exception.Data"/>
+    /// [<see cref="CDataBatchUsableKey"/>] set to <c>true</c>. The batch stays usable. Errors after
     /// export starts do not have this key.
     /// </para>
     /// </remarks>
@@ -248,7 +256,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         }
         catch (ZerobusException ex)
         {
-            if (!exportStarted) ex.Data["Zerobus.CDataBatchUsable"] = true;
+            if (!exportStarted) ex.Data[CDataBatchUsableKey] = true;
             _lifetime.RecordError(ex);
             throw;
         }
@@ -292,8 +300,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// may or may not be queued, so resending it can write it twice and skipping it can lose it.
     /// </para>
     /// <para>
-    /// Beta: a pre-export <see cref="ZerobusException"/> has
-    /// <c>Data["Zerobus.CDataBatchUsable"]</c> set to <c>true</c>. The batch stays usable. Errors after
+    /// Beta: a pre-export <see cref="ZerobusException"/> has <see cref="Exception.Data"/>
+    /// [<see cref="CDataBatchUsableKey"/>] set to <c>true</c>. The batch stays usable. Errors after
     /// export starts do not have this key.
     /// </para>
     /// </remarks>
@@ -332,7 +340,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             try { return await task.ConfigureAwait(false); }
             catch (ZerobusException ex)
             {
-                if (!exportStarted) ex.Data["Zerobus.CDataBatchUsable"] = true;
+                if (!exportStarted) ex.Data[CDataBatchUsableKey] = true;
                 throw;
             }
         }

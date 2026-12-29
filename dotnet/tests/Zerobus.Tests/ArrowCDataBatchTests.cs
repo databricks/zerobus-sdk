@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Apache.Arrow;
+using Apache.Arrow.Arrays;
 using Apache.Arrow.C;
 using Apache.Arrow.Memory;
 using Apache.Arrow.Types;
@@ -117,7 +118,7 @@ public sealed class ArrowCDataBatchTests
             var error = Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidSchema));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data.Contains("Zerobus.CDataBatchUsable"), Is.False);
+            Assert.That(error.Data.Contains(ZerobusArrowStream.CDataBatchUsableKey), Is.False);
             Assert.That(GetManagerPointer(manager), Is.EqualTo(IntPtr.Zero));
             Assert.That(ReleaseTracker.ArrayCount, Is.EqualTo(1));
             Assert.That(ReleaseTracker.SchemaCount, Is.EqualTo(1));
@@ -151,7 +152,7 @@ public sealed class ArrowCDataBatchTests
                 async () => await stream.IngestCDataBatchAsync(batch).WaitAsync(TimeSpan.FromSeconds(10)));
 
             Assert.That(error, Is.SameAs(failure));
-            Assert.That(error!.Data.Contains("Zerobus.CDataBatchUsable"), Is.False);
+            Assert.That(error!.Data.Contains(ZerobusArrowStream.CDataBatchUsableKey), Is.False);
             Assert.That(GetManagerPointer(manager), Is.EqualTo(IntPtr.Zero));
             Assert.That(ReleaseTracker.ArrayCount, Is.EqualTo(1));
             Assert.That(ReleaseTracker.SchemaCount, Is.EqualTo(1));
@@ -178,7 +179,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("default native allocator"));
             Assert.That(GetBufferOwner(batch), Is.SameAs(owner));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -211,7 +212,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("column 1 buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -239,7 +240,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("Column 0 ('amount')"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Decimal128Array)batch.Column(0)).GetValue(0), Is.EqualTo(42m));
@@ -270,7 +271,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("column 0 child 0 buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((ListArray)batch.Column(0)).Values, Is.InstanceOf<Int64Array>());
@@ -299,7 +300,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("column 0 buffer 0"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -333,7 +334,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("column 1 dictionary buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(plain.GetValue(0), Is.EqualTo(17L));
@@ -359,7 +360,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("does not match the stream schema"));
             Assert.That(GetManagerPointer(batch), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -385,7 +386,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain("empty record batch"));
             Assert.That(buffers.Select(buffer => GetManagerPointer(ManagerOf(buffer))), Is.EqualTo(pointers));
         }
@@ -563,7 +564,7 @@ public sealed class ArrowCDataBatchTests
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
             Assert.That(error.GrpcCode, Is.Null);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(error.Message, Does.Contain(path));
             Assert.That(GetManagerPointer(manager), Is.EqualTo(pointer));
         }
@@ -593,7 +594,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Data[ZerobusArrowStream.CDataBatchUsableKey], Is.True);
             Assert.That(GetManagerPointer(batch), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
         }
@@ -602,6 +603,92 @@ public sealed class ArrowCDataBatchTests
             stream.ReleaseRecreate();
             DisposeFakeStream(stream);
         }
+    }
+
+    private static ArrowBuffer NativeBytes(params byte[] bytes) => new ArrowBuffer.Builder<byte>().AppendRange(bytes).Build();
+
+    // Every supported shape, built with Apache.Arrow builders, must pass the pre-export checks.
+    private static IEnumerable<TestCaseData> ValidShapes()
+    {
+        TestCaseData Shape(string name, Func<IArrowArray> build) =>
+            new TestCaseData(build).SetName($"ValidateExportable_{name}_Passes");
+
+        yield return Shape("Bool", () => new BooleanArray.Builder().Append(true).AppendNull().Append(false).Build());
+        yield return Shape("Int8", () => new Int8Array.Builder().Append(1).AppendNull().Build());
+        yield return Shape("Int16", () => new Int16Array.Builder().Append(1).Append(2).Build());
+        yield return Shape("Int32", () => new Int32Array.Builder().Append(1).AppendNull().Build());
+        yield return Shape("Int64", () => new Int64Array.Builder().Append(1).Append(2).Build());
+        yield return Shape("Float", () => new FloatArray.Builder().Append(1.5f).AppendNull().Build());
+        yield return Shape("Double", () => new DoubleArray.Builder().Append(1.5).Append(2.5).Build());
+        yield return Shape("Decimal128", () => new Decimal128Array.Builder(new Decimal128Type(10, 2)).Append(1.23m).AppendNull().Build());
+        yield return Shape("Timestamp", () =>
+            new TimestampArray.Builder(TimeUnit.Microsecond, "UTC").Append(DateTimeOffset.UnixEpoch).AppendNull().Build());
+        yield return Shape("FixedSizeBinary", () => new FixedSizeBinaryArray(
+            new ArrayData(new FixedSizeBinaryType(2), 2, 0, 0, [ArrowBuffer.Empty, NativeBytes(1, 2, 3, 4)], [])));
+        yield return Shape("Binary", () => new BinaryArray.Builder().Append(new byte[] { 1, 2 }).AppendNull().Build());
+        yield return Shape("String", () => new StringArray.Builder().Append("a").AppendNull().Append("bc").Build());
+        yield return Shape("LargeString", () => new LargeStringArray(new ArrayData(LargeStringType.Default, 2, 0, 0,
+            [ArrowBuffer.Empty, new Int64Array.Builder().Append(0).Append(1).Append(3).Build().Data.Buffers[1],
+                NativeBytes((byte)'a', (byte)'b', (byte)'c')], [])));
+        yield return Shape("List", () =>
+        {
+            var builder = new ListArray.Builder(Int32Type.Default);
+            var values = (Int32Array.Builder)builder.ValueBuilder;
+            builder.Append();
+            values.Append(1).Append(2);
+            builder.AppendNull();
+            builder.Append();
+            values.Append(3);
+            return builder.Build();
+        });
+        yield return Shape("Struct", () =>
+        {
+            var type = new StructType([new Field("a", Int32Type.Default, true), new Field("b", StringType.Default, true)]);
+            IArrowArray[] children =
+            [
+                new Int32Array.Builder().Append(1).AppendNull().Build(),
+                new StringArray.Builder().Append("x").Append("y").Build(),
+            ];
+            return new StructArray(type, 2, children, ArrowBuffer.Empty);
+        });
+        yield return Shape("FixedSizeList", () =>
+        {
+            var builder = new FixedSizeListArray.Builder(Int32Type.Default, 2);
+            var values = (Int32Array.Builder)builder.ValueBuilder;
+            builder.Append();
+            values.Append(1).Append(2);
+            builder.Append();
+            values.Append(3).Append(4);
+            return builder.Build();
+        });
+        yield return Shape("Map", () =>
+        {
+            var builder = new MapArray.Builder(new MapType(StringType.Default, Int32Type.Default));
+            var keys = (StringArray.Builder)builder.KeyBuilder;
+            var values = (Int32Array.Builder)builder.ValueBuilder;
+            builder.Append();
+            keys.Append("a");
+            values.Append(1);
+            builder.Append();
+            return builder.Build();
+        });
+        // 40 Int32 indices need 160 bytes, more than the 64-byte padding, so the check must size
+        // the indices by the index width.
+        yield return Shape("DictionaryInt32Indices", () => new DictionaryArray(
+            new DictionaryType(Int32Type.Default, StringType.Default, false),
+            new Int32Array.Builder().AppendRange(Enumerable.Range(0, 40).Select(i => i % 3)).Build(),
+            new StringArray.Builder().Append("a").Append("b").Append("c").Build()));
+        yield return Shape("SlicedString", () =>
+            new StringArray.Builder().Append("a").Append("bc").Append("def").Append("g").Build().Slice(1, 2));
+    }
+
+    [TestCaseSource(nameof(ValidShapes))]
+    public void ValidateExportable_ValidShape_Passes(Func<IArrowArray> build)
+    {
+        var array = build();
+        using var batch = new RecordBatch(SchemaOf(new Field("c", array.Data.DataType, true)), [array], array.Length);
+
+        Assert.DoesNotThrow(() => ArrowCDataExport.ValidateExportable(batch, streamSchema: null));
     }
 
     [Test]
