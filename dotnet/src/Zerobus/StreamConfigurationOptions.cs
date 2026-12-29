@@ -206,7 +206,8 @@ public sealed record StreamConfigurationOptions
     public IAckCallback? AckCallback { get; init; }
 
     /// <summary>
-    /// Maximum time a closing stream waits for queued <see cref="IAckCallback"/> calls to finish.
+    /// Maximum time a closing stream waits for queued <see cref="IAckCallback"/> or
+    /// <see cref="IMultiplexedAckCallback"/> calls to finish.
     /// Queued calls can still start after close returns, until the stream is disposed. A callback
     /// that is already running is not stopped: it can still run after close returns, and the free
     /// of the last native handle that shares the callback waits for it. A recreated stream shares

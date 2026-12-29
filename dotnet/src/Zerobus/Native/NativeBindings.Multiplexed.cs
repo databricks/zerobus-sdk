@@ -1,5 +1,4 @@
 // P/Invoke declarations for multiplexed streams (Beta).
-// Ack callbacks are not exposed in this layer.
 
 using System.Runtime.InteropServices;
 

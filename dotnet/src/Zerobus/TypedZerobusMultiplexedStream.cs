@@ -33,10 +33,13 @@ namespace Databricks.Zerobus;
 /// <see cref="JsonZerobusMultiplexedStream.IngestRecords"/>,
 /// <see cref="WaitForMessageId"/>, <see cref="Flush"/>, <see cref="Close"/>,
 /// <c>GetUnackedRecords</c> and <see cref="Dispose"/>. The SDK checks the mux
-/// headers provider, including its async continuations, and rejects those calls with
+/// headers provider (including its async continuations) and the mux ack
+/// callback, and rejects those calls, before any lock, with
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>; a rejected call leaves the
-/// stream open. From an ordinary <see cref="IAckCallback"/> method, the same calls
-/// except Dispose fail with <see cref="ZerobusErrorCode.BlockingInAckCallback"/>
+/// stream open, so dispose the stream later from another thread.
+/// <see cref="IsClosed"/> is allowed from callbacks: it takes no lock and never
+/// waits for a close. From an ordinary <see cref="IAckCallback"/> method, the same
+/// calls except Dispose fail with <see cref="ZerobusErrorCode.BlockingInAckCallback"/>
 /// from the native library; do not call Dispose there. The SDK does not check a
 /// federated token supplier, but the same calls block there and must not be made.
 /// Call Close or Flush outside callbacks.
@@ -57,6 +60,7 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// Whether the stream is closed: by <see cref="Close"/>, or because a call
     /// observed a sub-stream failure. Returns <c>true</c> at once while a close
     /// or dispose is still running, instead of waiting for it. Throws after Dispose.
+    /// Allowed from SDK callbacks: it takes no lock and never waits.
     /// </summary>
     public bool IsClosed() => _inner.IsClosed();
 
@@ -67,7 +71,8 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// </summary>
     /// <exception cref="ZerobusException">Its sub-stream failed, or the wait exceeded the flush timeout.</exception>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public void WaitForMessageId(long messageId) => _inner.WaitForMessageId(messageId);
 
@@ -78,13 +83,15 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// with <c>GetUnackedRecords()</c>.
     /// </exception>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public void Flush() => _inner.Flush();
 
     /// <summary>
     /// Flushes and closes every sub-stream, after calls in progress. The stream
-    /// stays valid for <c>GetUnackedRecords()</c> until it is disposed.
+    /// stays valid for <c>GetUnackedRecords()</c> until it is disposed. A callback
+    /// can run after close returns; see <see cref="IMultiplexedAckCallback"/>.
     /// </summary>
     /// <remarks>
     /// After a close failure, later calls succeed without repeating the native
@@ -104,10 +111,11 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// </summary>
     /// <remarks>
     /// Do not call Dispose from any SDK callback. A call from a mux headers
-    /// provider is rejected and leaves the stream open.
+    /// provider or a mux ack callback is rejected and leaves the stream open.
+    /// The call that frees the native handle waits for running callbacks.
     /// </remarks>
     /// <exception cref="ZerobusException">
-    /// Dispose was called from a mux headers provider
+    /// Dispose was called from a mux headers provider or a mux ack callback
     /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>); the stream stays open.
     /// </exception>
     public void Dispose()
@@ -132,7 +140,8 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// </summary>
     /// <exception cref="ArgumentException">The record contains a NUL character.</exception>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public long IngestRecord(string record)
     {
@@ -149,7 +158,8 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <exception cref="ArgumentNullException"><paramref name="records"/> or a record is null.</exception>
     /// <exception cref="ArgumentException">A record contains a NUL character.</exception>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public long? IngestRecords(string[] records)
     {
@@ -161,6 +171,10 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// Closes the stream if it is still open and returns every record that was
     /// not acknowledged. Errors from that close are ignored.
     /// </summary>
+    /// <exception cref="ZerobusException">
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// </exception>
     public string[] GetUnackedRecords() =>
         Array.ConvertAll(Inner.GetUnackedRecords(), memory => System.Text.Encoding.UTF8.GetString(memory.Span));
 }
@@ -179,7 +193,8 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// that sub-stream is at capacity). A failed call queued nothing.
     /// </summary>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public long IngestRecord(byte[] record)
     {
@@ -197,7 +212,8 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// </summary>
     /// <exception cref="ArgumentNullException">A record is null.</exception>
     /// <exception cref="ZerobusException">
-    /// The call ran from a mux headers provider (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// The call ran from a mux headers provider or mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public long? IngestRecords(byte[][] records)
     {
