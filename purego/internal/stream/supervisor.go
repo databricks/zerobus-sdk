@@ -30,8 +30,12 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 				items := cs.buf.drain()
 				cs.retainUnacked(items)
 				if len(items) > 0 {
+					// The records are not lost: GetUnackedRecords returns them,
+					// and an error callback that requeues on Retryable must
+					// still see them as temporary.
 					cs.dispatcher.enqueueErrors(
-						items[0].offset, items[len(items)-1].offset, errWatermarkClosed,
+						items[0].offset, items[len(items)-1].offset,
+						&temporaryError{cause: errWatermarkClosed},
 					)
 				}
 			}

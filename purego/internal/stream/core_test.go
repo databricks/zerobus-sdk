@@ -2403,6 +2403,31 @@ func TestCoreStreamErrorCallbackCanClose(t *testing.T) {
 	}
 }
 
+// A record that Close leaves unacknowledged is reported to OnError as
+// temporary: it is not lost, and a callback that requeues on Retryable must
+// still see it.
+func TestCoreStreamCloseReportsUnackedRecordsAsTemporary(t *testing.T) {
+	rpc := newFakeRPC()
+	errs := make(chan error, 1)
+	cb := &callbackFuncs{onError: func(_ int64, err error) { errs <- err }}
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), cb)
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	_ = cs.Close()
+	select {
+	case err := <-errs:
+		if !errors.Is(err, errWatermarkClosed) || !isRetryable(err) {
+			t.Fatalf("OnError(%v): want a temporary errWatermarkClosed", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("OnError was not called for the unacknowledged record")
+	}
+}
+
 func TestCoreStreamCumulativeAckDispatchesEveryOffset(t *testing.T) {
 	rpc := newFakeRPC()
 	cb := &recordingCallback{}
