@@ -14,6 +14,7 @@
   garbage collector could not see, so the provider, the stream and its resources
   stayed in memory until the application broke the cycle
   ([#1543](https://github.com/databricks/zerobus-sdk/issues/1543)).
+
 ### Documentation
 
 ### Internal Changes
