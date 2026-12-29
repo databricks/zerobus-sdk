@@ -321,7 +321,8 @@ func deniesRetry(err error) bool {
 
 // sendWithRetries sends the body, retrying retryable errors up to retries times
 // with a jittered backoff, or at least the server's RetryInfo delay after a
-// ResourceExhausted rejection. One auth rejection may spend a retry so the
+// ResourceExhausted rejection or the token endpoint's Retry-After after a 408
+// or 429 (capped at 60 s). One auth rejection may spend a retry so the
 // invalidated credential is re-minted; a second one is terminal. A personal
 // access token provider (zerobus_pat build tag) gets no such retry, because a
 // PAT cannot be refreshed, so its rejection is terminal.

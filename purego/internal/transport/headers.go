@@ -167,8 +167,9 @@ func IsAuthRejection(err error) bool {
 
 // IsTerminalStatus reports whether err carries a gRPC status code that a retry
 // cannot fix. Reconnecting on these only burns the recovery budget and resends
-// pending data; the caller must fail fast instead. Errors that carry no gRPC
-// status (code Unknown) are treated as transient and are not classified here.
+// pending data; the caller must fail fast instead. It reports false for an
+// error that carries no gRPC status; the stream's retry classification decides
+// about such an error.
 //
 // FailedPrecondition is terminal: the service returns it for state a reconnect
 // cannot change, such as a table whose schema no longer matches the stream, so

@@ -423,8 +423,9 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 
 Each first-open retry waits as `WithRecoveryBackoff` sets: between the base and
 twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay (or a
-token endpoint `Retry-After`, capped at 60 s) and twice that. Each attempt is bounded by `WithRecoveryTimeout` (15 s by default).
-Both apply even with recovery disabled, so
+token endpoint `Retry-After`, capped at 60 s, so at most 120 s) and twice that.
+Each attempt is bounded by `WithRecoveryTimeout` (15 s by default). Both apply
+even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
 before its one retry.
 

@@ -74,10 +74,12 @@ func wrapErr(op string, err error) error {
 // temporary errors are: a gRPC status from the server other than a terminal one
 // (InvalidArgument, Unauthenticated, PermissionDenied, OutOfRange,
 // Unimplemented, NotFound, FailedPrecondition); a lost connection (io.EOF,
-// io.ErrUnexpectedEOF, a net.Error, a connection reset, abort or refusal); an
-// open, acknowledgment or flush timeout of the SDK; a token endpoint failure
-// that is retryable; and any error that implements IsRetryable() bool and
-// returns true. A cancel or deadline of the caller's own context is permanent.
+// io.ErrUnexpectedEOF, a net.Error, a connection reset, abort, refusal or broken
+// pipe); a clean close of the stream by the server; an open, acknowledgment or
+// flush timeout of the SDK; a token endpoint failure with HTTP status 408, 429
+// or 5xx, or a dropped response; and any error that implements IsRetryable()
+// bool and returns true. A cancel or deadline of the caller's own context is
+// permanent.
 func Retryable(err error) bool {
 	if err == nil {
 		return false

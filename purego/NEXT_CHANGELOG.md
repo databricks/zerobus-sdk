@@ -20,6 +20,7 @@
   disagreement. It also reports `false` for `ErrPayloadTooLarge`,
   `ErrOffsetExhausted`, an unsupported record type and an invalid header from the
   headers provider, which a retry can never fix.
+
 - `Flush` and `WaitForOffset` now report `Retryable` as `true` when the flush
   timeout runs out, because a later call can succeed once the server acknowledges.
   The error still matches `context.DeadlineExceeded`. A deadline of your own
@@ -27,11 +28,12 @@
 
 - A token endpoint response with HTTP status 408 or 429 is now retryable, for the
   OAuth token request and for the token request of `FetchProtoDescriptorFromUC`
-  (which already retried 429). Previously it was permanent, so stream creation,
-  recovery and unary calls failed on a throttled token endpoint. The SDK honors a
-  `Retry-After` header on such a response, as seconds or an HTTP date, capped at 60
-  seconds: stream creation, reconnects and unary retries wait at least that long,
-  plus jitter. `GetToken` and `FetchProtoDescriptorFromUC` make one attempt and
+  (which already reported 429, but not 408, as retryable). Previously it was
+  permanent, so stream creation, recovery and unary calls failed on a throttled
+  token endpoint. The SDK honors a `Retry-After` header on such a response, as
+  seconds or an HTTP date, capped at 60 seconds: stream creation, reconnects and
+  unary retries wait between that delay and twice it, so at most 120 seconds.
+  `GetToken` and `FetchProtoDescriptorFromUC` make one attempt and
   return the retryable error without waiting. A cached token that is still valid is
   used while the endpoint is throttled.
 

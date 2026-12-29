@@ -26,8 +26,9 @@ const (
 	// table-scoped token can be several KiB, so the bound sits far above any
 	// legitimate response.
 	maxTokenResponseBytes = 1 << 20
-	// maxErrorResponseBytes bounds the drain of an unread token response tail.
-	maxErrorResponseBytes  = 4096
+	// maxDrainResponseBytes bounds the drain of the unread rest of a token
+	// response, after a success or an error.
+	maxDrainResponseBytes  = 4096
 	maxSchemaResponseBytes = 2 * 1024 * 1024
 )
 
@@ -221,7 +222,7 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 	}
 	defer func() {
 		if !isRetryAfterStatus(resp.StatusCode) {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainResponseBytes))
 		}
 		_ = resp.Body.Close()
 	}()

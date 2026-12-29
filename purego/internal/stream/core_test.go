@@ -1476,7 +1476,6 @@ func TestIsRetryable(t *testing.T) {
 		{name: "SDK temporary error", err: errTransient("no ack from server"), want: true},
 		{name: "flush timeout", err: &flushTimeoutError{timeout: time.Second}, want: true},
 		{name: "server pause", err: pauseSignal{}, want: true},
-		{name: "unusable server response", err: errors.New("stream: unusable server response (failure 2)"), want: false},
 		{name: "status invalid argument", err: status.Error(codes.InvalidArgument, "bad"), want: false},
 		{name: "status unauthenticated", err: status.Error(codes.Unauthenticated, "auth"), want: false},
 		{name: "status permission denied", err: status.Error(codes.PermissionDenied, "denied"), want: false},

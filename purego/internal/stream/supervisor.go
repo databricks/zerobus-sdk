@@ -96,9 +96,9 @@ superviseLoop:
 			if !openedOnce {
 				backoffCtx = firstOpenCtx
 			}
-			// Jittered, and at least the server's RetryInfo delay when it sent one,
-			// matching the Rust core, so streams rejected together don't all retry
-			// together.
+			// Jittered, and at least the server's RetryInfo delay or the token
+			// endpoint's Retry-After when one was sent, matching the Rust core, so
+			// streams rejected together don't all retry together.
 			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
 			select {
 			case <-timer.C:
@@ -260,24 +260,27 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 
 // isRetryable reports whether err is temporary: a retry, a reconnect or a fresh
 // stream may succeed. It is an allowlist, so an error that is not listed is
-// permanent. In this order, an error is temporary if it is:
+// permanent. The checks run in this order; the first that matches decides:
 //
-//  1. a gRPC status from the server other than the seven terminal ones
-//     (InvalidArgument, Unauthenticated, PermissionDenied, OutOfRange,
-//     Unimplemented, NotFound, FailedPrecondition). A server Canceled or Unknown
-//     status is temporary.
-//  2. an error that reports IsRetryable() == true. These are the SDK's own
-//     temporary errors (an open that ran out of its time budget, a flush or
-//     WaitForOffset timeout, no acknowledgment within the lack-of-ack timeout, a
-//     clean close by the server, a server-requested pause, a failed redial), a
-//     token endpoint failure that is 408, 429 or 5xx, and a headers provider
-//     error that says so.
-//  3. a lost connection: io.EOF, io.ErrUnexpectedEOF, a net.Error or a
-//     connection-level syscall error. gRPC reports a broken stream to Send as
-//     io.EOF.
+//  1. a validation failure is permanent.
+//  2. an error that reports IsRetryable() decides by its result. The SDK's own
+//     temporary errors report true: an open that ran out of its time budget, a
+//     flush or WaitForOffset timeout, no acknowledgment within the lack-of-ack
+//     timeout, a clean close by the server, a server-requested pause and a
+//     failed redial. So do a token endpoint failure that is 408, 429 or 5xx and
+//     a headers provider error that says so.
+//  3. a cancel or deadline of the caller's context is permanent. This runs
+//     before the next checks because a context error satisfies net.Error, and
+//     after the previous one because a flush timeout matches DeadlineExceeded.
+//  4. a gRPC status from the server is temporary unless it is one of the seven
+//     terminal ones (InvalidArgument, Unauthenticated, PermissionDenied,
+//     OutOfRange, Unimplemented, NotFound, FailedPrecondition). A server
+//     Canceled or Unknown status is temporary.
+//  5. a lost connection is temporary: io.EOF, io.ErrUnexpectedEOF, a net.Error
+//     or a connection reset, abort, broken pipe or refusal. gRPC reports a
+//     broken stream to Send as io.EOF.
 //
-// Everything else is permanent. This covers a caller's context cancel or
-// deadline, a validation failure, an invalid header from the headers provider,
+// Everything else is permanent. This covers an invalid header from the headers provider,
 // ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type, an
 // unusable or over-large acknowledgment from the server, a closed stream
 // (errClosed, errWatermarkClosed, ErrStreamStillActive) and any error that
