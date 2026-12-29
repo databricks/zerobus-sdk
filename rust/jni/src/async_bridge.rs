@@ -11,7 +11,7 @@ use crate::errors::{
 use crate::runtime::{get_jvm, spawn};
 use databricks_zerobus_ingest_sdk::ZerobusError;
 use futures::FutureExt;
-use jni::objects::{GlobalRef, JObject, JValue};
+use jni::objects::{GlobalRef, JObject, JThrowable, JValue};
 use jni::JNIEnv;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -101,6 +101,20 @@ fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
     }
 }
 
+/// Takes the Java exception pending on this thread, if there is one.
+///
+/// A failed JNI call does not always leave one: a JNI-side error such as a
+/// null pointer throws nothing, and `take_java_exception` then returns a null
+/// throwable, which `completeExceptionally` would reject.
+fn take_pending_throwable<'local>(env: &mut JNIEnv<'local>) -> Option<JThrowable<'local>> {
+    if !env.exception_check().unwrap_or(false) {
+        return None;
+    }
+    take_java_exception(env)
+        .map(|pending| pending.throwable)
+        .filter(|throwable| !throwable.is_null())
+}
+
 /// Completes `future` after building its exception failed.
 ///
 /// The build fails only with a Java exception pending, such as an
@@ -111,9 +125,9 @@ fn complete_with_pending_exception<'local>(
     future: &JObject<'local>,
     message: &str,
 ) {
-    match take_java_exception(env) {
-        Some(pending) => {
-            if let Err(e) = complete_future_exceptionally(env, future, pending.throwable.into()) {
+    match take_pending_throwable(env) {
+        Some(throwable) => {
+            if let Err(e) = complete_future_exceptionally(env, future, throwable.into()) {
                 tracing::error!("Failed to complete future exceptionally: {}", e);
             }
         }
@@ -257,13 +271,11 @@ pub(crate) fn spawn_and_complete<F, T, C>(
                         }
                         Err(e) => {
                             tracing::error!("Failed to create Long object: {}", e);
-                            // The failed allocation left its exception pending; take it first.
-                            if let Some(pending) = take_java_exception(env) {
-                                if let Err(e) = complete_future_exceptionally(
-                                    env,
-                                    future,
-                                    pending.throwable.into(),
-                                ) {
+                            // A failed allocation leaves its exception pending; take it first.
+                            if let Some(throwable) = take_pending_throwable(env) {
+                                if let Err(e) =
+                                    complete_future_exceptionally(env, future, throwable.into())
+                                {
                                     tracing::error!(
                                         "Failed to complete future exceptionally: {}",
                                         e
