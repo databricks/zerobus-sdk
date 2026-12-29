@@ -338,6 +338,8 @@ fn native_create_persistent_stream<'local>(
             .await
         },
         |handle| handle.into_raw(),
+        // Safety: the handle comes from `into_raw` above and Java never received it.
+        |raw| drop(unsafe { NativePersistentStreamHandle::from_raw(raw) }),
     );
 
     future

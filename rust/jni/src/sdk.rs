@@ -954,6 +954,8 @@ fn create_stream<'local>(
             ))
         },
         |handle| handle.into_raw(),
+        // Safety: the handle comes from `into_raw` above and Java never received it.
+        |raw| drop(unsafe { NativeStreamHandle::from_raw(raw) }),
     );
 
     future
@@ -1219,6 +1221,8 @@ fn create_arrow_stream<'local>(
             ))
         },
         |handle| handle.into_raw(),
+        // Safety: the handle comes from `into_raw` above and Java never received it.
+        |raw| drop(unsafe { NativeArrowStreamHandle::from_raw(raw) }),
     );
 
     future

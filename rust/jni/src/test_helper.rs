@@ -8,7 +8,7 @@
 #![allow(non_snake_case)]
 
 use crate::async_bridge::{
-    complete_after_boxing_failed, complete_with_pending_exception, create_completable_future,
+    complete_with_boxed_handle, complete_with_pending_exception, create_completable_future,
     in_local_frame, spawn_and_complete, spawn_and_complete_void, TaskLabel,
 };
 use crate::callbacks::JavaAckCallback;
@@ -375,9 +375,13 @@ fn native_test_spawn_panic<'local>(
     };
     let label = TaskLabel::operation("testSpawnPanic");
     if returns_value != 0 {
-        spawn_and_complete(label, future_ref, panicking_operation::<i64>(), |value| {
-            value
-        });
+        spawn_and_complete(
+            label,
+            future_ref,
+            panicking_operation::<i64>(),
+            |value| value,
+            |_| {},
+        );
     } else {
         spawn_and_complete_void(label, future_ref, panicking_operation());
     }
@@ -406,6 +410,7 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
 
 /// Completes a future through the path for a failed `Long` boxing, with an
 /// `IllegalStateException("test pending exception")` pending if `pending`.
+/// Panics if that path does not release the handle it could not box.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteAfterBoxingFailure<
     'local,
 >(
@@ -414,13 +419,23 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
     pending: jboolean,
 ) -> JObject<'local> {
     guard(env, |env| {
-        complete_after_failed_build(env, pending, |env, future| {
-            complete_after_boxing_failed(
+        const HANDLE: jni::sys::jlong = 42;
+        let mut released = None;
+        let future = complete_after_failed_build(env, pending, |env, future| {
+            complete_with_boxed_handle(
                 env,
                 future,
-                &jni::errors::Error::NullPtr("test boxing failure"),
+                Err(jni::errors::Error::NullPtr("test boxing failure")),
+                HANDLE,
+                |raw| released = Some(raw),
             )
-        })
+        });
+        assert_eq!(
+            released,
+            Some(HANDLE),
+            "the unboxed handle was not released"
+        );
+        future
     })
 }
 

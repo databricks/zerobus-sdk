@@ -157,7 +157,7 @@ pub(crate) fn complete_with_pending_exception<'local>(
 }
 
 /// Completes `future` after boxing its `Long` result failed with `error`.
-pub(crate) fn complete_after_boxing_failed<'local>(
+fn complete_after_boxing_failed<'local>(
     env: &mut JNIEnv<'local>,
     future: &JObject<'local>,
     error: &jni::errors::Error,
@@ -172,6 +172,30 @@ pub(crate) fn complete_after_boxing_failed<'local>(
         let _ = complete_future_exceptionally(env, future, exc.into());
     } else {
         complete_with_pending_exception(env, future, &error.to_string());
+    }
+}
+
+/// Completes `future` with `boxed`, the `Long` that holds `handle`.
+///
+/// When boxing failed, Java never gets the handle and nothing else would free
+/// it, so `release` frees it before the future fails.
+pub(crate) fn complete_with_boxed_handle<'local>(
+    env: &mut JNIEnv<'local>,
+    future: &JObject<'local>,
+    boxed: jni::errors::Result<JObject<'local>>,
+    handle: jni::sys::jlong,
+    release: impl FnOnce(jni::sys::jlong),
+) {
+    match boxed {
+        Ok(java_value) => {
+            if let Err(e) = complete_future(env, future, java_value) {
+                tracing::error!("Failed to complete future: {}", e);
+            }
+        }
+        Err(e) => {
+            release(handle);
+            complete_after_boxing_failed(env, future, &e);
+        }
     }
 }
 
@@ -258,20 +282,26 @@ pub fn complete_future_exceptionally<'local>(
 /// A panic in `async_fn` completes the future with a `NonRetriableException`.
 /// `label` names the operation in the log line of that panic.
 ///
+/// If the `Long` cannot be made, `release` gets the value `convert_result`
+/// returned, so a native handle Java never receives is freed.
+///
 /// # Type Parameters
 ///
 /// * `F` - The future type that produces the result
 /// * `T` - The result type that can be converted to a jlong
 /// * `C` - A closure that converts the result to a jlong
-pub(crate) fn spawn_and_complete<F, T, C>(
+/// * `R` - A closure that frees a converted result Java did not receive
+pub(crate) fn spawn_and_complete<F, T, C, R>(
     label: TaskLabel,
     future_ref: GlobalRef,
     async_fn: F,
     convert_result: C,
+    release: R,
 ) where
     F: Future<Output = Result<T, ZerobusError>> + Send + 'static,
     T: Send + 'static,
     C: FnOnce(T) -> jni::sys::jlong + Send + 'static,
+    R: FnOnce(jni::sys::jlong) + Send + 'static,
 {
     spawn(async move {
         let result = run_catching_panic(label, async_fn).await;
@@ -296,14 +326,8 @@ pub(crate) fn spawn_and_complete<F, T, C>(
                     let handle_value = convert_result(value);
                     // Box as Java Long using cached class reference
                     let long_class = as_jclass(&get_class_cache().long_class);
-                    match env.new_object(long_class, "(J)V", &[JValue::Long(handle_value)]) {
-                        Ok(java_value) => {
-                            if let Err(e) = complete_future(env, future, java_value) {
-                                tracing::error!("Failed to complete future: {}", e);
-                            }
-                        }
-                        Err(e) => complete_after_boxing_failed(env, future, &e),
-                    }
+                    let boxed = env.new_object(long_class, "(J)V", &[JValue::Long(handle_value)]);
+                    complete_with_boxed_handle(env, future, boxed, handle_value, release);
                 }
                 Err(failure) => complete_failure(env, future, failure),
             });
