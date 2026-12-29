@@ -181,14 +181,14 @@ public sealed class ArrowCDataBatchTests
         .Field(new Field("second", second, nullable: false))
         .Build();
 
-    // Child string row 1 has offsets 5 and 3, while the child's own first and last offsets (0 and 5)
-    // are valid. Each parent below reads only that row.
+    // String row 1 has offsets 5 and 3, while the first and last offsets (0 and 5) are valid.
     private static ArrayData DecreasingAtRowOne() => Strings(3, 0, Int32Offsets(0, 5, 3, 5), NativeBytes("abcde"u8.ToArray()));
 
-    private static RecordBatch DictionaryBatch(IArrowType valueType, ArrayData values, Schema? schema = null, IArrowArray? first = null)
+    private static RecordBatch DictionaryBatch(
+        IArrowType valueType, ArrayData values, Schema? schema = null, IArrowArray? first = null, int key = 0)
     {
         var type = new DictionaryType(Int32Type.Default, valueType, false);
-        var indices = new Int32Array.Builder().Append(0).Build();
+        var indices = new Int32Array.Builder().Append(key).Build();
         var encoded = new DictionaryArray(new ArrayData(type, 1, 0, 0, indices.Data.Buffers, [], dictionary: values));
         return first is null ? Batch(encoded) : new RecordBatch(schema, [first, encoded], 1);
     }
@@ -255,6 +255,9 @@ public sealed class ArrowCDataBatchTests
         // The first and last offsets (0 and 3) are valid; key 1 would read values from 3 to 1.
         ("DecreasingDictionaryOffset", "column 0 dictionary buffer 1", () =>
             DictionaryBatch(StringType.Default, Strings(3, 0, Int32Offsets(0, 3, 1, 3), NativeBytes("abc"u8.ToArray()))), null),
+        ("DictionaryKeyOutOfRange", "column 0 buffer 1", () =>
+            DictionaryBatch(Int64Type.Default, new Int64Array.Builder().Append(17).Build().Data, key: 5), null),
+        ("DecreasingStringOffsets", "column 0 buffer 1", () => Batch(new StringArray(DecreasingAtRowOne())), null),
         ("DecreasingOffsetsAtListRows", "column 0 child 0 buffer 1", () => Batch(new ListArray(new ArrayData(
             new ListType(StringType.Default), 1, 0, 0, [ArrowBuffer.Empty, Int32Offsets(1, 2)], [DecreasingAtRowOne()]))), null),
         ("DecreasingOffsetsAtFixedSizeListRows", "column 0 child 0 buffer 1", () => Batch(new FixedSizeListArray(new ArrayData(
@@ -417,6 +420,11 @@ public sealed class ArrowCDataBatchTests
             new DictionaryType(Int32Type.Default, StringType.Default, false),
             new Int32Array.Builder().AppendRange(Enumerable.Range(0, 40).Select(i => i % 3)).Build(),
             new StringArray.Builder().Append("a").Append("b").Append("c").Build()));
+        // The null key 5 is outside the one-value dictionary, but a null key is never read.
+        yield return Shape("DictionaryNullKeyOutOfRange", () => new DictionaryArray(new ArrayData(
+            new DictionaryType(Int32Type.Default, StringType.Default, false), 2, 1, 0,
+            [new ArrowBuffer.Builder<byte>().Append(0x01).Build(), new Int32Array.Builder().Append(0).Append(5).Build().Data.Buffers[1]],
+            [], dictionary: new StringArray.Builder().Append("a").Build().Data)));
         yield return Shape("SlicedString", () =>
             new StringArray.Builder().Append("a").Append("bc").Append("def").Append("g").Build().Slice(1, 2));
         // Sliced parents read their children at rows other than the child's own first and last.
