@@ -1,10 +1,13 @@
-//! gRPC channels that follow changes to the TLS settings.
+//! gRPC channels for streaming and unary clients.
 //!
-//! A [`GrpcChannelSource`] hands out the channel for gRPC streams and unary
+//! A custom service manages its own connections. Only native channels track
+//! individual dials, rotate TLS settings and replace stalled connections.
+//!
+//! A [`TonicSource`] hands out the channel for gRPC streams and unary
 //! clients. Before it reuses a channel, it reads the TLS settings again and
 //! opens a new channel if they changed, so rotated certificates reach a shared
 //! channel, recovery attempts and unary calls, not only new dedicated channels.
-//! It also opens a new channel after a caller [discards](GrpcChannelSource::discard)
+//! It also opens a new channel after a caller [discards](TonicSource::discard)
 //! the current one because an attempt on it timed out. A channel whose
 //! connection hadn't opened a stream before the attempt started is kept, since
 //! it may still be dialing.
@@ -25,7 +28,101 @@ use crate::proxy::{self, ConnectorFactory};
 use crate::tls_config::{ResolvedTls, TlsFingerprint};
 use crate::{TlsConfig, ZerobusError, ZerobusResult};
 
-pub(crate) struct GrpcChannelSource {
+#[cfg(not(feature = "internal-grpc-channel"))]
+type RpcChannel = Channel;
+#[cfg(feature = "internal-grpc-channel")]
+type RpcChannel = crate::internal_grpc::RpcChannel;
+pub(crate) type RpcClient = ZerobusClient<RpcChannel>;
+
+pub(crate) fn configure(channel: RpcChannel) -> RpcClient {
+    ZerobusClient::new(channel)
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX)
+}
+
+/// The lifetime and sharing policy for a gRPC channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChannelUse {
+    /// One stream or multiplexed lane, including its recovery attempts.
+    DedicatedStream,
+    /// All streams on an SDK with `connection_per_stream(false)`.
+    SharedStream,
+    /// All unary clients on one SDK, separate from its streams.
+    Unary,
+}
+
+pub(crate) enum GrpcChannelSource {
+    Native(TonicSource),
+    #[cfg(feature = "internal-grpc-channel")]
+    Custom(crate::internal_grpc::CustomSource),
+}
+
+pub(crate) enum ChannelLease {
+    Native(TonicLease),
+    #[cfg(feature = "internal-grpc-channel")]
+    Custom(RpcClient),
+}
+
+impl ChannelLease {
+    pub(crate) fn client(&self) -> &RpcClient {
+        match self {
+            Self::Native(lease) => &lease.client,
+            #[cfg(feature = "internal-grpc-channel")]
+            Self::Custom(client) => client,
+        }
+    }
+
+    pub(crate) fn into_client(self) -> RpcClient {
+        match self {
+            Self::Native(lease) => lease.client,
+            #[cfg(feature = "internal-grpc-channel")]
+            Self::Custom(client) => client,
+        }
+    }
+
+    pub(crate) fn mark_stream_opened(&self) {
+        match self {
+            Self::Native(lease) => lease.mark_stream_opened(),
+            #[cfg(feature = "internal-grpc-channel")]
+            Self::Custom(_) => (),
+        }
+    }
+}
+
+impl GrpcChannelSource {
+    pub(crate) async fn client(&self) -> ZerobusResult<ChannelLease> {
+        match self {
+            Self::Native(source) => source.client().await.map(ChannelLease::Native),
+            #[cfg(feature = "internal-grpc-channel")]
+            Self::Custom(source) => source.client().await.map(ChannelLease::Custom),
+        }
+    }
+
+    pub(crate) async fn discard(&self, lease: &ChannelLease) {
+        match (self, lease) {
+            (Self::Native(source), ChannelLease::Native(lease)) => source.discard(lease).await,
+            #[cfg(feature = "internal-grpc-channel")]
+            _ => (),
+        }
+    }
+
+    #[cfg(feature = "internal-grpc-channel")]
+    pub(crate) fn origin(&self) -> Option<crate::internal_grpc::Origin> {
+        match self {
+            Self::Native(_) => None,
+            Self::Custom(source) => Some(source.origin()),
+        }
+    }
+}
+
+pub(crate) fn native_client(channel: Channel) -> RpcClient {
+    #[cfg(feature = "internal-grpc-channel")]
+    let channel = crate::internal_grpc::native(channel);
+    configure(channel)
+}
+
+pub(crate) struct TonicSource {
     endpoint: String,
     sdk_identifier: Arc<str>,
     tls_config: Arc<dyn TlsConfig>,
@@ -38,10 +135,10 @@ pub(crate) struct GrpcChannelSource {
 }
 
 struct OpenChannel {
-    client: ZerobusClient<Channel>,
+    client: RpcClient,
     tls: TlsFingerprint,
     generation: u64,
-    /// Set by [`GrpcChannelSource::discard`] to the channel's dial count at the
+    /// Set by [`TonicSource::discard`] to the channel's dial count at the
     /// time. The next caller opens a new channel unless the channel has dialed
     /// since, which means the connection given up on is gone already.
     discarded_at_dial: Option<u64>,
@@ -49,12 +146,12 @@ struct OpenChannel {
 }
 
 impl OpenChannel {
-    fn lease(&self) -> ChannelLease {
+    fn lease(&self) -> TonicLease {
         // Read the count first: a dial between the two reads clears the mark,
         // and a dial after both leaves the recorded count behind.
         let dials = self.connection.dials.load(Ordering::Acquire);
         let opened = self.connection.stream_opened.load(Ordering::Acquire);
-        ChannelLease {
+        TonicLease {
             client: self.client.clone(),
             generation: self.generation,
             opened_at_dial: opened.then_some(dials),
@@ -78,10 +175,10 @@ struct ConnectionState {
 }
 
 /// A client on the source's current channel. Pass it to
-/// [`GrpcChannelSource::discard`] to stop reusing that channel.
+/// [`TonicSource::discard`] to stop reusing that channel.
 #[derive(Debug)]
-pub(crate) struct ChannelLease {
-    pub(crate) client: ZerobusClient<Channel>,
+pub(crate) struct TonicLease {
+    client: RpcClient,
     generation: u64,
     /// The channel's dial count, if a stream had already opened on its current
     /// connection when the lease was taken.
@@ -89,15 +186,15 @@ pub(crate) struct ChannelLease {
     connection: Arc<ConnectionState>,
 }
 
-impl ChannelLease {
+impl TonicLease {
     /// Records that a stream opened on the channel's current connection, which
     /// shows that connection finished dialing.
-    pub(crate) fn mark_stream_opened(&self) {
+    fn mark_stream_opened(&self) {
         self.connection.stream_opened.store(true, Ordering::Release);
     }
 }
 
-impl GrpcChannelSource {
+impl TonicSource {
     pub(crate) fn new(
         endpoint: String,
         sdk_identifier: Arc<str>,
@@ -130,7 +227,7 @@ impl GrpcChannelSource {
     /// current channel was discarded. If the settings can't be read or applied
     /// at that point, the current channel is kept, so a broken rotation doesn't
     /// take down a channel that still works.
-    pub(crate) async fn client(&self) -> ZerobusResult<ChannelLease> {
+    async fn client(&self) -> ZerobusResult<TonicLease> {
         let mut current = self.current.lock().await;
         if let Some(open) = current.as_ref() {
             let (lease, discarded) = (open.lease(), open.discard_applies());
@@ -172,7 +269,7 @@ impl GrpcChannelSource {
     /// callers whose attempts on the same channel failed together replace it
     /// only once. Streams already open on the discarded channel keep it until
     /// they end.
-    pub(crate) async fn discard(&self, lease: &ChannelLease) {
+    async fn discard(&self, lease: &TonicLease) {
         let Some(dials) = lease.opened_at_dial else {
             debug!("Keeping the gRPC channel: it wasn't up when the attempt started");
             return;
@@ -228,9 +325,7 @@ impl GrpcChannelSource {
         };
 
         Ok(OpenChannel {
-            client: ZerobusClient::new(channel)
-                .max_decoding_message_size(usize::MAX)
-                .max_encoding_message_size(usize::MAX),
+            client: native_client(channel),
             tls: tls.fingerprint(),
             generation: self.opened.fetch_add(1, Ordering::Relaxed),
             discarded_at_dial: None,
@@ -316,7 +411,7 @@ mod tests {
         TlsSettings::new().with_domain_name(domain_name)
     }
 
-    fn source(tls_config: Arc<SwitchableTlsConfig>) -> GrpcChannelSource {
+    fn source(tls_config: Arc<SwitchableTlsConfig>) -> TonicSource {
         source_for("https://localhost:443", "zerobus-test", tls_config)
     }
 
@@ -324,8 +419,8 @@ mod tests {
         endpoint: &str,
         sdk_identifier: &str,
         tls_config: Arc<SwitchableTlsConfig>,
-    ) -> GrpcChannelSource {
-        GrpcChannelSource::new(
+    ) -> TonicSource {
+        TonicSource::new(
             endpoint.to_string(),
             Arc::from(sdk_identifier),
             tls_config,
@@ -333,7 +428,7 @@ mod tests {
         )
     }
 
-    async fn current_fingerprint(source: &GrpcChannelSource) -> TlsFingerprint {
+    async fn current_fingerprint(source: &TonicSource) -> TlsFingerprint {
         source.current.lock().await.as_ref().unwrap().tls
     }
 
@@ -394,7 +489,7 @@ mod tests {
     }
 
     /// A lease taken after a stream opened on the source's channel.
-    async fn lease_after_a_stream_opened(source: &GrpcChannelSource) -> ChannelLease {
+    async fn lease_after_a_stream_opened(source: &TonicSource) -> TonicLease {
         source.client().await.unwrap().mark_stream_opened();
         source.client().await.unwrap()
     }
@@ -500,7 +595,7 @@ mod tests {
         }
     }
 
-    fn dial(lease: &ChannelLease) {
+    fn dial(lease: &TonicLease) {
         let mut connector = TrackDials {
             inner: NoopConnector,
             connection: Arc::clone(&lease.connection),
@@ -561,7 +656,7 @@ mod tests {
 
     /// Sends one call through a lease from `source`, which fails to connect,
     /// and checks that the channel's connector saw the dial.
-    async fn assert_channel_tracks_its_dials(source: GrpcChannelSource) {
+    async fn assert_channel_tracks_its_dials(source: TonicSource) {
         let lease = source.client().await.unwrap();
         lease.mark_stream_opened();
 
@@ -581,7 +676,7 @@ mod tests {
         // A factory replaces the proxy environment variables, so this one keeps
         // the channel direct on any machine.
         let factory: ConnectorFactory = Arc::new(|_| None);
-        let source = GrpcChannelSource::new(
+        let source = TonicSource::new(
             format!("https://{}", refused_address()),
             Arc::from("zerobus-test"),
             SwitchableTlsConfig::new(TlsSettings::new()),
@@ -596,7 +691,7 @@ mod tests {
         let proxy = format!("http://{}", refused_address());
         let factory: ConnectorFactory =
             Arc::new(move |_| Some(proxy::ProxyConnector::new(&proxy).expect("valid proxy URL")));
-        let source = GrpcChannelSource::new(
+        let source = TonicSource::new(
             format!("https://{}", refused_address()),
             Arc::from("zerobus-test"),
             SwitchableTlsConfig::new(TlsSettings::new()),

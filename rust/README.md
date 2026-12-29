@@ -2216,6 +2216,19 @@ cargo run -p rust-examples-proto --example proto_dynamic_batch
 (cd examples/avro && cargo run --example avro_batch)
 ```
 
+**Custom gRPC channels (Beta, unsupported).** The optional `internal-grpc-channel`
+feature exposes `internal_grpc::build_with_channel_factory` for integrations that
+pin compatible SDK, tonic and Tower versions. This hook can change without
+deprecation. Enabling the feature alone leaves `ZerobusSdkBuilder::build()`
+unchanged.
+
+The supplied service sees credentials and records. It owns TLS, proxying,
+keepalive and reconnection. It must send at most once per SDK attempt because
+replaying a unary request can duplicate rows. The SDK still handles authentication,
+retries and stream recovery. Recreate streams on the originating SDK. Use a
+separate native SDK for Arrow Flight. See the
+[local example](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/README.md#custom-grpc-channels).
+
 ## Community and Contributing
 
 This is an open source project. We welcome contributions, feedback, and bug reports.

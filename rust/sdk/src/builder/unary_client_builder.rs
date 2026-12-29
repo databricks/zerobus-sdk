@@ -23,7 +23,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::client_builder_core::{ClientBuilderCore, FormatConfig};
-use crate::grpc_channel::base_endpoint;
 use crate::headers_provider::{HeadersProvider, IdpTokenSupplier};
 use crate::unary_client::UnaryOptions;
 use crate::{UnaryClient, ZerobusError, ZerobusResult, ZerobusSdk};
@@ -220,7 +219,7 @@ impl<'a> UnaryClientBuilder<'a> {
         let headers_provider_factory = core.headers_provider_factory(refresh_timeout)?;
         // The channel itself opens inside the first attempt, so a TLS read that
         // fails mid-rotation is retried there, as on streams.
-        base_endpoint(&core.sdk.zerobus_endpoint, &core.sdk.sdk_identifier)?;
+        core.sdk.validate_grpc_endpoint()?;
 
         Ok(UnaryClient::new(
             core.sdk.unary_channel_source(),

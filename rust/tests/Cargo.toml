@@ -33,6 +33,11 @@ name = "persistent_stream_tests"
 path = "src/persistent_stream_tests.rs"
 
 [[test]]
+name = "grpc_channel_factory"
+path = "src/grpc_channel_factory.rs"
+required-features = ["internal-grpc-channel"]
+
+[[test]]
 name = "unary_tests"
 path = "src/unary_tests.rs"
 
@@ -64,7 +69,12 @@ path = "src/log_callback_invalid_state_ffi_tests.rs"
 name = "stream_stats_tests"
 path = "src/stream_stats_tests.rs"
 
+[features]
+# Keep the existing integration suite on the native channel type.
+internal-grpc-channel = ["databricks-zerobus-ingest-sdk/internal-grpc-channel", "dep:tower"]
+
 [dependencies]
+tower = { workspace = true, optional = true }
 async-trait.workspace = true
 prost.workspace = true
 prost-reflect.workspace = true

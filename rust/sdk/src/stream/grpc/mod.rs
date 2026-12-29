@@ -106,6 +106,8 @@ pub(super) const STREAM_TEARDOWN_DRAIN_TIMEOUT_MS: u64 = 500;
 /// ```
 #[non_exhaustive]
 pub struct ZerobusStream {
+    #[cfg(feature = "internal-grpc-channel")]
+    pub(crate) channel_origin: Option<crate::internal_grpc::Origin>,
     /// This is a 128-bit UUID that is unique across all streams in the system,
     /// not just within a single table. The server returns this ID in the CreateStreamResponse
     /// after validating the table properties and establishing the gRPC connection.
@@ -351,6 +353,8 @@ impl ZerobusStream {
         let sender_hooks: sender::TeardownHooks = Default::default();
         #[cfg(feature = "test-hooks")]
         let teardown_hooks = Arc::clone(&sender_hooks);
+        #[cfg(feature = "internal-grpc-channel")]
+        let channel_origin = channel.origin();
         let supervisor_task = tokio::task::spawn(Self::supervisor_task(
             channel,
             table_properties.clone(),
@@ -413,6 +417,8 @@ impl ZerobusStream {
         // Cloned out before `table_properties` is moved into the struct below.
         let dynamic_message_descriptor = table_properties.message_descriptor.clone();
         let stream = Self {
+            #[cfg(feature = "internal-grpc-channel")]
+            channel_origin,
             stream_type,
             headers_provider,
             options: options.clone(),

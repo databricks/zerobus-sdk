@@ -44,6 +44,7 @@ fmt:
 # configuration that the CI test runner has no disk space for.
 lint:
 	cargo clippy --workspace --exclude databricks-zerobus-ingest-sdk --exclude zerobus-jni --all-targets -- -D warnings
+	cargo clippy -p tests --features internal-grpc-channel --test grpc_channel_factory -- -D warnings
 	# test-support with default features (Arrow-free): the workspace run above unifies arrow-flight on.
 	cargo clippy -p zerobus-test-support --all-targets -- -D warnings
 	cargo clippy -p zerobus-ffi --all-targets -- -D warnings
@@ -51,6 +52,7 @@ lint:
 	cargo clippy -p databricks-zerobus-ingest-sdk --no-default-features --all-targets -- -D warnings
 	cargo clippy -p databricks-zerobus-ingest-sdk --no-default-features --features eos --all-targets -- -D warnings
 	cargo clippy -p databricks-zerobus-ingest-sdk --no-default-features --features pat-auth --all-targets -- -D warnings
+	cargo clippy -p databricks-zerobus-ingest-sdk --no-default-features --features internal-grpc-channel --all-targets -- -D warnings
 	cargo clippy -p zerobus-jni --all-features --all-targets -- -D warnings
 
 check: fmt lint
@@ -58,6 +60,7 @@ check: fmt lint
 # CI prebuilds with TEST_ARGS=--no-run so linker retries never rerun tests.
 test:
 	cargo test $(TEST_ARGS) --workspace --exclude databricks-zerobus-ingest-sdk --exclude zerobus-jni
+	cargo test $(TEST_ARGS) -p tests --features internal-grpc-channel --test grpc_channel_factory
 	cargo test $(TEST_ARGS) -p databricks-zerobus-ingest-sdk --all-features
 	cargo test $(TEST_ARGS) -p databricks-zerobus-ingest-sdk --no-default-features
 # The missing-auth wording is pinned per feature set; all-features and no-features above skip

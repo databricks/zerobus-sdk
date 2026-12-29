@@ -237,6 +237,8 @@ mod tests {
         let (ack_tx, ack_rx) = watch::channel(None);
         let (error_tx, error_rx) = watch::channel(None);
         let stream = ZerobusStream {
+            #[cfg(feature = "internal-grpc-channel")]
+            channel_origin: None,
             stream_id: Some("cancelled-close".into()),
             last_committed_offset: None,
             stream_type: StreamType::Ephemeral,

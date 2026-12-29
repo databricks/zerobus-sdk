@@ -606,6 +606,10 @@ impl<'a> StreamBuilder<'a> {
 
     fn validate_common(&self) -> ZerobusResult<()> {
         self.core.validate_target()?;
+        #[cfg(feature = "arrow-flight")]
+        if matches!(self.core.format, Some(FormatConfig::Arrow(_))) {
+            self.core.sdk.check_arrow_transport()?;
+        }
         if self.core.format.is_none() {
             return Err(ZerobusError::InvalidArgument(
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),

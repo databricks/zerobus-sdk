@@ -148,6 +148,10 @@ pub mod zeroparser;
 #[doc(hidden)]
 pub mod internal;
 
+#[cfg(feature = "internal-grpc-channel")]
+#[doc(hidden)]
+pub mod internal_grpc;
+
 /// The type of the stream connection created with the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
