@@ -80,6 +80,12 @@
 - Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
   Unity Catalog and build its protobuf descriptor, without a separate table JSON request.
 
+- Beta: added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` to ingest
+  `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
+  default native allocator and is consumed after export starts, including on errors. Recreate the
+  stream by manually replaying `GetUnackedIpcBatches()` results; direct `RecreateStream` is not
+  supported for C Data batches yet.
+
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
   `TlsDomainName`, and `TlsWithoutNativeRoots`. They add a private CA, set a

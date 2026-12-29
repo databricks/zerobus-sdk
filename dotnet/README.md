@@ -1250,6 +1250,39 @@ The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a ref
 If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
 `GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
 
+#### Arrow C Data batch ingestion (Beta)
+
+`IngestCDataBatch` and `IngestCDataBatchAsync` pass a `RecordBatch` through Apache.Arrow's C Data
+exporter. Every non-empty buffer must have exclusive ownership from Apache.Arrow's default native
+allocator. Do not share its buffers. The SDK checks all buffers before export. A rejected batch
+remains usable.
+
+After export starts, the batch is consumed on success and on error. Do not read or reuse it. You may
+dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
+including when the task fails or is canceled. The stream owns its buffers until acknowledgment,
+recovery finalization, or stream disposal. Buffer release can run on an SDK thread, not only on the
+thread that called ingest.
+
+```csharp
+foreach (RecordBatch batch in cDataBatches) // Batches use the stream schema and default native allocator.
+{
+    using (batch)
+    {
+        stream.IngestCDataBatch(batch);
+    }
+}
+stream.Flush();
+```
+
+For async ingest, await each task before calling `FlushAsync`. Cancellation before export starts
+leaves the batch usable. After export starts, cancellation stops the wait only; the batch may still
+be queued.
+
+`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
+`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
+returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
+both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+
 To recover, close the source first. `Close()` can rethrow the stored failure; catch it so
 recreation can run. `RecreateStream` rejects an open source with a non-retryable
 `InvalidState` error. It reuses the source's table, options and auth, and replays its

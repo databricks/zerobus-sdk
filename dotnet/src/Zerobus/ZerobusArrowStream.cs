@@ -183,6 +183,82 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Queues one Apache.Arrow record batch through the Arrow C Data Interface and returns its offset.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>
+    /// When export starts, the call moves the batch buffers. Do not read or reuse the batch after
+    /// export. You may dispose the batch after the call, including when it fails. The stream owns the
+    /// buffers until acknowledgment, recovery finalization, or stream disposal. A batch rejected by
+    /// the pre-export ownership check stays usable. The batch must use this
+    /// stream's schema. Build it with Apache.Arrow's default native allocator and do not share or
+    /// reuse its buffers.
+    /// </para>
+    /// <para>Ingest batches in a loop, then call <see cref="Flush()"/> once.</para>
+    /// </remarks>
+    /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
+    /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
+    /// <exception cref="ArgumentException">A non-empty batch buffer is not exclusively owned by a live Apache.Arrow native allocator.</exception>
+    /// <exception cref="ZerobusException">The stream is closed or failed, the batch schema does not match, or the native ingest failed.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
+    public long IngestCDataBatch(RecordBatch batch)
+    {
+        _lifetime.ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(batch);
+        _lifetime.ThrowIfClaimed();
+        try
+        {
+            using var handle = _lifetime.WithReadLock();
+            using var export = ArrowCDataExport.Create(batch);
+            return NativeArrowInterop.IngestCDataBatch(_lifetime.GetNativePointerForCall(), export);
+        }
+        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+    }
+
+    /// <summary>
+    /// Queues one Apache.Arrow record batch through the Arrow C Data Interface without blocking.
+    /// The task completes with the batch's offset.
+    /// </summary>
+    /// <remarks>
+    /// <para>Beta: this API may change in a minor release.</para>
+    /// <para>
+    /// The call moves the batch buffers when export starts. Do not read or reuse the batch after
+    /// export. Do not dispose it until the task completes. You may dispose it after the task completes,
+    /// including when the task fails or is canceled. The stream owns the buffers until acknowledgment,
+    /// recovery finalization, or stream disposal. A batch rejected by the pre-export ownership check
+    /// stays usable. The batch must use this stream's schema. Build it with Apache.Arrow's default
+    /// native allocator and do not share or reuse its buffers.
+    /// </para>
+    /// <para>
+    /// Cancellation before export starts does not move the batch. After export starts, cancellation
+    /// stops the wait only; the batch may still be queued. Ingest batches in a loop, await the tasks,
+    /// then call <see cref="Flush()"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <returns>A task that completes with the logical offset of the queued batch.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">A non-empty batch buffer is not exclusively owned by a live Apache.Arrow native allocator.</exception>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled. The native operation may still queue the batch.</exception>
+    public Task<long> IngestCDataBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
+    {
+        _lifetime.ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(batch);
+        return _lifetime.RunCancelableAsync(
+            ptr =>
+            {
+                var export = ArrowCDataExport.Create(batch);
+                return NativeArrowInterop.IngestCDataBatchAsync(ptr, export, nameof(IngestCDataBatchAsync));
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
     /// Queues one Arrow IPC batch and returns its offset. The bytes are decoded before this call
     /// returns, so the caller can reuse them afterwards.
     /// </summary>

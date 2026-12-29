@@ -68,6 +68,76 @@ public class ArrowFlightMockIntegrationTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task IngestCDataBatch_MultipleBatches_FlushConfirmsOrderAndRows(bool useAsync)
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new BatchAck(2, 6));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        using var stream = CreateStream(sdk);
+        var offsets = new List<long>();
+        for (int rows = 1; rows <= 4; rows++)
+        {
+            var batch = MakeBatch(rows);
+            offsets.Add(useAsync
+                ? await stream.IngestCDataBatchAsync(batch)
+                : stream.IngestCDataBatch(batch));
+        }
+        if (useAsync) await stream.FlushAsync(); else stream.Flush();
+
+        Assert.That(offsets, Is.EqualTo(new long[] { 0, 1, 2, 3 }));
+        Assert.That(flight.Server.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
+        Assert.That(flight.Server.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3, 4 }));
+        Assert.That(flight.Server.Tables, Is.EqualTo(new[] { Table }));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_ServerRejectsBatch_FlushSurfacesNonRetryableError(bool useAsync)
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new FlightError(StatusCode.InvalidArgument));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        var stream = CreateStream(sdk);
+        try
+        {
+            var batch = MakeBatch(1);
+            if (useAsync) await stream.IngestCDataBatchAsync(batch); else stream.IngestCDataBatch(batch);
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync())
+                : Assert.Throws<ZerobusException>(() => stream.Flush());
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(flight.Server.Batches, Is.EqualTo(new[] { new ReceivedBatch(0, 1) }));
+        }
+        finally
+        {
+            try { stream.Close(); } catch (ZerobusException) { }
+            stream.Dispose();
+        }
+    }
+
+    [Test]
+    public async Task IngestCDataBatch_SchemaMismatch_ThrowsInvalidArgument()
+    {
+        await using var flight = await FlightFixture.StartAsync();
+        using var sdk = flight.CreateSdk();
+        using var stream = CreateStream(sdk);
+        var schema = new Schema.Builder()
+            .Field(f => f.Name("other").DataType(Int64Type.Default).Nullable(false)).Build();
+        var values = new Int64Array.Builder().Append(1).Build();
+        var batch = new RecordBatch(schema, [values], 1);
+
+        var error = Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(error.IsRetryable, Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task IngestIpcBatch_ValidIpc_FlushConfirmsReceipt(bool useAsync)
     {
         await using var flight = await FlightFixture.StartAsync();
