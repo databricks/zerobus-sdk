@@ -1,8 +1,8 @@
 // `TestHarness` service: maps each contract RPC onto the TypeScript Zerobus SDK.
 //
-// Supported: protocol=PROTOCOL_GRPC with format=RECORD_FORMAT_PROTO or RECORD_FORMAT_JSON, and protocol=PROTOCOL_ARROW_FLIGHT with
-// format=RECORD_FORMAT_ARROW. Every other combination returns INVALID_ARGUMENT or UNIMPLEMENTED with a TODO
-// (see checkSliceSupported).
+// Supported: protocol=PROTOCOL_GRPC with format=RECORD_FORMAT_PROTO, RECORD_FORMAT_JSON or
+// RECORD_FORMAT_AVRO, and protocol=PROTOCOL_ARROW_FLIGHT with format=RECORD_FORMAT_ARROW. Every
+// other combination returns INVALID_ARGUMENT (see checkSliceSupported).
 //
 // Pass-through: each RPC calls the SDK method directly and reports its result. The harness adds
 // no retries, timers, pre-validation, or error rewriting. Its only work is converting records into
@@ -24,7 +24,7 @@ import type * as protobuf from "protobufjs";
 import type * as arrow from "apache-arrow";
 import * as records from "./records";
 
-type RecordFormatName = "RECORD_FORMAT_PROTO" | "RECORD_FORMAT_JSON" | "RECORD_FORMAT_ARROW";
+type RecordFormatName = "RECORD_FORMAT_PROTO" | "RECORD_FORMAT_JSON" | "RECORD_FORMAT_AVRO" | "RECORD_FORMAT_ARROW";
 
 // Request and response shapes from proto/test_harness.proto as loaded in main.ts
 // (keepCase=false, so camelCase; int64 as string; enums as their names).
@@ -35,6 +35,7 @@ interface CreateStreamRequest {
   serverEndpoint: string;
   tablePath: string;
   fileDescriptorProtoBytes: Buffer;
+  avroSchemaJson: string;
   arrowSchemaIpc: Buffer;
   jsonAsObject: boolean;
   preencoded: boolean;
@@ -104,8 +105,8 @@ function statusError(code: grpc.status, message: string): Error & { code: grpc.s
 }
 
 /**
- * Reject every protocol/format combination this slice does not implement. Each TODO names
- * the work that remains. Enum values arrive as their names (proto-loader `enums: String`).
+ * Reject every protocol/format combination this slice does not implement. Enum values arrive
+ * as their names (proto-loader `enums: String`).
  */
 function checkSliceSupported(protocol: string, format: string): RecordFormatName {
   if (protocol === "PROTOCOL_ARROW_FLIGHT") {
@@ -120,12 +121,8 @@ function checkSliceSupported(protocol: string, format: string): RecordFormatName
   switch (format) {
     case "RECORD_FORMAT_PROTO":
     case "RECORD_FORMAT_JSON":
-      return format;
     case "RECORD_FORMAT_AVRO":
-      throw statusError(
-        grpc.status.UNIMPLEMENTED,
-        "TODO(conformance): PROTOCOL_GRPC + RECORD_FORMAT_AVRO not implemented in the TypeScript harness yet (the NAPI RecordType.Avro path has no record materialization here)",
-      );
+      return format;
     case "RECORD_FORMAT_ARROW":
       throw statusError(
         grpc.status.INVALID_ARGUMENT,
@@ -194,6 +191,11 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
   function toSdkPayload(entry: StreamEntry, recordJson: string): unknown {
     if (entry.format === "RECORD_FORMAT_PROTO") {
       return records.protoMessageFromJson(entry.messageType!, recordJson);
+    }
+    if (entry.format === "RECORD_FORMAT_AVRO") {
+      // The SDK encodes the parsed object against the writer schema (avsc), as it does for a proto
+      // or JSON object: the harness only parses the record text.
+      return JSON.parse(recordJson);
     }
     // RECORD_FORMAT_JSON: as an object the SDK serializes the parsed value; as a string it
     // receives the record text unchanged and judges it.
@@ -298,11 +300,17 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
             {
               tableName: req.tablePath,
               descriptorProto: sdkDescriptor?.toString("base64"),
+              avroSchema: format === "RECORD_FORMAT_AVRO" ? req.avroSchemaJson : undefined,
             },
             "",
             "",
             {
-              recordType: format === "RECORD_FORMAT_PROTO" ? RecordType.Proto : RecordType.Json,
+              recordType:
+                format === "RECORD_FORMAT_PROTO"
+                  ? RecordType.Proto
+                  : format === "RECORD_FORMAT_AVRO"
+                    ? RecordType.Avro
+                    : RecordType.Json,
               noAuth: true,
             },
           );

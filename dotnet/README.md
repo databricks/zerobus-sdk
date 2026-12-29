@@ -264,12 +264,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
 ```
 
 Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
-frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
-are running. An async create counts as returned when the method returns its task: a create
-still pending at disposal completes as usual. A recreate waiting for its source stream to
-close is still running until its task completes. Both methods wait synchronously for a
-`RecreateStream` that has started its native recreate to finish; they do not wait for
-`RecreateStreamAsync` once it has scheduled its native work. Streams created before
+releases the native handle like `Dispose()`. An admitted create can complete after
+disposal. A recreation waiting for the source to close fails if the SDK is disposed before
+native scheduling. Once scheduled, either recreation can finish after disposal. Streams created before
 disposal keep working. A new stream, or `RecreateStream`, after disposal throws
 `ObjectDisposedException`.
 
@@ -290,6 +287,8 @@ await using var sdk = ZerobusSdk.CreateBuilder()
 | `ApplicationName(name)` | Not set | Adds the application name to the `User-Agent`. See [User agent](#user-agent). |
 | `ProducerId(id)` | Not set | Adds a `producer/<id>` token to the `User-Agent`. See [User agent](#user-agent). |
 | `ConnectionPerStream(enabled)` | `true` | Gives each JSON or protobuf stream its own connection. See the text below. |
+| `TokenCacheEnabled(enabled)` | `true` | Caches OAuth and federated tokens and reuses them until near expiry. See [Token cache](#token-cache). |
+| `TokenRefreshBuffer(buffer)` | 5 minutes | Sets how long before expiry a cached token is refreshed. See [Token cache](#token-cache). |
 | `DisableTls()` | TLS on | Turns TLS off for the gRPC connection. See [TLS settings](#tls-settings). |
 | `TlsCaCertificatePem`, `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`, `TlsDomainName`, `TlsWithoutNativeRoots` | System CA certificates | Set the CA certificates, client identity, server name and trust roots. See [TLS settings](#tls-settings). |
 
@@ -409,6 +408,32 @@ settings the SDK cannot read or use still fail stream creation.
 With TLS disabled, stream creation works only for an `http://` endpoint. An
 endpoint with no scheme becomes `https://` at build, so stream creation fails.
 See [`examples/JsonTls`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonTls) for a runnable version.
+
+#### Token cache
+
+Tokens minted by the built-in OAuth and federated authentication paths are
+cached per table and reused across stream creations and recoveries until near
+expiry. Tokens are shared only across streams of the same `ZerobusSdk`, so reuse
+the SDK. This is enabled by default; call `TokenCacheEnabled(false)` to mint a
+fresh token for every stream creation and recovery. When the token cache is on,
+reuse one `StreamAuth` value per identity; see [`StreamAuth`](#streamauth). Personal access token
+authentication and `IHeadersProvider` streams are unaffected.
+
+There is no background refresh. A stream creation or recovery in the last 5
+minutes of a cached token's lifetime mints a new token. Call
+`TokenRefreshBuffer` with a `TimeSpan` to change this lead time. The real lead
+time is capped at half the cached token's lifetime; `TimeSpan.Zero` refreshes
+only at expiry.
+
+```csharp
+await using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    // Mint a new token 10 minutes before expiry (default 5).
+    // TokenCacheEnabled(false) mints one for every create and recovery.
+    .TokenRefreshBuffer(TimeSpan.FromMinutes(10))
+    .Build();
+```
 
 #### `CreateJsonStream`
 
@@ -668,6 +693,7 @@ stream.Flush();
 ```
 
 See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
+Run it with `dotnet run -- async` to use an async token supplier.
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
@@ -680,9 +706,19 @@ stream. On successful recreation, the input `stream` is disposed and must not be
 again. A later `Dispose()` on that wrapper is a no-op. An async recreate honors
 cancellation only before the native recreate is scheduled, including while it waits
 for the source to close. After that, await the result and use the returned stream or
-handle the exception. If the source is disposed before the handoff, the recreate closes
-the replacement and reports `ObjectDisposedException`. That close may already have
-written the source's unacknowledged records, so sending them again can duplicate them.
+handle the exception. If the source is disposed after scheduling, the caller still owns the
+replacement (Arrow streams differ; see
+[Arrow Flight streams (Beta)](#arrow-flight-streams-beta)), but a failed recreate then has no
+source to retry from. Keep the source until the
+recreate returns if you may need to retry. A failed recreate may already have re-sent some
+records, so a retry can write them twice. The source must be closed first: a recreate of an
+open stream fails with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`) before
+native work starts.
+A headers provider or token supplier may start `RecreateStreamAsync` from its
+callback or from work it starts, and must return before waiting for it. Synchronous
+`RecreateStream` from a headers provider, token supplier or ack callback fails with
+`BlockingInAckCallback`. An ack callback must not call any SDK
+method; see [Ack callbacks (Beta)](#ack-callbacks-beta).
 While a recreate of a source stream runs, another recreate of the same source fails
 with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
@@ -944,6 +980,7 @@ var custom = StreamAuth.Headers(new CustomHeadersProvider());
 var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
 var account = StreamAuth.Federated(() => GetIdpToken());
 var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
+var accountAsync = StreamAuth.Federated(cancellationToken => GetIdpTokenAsync(cancellationToken));
 ```
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
@@ -956,19 +993,34 @@ policy must already be configured in Databricks. Two modes are supported:
 - **Workload identity federation** (with `clientId`): authenticate as a Databricks service
   principal that has a federation policy and no secret.
 
-The supplier must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
-timeout on the IdP request, and do not wait on SDK calls that need the token being supplied.
-A null or empty result, or one with a NUL character, is a non-retryable error. If a refresh
-fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
-create or recovery, which may retry it. An exception is retryable unless it is a
-`ZerobusException` with `IsRetryable` false.
+The supplier must be thread-safe. The SDK calls it on native threads and cannot interrupt it. A call
+can still be running after a failed or canceled create returns; state it uses must stay valid until
+it returns. Set a timeout on the IdP request, and do not wait on SDK calls that need the token being
+supplied. A null or empty result, or one with a NUL character, is a non-retryable error. If a
+refresh fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
+create or recovery, which may retry it. An exception is retryable unless it is a `ZerobusException`
+with `IsRetryable` false.
 
-A headers provider or token supplier must not call the stream it authenticates. A recreate
-or close of that stream can wait for the call to return (deadlock).
+The supplier can also be a `Func<CancellationToken, Task<string>>`, as in `accountAsync` above.
+A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, matches no
+overload and does not compile. The SDK starts the task with no
+synchronization context and blocks a native thread until it ends. It currently passes
+`CancellationToken.None`, so set a timeout on the IdP request.
+A faulted or canceled task follows the same rules as an exception, and a null task is a
+non-retryable error.
 
-Reuse one `Federated` value per identity. Tokens are cached per SDK and table. Without a
-client ID, account federation caches per value. Workload identity caches per client ID:
-values with the same client ID share tokens, so a supplier might not be called.
+While a recreate opens a replacement for the stream a headers provider or token supplier
+authenticates, the provider or supplier may close or dispose that source stream, but keep
+it until the recreate returns if you may need to retry; a retry can write some records
+twice. Arrow streams are an exception: an Arrow recreate holds the source until the replacement
+opens, and the open waits for this call, so do not call an Arrow source stream from here. At other
+times, do not call that stream: a close can wait for a running `Flush()`
+that is waiting for the call to return.
+
+Reuse one `Federated` value per identity. When the token cache is on (the default), tokens
+are cached per SDK and table. Without a client ID, account federation caches per value.
+Workload identity caches per client ID: values with the same client ID share tokens, so a
+supplier might not be called.
 
 A value is immutable and can be used for several streams. Then the SDK can call one headers
 provider or token supplier from several threads at the same time. `ToString()` never shows
@@ -1104,12 +1156,13 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidZerobusEndpoint`, `InvalidTableName`, `InvalidUcEndpoint`, `InvalidUcToken` | A value is invalid. | No |
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | Arrow streams only. The server rejected the stream's schema: it does not match the table, or it uses a feature Zerobus does not support yet, such as dictionary columns. | No |
-| `InvalidState` | The call is not valid in the stream's current state. | No |
+| `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
+| `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |
 
-`UnaryIngest`, `ConcurrentHeadersCallback` and `BlockingInAckCallback` have their own values,
+`UnaryIngest` and `ConcurrentHeadersCallback` have their own values,
 but the .NET SDK does not raise them today. `IsRetryable` is the final decision for every code;
 the table above describes it.
 
@@ -1163,11 +1216,13 @@ returning a task. A call that waits for a pending close reports `ObjectDisposedE
 through its task if the stream is disposed during that wait. An async batch call that
 waits for a pending close reads its records when it runs, so a record set to `null`
 during the wait faults the task with `ArgumentNullException`. Do not change the array
-until the task completes. If the source stream is disposed before a recreate hands off
-the replacement, the task reports `ObjectDisposedException`. If closing the replacement
-also fails, the task reports both errors in an `AggregateException`. Operational
-`ZerobusException` errors are reported by the returned task (or value task for
-`DisposeAsync`).
+until the task completes. If the source or SDK is disposed before recreation is scheduled,
+`RecreateStream` throws `ObjectDisposedException` and `RecreateStreamAsync` reports it
+through its task. After scheduling, await the result even if the source is disposed. The
+caller owns the returned replacement (Arrow streams differ; see
+[Arrow Flight streams (Beta)](#arrow-flight-streams-beta)). Keep the source until the
+recreate returns if you may need to retry; a retry can write some records twice.
+Operational failures fault the returned task.
 
 ### Cancellation
 
@@ -1506,7 +1561,7 @@ Beta: this API may change in a minor release before it is stable.
 
 The SDK publishes metrics through `System.Diagnostics.Metrics`, on the meter
 `Databricks.Zerobus` (`ZerobusMetrics.MeterName`). The five event counters are reported only
-by Arrow Flight streams. The in-flight gauge and errors counter cover every stream kind.
+by Arrow Flight streams. The two gauges and the errors counter cover every stream kind.
 
 An Arrow stream reports event counters only if a listener for the meter is enabled when it
 is created. Enable the listener before you create the stream. An Arrow stream created before
@@ -1541,20 +1596,22 @@ Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
 | `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
+| `zerobus.client.stream.reconnects` | Observable gauge, `long` | `{reconnect}` | Completed reconnects of the open streams, from `StreamStats.Reconnects`. A current value: it goes down when a stream closes, fails or is recreated. For a count that only goes up, use `zerobus.client.reconnects` (Arrow streams, with the reason). |
 | `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error that `Dispose()` and `DisposeAsync()` throw. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
 `unknown`. The `unknown` value covers a reconnect with no reason, and a reason that this SDK
-version does not know. Each reconnect still counts. The gauge and errors counter also have
+version does not know. Each reconnect still counts. The gauges and errors counter also have
 `zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
 `ZerobusErrorCode` name; a new error code adds a value.
 
-The gauge reads the streams only when a listener collects. It reports one value per table and
+The gauges read the streams only when a listener collects. Each reports one value per table and
 stream kind: the sum over the open streams of that kind on that table. A stream that is closing,
-closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. Collection
-never waits for a close or a flush, and does not keep abandoned streams alive. The gauge and
-errors counter also cover streams created before the listener was enabled.
+closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. A recreated
+stream starts again at zero reconnects. Collection never waits for a close or a flush, and does
+not keep abandoned streams alive. The gauges and errors counter also cover streams created
+before the listener was enabled.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.

@@ -19,9 +19,19 @@ var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
 // issue identity-provider tokens rotate the file before the token expires.
 string IdpTokenSupplier() => File.ReadAllText(idpTokenFile).Trim();
 
-var auth = string.IsNullOrEmpty(clientId)
-    ? StreamAuth.Federated(IdpTokenSupplier)
-    : StreamAuth.Federated(IdpTokenSupplier, clientId);
+// The async variant: run with `dotnet run -- async`. The SDK currently passes
+// CancellationToken.None and blocks a native thread until the task ends.
+async Task<string> IdpTokenSupplierAsync(CancellationToken cancellationToken) =>
+    (await File.ReadAllTextAsync(idpTokenFile, cancellationToken)).Trim();
+
+var useAsyncSupplier = args.Contains("async");
+var auth = (useAsyncSupplier, string.IsNullOrEmpty(clientId)) switch
+{
+    (false, true) => StreamAuth.Federated(IdpTokenSupplier),
+    (false, false) => StreamAuth.Federated(IdpTokenSupplier, clientId!),
+    (true, true) => StreamAuth.Federated(IdpTokenSupplierAsync),
+    (true, false) => StreamAuth.Federated(IdpTokenSupplierAsync, clientId!),
+};
 
 // Create SDK instance.
 using var sdk = ZerobusSdk.CreateBuilder()

@@ -28,7 +28,7 @@ namespace Databricks.Zerobus;
 /// Arrow streams reject <see cref="StreamAuth.PersonalAccessToken(string)"/> with a non-retryable
 /// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.InvalidArgument"/>). Use
 /// <see cref="StreamAuth.OAuth(string, string)"/>, <see cref="StreamAuth.Headers(IHeadersProvider)"/>,
-/// <see cref="StreamAuth.Federated(Func{string})"/> or <see cref="StreamAuth.Federated(Func{string}, string)"/> instead.
+/// or one of the <c>StreamAuth.Federated</c> overloads instead.
 /// </para>
 /// </remarks>
 public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
