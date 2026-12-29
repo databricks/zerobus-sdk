@@ -473,10 +473,30 @@ public sealed class ZerobusSdkBuilder : IDisposable
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
             if (_tokenCacheEnabled.HasValue)
-                NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+            {
+                try
+                {
+                    NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+                }
+                catch (EntryPointNotFoundException ex)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_cache_enabled", "TokenCacheEnabled", ex);
+                }
+            }
             if (_tokenRefreshBuffer.HasValue)
-                NativeMethods.SdkBuilderTokenRefreshBufferMs(
-                    builderPtr, NativeInterop.ToMilliseconds(_tokenRefreshBuffer)!.Value);
+            {
+                var bufferMs = NativeInterop.ToMilliseconds(_tokenRefreshBuffer)!.Value;
+                try
+                {
+                    NativeMethods.SdkBuilderTokenRefreshBufferMs(builderPtr, bufferMs);
+                }
+                catch (EntryPointNotFoundException ex)
+                {
+                    throw NativeMethods.RequiresNewerFfi(
+                        "zerobus_sdk_builder_token_refresh_buffer_ms", "TokenRefreshBuffer", ex);
+                }
+            }
             foreach (var step in _tlsSteps)
                 ApplyTlsStep(builderPtr, step);
         }

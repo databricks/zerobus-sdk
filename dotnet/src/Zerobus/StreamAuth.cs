@@ -83,7 +83,8 @@ public abstract class StreamAuth
     /// principal is used: the token's subject resolves to an identity synced
     /// into Databricks, for example through automatic identity management. See
     /// <see cref="Federated(Func{string}, string)"/> for workload identity.
-    /// Reuse one value per identity: tokens are cached per SDK, table, and value.
+    /// Reuse one value per identity: when the token cache is on (the default),
+    /// tokens are cached per SDK, table, and value.
     /// </summary>
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
@@ -109,9 +110,10 @@ public abstract class StreamAuth
     /// workspace URL (<see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>) also
     /// sends <paramref name="clientId"/>. The SDK authenticates as the
     /// Databricks service principal with that client ID; it must have a
-    /// federation policy and no secret. Reuse one value per identity: tokens
-    /// are cached per SDK, table, and client ID. Values with the same client ID
-    /// share tokens, so a supplier might not be called.
+    /// federation policy and no secret. Reuse one value per identity: when the
+    /// token cache is on (the default), tokens are cached per SDK, table, and
+    /// client ID. Values with the same client ID share tokens, so a supplier
+    /// might not be called.
     /// </summary>
     /// <param name="idpTokenSupplier">
     /// Returns an identity-provider token. It must be thread-safe. The SDK calls
