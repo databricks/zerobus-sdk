@@ -1093,8 +1093,9 @@ valid for the life of the process.
 ### Multiplexed streams (Beta)
 
 When one stream is the throughput bottleneck and global ordering is not
-required, a multiplexed stream opens several sub-streams to the same table.
-Ack callbacks receive opaque message IDs instead of offsets:
+required, a multiplexed stream routes records round-robin across sub-streams.
+Order is kept only within each sub-stream. Ingest returns opaque message IDs
+instead of offsets. Ingest in a loop, then flush once:
 
 ```c
 CResult r = { .struct_size = sizeof(CResult) };
@@ -1119,16 +1120,65 @@ if (mux == NULL) {
     return;
 }
 
+/* records and lengths hold the caller's encoded protobuf records. */
+bool ok = true;
+size_t queued = 0;
+for (; queued < count; ++queued) {
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    zerobus_multiplexed_stream_ingest_proto_record(
+        mux, records[queued], lengths[queued], &r);
+    if (!r.success) {
+        /* records[queued] and later were not queued; keep them. */
+        zerobus_free_error_message(r.error_message);
+        ok = false;
+        break;
+    }
+}
 r = (CResult){ .struct_size = sizeof(CResult) };
-if (!zerobus_multiplexed_stream_close(mux, &r))
+if (!zerobus_multiplexed_stream_flush(mux, &r)) {
     zerobus_free_error_message(r.error_message);
+    ok = false;
+}
+r = (CResult){ .struct_size = sizeof(CResult) };
+if (!zerobus_multiplexed_stream_close(mux, &r)) {
+    zerobus_free_error_message(r.error_message);
+    ok = false;
+}
+if (!ok) {
+    /* Queued records that were not acknowledged; send them again later. */
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    CRecordArray unacked = zerobus_multiplexed_stream_get_unacked_records(mux, &r);
+    if (r.success) {
+        resend_later(unacked); /* application code; copies what it keeps */
+        zerobus_free_record_array(unacked);
+    } else {
+        zerobus_free_error_message(r.error_message);
+    }
+}
 zerobus_multiplexed_stream_free(mux);
 ```
 
 - For JSON, pass options with `record_type = ZEROBUS_RECORD_TYPE_JSON` and a
   NULL descriptor. NULL options select protobuf.
-- Call `_free` after close and every other call on the handle return. Do not
-  start a call while `_free` runs. A free racing close is not supported.
+- IDs can be negative. Check `r.success`, not the returned sign. Pass IDs only
+  to `zerobus_multiplexed_stream_wait_for_message_id` on the same mux. A
+  successful empty batch returns -2, not an ID; a failed ingest returns -1.
+- A NULL protobuf data pointer is valid only with length 0. Batch arrays may
+  be NULL only for a count of 0; a protobuf element may be NULL only with
+  length 0, and a JSON element must not be NULL.
+- A batch goes to one sub-stream. Send at least `stream_count` batches to use
+  all sub-streams. An ingest waits up to 30 seconds when its selected
+  sub-stream is full. A failed ingest queues no records; keep them separately.
+  A terminal lane error describes the stream, not necessarily that record.
+- `get_unacked_records` closes the mux and returns a snapshot on every call.
+  Re-send the snapshot only once. A returned JSON buffer has no NUL terminator;
+  add one before passing it to a JSON ingest.
+- All calls except `_free` are thread-safe on one handle. Overlapping ingests
+  have no defined order, and flush covers every ingest that returned before
+  it started. Call `_free` after close and every other call on the handle
+  return. Do not start a call while `_free` runs. A free racing any other call
+  is not supported. Ack callbacks still pending when their gates close are
+  skipped.
 - Ack callbacks are create parameters (`ack_on_ack`, `ack_on_error`,
   `ack_user_data`, `free_ack_user_data`); the `ack_on_*` fields of
   `CStreamConfigurationOptions` must stay NULL, and its `ack_user_data` is

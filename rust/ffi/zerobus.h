@@ -1179,10 +1179,12 @@ typedef void (*CLogCallback)(const struct CLogRecord*, void*);
  * `zerobus_multiplexed_stream_free`.
  *
  * Calls on one handle are safe from any thread, except `_free`.
+ * Overlapping ingests have no defined order; flush covers every ingest that
+ * returned before it started.
  * Call `_free` after close and every other call on the handle return. Do not
- * start a call while `_free` is running. A free racing close is not supported.
- * Ack callbacks still pending when their gates close are skipped. Free waits
- * for callbacks already running.
+ * start a call while `_free` is running. A free racing any other call is not
+ * supported. Ack callbacks still pending when their gates close are skipped.
+ * Free waits for callbacks already running.
  *
  * Ack and headers callbacks run on internal SDK threads. They must not block
  * on a thread that is inside a call which waits for callbacks to drain. Ack
@@ -3520,10 +3522,121 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
 void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
 
 /**
+ * Ingest a protobuf-encoded record into the next sub-stream (Beta).
+ *
+ * `data` may be NULL only when `data_len` is 0.
+ *
+ * Returns once the record is queued, with a message ID to pass to
+ * `zerobus_multiplexed_stream_wait_for_message_id`. Waits up to 30 seconds
+ * for room when the chosen sub-stream is at capacity. Returns -1 on error.
+ * Valid message IDs can be negative, so check `result->success` rather than
+ * the sign of the return value.
+ *
+ * A failed call did not queue the record, and it will not be returned by
+ * `zerobus_multiplexed_stream_get_unacked_records`. If
+ * `zerobus_multiplexed_stream_is_closed` is true, send it, together with the
+ * unacknowledged records, on a new stream. Otherwise retry it only when
+ * `result->is_retryable` is set. A terminal lane error describes the stream,
+ * not necessarily this record; inspect the error before deciding what to retry.
+ */
+int64_t zerobus_multiplexed_stream_ingest_proto_record(struct CZerobusMultiplexedStream *mux,
+                                                       const uint8_t *data,
+                                                       uintptr_t data_len,
+                                                       struct CResult *result);
+
+/**
+ * Ingest a JSON record into the next sub-stream (Beta).
+ *
+ * `json_data` must be non-NULL, NUL-terminated, and valid UTF-8.
+ *
+ * Same return contract as `zerobus_multiplexed_stream_ingest_proto_record`.
+ */
+int64_t zerobus_multiplexed_stream_ingest_json_record(struct CZerobusMultiplexedStream *mux,
+                                                      const char *json_data,
+                                                      struct CResult *result);
+
+/**
+ * Ingest a batch of protobuf-encoded records into a single sub-stream (Beta).
+ *
+ * The whole batch lands on one sub-stream, and the returned message ID covers
+ * all of it. To spread load across sub-streams, send at least `stream_count`
+ * batches rather than one large one.
+ *
+ * The arrays may be NULL only when `num_records` is 0, and a record may be
+ * NULL only when its length is 0. Returns -1 on error.
+ * For an empty batch it returns -2 with `result->success` set; -2 is not a
+ * message ID, so do not wait on it. On a closed mux an empty batch fails
+ * with -1, like any other batch.
+ * Valid message IDs can be negative, so check `result->success` rather than
+ * the sign. Errors follow
+ * `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
+ * of the batch.
+ */
+int64_t zerobus_multiplexed_stream_ingest_proto_records(struct CZerobusMultiplexedStream *mux,
+                                                        const uint8_t *const *records,
+                                                        const uintptr_t *record_lens,
+                                                        uintptr_t num_records,
+                                                        struct CResult *result);
+
+/**
+ * Ingest a batch of JSON records into a single sub-stream (Beta).
+ *
+ * A JSON record must not be NULL. Same return contract as
+ * `zerobus_multiplexed_stream_ingest_proto_records`.
+ */
+int64_t zerobus_multiplexed_stream_ingest_json_records(struct CZerobusMultiplexedStream *mux,
+                                                       const char *const *json_records,
+                                                       uintptr_t num_records,
+                                                       struct CResult *result);
+
+/**
+ * Wait until the record or batch behind `message_id` is acknowledged (Beta).
+ *
+ * Returns false with `result` set if the sub-stream that owns `message_id`
+ * fails or the wait exceeds `flush_timeout_ms`. The wait counts
+ * `flush_timeout_ms` after this call acquires the mux lock; time spent
+ * waiting for that lock is additional. A failure on another
+ * sub-stream does not fail this wait. Pass only IDs returned by a successful
+ * non-empty ingest on this same stream. Other values may fail or wait on an
+ * unrelated record, including the -1 error and -2 empty-batch sentinels.
+ *
+ * For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
+ * ingest loop over waiting on every message ID.
+ */
+bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedStream *mux,
+                                                    int64_t message_id,
+                                                    struct CResult *result);
+
+/**
+ * Wait until every record queued on every sub-stream is acknowledged (Beta).
+ *
+ * Covers every ingest that returned before this call. Each sub-stream's
+ * flush waits up to `flush_timeout_ms` after this call acquires the mux lock;
+ * time spent waiting for that lock is additional.
+ *
+ * Returns false with `result` set on a timeout, on a closed mux, or once any
+ * sub-stream has failed, even if the other sub-streams flushed. Check
+ * `zerobus_multiplexed_stream_is_closed` to tell a failed mux from a
+ * timeout.
+ *
+ * A terminal sub-stream failure closes the mux for further ingestion; its
+ * unacknowledged records remain available via
+ * `zerobus_multiplexed_stream_get_unacked_records`.
+ */
+bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
+                                      struct CResult *result);
+
+/**
  * Flush and close every sub-stream (Beta).
  *
+ * Waits for any in-progress call on the handle, then closes.
+ * On error, recover records with `zerobus_multiplexed_stream_get_unacked_records`.
+ * Close runs its own flush, even after a separate flush timed out; their waits
+ * can add up.
+ *
  * Call free after close and every other call on the handle return. Do not
- * start a call while free is running. A free racing close is not supported.
+ * start a call while free is running. A free racing any other call is not
+ * supported.
  *
  * Returns false with `result` set on failure; the mux is closed either way.
  * All ack callbacks have run when close returns, unless close waited longer
@@ -3542,6 +3655,22 @@ bool zerobus_multiplexed_stream_close(struct CZerobusMultiplexedStream *mux,
  * progress and for a null handle.
  */
 bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux);
+
+/**
+ * Close the mux and return every record that was not acknowledged (Beta).
+ *
+ * Errors from the implicit close are ignored so recoverable records are still
+ * returned. Free the array with `zerobus_free_record_array`.
+ *
+ * Each record's `data` holds `data_len` bytes with no NUL terminator. Copy a
+ * JSON record (`is_json`) into a NUL-terminated buffer before passing it to
+ * a JSON ingest.
+ *
+ * Every call returns the same records, so re-send them once, from one
+ * caller.
+ */
+struct CRecordArray zerobus_multiplexed_stream_get_unacked_records(struct CZerobusMultiplexedStream *mux,
+                                                                   struct CResult *result);
 
 #ifdef __cplusplus
 }  // extern "C"
