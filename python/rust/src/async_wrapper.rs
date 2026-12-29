@@ -433,30 +433,31 @@ impl ZerobusSdk {
     #[new]
     #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, producer_id = None))]
     fn new(
-        host: String,
-        unity_catalog_url: String,
-        application_name: Option<String>,
+        host: Bound<'_, PyString>,
+        unity_catalog_url: Bound<'_, PyString>,
+        application_name: Option<Bound<'_, PyString>>,
         connection_per_stream: bool,
         producer_id: Option<Bound<'_, PyString>>,
     ) -> PyResult<Self> {
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
 
+        // A lone surrogate (from a `surrogateescape` decode, for example) becomes
+        // U+FFFD, so the core reports a bad value instead of the binding raising
+        // UnicodeEncodeError.
         let builder = RustSdk::builder()
-            .endpoint(host)
-            .unity_catalog_url(unity_catalog_url)
+            .endpoint(host.to_string_lossy().into_owned())
+            .unity_catalog_url(unity_catalog_url.to_string_lossy().into_owned())
             .sdk_identifier(sdk_identifier)
             .connection_per_stream(connection_per_stream);
         let builder = match application_name {
-            Some(application_name) => builder.application_name(application_name),
+            Some(application_name) => {
+                builder.application_name(application_name.to_string_lossy().into_owned())
+            }
             None => builder,
         };
         let builder = match producer_id {
-            Some(producer_id) => {
-                // A lone surrogate becomes U+FFFD, which build() rejects, so a bad
-                // id raises NonRetriableException instead of UnicodeEncodeError.
-                builder.producer_id(producer_id.to_string_lossy().into_owned())
-            }
+            Some(producer_id) => builder.producer_id(producer_id.to_string_lossy().into_owned()),
             None => builder,
         };
         let sdk = builder.build().map_err(map_error)?;

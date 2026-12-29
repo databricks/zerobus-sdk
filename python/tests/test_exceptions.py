@@ -34,6 +34,10 @@ NON_ASCII_APPLICATION_NAME_MESSAGE = (
     "Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII "
     "when producer_id is set, because the server drops a non-ASCII user-agent."
 )
+SURROGATE_APPLICATION_NAME_MESSAGE = (
+    "Invalid argument: application_name contains the non-ASCII byte 0xef; it must be ASCII "
+    "when producer_id is set, because the server drops a non-ASCII user-agent."
+)
 
 
 def _sync_sdk():
@@ -98,6 +102,25 @@ class TestNonRetriableMapping(unittest.TestCase):
     def test_producer_id_with_lone_surrogate_async(self):
         exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team\udcff"))
         self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
+
+    def test_lone_surrogate_in_constructor_strings_is_replaced(self):
+        # Strict UTF-8 would raise UnicodeEncodeError; U+FFFD reaches the core instead.
+        for sdk_class in (SyncSdk, AsyncSdk):
+            for args, kwargs in [
+                (("https://ws\udcff.zerobus.example", UC), {}),
+                ((HOST, "https://ws\udcff.example"), {}),
+                ((HOST, UC), {"application_name": "my-app\udcff"}),
+            ]:
+                with self.subTest(sdk=sdk_class.__module__, args=args, kwargs=kwargs):
+                    sdk_class(*args, **kwargs)
+
+    def test_application_name_with_lone_surrogate_and_producer_id(self):
+        for sdk_class in (SyncSdk, AsyncSdk):
+            with self.subTest(sdk=sdk_class.__module__):
+                exc = self._assert_non_retriable(
+                    lambda: sdk_class(HOST, UC, application_name="my-app\udcff", producer_id="w")
+                )
+                self.assertEqual(str(exc), SURROGATE_APPLICATION_NAME_MESSAGE)
 
     def test_empty_table_name_on_create_stream(self):
         sdk = _sync_sdk()
