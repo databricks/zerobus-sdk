@@ -35,13 +35,13 @@
 ### Deprecations
 
 - Deprecate `WithWaitForReady`; waiting is now the default. It will be removed
-  in a later major release.
+  in v2.0.0.
 
 - Deprecate `CreateStream`, `CreateStreamWithProvider` and
   `CreateStreamWithPersonalAccessToken`; use `CreateStreamWithAuth` with
   `OAuth`, `Headers` or `PersonalAccessToken`. Deprecate `NewUnaryClient` and
   `NewUnaryClientWithProvider`; use `NewUnaryClientWithAuth` with `OAuth` or
-  `Headers`. They will be removed in a later major release.
+  `Headers`. They will be removed in v2.0.0.
 
 ### API Changes
 
@@ -53,3 +53,4 @@
 - Add `WithTokenCacheEnabled` to control the built-in OAuth token cache.
 - Add `WithTokenRefreshBuffer` to set the built-in OAuth token refresh buffer.
 - Add `WithSDKIdentifier` to override the SDK prefix in the gRPC user-agent.
+  The identifier is trimmed; an empty or blank identifier keeps the default.

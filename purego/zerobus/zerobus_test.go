@@ -280,6 +280,8 @@ func TestUserAgentPutsProducerIDBeforeApplicationName(t *testing.T) {
 		{name: "neither", want: p},
 		{name: "identifier override", sdkIdentifier: "my-sdk-go/2.0", setSDKIdentifier: true, producerID: "writer-1", app: "my-app/1.0", want: "my-sdk-go/2.0 producer/writer-1 my-app/1.0"},
 		{name: "empty identifier uses default", setSDKIdentifier: true, want: p},
+		{name: "blank identifier uses default", sdkIdentifier: " \t ", setSDKIdentifier: true, want: p},
+		{name: "identifier is trimmed", sdkIdentifier: "  my-sdk-go/2.0 ", setSDKIdentifier: true, want: "my-sdk-go/2.0"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1466,6 +1468,55 @@ func TestCreateStreamTokenCacheOptions(t *testing.T) {
 				}
 				if err := st.Flush(); err != nil {
 					t.Fatalf("Flush[%d]: %v", i, err)
+				}
+				if err := st.Close(); err != nil {
+					t.Fatalf("Close[%d]: %v", i, err)
+				}
+			}
+			if got := uc.mints.Load(); got != tc.wantMints {
+				t.Errorf("token mints = %d, want %d", got, tc.wantMints)
+			}
+		})
+	}
+}
+
+func TestCreateStreamTokenRefreshBuffer(t *testing.T) {
+	// The token lives 60 minutes. The clock moves 57 minutes between the two
+	// stream creations. A buffer refreshes the token at 60 minutes minus the
+	// buffer, capped at half the lifetime.
+	for _, tc := range []struct {
+		name      string
+		options   []zerobus.Option
+		wantMints int64
+	}{
+		{name: "default buffer refreshes at 55 minutes", wantMints: 2},
+		{name: "zero buffer refreshes at expiry", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(0)}, wantMints: 1},
+		{name: "positive buffer refreshes early", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(30 * time.Minute)}, wantMints: 2},
+		{name: "short buffer keeps the token", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(time.Minute)}, wantMints: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := &ucTokenServer{}
+			ucSrv := httptest.NewServer(uc)
+			defer ucSrv.Close()
+
+			var skew atomic.Int64
+			clock := func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+			opts := append([]zerobus.Option{zerobus.WithTokenCacheClock(clock)}, tc.options...)
+
+			conn := dialEcho(t, &echoServer{streamID: "stream-refresh"})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", ucSrv.URL, opts...)
+			defer sdk.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			for i := 0; i < 2; i++ {
+				if i == 1 {
+					skew.Store(int64(57 * time.Minute))
+				}
+				st, err := sdk.CreateStreamWithAuth(ctx, "main.sales.orders", zerobus.OAuth("client-id", "client-secret"), zerobus.WithJSON())
+				if err != nil {
+					t.Fatalf("CreateStreamWithAuth[%d]: %v", i, err)
 				}
 				if err := st.Close(); err != nil {
 					t.Fatalf("Close[%d]: %v", i, err)

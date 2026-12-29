@@ -94,7 +94,8 @@ and the last `WithProducerID` wins. A trimmed id longer than 128 bytes, or with
 a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``, makes
 `New` return a non-retryable error. A `user-agent` value returned by a
 `HeadersProvider` is not sent. Pass `WithSDKIdentifier` to replace the default
-`zerobus-sdk-go-purego/<version>` prefix; an empty identifier keeps the default.
+`zerobus-sdk-go-purego/<version>` prefix. The identifier is trimmed; an empty
+or blank identifier keeps the default.
 The identifier must contain printable ASCII characters.
 
 ## Authentication

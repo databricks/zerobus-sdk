@@ -32,7 +32,7 @@ import (
 // continuous ingestion, use a Stream and the ingest-then-Flush pattern, which
 // keeps many records in flight instead of waiting on each batch.
 //
-// Create one with SDK.NewUnaryClient or SDK.NewUnaryClientWithProvider. All
+// Create one with SDK.NewUnaryClientWithAuth. All
 // unary clients of one SDK share one connection, separate from stream
 // connections. A UnaryClient is safe for concurrent use; concurrent calls run in
 // parallel. It has no Close: the SDK owns the connection and SDK.Close releases
@@ -51,8 +51,8 @@ type UnaryClient struct {
 // without a breaking change.
 type UnaryIngestResult struct{}
 
-// UnaryOption configures a client created with NewUnaryClient or
-// NewUnaryClientWithProvider.
+// UnaryOption configures a client created with NewUnaryClientWithAuth or one
+// of the deprecated unary constructors.
 type UnaryOption func(*unaryConfig)
 
 type unaryConfig struct {
@@ -157,6 +157,7 @@ func (s *SDK) newUnaryClientWithAuth(op, tableName string, auth Auth, opts []Una
 // NewUnaryClient creates an OAuth-authenticated unary client for tableName.
 //
 // Deprecated: use NewUnaryClientWithAuth with OAuth(clientID, clientSecret).
+// NewUnaryClient will be removed in v2.0.0.
 func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
 	return s.newUnaryClientWithAuth("NewUnaryClient", tableName, OAuth(clientID, clientSecret), opts)
 }
@@ -165,6 +166,7 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 // HeadersProvider.
 //
 // Deprecated: use NewUnaryClientWithAuth with Headers(provider).
+// NewUnaryClientWithProvider will be removed in v2.0.0.
 func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvider, opts ...UnaryOption) (*UnaryClient, error) {
 	return s.newUnaryClientWithAuth("NewUnaryClientWithProvider", tableName, Headers(provider), opts)
 }

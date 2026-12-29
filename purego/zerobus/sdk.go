@@ -108,6 +108,9 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 	if cfg.tokenRefreshBufferSet {
 		cacheOpts = append(cacheOpts, auth.CacheRefreshBuffer(cfg.tokenRefreshBuffer))
 	}
+	if cfg.tokenCacheClock != nil {
+		cacheOpts = append(cacheOpts, auth.CacheClock(cfg.tokenCacheClock))
+	}
 	return &SDK{
 		zerobusEndpoint:           strings.TrimSpace(zerobusEndpoint),
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
@@ -260,6 +263,7 @@ func (s *SDK) createStreamWithAuth(ctx context.Context, op, tableName string, au
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
 //
 // Deprecated: use CreateStreamWithAuth with OAuth(clientID, clientSecret).
+// CreateStream will be removed in v2.0.0.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -271,6 +275,7 @@ func (s *SDK) CreateStream(
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
 //
 // Deprecated: use CreateStreamWithAuth with Headers(provider).
+// CreateStreamWithProvider will be removed in v2.0.0.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
@@ -552,7 +557,8 @@ func userAgent(cfg sdkConfig) (string, error) {
 	if err := validateApplicationName(name); err != nil {
 		return "", err
 	}
-	if err := validateSDKIdentifier(cfg.sdkIdentifier); err != nil {
+	id := strings.TrimSpace(cfg.sdkIdentifier)
+	if err := validateSDKIdentifier(id); err != nil {
 		return "", err
 	}
 	producerID := strings.TrimSpace(cfg.producerID)
@@ -560,8 +566,8 @@ func userAgent(cfg sdkConfig) (string, error) {
 		return "", err
 	}
 	sdkIdentifier := userAgentPrefix
-	if cfg.sdkIdentifier != "" {
-		sdkIdentifier = cfg.sdkIdentifier
+	if id != "" {
+		sdkIdentifier = id
 	}
 	ua := sdkIdentifier
 	if producerID != "" {

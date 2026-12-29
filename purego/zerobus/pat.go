@@ -63,6 +63,7 @@ func PersonalAccessToken(token string) Auth {
 // CreateStreamWithPersonalAccessToken opens a stream with a PAT.
 //
 // Deprecated: use CreateStreamWithAuth with PersonalAccessToken(token).
+// CreateStreamWithPersonalAccessToken will be removed in v2.0.0.
 func (s *SDK) CreateStreamWithPersonalAccessToken(
 	ctx context.Context,
 	tableName, token string,

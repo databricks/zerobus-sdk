@@ -26,6 +26,8 @@ type sdkConfig struct {
 	connectionPerStream       bool
 	// insecureForTesting disables TLS on the data-plane connection. TESTING ONLY.
 	insecureForTesting bool
+	// tokenCacheClock replaces the token cache clock. TESTING ONLY.
+	tokenCacheClock func() time.Time
 }
 
 func defaultSDKConfig() sdkConfig {
@@ -62,17 +64,18 @@ func WithProducerID(id string) Option {
 }
 
 // WithSDKIdentifier replaces the SDK prefix in the gRPC user-agent header.
-// An empty identifier keeps the default prefix. The identifier must contain
-// only printable ASCII characters; otherwise New returns a non-retryable error.
+// Leading and trailing white space is removed first. An empty or blank
+// identifier keeps the default prefix. The identifier must contain only
+// printable ASCII characters; otherwise New returns a non-retryable error.
 func WithSDKIdentifier(id string) Option {
 	return func(c *sdkConfig) { c.sdkIdentifier = id }
 }
 
 // WithTokenCacheEnabled enables or disables the shared token cache. Caching is
-// enabled by default. This option applies only to the built-in OAuth client
-// credentials path used by CreateStream and NewUnaryClient. The cache is shared
-// by streams and unary clients from one SDK. CreateStreamWithProvider and PAT
-// authentication manage their own tokens.
+// enabled by default. This option applies only to OAuth authentication
+// (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth). The cache is
+// shared by streams and unary clients from one SDK. Headers and
+// PersonalAccessToken authentication manage their own tokens.
 func WithTokenCacheEnabled(enabled bool) Option {
 	return func(c *sdkConfig) {
 		c.tokenCacheEnabled = enabled
@@ -83,10 +86,10 @@ func WithTokenCacheEnabled(enabled bool) Option {
 // WithTokenRefreshBuffer sets how long before expiry a cached token is
 // proactively refreshed. The default is 5 minutes, and the buffer is capped at
 // half of the token lifetime. Zero disables proactive refresh but still
-// refreshes at expiry. The minimum is 0. This option applies only to the
-// built-in OAuth client credentials path used by CreateStream and
-// NewUnaryClient. The cache is shared by streams and unary clients from one
-// SDK. CreateStreamWithProvider and PAT authentication manage their own tokens.
+// refreshes at expiry. The minimum is 0. This option applies only to OAuth
+// authentication (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth).
+// The cache is shared by streams and unary clients from one SDK. Headers and
+// PersonalAccessToken authentication manage their own tokens.
 // Negative values make New fail with a non-retryable error.
 func WithTokenRefreshBuffer(d time.Duration) Option {
 	return func(c *sdkConfig) {
@@ -146,9 +149,8 @@ const (
 // Stream methods, including Close, may be called from a callback.
 type AckCallback = stream.AckCallback
 
-// StreamOption configures a stream created with CreateStream,
-// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
-// CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
+// StreamOption configures a stream created with CreateStreamWithAuth or one
+// of the deprecated stream constructors. Record type, recovery behavior, buffering limits,
 // and the ack callback are all set through these options; unset options take
 // their defaults.
 type StreamOption func(*streamConfig)
@@ -197,6 +199,7 @@ func WithAckCallback(cb AckCallback) StreamOption {
 // the last option passed wins.
 //
 // Deprecated: waiting is the default; use WithAsyncOpen to opt out.
+// WithWaitForReady will be removed in v2.0.0.
 func WithWaitForReady() StreamOption {
 	return func(c *streamConfig) { c.waitReady = true }
 }
