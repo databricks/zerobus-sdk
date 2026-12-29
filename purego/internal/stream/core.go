@@ -826,16 +826,16 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // resources. It is idempotent and blocks until lifecycle teardown completes.
 // AckCallback delivery is asynchronous and may finish after Close returns.
 //
-// If flush cannot complete within FlushTimeout, Close proceeds with teardown and
-// any remaining records are abandoned (retrievable via GetUnacked, or reported
-// through the AckCallback's OnError). If the latest flush timed out for the same
-// target and no acknowledgment arrived since, Close returns that error without
-// a second wait. A flush timeout is not an error of Close when the teardown
-// acknowledges every record. A Terminate during the flush ends the wait at
-// once; Close then returns ErrAborted unless every record was already
-// acknowledged. A Close after
-// a Terminate that abandoned records returns ErrAborted too, even where
-// Terminate returned nil. Otherwise every call returns the result of the first.
+// If flush cannot complete within FlushTimeout, Close proceeds with teardown
+// and any remaining records are abandoned (retrievable via GetUnacked, or
+// reported through the AckCallback's OnError). If the latest flush timed out
+// for the same target and no acknowledgment arrived since, Close returns that
+// error without a second wait. A flush timeout is not an error of Close when
+// the teardown acknowledges every record. A Terminate during the flush ends the
+// wait at once; Close then returns ErrAborted unless every record was already
+// acknowledged. A Close after a Terminate that abandoned records returns
+// ErrAborted too, even where Terminate returned nil. Otherwise every call
+// returns the result of the first.
 // On a clean shutdown the live stream is torn down gracefully (half-close, then
 // drain any straggling acks to EOF, bounded by DrainTimeout) so the server
 // observes an orderly END_STREAM rather than an abrupt reset; see
