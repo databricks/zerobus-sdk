@@ -22,6 +22,16 @@ class NativePanicGuardTest {
   }
 
   @Test
+  void throwHelpersKeepAPendingException() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    IllegalStateException exception =
+        assertThrows(
+            IllegalStateException.class, NativeTestHelper::nativeTestThrowWithPendingException);
+    assertEquals("pending exception", exception.getMessage());
+  }
+
+  @Test
   void blockingCallFromAckCallbackThrowsIllegalStateException() {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     AtomicReference<Throwable> fromOnAck = new AtomicReference<>();

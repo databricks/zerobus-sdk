@@ -65,6 +65,13 @@ public class NativeTestHelper {
   public static native void nativeTestPanic() throws ZerobusException;
 
   /**
+   * Leaves an exception pending in native code, then calls the native throw helpers.
+   *
+   * @throws IllegalStateException always: the pending exception, which the helpers must keep
+   */
+  public static native void nativeTestThrowWithPendingException();
+
+  /**
    * Blocks on the native runtime, as the blocking stream methods do.
    *
    * @throws ZerobusException a {@link NonRetriableException} on a native runtime worker thread

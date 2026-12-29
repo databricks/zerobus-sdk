@@ -138,7 +138,13 @@ fn extract_throwable_string(env: &mut JNIEnv<'_>, throwable: &JObject<'_>) -> Op
 /// Throw a ZerobusException in Java.
 ///
 /// This function creates and throws a Java ZerobusException with the given message.
+/// If a Java exception is already pending (a failed JNI call leaves one), it
+/// throws nothing and leaves that exception for the caller: JNI allows no other
+/// call until it is cleared.
 pub fn throw_zerobus_exception(env: &mut JNIEnv, message: &str) {
+    if env.exception_check().unwrap_or(false) {
+        return;
+    }
     let cache = get_class_cache();
     match create_exception(env, &cache.zerobus_exception_class, message) {
         Some(exc) => {
@@ -155,7 +161,12 @@ pub fn throw_zerobus_exception(env: &mut JNIEnv, message: &str) {
 /// Throw a NonRetriableException in Java.
 ///
 /// This function creates and throws a Java NonRetriableException with the given message.
+/// Like [`throw_zerobus_exception`], it leaves an already pending Java exception
+/// in place and throws nothing.
 pub fn throw_non_retriable_exception(env: &mut JNIEnv, message: &str) {
+    if env.exception_check().unwrap_or(false) {
+        return;
+    }
     let cache = get_class_cache();
     match create_exception(env, &cache.non_retriable_exception_class, message) {
         Some(exc) => {
