@@ -1556,6 +1556,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ValidateArrowStream(tableProperties, auth, options);
 
+        // Copy the schema before the native create, so no managed work can fail after it.
+        var schema = new ArrowStreamSchema(tableProperties.SchemaIpc);
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
         var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
         NativeArrowInterop.AttachStats(ref nativeOpts, stats);
@@ -1573,7 +1575,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats, schema), tableProperties.TableName);
     }
 
     /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
@@ -1606,6 +1608,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var schema = new ArrowStreamSchema(tableProperties.SchemaIpc);
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
         var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
         NativeArrowInterop.AttachStats(ref nativeOpts, stats);
@@ -1628,9 +1631,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(
-            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats).DisposeAsync()).ConfigureAwait(false);
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats, schema).DisposeAsync()).ConfigureAwait(false);
 
-        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats, schema), tableProperties.TableName);
     }
 
     private ZerobusStream CreateStreamWithAuthCore(
@@ -1840,7 +1843,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stream);
         // Allocate the wrapper before native recreation can produce an owned handle.
         var table = stream.MetricsTable;
-        var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        var replacement = new ZerobusArrowStream(IntPtr.Zero, schema: stream.Schema);
         var claimed = false;
         StreamStatRecorder? stats = null;
         IntPtr ptr;
@@ -1914,7 +1917,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         // Allocate the wrapper before native recreation can produce an owned handle.
         var table = stream.MetricsTable;
-        var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        var replacement = new ZerobusArrowStream(IntPtr.Zero, schema: stream.Schema);
         var claimed = false;
         StreamStatRecorder? stats = null;
         IntPtr ptr;

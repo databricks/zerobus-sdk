@@ -1321,8 +1321,9 @@ Build the batch with Apache.Arrow builders, such as `RecordBatch.Builder` or `In
 They use the default native allocator, which the SDK requires. Every non-empty buffer must have
 exclusive ownership from that allocator. Do not use managed buffers (for example `new ArrowBuffer`
 over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
-another array. The SDK checks the column types and every buffer before export. A batch that fails
-the check throws, and it stays usable. The ownership check reads Apache.Arrow internals tested with
+another array. Before export, the SDK checks that the batch has rows and that its schema equals the
+stream schema (names, types, nullability, metadata), then the column types and every buffer. A batch
+that fails a check throws, and it stays usable. The ownership check reads Apache.Arrow internals tested with
 18.x; if a version does not expose them, the call throws `NotSupportedException` without moving any
 buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
 
@@ -1338,8 +1339,11 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   the batch. Resume from your source data, not at the failed call.
 - After an `OperationCanceledException`, treat the batch as consumed unless the token was already
   canceled when you called. A cancel before export leaves the batch usable.
-- A batch that fails the pre-export checks (`InvalidArgument`) or meets a recreate claim
-  (`InvalidState`) stays usable.
+- A batch rejected before export stays usable: an empty batch, a schema that differs from the
+  stream schema, a column type or buffer check (all `InvalidArgument`), or a recreate claim
+  (`InvalidState`).
+- Any error after export starts consumes the batch, including an `InvalidArgument` from the native
+  import.
 
 For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
 the wait only; the batch may still be queued. The limits of `IngestIpcBatchAsync` apply: each pending

@@ -54,6 +54,9 @@ public sealed class ArrowCDataBatchTests
 
     private static ZerobusArrowStream FakeStream() => new(new IntPtr(1));
 
+    private static ZerobusArrowStream FakeStream(Schema streamSchema) =>
+        new(new IntPtr(1), schema: new ArrowStreamSchema(ArrowIpc.SerializeSchema(streamSchema)));
+
     private static void DisposeFakeStream(ZerobusArrowStream stream)
     {
         var lifetime = typeof(ZerobusArrowStream).GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
@@ -327,6 +330,125 @@ public sealed class ArrowCDataBatchTests
         finally { DisposeFakeStream(stream); }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_StreamSchemaMismatch_RejectedBeforeExport(bool useAsync)
+    {
+        // The batch is valid on its own, so only the stream schema check can reject it before export.
+        var batchSchema = new Schema.Builder().Field(new Field("other", Int64Type.Default, nullable: false)).Build();
+        using var batch = new RecordBatch(batchSchema, [new Int64Array.Builder().Append(17).Build()], 1);
+        var pointer = GetManagerPointer(batch);
+        var stream = FakeStream(Schema);
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("does not match the stream schema"));
+            Assert.That(GetManagerPointer(batch), Is.EqualTo(pointer));
+            Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_EmptyBatch_RejectedBeforeExport(bool useAsync)
+    {
+        // A zero-row column still allocates a native buffer, so a move would show in its pointer.
+        var values = new Int64Array.Builder().Reserve(4).Build();
+        using var batch = new RecordBatch(Schema, [values], 0);
+        var buffers = batch.Column(0).Data.Buffers.Where(buffer => !buffer.IsEmpty).ToArray();
+        var pointers = buffers.Select(buffer => GetManagerPointer(ManagerOf(buffer))).ToArray();
+        var stream = FakeStream(Schema);
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("empty record batch"));
+            Assert.That(buffers.Select(buffer => GetManagerPointer(ManagerOf(buffer))), Is.EqualTo(pointers));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [Test]
+    public void ArrowStreamSchema_EqualSchemaFromOtherObject_Passes()
+    {
+        var copy = new Schema.Builder().Field(new Field("id", Int64Type.Default, nullable: false)).Build();
+        using var batch = new RecordBatch(copy, [new Int64Array.Builder().Append(1).Build()], 1);
+
+        Assert.DoesNotThrow(() => new ArrowStreamSchema(ArrowIpc.SerializeSchema(Schema)).Validate(batch));
+    }
+
+    private static Field ListField(string child, bool childNullable = true) =>
+        new("tags", new ListType(new Field(child, Int32Type.Default, childNullable)), nullable: true);
+
+    private static Field DictionaryField(bool ordered) =>
+        new("code", new DictionaryType(Int32Type.Default, StringType.Default, ordered), nullable: true);
+
+    private static Schema SchemaOf(Field field, Dictionary<string, string>? metadata = null)
+    {
+        var builder = new Schema.Builder().Field(field);
+        if (metadata is not null)
+        {
+            foreach (var (key, value) in metadata) builder.Metadata(key, value);
+        }
+        return builder.Build();
+    }
+
+    // The check must agree with the core's schema equality: reject what it rejects, never more.
+    private static IEnumerable<TestCaseData> SchemaComparisons()
+    {
+        yield return new TestCaseData(SchemaOf(ListField("item")), SchemaOf(ListField("element")), false)
+            .SetName("FindMismatch_ListChildName_Rejected");
+        yield return new TestCaseData(SchemaOf(ListField("item")), SchemaOf(ListField("item", childNullable: false)), false)
+            .SetName("FindMismatch_ListChildNullability_Rejected");
+        yield return new TestCaseData(
+                SchemaOf(new Field("id", Int64Type.Default, true)),
+                SchemaOf(new Field("id", Int64Type.Default, false)), false)
+            .SetName("FindMismatch_Nullability_Rejected");
+        yield return new TestCaseData(
+                SchemaOf(new Field("id", Int64Type.Default, true, [new("k", "v")])),
+                SchemaOf(new Field("id", Int64Type.Default, true, [new("k", "w")])), false)
+            .SetName("FindMismatch_FieldMetadata_Rejected");
+        yield return new TestCaseData(
+                SchemaOf(new Field("id", Int64Type.Default, true), new() { ["k"] = "v" }),
+                SchemaOf(new Field("id", Int64Type.Default, true)), false)
+            .SetName("FindMismatch_SchemaMetadata_Rejected");
+        yield return new TestCaseData(
+                SchemaOf(new Field("ts", new TimestampType(TimeUnit.Microsecond, "UTC"), true)),
+                SchemaOf(new Field("ts", new TimestampType(TimeUnit.Microsecond, "+00:00"), true)), false)
+            .SetName("FindMismatch_TimestampZone_Rejected");
+        yield return new TestCaseData(SchemaOf(DictionaryField(false)), SchemaOf(DictionaryField(true)), true)
+            .SetName("FindMismatch_DictionaryOrdered_Ignored");
+        yield return new TestCaseData(
+                SchemaOf(new Field("id", Int64Type.Default, true, [])),
+                SchemaOf(new Field("id", Int64Type.Default, true)), true)
+            .SetName("FindMismatch_EmptyAndMissingMetadata_Equal");
+    }
+
+    [TestCaseSource(nameof(SchemaComparisons))]
+    public void FindMismatch_FollowsCoreSchemaEquality(Schema expected, Schema actual, bool equal)
+    {
+        Assert.That(ArrowStreamSchema.FindMismatch(expected, actual) is null, Is.EqualTo(equal));
+    }
+
+    [Test]
+    public void ArrowStreamSchema_UndecodableIpc_LeavesCheckToNativeIngest()
+    {
+        var otherSchema = new Schema.Builder().Field(new Field("other", Int64Type.Default, nullable: false)).Build();
+        using var batch = new RecordBatch(otherSchema, [new Int64Array.Builder().Append(1).Build()], 1);
+
+        Assert.DoesNotThrow(() => new ArrowStreamSchema(new byte[] { 1, 2, 3 }).Validate(batch));
+    }
+
     [Test]
     public void IngestCDataBatchAsync_AlreadyCanceled_LeavesBatchUsable()
     {
@@ -353,7 +475,7 @@ public sealed class ArrowCDataBatchTests
         var batch = MakeNativeBatch();
         var manager = GetManager(batch);
         ReleaseTracker.Reset();
-        using var export = ArrowCDataExport.Create(batch);
+        using var export = ArrowCDataExport.Create(batch, streamSchema: null);
         ReleaseTracker.Attach(export);
         var callerThread = Environment.CurrentManagedThreadId;
 

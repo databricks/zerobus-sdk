@@ -36,12 +36,18 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     private readonly StreamLifetime _lifetime;
     // The stats recorder this stream holds one reference to. Null when no stats callback was registered.
     private StreamStatRecorder? _stats;
+    // The stream schema for the C Data pre-export check. Null only for test streams, which skip it.
+    private readonly ArrowStreamSchema? _schema;
 
-    internal ZerobusArrowStream(IntPtr ptr, StreamStatRecorder? stats = null)
+    internal ZerobusArrowStream(IntPtr ptr, StreamStatRecorder? stats = null, ArrowStreamSchema? schema = null)
     {
         _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, FreeNative, closeAlreadyClosed: true);
         _stats = stats;
+        _schema = schema;
     }
+
+    // A recreated stream has the source's schema.
+    internal ArrowStreamSchema? Schema => _schema;
 
     internal void RegisterMetrics(string table) => _lifetime.RegisterMetrics(table, "arrow", NativeArrowInterop.GetStats);
 
@@ -196,9 +202,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// reuse its buffers.
     /// </para>
     /// <para>
-    /// A batch that fails the pre-export checks (the column types or the buffer ownership) stays usable.
+    /// A batch that fails the pre-export checks stays usable: no rows, a schema that differs from the
+    /// stream schema (names, types, nullability, metadata), a column type, or the buffer ownership.
     /// After export starts, the batch is consumed on success and on error, including a native ingest
-    /// error such as a closed or failed stream. Keep the source data to rebuild the batch: a failed
+    /// error such as a closed or failed stream, or an <see cref="ZerobusErrorCode.InvalidArgument"/>
+    /// from the native import. Keep the source data to rebuild the batch: a failed
     /// call does not leave it for replay.
     /// </para>
     /// </remarks>
@@ -208,7 +216,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// The batch fails the pre-export checks (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable;
     /// the batch stays usable), the stream is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the
-    /// batch stays usable), or the native ingest failed after export started (the batch is consumed).
+    /// batch stays usable), or the native ingest failed after export started, with any code (the batch is
+    /// consumed).
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
@@ -223,7 +232,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             // Take the pointer before export: a recreate claim that lands later makes the call throw
             // before any buffer moves. NativeArrowInterop.IngestCDataBatch disposes the export on every path.
             var ptr = _lifetime.GetNativePointerForCall();
-            var export = ArrowCDataExport.Create(batch);
+            var export = ArrowCDataExport.Create(batch, _schema);
             return NativeArrowInterop.IngestCDataBatch(ptr, export);
         }
         catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
@@ -239,8 +248,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// The call moves the batch buffers when export starts. Do not read or reuse the batch after
     /// export. Do not dispose it until the task completes. You may dispose it after the task completes,
     /// including when the task fails or is canceled. The stream owns the buffers until acknowledgment,
-    /// recovery finalization, or stream disposal. A batch rejected by the pre-export ownership check
-    /// stays usable. The batch must use this stream's schema. Build it with Apache.Arrow's default
+    /// recovery finalization, or stream disposal. A batch rejected by a pre-export check (no rows, a
+    /// schema that differs from the stream schema, a column type, or the buffer ownership) stays usable.
+    /// The batch must use this stream's schema. Build it with Apache.Arrow's default
     /// native allocator and do not share or reuse its buffers.
     /// </para>
     /// <para>
@@ -266,7 +276,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// The returned task reports a pre-export rejection (<see cref="ZerobusErrorCode.InvalidArgument"/>,
     /// non-retryable; the batch stays usable), a claimed stream (<see cref="ZerobusErrorCode.InvalidState"/>;
-    /// the batch stays usable), or an operation failure after export started (the batch is consumed).
+    /// the batch stays usable), or an operation failure after export started, with any code, including
+    /// <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import (the batch is consumed).
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
@@ -278,7 +289,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
         return _lifetime.RunCancelableAsync(
             ptr =>
             {
-                var export = ArrowCDataExport.Create(batch);
+                var export = ArrowCDataExport.Create(batch, _schema);
                 return NativeArrowInterop.IngestCDataBatchAsync(ptr, export, nameof(IngestCDataBatchAsync));
             },
             cancellationToken);

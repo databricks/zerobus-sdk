@@ -34,14 +34,21 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     internal CArrowSchema* Schema => _schema;
 
     /// <summary>
-    /// Checks the batch before the exporter can move any allocation: first the column types
-    /// (the native import reads each array with the exported schema's type, so a mismatch
-    /// would be read wrong), then every data buffer. Arrow 18's TryAcquire rule is an exclusive
-    /// NativeMemoryManager with a live pointer.
+    /// Checks the batch before the exporter can move any allocation. First the checks the native
+    /// ingest makes after it has taken the buffers: a batch with rows, and the stream schema. Then
+    /// the column types (the native import reads each array with the exported schema's type, so a
+    /// mismatch would be read wrong), then every data buffer. Arrow 18's TryAcquire rule is an
+    /// exclusive NativeMemoryManager with a live pointer.
     /// </summary>
-    /// <exception cref="ZerobusException">A column type differs from its schema field, or a buffer is not exclusively owned (InvalidArgument, non-retryable).</exception>
-    internal static void ValidateExportable(RecordBatch batch)
+    /// <exception cref="ZerobusException">The batch has no rows, its schema differs from the stream schema, a column type differs from its schema field, or a buffer is not exclusively owned (InvalidArgument, non-retryable).</exception>
+    internal static void ValidateExportable(RecordBatch batch, ArrowStreamSchema? streamSchema)
     {
+        if (batch.Length == 0)
+        {
+            throw new ZerobusException("Cannot ingest an empty record batch (zero rows).",
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
+        }
+        streamSchema?.Validate(batch);
         ArrowIpc.ValidateBatchSchema(batch);
         var fields = Fields.Value;
         var owners = new HashSet<object>(ReferenceEqualityComparer.Instance);
@@ -53,9 +60,9 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         }
     }
 
-    internal static ArrowCDataExport Create(RecordBatch batch)
+    internal static ArrowCDataExport Create(RecordBatch batch, ArrowStreamSchema? streamSchema)
     {
-        ValidateExportable(batch);
+        ValidateExportable(batch, streamSchema);
         CArrowArray* array = null;
         CArrowSchema* schema = null;
         try

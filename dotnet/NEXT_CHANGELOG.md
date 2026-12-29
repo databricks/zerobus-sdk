@@ -82,9 +82,10 @@
 
 - Beta: added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` to ingest
   `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
-  default native allocator and is consumed after export starts, including on errors. Recreate the
-  stream by manually replaying `GetUnackedIpcBatches()` results; direct `RecreateStream` is not
-  supported for C Data batches yet.
+  default native allocator and is consumed after export starts, including on errors. An empty batch
+  or a batch whose schema differs from the stream schema is rejected before export and stays usable.
+  Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
+  `RecreateStream` is not supported for C Data batches yet.
 
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,

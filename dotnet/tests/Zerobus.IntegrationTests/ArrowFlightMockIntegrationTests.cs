@@ -143,17 +143,27 @@ public class ArrowFlightMockIntegrationTests
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task IngestCDataBatch_SchemaMismatch_ThrowsInvalidArgument(bool useAsync)
+    // The stream schema check runs before export, on a created and on a recreated stream, so the
+    // batch stays usable and can go to the right stream.
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task IngestCDataBatch_SchemaMismatch_RejectedBeforeExport(bool useAsync, bool recreated)
     {
         await using var flight = await FlightFixture.StartAsync();
         using var sdk = flight.CreateSdk();
-        using var stream = CreateStream(sdk);
+        var stream = CreateStream(sdk);
+        if (recreated)
+        {
+            stream.Close();
+            stream = sdk.RecreateStream(stream);
+        }
+        using var _ = stream;
         var schema = new Schema.Builder()
             .Field(f => f.Name("other").DataType(Int64Type.Default).Nullable(false)).Build();
         var values = new Int64Array.Builder().Append(1).Build();
-        var batch = new RecordBatch(schema, [values], 1);
+        using var batch = new RecordBatch(schema, [values], 1);
 
         var error = useAsync
             ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
@@ -161,6 +171,26 @@ public class ArrowFlightMockIntegrationTests
 
         Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(error.IsRetryable, Is.False);
+        Assert.That(error.Message, Does.Contain("does not match the stream schema"));
+        Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(1));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_EmptyBatch_RejectedBeforeExport(bool useAsync)
+    {
+        await using var flight = await FlightFixture.StartAsync();
+        using var sdk = flight.CreateSdk();
+        using var stream = CreateStream(sdk);
+        using var batch = MakeBatch(0, 1);
+
+        var error = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+            : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(error.Message, Does.Contain("empty record batch"));
+        Assert.That(flight.MockServer.Batches, Is.Empty);
     }
 
     [TestCase(false)]
