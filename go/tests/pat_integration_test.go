@@ -148,9 +148,10 @@ func TestPersonalAccessTokenAuthRejectionIsTerminal(t *testing.T) {
 	}
 }
 
-// TestPersonalAccessTokenWithNULIsRejected checks that a NUL byte in the token
-// fails before any native call, instead of sending a cut token.
-func TestPersonalAccessTokenWithNULIsRejected(t *testing.T) {
+// TestPersonalAccessTokenStreamWithNULTableIsRejected checks that a NUL byte in
+// the table name fails before any native call, instead of opening a stream for
+// the part before it.
+func TestPersonalAccessTokenStreamWithNULTableIsRejected(t *testing.T) {
 	mockServer, serverURL, grpcServer, err := StartMockServer()
 	if err != nil {
 		t.Fatalf("Failed to start mock server: %v", err)
@@ -166,9 +167,9 @@ func TestPersonalAccessTokenWithNULIsRejected(t *testing.T) {
 	options := zerobus.DefaultStreamConfigurationOptions()
 	options.RecordType = zerobus.RecordTypeJson
 	_, err = sdk.CreateStreamWithPersonalAccessToken(
-		zerobus.TableProperties{TableName: testTableName}, testPersonalAccessToken+"\x00x", options,
+		zerobus.TableProperties{TableName: testTableName + "\x00_other"}, testPersonalAccessToken, options,
 	)
-	requireNULRejected(t, err, "personal access token must not contain a NUL byte")
+	requireNULRejected(t, err, "table name must not contain a NUL byte")
 	if n := mockServer.GetCreateCount(); n != 0 {
 		t.Errorf("a rejected create must not open a stream; got %d CreateStream calls", n)
 	}

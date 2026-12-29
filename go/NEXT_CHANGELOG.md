@@ -19,10 +19,10 @@
   JSON text: as is in a raw string literal, or as `\\u0000` in a double-quoted one
   (there, `\u0000` is itself a NUL byte). `encoding/json` writes the escape for you.
 - SDK and stream creation now reject a NUL byte in the endpoint, the Unity Catalog
-  URL, the table name, the client ID and secret, the personal access token and the
-  resume stream ID with a non-retryable `ZerobusError`, before any native call.
-  Before, the value was cut at the NUL, so a stream could open for the wrong table
-  or fail later with a misleading auth error.
+  URL, the table name, the client ID and secret, and the resume stream ID with a
+  non-retryable `ZerobusError`, before any native call. Before, the value was cut at
+  the NUL, so a stream could open for the wrong table or fail later with a
+  misleading auth error.
 
 ### Documentation
 

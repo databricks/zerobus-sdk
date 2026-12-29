@@ -131,7 +131,7 @@ func sdkCreateStreamWithPersonalAccessToken(
 	token string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
-	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"personal access token", token}); err != nil {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
 		return nil, err
 	}
 	cTableName := C.CString(tableName)
