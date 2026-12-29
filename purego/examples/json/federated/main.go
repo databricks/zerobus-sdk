@@ -7,7 +7,7 @@
 //
 //	ZEROBUS_SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL, ZEROBUS_TABLE_NAME,
 //	IDP_TOKEN_FILE, and, for workload identity federation,
-//	DATABRICKS_CLIENT_ID
+//	DATABRICKS_SP_CLIENT_ID
 //
 //	go run ./json/federated
 //

@@ -79,7 +79,7 @@ example reads it again for each token exchange:
 export IDP_TOKEN_FILE="<path-to-idp-token>"
 ```
 
-Set `DATABRICKS_CLIENT_ID` to a service principal for workload identity
+Set `DATABRICKS_SP_CLIENT_ID` to a service principal for workload identity
 federation. Unset it for account-level federation.
 
 ## Running

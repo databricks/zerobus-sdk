@@ -13,7 +13,7 @@
 // DATABRICKS_WORKSPACE_URL is optional for it; see LoadPAT.
 //
 // The federated example (json/federated) reads IDP_TOKEN_FILE instead of the
-// client secret, and DATABRICKS_CLIENT_ID is optional for it; see
+// client id and secret, and the optional DATABRICKS_SP_CLIENT_ID; see
 // LoadFederated.
 //
 // Examples target an `orders` table; see the examples README.
@@ -74,7 +74,7 @@ func LoadFederated() FederatedSettings {
 		ServerEndpoint: RequireEnv("ZEROBUS_SERVER_ENDPOINT"),
 		WorkspaceURL:   RequireEnv("DATABRICKS_WORKSPACE_URL"),
 		TableName:      RequireEnv("ZEROBUS_TABLE_NAME"),
-		ClientID:       os.Getenv("DATABRICKS_CLIENT_ID"),
+		ClientID:       os.Getenv("DATABRICKS_SP_CLIENT_ID"),
 		TokenFile:      RequireEnv("IDP_TOKEN_FILE"),
 	}
 }

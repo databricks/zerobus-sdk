@@ -160,7 +160,8 @@ error, and a retry asks the supplier again.
 - **Account-level federation** (no options): the token's subject resolves to an
   identity in the Databricks account.
 - **Workload identity federation** (`WithClientID`): the SDK authenticates as a
-  service principal that has a federation policy and no secret.
+  service principal that has a federation policy and no secret. The
+  `json/federated` example reads its client ID from `DATABRICKS_SP_CLIENT_ID`.
 
 ```go
 // Called only when the SDK must exchange a token, not for each record.
