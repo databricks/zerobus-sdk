@@ -1870,8 +1870,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>Unacknowledged batches from <see cref="ZerobusArrowStream.IngestCDataBatch"/> are first
     /// copied into SDK-owned buffers; IPC batches are replayed without a copy. The copy needs memory
-    /// for the unacknowledged data, and more when batches share a dictionary. A copy failure fails with
-    /// <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
+    /// for the unacknowledged data and temporary IPC buffers, and more when batches share a dictionary.
+    /// A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
@@ -1940,8 +1940,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>Unacknowledged batches from <see cref="ZerobusArrowStream.IngestCDataBatch"/> are first
     /// copied into SDK-owned buffers; IPC batches are replayed without a copy. The copy needs memory
-    /// for the unacknowledged data, and more when batches share a dictionary. A copy failure fails with
-    /// <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
+    /// for the unacknowledged data and temporary IPC buffers, and more when batches share a dictionary.
+    /// A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
