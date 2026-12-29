@@ -1369,15 +1369,7 @@ fn test_create_arrow_stream_rejects_zero_ack_timeout() {
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let id = CString::new("client-id").unwrap();
-    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
-        "id",
-        arrow_schema::DataType::Int64,
-        false,
-    )]);
-    let mut schema_bytes = Vec::new();
-    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
-    writer.finish().unwrap();
-    drop(writer);
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut options = default_arrow_config();
     options.server_lack_of_ack_timeout_ms = 0;
     let mut result = presumed_success_result();

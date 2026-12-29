@@ -693,7 +693,8 @@ impl<'a> StreamBuilder<'a> {
     /// Build and open an Arrow Flight ingestion stream.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// if a non-Arrow format was selected (use `build()` instead), if
+    /// if a limit fails the [`validate`](Self::validate) checks, if a non-Arrow
+    /// format was selected (use `build()` instead), if
     /// [`ack_callback`](Self::ack_callback) or
     /// [`multiplexed_ack_callback`](Self::multiplexed_ack_callback) was
     /// configured (callbacks are unsupported for Arrow Flight streams), or, with

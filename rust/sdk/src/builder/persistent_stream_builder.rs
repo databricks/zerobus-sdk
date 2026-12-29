@@ -291,7 +291,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// table and record format must match those the stream was created with.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// or if an [`offset_id_seed`](Self::offset_id_seed) is set.
+    /// if a limit fails the [`validate`](Self::validate) checks, or if an
+    /// [`offset_id_seed`](Self::offset_id_seed) is set.
     pub async fn resume(self, stream_id: impl Into<String>) -> ZerobusResult<PersistentStream> {
         if self.offset_id_seed.is_some() {
             return Err(ZerobusError::InvalidArgument(

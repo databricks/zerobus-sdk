@@ -8,7 +8,8 @@ impl StreamBuilder<'_> {
     /// Build and open the configured stream (any record format except Arrow Flight).
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// or if an Arrow format was selected (use `build_arrow()` instead).
+    /// if a limit fails the [`validate`](Self::validate) checks, or if an Arrow
+    /// format was selected (use `build_arrow()` instead).
     pub async fn build(self) -> ZerobusResult<ZerobusStream> {
         let GrpcStreamParts {
             channel,
