@@ -274,8 +274,10 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 //     flush or WaitForOffset timeout, no acknowledgment within the lack-of-ack
 //     timeout, a clean close by the server, a server-requested pause, a failed
 //     redial and a wait that a stream close ended before the offset was
-//     acknowledged. So do a token endpoint failure that is 408, 429 or 5xx and
-//     a headers provider error that says so.
+//     acknowledged. So do a token endpoint failure that is 408, 429 or 5xx, a
+//     headers provider error that says so, and a network timeout of the
+//     headers provider while the SDK's context is live (it matches
+//     DeadlineExceeded, so the transport marks it).
 //  3. a cancel or deadline of the caller's context is permanent. This runs
 //     before the next checks because a context error satisfies net.Error, and
 //     after the previous one because a flush timeout matches DeadlineExceeded.

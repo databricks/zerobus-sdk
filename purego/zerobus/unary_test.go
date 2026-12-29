@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -1310,14 +1311,43 @@ func TestUnaryClientRetryBudgetsResetForEachCall(t *testing.T) {
 	}
 }
 
+// httpClientTimeout returns the error an http.Client gives when its Timeout
+// runs out. It matches context.DeadlineExceeded although no context ended.
+func httpClientTimeout(t *testing.T) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	resp, err := (&http.Client{Timeout: 10 * time.Millisecond}).Get(srv.URL)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || !urlErr.Timeout() || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("http client error = %v, want a timeout that matches DeadlineExceeded", err)
+	}
+	return err
+}
+
+// A provider error is retried when it says so, and when it is a network
+// timeout of the provider's own HTTP client while the SDK's context is live.
 func TestUnaryClientRetriesProviderErrors(t *testing.T) {
-	failure := retryableErr{errors.New("provider failed")}
+	for _, failure := range []error{
+		retryableErr{errors.New("provider failed")},
+		fmt.Errorf("token request: %w", httpClientTimeout(t)),
+	} {
+		testUnaryClientRetriesProviderError(t, failure)
+	}
+}
+
+func testUnaryClientRetriesProviderError(t *testing.T, failure error) {
 	for _, tc := range []struct {
 		name        string
 		always      bool
 		gets, calls int
 	}{{"exhausted", true, 3, 0}, {"recovers", false, 2, 1}} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%T/%s", failure, tc.name), func(t *testing.T) {
 			srv := &unaryServer{}
 			sdk, _ := newUnarySDK(t, srv)
 			provider := &countingProvider{first: make(chan struct{}), failFirst: true, failAlways: tc.always, failure: failure}
