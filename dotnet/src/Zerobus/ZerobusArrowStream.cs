@@ -214,9 +214,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// stream schema (names, types, nullability, metadata), a column type or length, buffer ownership,
     /// or buffer sizes. Buffers and children must cover each array's offset and length, including the
     /// last string or list offset. The first string or list offset must be between 0 and the last
-    /// offset. The same applies to a child's offsets at the rows that its parent reads. In a
-    /// dictionary, offsets must not decrease. Types without a supported size check are rejected; use
-    /// IngestBatch.
+    /// offset, and no offset may be less than the one before it. Each non-null dictionary key must be
+    /// at least 0 and less than the dictionary length. These checks read every offset and key once,
+    /// which costs less than the encoder's own copy of the values. Types without a supported size
+    /// check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. After export starts, the batch is
     /// consumed on success and on error, including a native ingest error such as a closed or failed
@@ -278,9 +279,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// schema that differs from the stream schema, a column type or length, buffer ownership, or buffer
     /// sizes) stays usable. Buffers and children must cover each array's offset and length, including
     /// the last string or list offset. The first string or list offset must be between 0 and the last
-    /// offset. The same applies to a child's offsets at the rows that its parent reads. In a
-    /// dictionary, offsets must not decrease. Types without a supported size check are rejected; use
-    /// IngestBatch.
+    /// offset, and no offset may be less than the one before it. Each non-null dictionary key must be
+    /// at least 0 and less than the dictionary length. These checks read every offset and key once,
+    /// which costs less than the encoder's own copy of the values. Types without a supported size
+    /// check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. The batch must use this stream's
     /// schema. Build it with Apache.Arrow's default native allocator and do not share or reuse its

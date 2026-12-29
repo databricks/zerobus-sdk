@@ -1383,9 +1383,10 @@ another array. Before export, the SDK checks that the batch has rows and that it
 stream schema (names, types, nullability, metadata), then the column types, lengths and every
 buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
 must cover each array's offset and length, including the last string or list offset. The first
-string or list offset must be between 0 and the last offset. The same applies to a child's
-offsets at the rows that its parent list, map, fixed-size list or struct reads. In a dictionary,
-offsets must not decrease. C Data currently rejects unions, list views and binary/string views. Use
+string or list offset must be between 0 and the last offset, and no offset may be less than the
+one before it. Each non-null dictionary key must be at least 0 and less than the dictionary length.
+These checks read every offset and key once per batch, which costs less than the encoder's own copy
+of the values. C Data currently rejects unions, list views and binary/string views. Use
 `IngestBatch` for those types. A batch that fails a check throws, and it stays usable. A pre-export
 `ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
 (`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this

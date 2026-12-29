@@ -61,7 +61,7 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         {
             if (array.Length != batch.Length)
                 throw InvalidLayout($"column {column}", $"length {array.Length} differs from batch length {batch.Length}");
-            ValidateArray(array.Data, $"column {column}", owners, fields, 0, array.Length);
+            ValidateArray(array.Data, $"column {column}", owners, fields);
             column++;
         }
     }
@@ -114,12 +114,7 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         }
     }
 
-    // The parent reads this array at rows [rowStart, rowEnd), relative to data.Offset. A column reads
-    // all its rows; a list reads its child at its own first..last offsets, so the child's offsets at
-    // those rows must be valid even if the child's own first and last offsets are.
-    private static void ValidateArray(
-        ArrayData data, string path, HashSet<object> owners, OwnershipFields fields,
-        long rowStart, long rowEnd, bool inDictionary = false)
+    private static void ValidateArray(ArrayData data, string path, HashSet<object> owners, OwnershipFields fields)
     {
         for (var i = 0; i < data.Buffers.Length; i++)
         {
@@ -139,31 +134,29 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             }
         }
 
-        var (childStart, childEnd) = ValidateLayout(data, path, inDictionary, rowStart, rowEnd);
+        ValidateLayout(data, path);
 
         if (data.Children is { } children)
         {
             for (var i = 0; i < children.Length; i++)
-                ValidateArray(children[i], $"{path} child {i}", owners, fields, childStart, childEnd, inDictionary);
+                ValidateArray(children[i], $"{path} child {i}", owners, fields);
         }
 
         if (data.Dictionary is { } dictionary)
-            ValidateArray(dictionary, $"{path} dictionary", owners, fields, 0, dictionary.Length, inDictionary: true);
+            ValidateArray(dictionary, $"{path} dictionary", owners, fields);
     }
 
     // C Data carries no buffer sizes. Check each layout before the native importer derives sizes
-    // from length and offset. Outside a dictionary, read only the offsets at the array's own first
-    // and last rows and at the rows the parent reads, never scan rows on the ingest path. Dictionary
-    // values are read by key at any row, so check every offset there. Returns the child rows that
-    // this array reads, relative to the child's offset.
-    private static (long Start, long End) ValidateLayout(
-        ArrayData data, string path, bool inDictionary, long rowStart, long rowEnd)
+    // from length and offset. The IPC encoder can split a batch at any row and a dictionary key can
+    // read any value, so check every offset and every valid key: one pass per buffer, which costs
+    // less than the encoder's own copy of the values.
+    private static void ValidateLayout(ArrayData data, string path)
     {
         if (data.Length < 0 || data.Offset < 0 || data.NullCount < -1 || data.NullCount > data.Length)
             throw InvalidLayout(path, "length, offset or null count is invalid");
         var end = (long)data.Offset + data.Length;
         if (data.DataType is NullType)
-            return (0, 0);
+            return;
         var offsetSize = data.DataType.TypeId switch
         {
             ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList => 8,
@@ -185,21 +178,24 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                 {
                     case FixedSizeBinaryType binary:
                         RequireBuffer(data, 1, end * binary.ByteWidth, path, "fixed-size binary values");
-                        return (0, 0);
+                        return;
+                    case DictionaryType dictionaryType:
+                        RequireDictionaryKeys(data, dictionaryType, end, path);
+                        return;
                     case FixedWidthType fixedWidth:
                         if (fixedWidth.BitWidth <= 0)
                             throw InvalidLayout(path, "value bit width must be positive");
                         RequireBuffer(data, 1, (end * fixedWidth.BitWidth + 7) / 8, path, "fixed-width values");
-                        return (0, 0);
+                        return;
                     case StructType:
                         for (var i = 0; i < data.Children.Length; i++)
                             RequireChildLength(data, i, end, path);
-                        return (data.Offset + rowStart, data.Offset + rowEnd);
+                        return;
                     case FixedSizeListType list:
                         if (list.ListSize < 0)
                             throw InvalidLayout(path, "fixed-size list size must be non-negative");
                         RequireChildLength(data, 0, end * list.ListSize, path);
-                        return ((data.Offset + rowStart) * list.ListSize, (data.Offset + rowEnd) * list.ListSize);
+                        return;
                     default:
                         RequireBuffer(data, 1, (end + 1) * offsetSize, path, "offsets");
                         var offsets = data.Buffers[1].Span;
@@ -210,18 +206,9 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                         // The IPC encoder slices values from the first to the last offset.
                         if (first < 0 || first > last)
                             throw InvalidLayout($"{path} buffer 1", "first offset must be non-negative and not greater than the last offset");
-                        if (inDictionary)
-                            RequireNonDecreasingOffsets(offsets, data.Offset, end, offsetSize, path);
+                        RequireNonDecreasingOffsets(offsets, data.Offset, end, offsetSize, path);
                         RequireValues(data, last, path);
-                        if (rowStart == 0 && rowEnd == data.Length)
-                            return (first, last);
-                        // The parent reads only some rows, and the IPC encoder slices values at their offsets.
-                        long readFirst = ReadOffset(offsets, data.Offset + rowStart, offsetSize);
-                        long readLast = ReadOffset(offsets, data.Offset + rowEnd, offsetSize);
-                        if (readFirst < 0 || readFirst > readLast)
-                            throw InvalidLayout($"{path} buffer 1", $"offsets at rows {rowStart} and {rowEnd}, which the parent reads, must be non-negative and must not decrease");
-                        RequireValues(data, readLast, path);
-                        return (readFirst, readLast);
+                        return;
                 }
             }
         }
@@ -256,8 +243,42 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         {
             var current = ReadOffset(offsets, i, offsetSize);
             if (current < previous)
-                throw InvalidLayout($"{path} buffer 1", $"dictionary offsets must not decrease; offset {i} is less than offset {i - 1}");
+                throw InvalidLayout($"{path} buffer 1", $"offsets must not decrease; offset {i} is less than offset {i - 1}");
             previous = current;
+        }
+    }
+
+    // Each valid key must index the dictionary; a null key is never read.
+    private static void RequireDictionaryKeys(ArrayData data, DictionaryType type, long end, string path)
+    {
+        if (type.IndexType is not IntegerType index || index.BitWidth is not (8 or 16 or 32 or 64))
+            throw InvalidLayout(path, $"dictionary index type {type.IndexType.Name} is not supported");
+        var width = index.BitWidth / 8;
+        RequireBuffer(data, 1, end * width, path, "dictionary indices");
+        if (data.Dictionary is null)
+            throw InvalidLayout(path, "dictionary values are missing");
+        long count = data.Dictionary.Length;
+        var keys = data.Buffers[1].Span;
+        var validity = data.Buffers[0].IsEmpty || data.NullCount == 0 ? default : data.Buffers[0].Span;
+        for (var i = (long)data.Offset; i < end; i++)
+        {
+            if (!validity.IsEmpty && (validity[(int)(i >> 3)] & (1 << (int)(i & 7))) == 0)
+                continue;
+            var bytes = keys.Slice((int)(i * width), width);
+            var key = (width, index.IsSigned) switch
+            {
+                (1, true) => (sbyte)bytes[0],
+                (1, false) => bytes[0],
+                (2, true) => BinaryPrimitives.ReadInt16LittleEndian(bytes),
+                (2, false) => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+                (4, true) => BinaryPrimitives.ReadInt32LittleEndian(bytes),
+                (4, false) => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+                (8, true) => BinaryPrimitives.ReadInt64LittleEndian(bytes),
+                // A key above long.MaxValue reads as negative and fails the range check.
+                _ => (long)BinaryPrimitives.ReadUInt64LittleEndian(bytes),
+            };
+            if (key < 0 || key >= count)
+                throw InvalidLayout($"{path} buffer 1", $"dictionary key {key} at row {i - data.Offset} is outside the dictionary of {count} values");
         }
     }
 
