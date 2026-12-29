@@ -60,9 +60,9 @@ func (a *RecordAck) Offset() (int64, error) {
 // OnError is called only when the stream fails: once for each record or batch
 // still pending, all with the same error, a *ZerobusError with the SDK's
 // message. Its IsRetryable is always false, because the callback carries no
-// classification; the error from Flush has the real one. The stream is then
-// closed; create a new stream and send the records from GetUnackedRecords
-// again. After a failure, some OnError calls may not arrive, so use the error
+// classification; the error from Flush has the real one. The stream has
+// failed; call GetUnackedRecords before Close, then send the records on a new
+// stream. After a failure, some OnError calls may not arrive, so use the error
 // from Flush and GetUnackedRecords as the source of truth for which records
 // failed.
 //
@@ -84,10 +84,12 @@ func (a *RecordAck) Offset() (int64, error) {
 // From a callback, call only IngestRecordNowait or IngestRecordsNowait. Every
 // other stream or SDK method, including CreateStream, returns an error, because
 // it blocks on the SDK's thread. Do not call Close from a callback: it frees
-// the stream without a flush, so its unacked records are lost. If
-// another goroutine is in Close at the same time, the callback's Close waits
-// until that Close stops waiting for callbacks (CallbackMaxWaitTimeMs; forever
-// with CallbackWaitForever). Hand recovery work, such as a resend or a new
+// the stream without a flush, so its unacked records are lost, and it blocks
+// the SDK thread until calls that other goroutines are running on the stream
+// return (a Flush can take up to FlushTimeoutMs). If another goroutine is in
+// Close at the same time, the callback's Close waits until that Close stops
+// waiting for callbacks (CallbackMaxWaitTimeMs; forever with
+// CallbackWaitForever). Hand recovery work, such as a resend or a new
 // stream, to another goroutine.
 //
 // A panic in a callback is recovered and logged with its offset; later

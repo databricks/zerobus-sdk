@@ -1,9 +1,9 @@
 package zerobus
 
 import (
-	"sync"
 	"errors"
 	"runtime/cgo"
+	"sync"
 	"testing"
 	"unsafe"
 )

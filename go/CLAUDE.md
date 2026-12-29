@@ -80,7 +80,7 @@ This is the most memory-management-sensitive wrapper. Key considerations:
 - **Opaque pointers**: Go holds `unsafe.Pointer` to Rust-allocated `CZerobusSdk` / `CZerobusStream`. Rust owns the memory.
 - **Explicit free required**: `zerobus_sdk_free()`, `zerobus_stream_free()`, `zerobus_arrow_stream_free()`.
 - **Finalizers**: Both `ZerobusSdk` and `ZerobusStream` register `runtime.SetFinalizer` for GC-triggered cleanup, but explicit `Free()`/`Close()` is preferred for deterministic resource release.
-- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead.
+- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead. Every `ZerobusStream` method gets the pointer from `enter()`, returns the closed error when it fails, and defers `leave()`.
 - **Error strings**: C-allocated error messages (`CResult.error_message`) must be freed via `zerobus_free_error_message()` after converting to Go string with `C.GoString()`.
 
 ### Memory pinning (critical)

@@ -1038,8 +1038,8 @@ To track acknowledgments without waiting, set `AckCallback` in the options. The
 SDK calls `OnAck` once per ingest call that queued records, in offset order.
 It calls `OnError` only when the stream fails: once for each pending record or
 batch, with a `*ZerobusError` whose `IsRetryable` is always false (the error
-from `Flush()` has the real classification). The stream is then closed, so
-create a new one and send the records from `GetUnackedRecords()` again.
+from `Flush()` has the real classification). The stream has failed; call
+`GetUnackedRecords()` before `Close()`, then send the records on a new stream.
 
 Callbacks run on the SDK's shared background threads. One stream's callbacks
 run one at a time; a callback shared by several streams can run concurrently,
@@ -1052,11 +1052,12 @@ From a callback, call only `IngestRecordNowait()` or `IngestRecordsNowait()`.
 Every other stream or SDK method, including `CreateStream()`, returns an error,
 because it blocks on the SDK's thread. Do not call `Close()` from a callback:
 it frees the stream without a flush, so its unacked records are lost, and it
-can free the stream while another goroutine's `Flush()` or ingest still uses
-it. If another goroutine is in `Close()` at the same time, the callback's
-`Close()` waits until that `Close()` stops waiting for callbacks
-(`CallbackMaxWaitTimeMs`; forever with `CallbackWaitForever`). Hand recovery
-work, such as a resend or a new stream, to another goroutine.
+blocks the SDK thread until calls that other goroutines are running on the
+stream return (a `Flush()` can take up to `FlushTimeoutMs`). If another
+goroutine is in `Close()` at the same time, the callback's `Close()` waits
+until that `Close()` stops waiting for callbacks (`CallbackMaxWaitTimeMs`;
+forever with `CallbackWaitForever`). Hand recovery work, such as a resend or a
+new stream, to another goroutine.
 
 A panic in a callback is recovered and logged with its offset.
 
@@ -1829,6 +1830,9 @@ Gracefully shuts down the stream, first waiting for all pending records to be ac
 1. Waits for all pending records to be acknowledged (like calling `Flush()`)
 2. Closes the connection to the server
 3. Frees SDK resources
+
+With an `AckCallback`, it also waits for pending callbacks (see
+[`AckCallback`](#ackcallback)).
 
 Always use `defer stream.Close()` to ensure cleanup even if errors occur.
 

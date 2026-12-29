@@ -148,7 +148,7 @@ func sdkCreateStreamWithPersonalAccessToken(
 		descriptorLen = C.uintptr_t(len(descriptorProto))
 	}
 
-	cOpts := convertConfigToC(options)
+	cOpts := convertConfigToC(options, 0)
 
 	cres := newCResult()
 	ptr := C.zerobus_sdk_create_stream_with_pat(

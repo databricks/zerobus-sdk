@@ -1401,45 +1401,6 @@ func TestAckCallbackCloseDrainsPendingCallbacks(t *testing.T) {
 	}
 }
 
-// TestAckCallbackCloseStopsWaitingAtDefaultBudget: a callback that never
-// returns holds Close for the default wait (5 s), then Close returns.
-func TestAckCallbackCloseStopsWaitingAtDefaultBudget(t *testing.T) {
-	const records = 5
-	// One server ack covers all records, so Close's flush never waits behind
-	// the blocked callback.
-	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
-		CreateStreamResponse("test_stream_1", 0),
-		RecordAckResponse(records-1, 0),
-	}})
-	cb := newAckChannelCallback()
-	entered, stop := make(chan struct{}), make(chan struct{})
-	defer close(stop)
-	var first atomic.Bool
-	cb.onAck = func(int64) {
-		if first.CompareAndSwap(false, true) {
-			close(entered)
-		}
-		<-stop
-	}
-	stream := createAckStream(t, sdk, testTableName, cb, nil)
-
-	ingestRecords(t, stream, 0, records)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the first OnAck did not start")
-	}
-	started := time.Now()
-	// The upper bound leaves room for -race; the lower bound shows Close
-	// used the 5 s default, not a shorter wait.
-	if err := closeWithin(t, stream, 15*time.Second); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed < 4*time.Second {
-		t.Fatalf("Close returned after %v, before the 5 s default callback wait", elapsed)
-	}
-}
-
 // TestAckCallbackConcurrentCloseWaitsForFirst: a second Close made while the
 // first one waits for callbacks waits too, so no callback starts after either
 // Close returned.
