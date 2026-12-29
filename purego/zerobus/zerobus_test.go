@@ -1907,6 +1907,49 @@ func TestSDKCloseFailsWaitingFlushAsRetryable(t *testing.T) {
 	}
 }
 
+// A create that SDK.Close interrupts before the first open completes fails
+// like a create on an already closed SDK: not retryable, because a retry on
+// the same SDK cannot succeed.
+func TestSDKCloseFailsWaitingCreateAsNotRetryable(t *testing.T) {
+	srv := &echoServer{
+		streamID: "stream-sdk-close-create",
+		noReady:  true,
+		creates:  make(chan *zerobuspb.CreateIngestStreamRequest, 1),
+	}
+	conn := dialEcho(t, srv)
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	createDone := make(chan error, 1)
+	go func() {
+		_, err := sdk.CreateStreamWithProvider(
+			context.Background(), "main.sales.orders", provider,
+			zerobus.WithJSON(), zerobus.WithWaitForReady())
+		createDone <- err
+	}()
+	select {
+	case <-srv.creates:
+	case <-time.After(10 * time.Second):
+		t.Fatal("server got no create-stream request")
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("SDK.Close: %v", err)
+	}
+	select {
+	case err := <-createDone:
+		if err == nil || zerobus.Retryable(err) ||
+			!strings.Contains(err.Error(), "closed before first open completed") {
+			t.Fatalf("CreateStreamWithProvider = %v, want a non-retryable closed-before-open error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("CreateStreamWithProvider still waiting after SDK.Close")
+	}
+	_, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+	if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), "SDK is closed") {
+		t.Fatalf("CreateStreamWithProvider after Close = %v, want a non-retryable SDK is closed error", err)
+	}
+}
+
 func TestStreamCloseDeregistersFromSDK(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-deregister"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
