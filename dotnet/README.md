@@ -264,12 +264,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
 ```
 
 Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
-frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
-are running. An async create counts as returned when the method returns its task: a create
-still pending at disposal completes as usual. A recreate waiting for its source stream to
-close is still running until its task completes. Both methods wait synchronously for a
-`RecreateStream` that has started its native recreate to finish; they do not wait for
-`RecreateStreamAsync` once it has scheduled its native work. Streams created before
+releases the native handle like `Dispose()`. An admitted create can complete after
+disposal. A recreation waiting for the source to close fails if the SDK is disposed before
+native scheduling. Once scheduled, either recreation can finish after disposal. Streams created before
 disposal keep working. A new stream, or `RecreateStream`, after disposal throws
 `ObjectDisposedException`.
 
@@ -709,9 +706,19 @@ stream. On successful recreation, the input `stream` is disposed and must not be
 again. A later `Dispose()` on that wrapper is a no-op. An async recreate honors
 cancellation only before the native recreate is scheduled, including while it waits
 for the source to close. After that, await the result and use the returned stream or
-handle the exception. If the source is disposed before the handoff, the recreate closes
-the replacement and reports `ObjectDisposedException`. That close may already have
-written the source's unacknowledged records, so sending them again can duplicate them.
+handle the exception. If the source is disposed after scheduling, the caller still owns the
+replacement (Arrow streams differ; see
+[Arrow Flight streams (Beta)](#arrow-flight-streams-beta)), but a failed recreate then has no
+source to retry from. Keep the source until the
+recreate returns if you may need to retry. A failed recreate may already have re-sent some
+records, so a retry can write them twice. The source must be closed first: a recreate of an
+open stream fails with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`) before
+native work starts.
+A headers provider or token supplier may start `RecreateStreamAsync` from its
+callback or from work it starts, and must return before waiting for it. Synchronous
+`RecreateStream` from a headers provider, token supplier or ack callback fails with
+`BlockingInAckCallback`. An ack callback must not call any SDK
+method; see [Ack callbacks (Beta)](#ack-callbacks-beta).
 While a recreate of a source stream runs, another recreate of the same source fails
 with a non-retryable `ZerobusException` (`ErrorCode = InvalidState`).
 
@@ -1002,8 +1009,13 @@ synchronization context and blocks a native thread until it ends. It currently p
 A faulted or canceled task follows the same rules as an exception, and a null task is a
 non-retryable error.
 
-A headers provider or token supplier must not call the stream it authenticates. A recreate
-or close of that stream can wait for the call to return (deadlock).
+While a recreate opens a replacement for the stream a headers provider or token supplier
+authenticates, the provider or supplier may close or dispose that source stream, but keep
+it until the recreate returns if you may need to retry; a retry can write some records
+twice. Arrow streams are an exception: an Arrow recreate holds the source until the replacement
+opens, and the open waits for this call, so do not call an Arrow source stream from here. At other
+times, do not call that stream: a close can wait for a running `Flush()`
+that is waiting for the call to return.
 
 Reuse one `Federated` value per identity. When the token cache is on (the default), tokens
 are cached per SDK and table. Without a client ID, account federation caches per value.
@@ -1144,12 +1156,13 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidZerobusEndpoint`, `InvalidTableName`, `InvalidUcEndpoint`, `InvalidUcToken` | A value is invalid. | No |
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | Arrow streams only. The server rejected the stream's schema: it does not match the table, or it uses a feature Zerobus does not support yet, such as dictionary columns. | No |
-| `InvalidState` | The call is not valid in the stream's current state. | No |
+| `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
+| `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |
 
-`UnaryIngest`, `ConcurrentHeadersCallback` and `BlockingInAckCallback` have their own values,
+`UnaryIngest` and `ConcurrentHeadersCallback` have their own values,
 but the .NET SDK does not raise them today. `IsRetryable` is the final decision for every code;
 the table above describes it.
 
@@ -1203,11 +1216,13 @@ returning a task. A call that waits for a pending close reports `ObjectDisposedE
 through its task if the stream is disposed during that wait. An async batch call that
 waits for a pending close reads its records when it runs, so a record set to `null`
 during the wait faults the task with `ArgumentNullException`. Do not change the array
-until the task completes. If the source stream is disposed before a recreate hands off
-the replacement, the task reports `ObjectDisposedException`. If closing the replacement
-also fails, the task reports both errors in an `AggregateException`. Operational
-`ZerobusException` errors are reported by the returned task (or value task for
-`DisposeAsync`).
+until the task completes. If the source or SDK is disposed before recreation is scheduled,
+`RecreateStream` throws `ObjectDisposedException` and `RecreateStreamAsync` reports it
+through its task. After scheduling, await the result even if the source is disposed. The
+caller owns the returned replacement (Arrow streams differ; see
+[Arrow Flight streams (Beta)](#arrow-flight-streams-beta)). Keep the source until the
+recreate returns if you may need to retry; a retry can write some records twice.
+Operational failures fault the returned task.
 
 ### Cancellation
 

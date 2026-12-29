@@ -25,6 +25,56 @@ public class IdpTokenBridgeTests
         }
     }
 
+    [Test]
+    public void NativeCallback_FlowsSupplierContextAcrossAwaitAndClearsItOnFailure()
+    {
+        var inCallback = false;
+        var result = InvokeCallback(() =>
+        {
+            inCallback = Task.Run(async () =>
+            {
+                await Task.Yield();
+                return NativeCallbackScope.IsActive;
+            }).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Test supplier failure");
+        });
+        try
+        {
+            Assert.That(inCallback, Is.True);
+            Assert.That(NativeCallbackScope.IsActive, Is.False);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_AsyncSupplierRecreateFailsAfterAwait()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using var stream = new ZerobusArrowStream(IntPtr.Zero);
+        ZerobusException? error = null;
+        var result = InvokeCallback(AsyncSupplier(async _ =>
+        {
+            await Task.Yield();
+            try { using var unexpected = sdk.RecreateStream(stream); }
+            catch (ZerobusException ex) { error = ex; }
+            return "jwt";
+        }));
+        try
+        {
+            Assert.That(Marshal.PtrToStringUTF8(result.Token), Is.EqualTo("jwt"));
+            Assert.That(error?.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(NativeCallbackScope.IsActive, Is.False);
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
     private static IEnumerable<TestCaseData> InvalidTokens()
     {
         // Names avoid embedding a raw NUL byte in the discovered test name.

@@ -114,6 +114,7 @@ internal sealed class HeadersProviderBridge
         outHeaders->StructSize = size;
         // The original fields are required; later fields may be absent.
         if (size < HeadersMinSize) return;
+        using var scope = new NativeCallbackScope();
         var result = BuildHeaders();
         outHeaders->Headers = result.Headers;
         outHeaders->Count = result.Count;
