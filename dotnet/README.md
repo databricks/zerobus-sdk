@@ -1382,9 +1382,10 @@ over a `byte[]`), do not share a buffer between arrays or batches, and do not sl
 another array. Before export, the SDK checks that the batch has rows and that its schema equals the
 stream schema (names, types, nullability, metadata), then the column types, lengths and every
 buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
-must cover each array's offset and length, including the last string or list offset. C Data
-currently rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A
-batch that fails a check throws, and it stays usable. A pre-export `ZerobusException` has
+must cover each array's offset and length, including the last string or list offset. The first
+string or list offset must be between 0 and the last offset. C Data currently rejects unions, list
+views and binary/string views. Use `IngestBatch` for those types. A batch that fails a check
+throws, and it stays usable. A pre-export `ZerobusException` has
 `Data["Zerobus.CDataBatchUsable"]` set to `true` (Beta). Errors after export starts do not have
 this key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest
 then rejects a mismatch after export, which consumes the batch. The ownership check reads

@@ -205,7 +205,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// A batch that fails the pre-export checks stays usable: no rows, a schema that differs from the
     /// stream schema (names, types, nullability, metadata), a column type or length, buffer ownership,
     /// or buffer sizes. Buffers and children must cover each array's offset and length, including the
-    /// last string or list offset. Types without a supported size check are rejected; use IngestBatch.
+    /// last string or list offset. The first string or list offset must be between 0 and the last
+    /// offset. Types without a supported size check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. After export starts, the batch is
     /// consumed on success and on error, including a native ingest error such as a closed or failed
@@ -266,7 +267,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// recovery finalization, or stream disposal. A batch rejected by a pre-export check (no rows, a
     /// schema that differs from the stream schema, a column type or length, buffer ownership, or buffer
     /// sizes) stays usable. Buffers and children must cover each array's offset and length, including
-    /// the last string or list offset. Types without a supported size check are rejected; use IngestBatch.
+    /// the last string or list offset. The first string or list offset must be between 0 and the last
+    /// offset. Types without a supported size check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. The batch must use this stream's
     /// schema. Build it with Apache.Arrow's default native allocator and do not share or reuse its

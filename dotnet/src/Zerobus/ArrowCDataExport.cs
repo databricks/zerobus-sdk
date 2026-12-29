@@ -147,7 +147,7 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     }
 
     // C Data carries no buffer sizes. Check each layout before the native importer derives sizes
-    // from length and offset. Read only the last offset, never scan rows on the ingest path.
+    // from length and offset. Read only the first and last offsets, never scan rows on the ingest path.
     private static void ValidateLayout(ArrayData data, string path)
     {
         if (data.Length < 0 || data.Offset < 0 || data.NullCount < -1 || data.NullCount > data.Length)
@@ -193,12 +193,14 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                         break;
                     default:
                         RequireBuffer(data, 1, (end + 1) * offsetSize, path, "offsets");
-                        var offsets = data.Buffers[1].Span.Slice((int)(end * offsetSize));
-                        long last = offsetSize == 4
-                            ? BinaryPrimitives.ReadInt32LittleEndian(offsets)
-                            : BinaryPrimitives.ReadInt64LittleEndian(offsets);
+                        var offsets = data.Buffers[1].Span;
+                        long first = ReadOffset(offsets, data.Offset, offsetSize);
+                        long last = ReadOffset(offsets, end, offsetSize);
                         if (last < 0)
                             throw InvalidLayout($"{path} buffer 1", "last offset must be non-negative");
+                        // The IPC encoder slices values from the first to the last offset.
+                        if (first < 0 || first > last)
+                            throw InvalidLayout($"{path} buffer 1", "first offset must be non-negative and not greater than the last offset");
                         if (data.DataType.TypeId is ArrowTypeId.List or ArrowTypeId.LargeList or ArrowTypeId.Map)
                             RequireChildLength(data, 0, last, path);
                         else
@@ -211,6 +213,14 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         {
             throw InvalidLayout(path, "required buffer size overflows a 64-bit length");
         }
+    }
+
+    private static long ReadOffset(ReadOnlySpan<byte> offsets, long index, int offsetSize)
+    {
+        var bytes = offsets.Slice((int)(index * offsetSize));
+        return offsetSize == 4
+            ? BinaryPrimitives.ReadInt32LittleEndian(bytes)
+            : BinaryPrimitives.ReadInt64LittleEndian(bytes);
     }
 
     private static void RequireBuffer(ArrayData data, int index, long bytes, string path, string kind)
