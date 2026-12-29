@@ -1122,8 +1122,10 @@ var options = StreamConfigurationOptions.Default with
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
 for no limit. Values are truncated to whole milliseconds. A positive value below
-one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
-time to wait. An operation that completes without waiting can still succeed.
+one millisecond becomes zero. `ServerLackOfAckTimeout` must be at least 1 ms:
+zero fails stream creation. For the other durations, zero gives creation,
+recovery, or flush no time to wait. An operation that completes without waiting
+can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
 deprecated aliases until 2.0.0. To migrate, replace `RecoveryTimeoutMs = x`
 with `RecoveryTimeout = TimeSpan.FromMilliseconds(x)`, and likewise for the others.
@@ -1361,7 +1363,8 @@ for a runnable version.
 #### `ArrowStreamConfigurationOptions`
 
 A `null` field keeps the native default. Durations must be non-negative. They are truncated to
-whole milliseconds; a positive value below 1 ms becomes zero.
+whole milliseconds; a positive value below 1 ms becomes zero. `ServerLackOfAckTimeout` must be
+at least 1 ms: zero fails stream creation.
 
 | Property | Default | Description |
 | --- | --- | --- |

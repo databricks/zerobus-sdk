@@ -401,8 +401,8 @@ impl<'a> StreamBuilder<'a> {
     /// targets and lower on 32-bit targets. A value of 0 or above the maximum
     /// fails with a non-retryable error when the stream is built, and so does
     /// a value below the maximum whose memory cannot be reserved: the landing
-    /// zone reserves about 32 bytes per in-flight request. On Linux, the OS can still kill the process later if
-    /// it overcommits memory.
+    /// zone reserves about 32 bytes per in-flight request. On Linux, the OS can
+    /// still kill the process later if it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -579,9 +579,11 @@ impl<'a> StreamBuilder<'a> {
 
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are all set — useful
-    /// for fail-fast validation during startup or config parsing. This is a required-fields
-    /// check, not a guarantee that `build()` succeeds: the Avro writer schema is parsed in
+    /// Returns `Ok(())` if table name, authentication, and format are all set, and the
+    /// limits are in range (`server_lack_of_ack_timeout_ms` above 0; for gRPC streams
+    /// also `max_ingest_payload_bytes` above 0 and `max_inflight_requests` from 1 to the
+    /// maximum) — useful for fail-fast validation during startup or config parsing. This
+    /// is not a guarantee that `build()` succeeds: the Avro writer schema is parsed in
     /// `build()` (before any connection), so a malformed schema surfaces there, not here.
     ///
     /// # Examples

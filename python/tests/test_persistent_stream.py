@@ -117,11 +117,16 @@ class TestBuilderValidation:
         with pytest.raises(ValueError, match=setter):
             getattr(sdk.persistent_stream_builder(), setter)(-1)
 
-    def test_max_inflight_requests_must_be_at_least_one(self, sdk):
-        # A budget of 0 gives the first ingest no permit, so ingestion would stall.
-        with pytest.raises(ValueError, match="max_inflight_requests"):
-            sdk.persistent_stream_builder().max_inflight_requests(0)
-        assert sdk.persistent_stream_builder().max_inflight_requests(1) is not None
+    @pytest.mark.parametrize(
+        "setter",
+        ["max_inflight_requests", "server_lack_of_ack_timeout_ms", "max_ingest_payload_bytes"],
+    )
+    def test_limits_must_be_at_least_one(self, sdk, setter):
+        # 0 can never work: no in-flight permit, no time for an ack, or no room
+        # for a record.
+        with pytest.raises(ValueError, match=f"{setter} must be an integer between 1 and"):
+            getattr(sdk.persistent_stream_builder(), setter)(0)
+        assert getattr(sdk.persistent_stream_builder(), setter)(1) is not None
 
     def test_max_inflight_requests_accepts_large_values(self, sdk):
         # The setter only rejects non-positive values; stream creation applies

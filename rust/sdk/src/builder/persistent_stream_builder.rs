@@ -201,9 +201,9 @@ impl<'a> PersistentStreamBuilder<'a> {
     ///
     /// The minimum is 1. The maximum is 576,460,752,303,423,487 on 64-bit
     /// targets and lower on 32-bit targets. A value of 0 or above the maximum
-    /// fails with a non-retryable error when the stream is built, and so does a value below the maximum whose memory
-    /// cannot be reserved. On Linux, the OS can still kill the process later
-    /// if it overcommits memory.
+    /// fails with a non-retryable error when the stream is built, and so does
+    /// a value below the maximum whose memory cannot be reserved. On Linux,
+    /// the OS can still kill the process later if it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.inner = self.inner.max_inflight_requests(n);
         self
@@ -250,8 +250,10 @@ impl<'a> PersistentStreamBuilder<'a> {
 
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are set, and
-    /// an [`offset_id_seed`](Self::offset_id_seed), if set, is in range.
+    /// Returns `Ok(())` if table name, authentication, and format are set, the
+    /// limits pass the [`StreamBuilder::validate`](crate::StreamBuilder::validate)
+    /// checks, and an [`offset_id_seed`](Self::offset_id_seed), if set, is in
+    /// range.
     pub fn validate(&self) -> ZerobusResult<()> {
         self.inner.validate()?;
         self.validate_offset_id_seed()
@@ -275,7 +277,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// [`resume`](Self::resume) and continue without rewriting committed records.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// or if an [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
+    /// if a limit fails the [`validate`](Self::validate) checks, or if an
+    /// [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
     pub async fn build(self) -> ZerobusResult<PersistentStream> {
         self.validate_offset_id_seed()?;
         self.open(None).await

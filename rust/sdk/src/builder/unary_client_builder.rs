@@ -193,8 +193,9 @@ impl<'a> UnaryClientBuilder<'a> {
     /// Validate the builder configuration without building the client.
     ///
     /// Checks that table name, authentication, and format have been set, in
-    /// that order, like [`StreamBuilder::validate`](crate::StreamBuilder::validate).
-    /// Performs no network I/O.
+    /// that order, like [`StreamBuilder::validate`](crate::StreamBuilder::validate),
+    /// then that `server_lack_of_ack_timeout_ms` and `max_ingest_payload_bytes`
+    /// are above 0. Performs no network I/O.
     pub fn validate(&self) -> ZerobusResult<()> {
         self.core.validate_target()?;
         if self.core.format.is_none() {
