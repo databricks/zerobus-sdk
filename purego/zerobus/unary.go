@@ -97,7 +97,8 @@ func WithUnaryRecoveryRetries(n int) UnaryOption {
 // WithUnaryRecoveryBackoff sets the base delay between attempts. Without a
 // server hint, the wait is in [base, 2*base), including random jitter. With
 // the default base of 2 seconds, it is in [2 seconds, 4 seconds). For a
-// ResourceExhausted rejection with a RetryInfo delay, the wait is in
+// ResourceExhausted rejection with a RetryInfo delay, or a token endpoint 408
+// or 429 with Retry-After (capped at 60 seconds), the wait is in
 // [floor, 2*floor), where floor is the larger of the hint and base. A
 // non-positive value uses the default.
 func WithUnaryRecoveryBackoff(d time.Duration) UnaryOption {

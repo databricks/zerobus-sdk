@@ -221,8 +221,10 @@ func WithRecoveryRetries(n int) StreamOption {
 // cannot refresh, so its auth rejections are never retried.
 //
 // Each retry waits as WithRecoveryBackoff sets: between the base and twice it,
-// or between a longer server RetryInfo delay (or a token endpoint Retry-After,
-// capped at 60 s, so a wait of at most 120 s) and twice that. Each attempt is
+// or, with a server hint, between the larger of the hint and the base and twice
+// that. The hint is a RetryInfo delay or a token endpoint Retry-After capped at
+// 60 s, so a Retry-After wait is at most 120 s when the base is at most 60 s.
+// Each attempt is
 // bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
 // the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
 //
@@ -251,9 +253,10 @@ func WithRecoveryTimeout(d time.Duration) StreamOption {
 // jitter of up to the same amount, which spreads out retries from streams that
 // fail at the same time. With the default, each retry waits 2–4s. If the server
 // sends a RetryInfo delay with a ResourceExhausted rejection, or the token
-// endpoint sends Retry-After with a 408 or 429, the wait is between that delay
-// and twice it. Retry-After is capped at 60 s, so that wait is at most 120 s. A
-// non-positive value keeps the default (2 seconds).
+// endpoint sends Retry-After with a 408 or 429, the wait is between the larger
+// of that delay and the base and twice that. Retry-After is capped at 60 s, so
+// that wait is at most 120 s when the base is at most 60 s. A non-positive
+// value keeps the default (2 seconds).
 func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
 }
@@ -265,9 +268,16 @@ func WithLackOfAckTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.LackOfAckTimeout = d }
 }
 
-// WithFlushTimeout sets the upper bound on how long Flush and WaitForOffset wait
-// for acknowledgement. A caller context may shorten this budget but cannot
-// extend it. A non-positive value keeps the default (5 minutes).
+// WithFlushTimeout sets the upper bound on how long Flush, WaitForOffset and
+// the final flush of Close wait for acknowledgement. A caller context may
+// shorten this budget but cannot extend it. A non-positive value keeps the
+// default (5 minutes).
+//
+// When the timeout runs out, the error is retryable and matches
+// context.DeadlineExceeded. After Flush or WaitForOffset the stream is still
+// open, so call it again rather than ingest the records again. A second Close
+// returns the same error, so after Close replay GetUnackedBatches on a new
+// stream.
 func WithFlushTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.FlushTimeout = d }
 }

@@ -43,11 +43,13 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
-// credentials. A unary client retries an error that implements
-// IsRetryable() bool if it returns true. It retries other errors only if
-// Retryable reports them temporary, for example a connection error; it retries
-// an attempt timeout. Invalidate is called after an auth rejection. It should
-// drop cached credentials and return quickly.
+// credentials. A stream, on its first open and on recovery, and a unary client
+// retry an error from GetHeaders that implements IsRetryable() bool and returns
+// true. They retry other errors only if Retryable reports them temporary, for
+// example a network timeout or a failed connection. Any other error, such as a
+// plain errors.New value, fails the stream or the call. A unary client also
+// retries an attempt timeout. Invalidate is called after an auth rejection. It
+// should drop cached credentials and return quickly.
 //
 // On a server auth rejection, the SDK calls Invalidate. On the first open it
 // retries once so a refreshed credential can be sent, provided the first-open

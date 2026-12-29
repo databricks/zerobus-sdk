@@ -108,6 +108,11 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
+A stream or a unary call retries a `GetHeaders` error only if it is temporary
+(see [Error handling](#error-handling)). Any other error fails the stream or the
+call. To have a custom error retried, implement `IsRetryable() bool` on it and
+return `true`.
+
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
 provided the first-open retry budget has a retry left. The built-in PAT provider
@@ -373,13 +378,14 @@ permanent:
 - A gRPC status from the server other than `InvalidArgument`, `Unauthenticated`,
   `PermissionDenied`, `OutOfRange`, `Unimplemented`, `NotFound` and
   `FailedPrecondition`.
-- A lost connection: `io.EOF`, `io.ErrUnexpectedEOF`, a `net.Error`, or a
-  connection reset, abort, refusal or broken pipe.
+- A lost connection: `io.EOF`, `io.ErrUnexpectedEOF`, a network timeout or a
+  failed connection (`*net.OpError`), a connection reset, abort, refusal or
+  broken pipe, and a failed reconnect dial.
 - A stream open that ran out of its time budget, no acknowledgment within the
-  lack-of-ack timeout, a clean close by the server, and a `Flush` or
-  `WaitForOffset` that ran out of the flush timeout. A flush timeout also matches
-  `context.DeadlineExceeded`. A deadline or cancel of your own context does not
-  count: it is permanent.
+  lack-of-ack timeout, a clean close by the server, and a `Flush`,
+  `WaitForOffset` or `Close` that ran out of the flush timeout. A flush timeout
+  also matches `context.DeadlineExceeded`. A deadline or cancel of your own
+  context does not count: it is permanent.
 - A token endpoint failure with HTTP status 408, 429 or 5xx, or a dropped
   response.
 - An error from a headers provider that implements `IsRetryable() bool` and
@@ -388,8 +394,17 @@ permanent:
 Permanent errors include invalid input, a record or batch that is too large,
 an exhausted offset space, an unsupported record type, an invalid header from
 the headers provider, an acknowledgment from the server that the stream cannot
-match, a response the SDK cannot interpret, and an error with no classification.
-A stream that fails with one of these does not reconnect.
+match (unless a send on that connection failed first: then the stream
+reconnects), a response the SDK cannot interpret, another `net.Error` such as a
+raw `syscall.Errno`, and an error with no classification. A stream that fails
+with one of these does not reconnect.
+
+`Retryable` classifies the cause, not the stream. After a flush timeout the
+stream is still open (`IsClosed` reports `false`): retry with another `Flush` or
+`WaitForOffset`. Do not ingest the records again: they are still queued, and a
+second copy is written twice. `Close` returns the same error again on a second
+call, so after a `Close` that timed out, or on a closed or failed stream, read
+`GetUnackedBatches` and replay the records on a new stream.
 
 ## Recovery
 
@@ -422,8 +437,10 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 ```
 
 Each first-open retry waits as `WithRecoveryBackoff` sets: between the base and
-twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay (or a
-token endpoint `Retry-After`, capped at 60 s, so at most 120 s) and twice that.
+twice it (2 to 4 s by default). With a server hint, a `RetryInfo` delay or a
+token endpoint `Retry-After` capped at 60 s, it waits between the larger of the
+hint and the base and twice that, so at most 120 s for a `Retry-After` when the
+base is at most 60 s.
 Each attempt is bounded by `WithRecoveryTimeout` (15 s by default). Both apply
 even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s

@@ -17,25 +17,32 @@
 - `Retryable` now reports `false` for an out-of-range acknowledgment from the
   server, which fails the stream, and for an unusable server response, where it
   previously reported `true` and the stream reconnected and replayed into the same
-  disagreement. It also reports `false` for `ErrPayloadTooLarge`,
-  `ErrOffsetExhausted`, an unsupported record type and an invalid header from the
-  headers provider, which a retry can never fix.
+  disagreement. It also reports `false` for a record or batch that is too large,
+  an exhausted offset space, an unsupported record type and an invalid header
+  from the headers provider, which a retry can never fix.
 
-- `Flush` and `WaitForOffset` now report `Retryable` as `true` when the flush
-  timeout runs out, because a later call can succeed once the server acknowledges.
-  The error still matches `context.DeadlineExceeded`. A deadline of your own
-  context stays not retryable.
+- `Flush`, `WaitForOffset` and `Close` now report `Retryable` as `true` when the
+  flush timeout runs out, because a later call can succeed once the server
+  acknowledges. The error still matches `context.DeadlineExceeded`. After `Flush`
+  or `WaitForOffset` the stream is still open: retry with another `Flush` or
+  `WaitForOffset`, not by ingesting the records again, which writes them twice.
+  A second `Close` returns the same error, so after `Close` replay
+  `GetUnackedBatches` on a new stream. A deadline of your own context stays not
+  retryable.
 
 - A token endpoint response with HTTP status 408 or 429 is now retryable, for the
-  OAuth token request and for the token request of `FetchProtoDescriptorFromUC`
-  (which already reported 429, but not 408, as retryable). Previously it was
-  permanent, so stream creation, recovery and unary calls failed on a throttled
-  token endpoint. The SDK honors a `Retry-After` header on such a response, as
-  seconds or an HTTP date, capped at 60 seconds: stream creation, reconnects and
-  unary retries wait between that delay and twice it, so at most 120 seconds.
-  `GetToken` and `FetchProtoDescriptorFromUC` make one attempt and return the
-  retryable error without waiting. A cached token that is still valid is used
-  while the endpoint is throttled.
+  OAuth token request and for both Unity Catalog requests of
+  `FetchProtoDescriptorFromUC` (which already reported 429, but not 408, as
+  retryable). Previously it was permanent, so stream creation, recovery and unary
+  calls failed on a throttled token endpoint. The SDK honors a `Retry-After`
+  header on such a response, as seconds or an HTTP date, capped at 60 seconds:
+  stream creation, reconnects and unary retries wait between the larger of that
+  delay and the backoff base and twice that, so at most 120 seconds when the
+  base is at most 60 seconds. `GetToken` and `FetchProtoDescriptorFromUC` make
+  one attempt and return the retryable error without waiting. The error message
+  of a 408 or 429 from `FetchProtoDescriptorFromUC` no longer includes the
+  response body. A cached token that is still valid is used while the endpoint
+  is throttled, and the next refresh waits for the `Retry-After` delay.
 
 - `FetchProtoDescriptorFromUC` no longer fails with "response exceeds 16384 bytes"
   when the token response is larger than 16 KiB, as it can be for a table-scoped
@@ -52,9 +59,10 @@
   not a terminal gRPC status, a validation error or a context error was retryable,
   so a stream reconnected after any unclassified failure and a unary call retried it.
   The temporary errors are non-terminal gRPC statuses, a lost connection
-  (`io.EOF`, `net.Error` and connection-level errors), the SDK's own timeouts, a
-  retryable token endpoint failure and an error that implements
-  `IsRetryable() bool` returning `true`; the README lists them under Error handling.
+  (`io.EOF`, a network timeout, a failed connection and connection-level
+  errors), the SDK's own timeouts, a retryable token endpoint failure and an
+  error that implements `IsRetryable() bool` returning `true`; the README lists
+  them under Error handling.
   Migration: if a custom `HeadersProvider` returns an error that a stream or unary
   call should retry and that is not one of these, such as a plain `errors.New`
   value, add `IsRetryable() bool { return true }` to its error type. The SDK
