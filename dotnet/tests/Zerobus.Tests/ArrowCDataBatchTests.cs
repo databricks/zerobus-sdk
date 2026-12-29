@@ -506,6 +506,45 @@ public sealed class ArrowCDataBatchTests
         Assert.That(text.Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
     }
 
+    [TestCase(false, "List")]
+    [TestCase(true, "List")]
+    [TestCase(false, "FixedSizeList")]
+    [TestCase(true, "FixedSizeList")]
+    [TestCase(false, "Struct")]
+    [TestCase(true, "Struct")]
+    public void IngestCDataBatch_DecreasingOffsetsAtParentRows_RejectedBeforeExport(bool useAsync, string parent)
+    {
+        // The child's own first and last offsets (0 and 5) are valid, but the parent reads child
+        // row 1 only, whose offsets are 5 and 3.
+        var text = new StringArray.Builder().Append("abcde").Build();
+        var childOffsets = new Int32Array.Builder().Append(0).Append(5).Append(3).Append(5).Build();
+        var child = new ArrayData(StringType.Default, 3, 0, 0,
+            [ArrowBuffer.Empty, childOffsets.Data.Buffers[1], text.Data.Buffers[2]], []);
+        var validity = new ArrowBuffer.BitmapBuilder().Append(true).Append(true).Build();
+        IArrowType type;
+        ArrayData data;
+        switch (parent)
+        {
+            case "List":
+                type = new ListType(StringType.Default);
+                var offsets = new Int32Array.Builder().Append(1).Append(2).Build();
+                data = new ArrayData(type, 1, 0, 0, [ArrowBuffer.Empty, offsets.Data.Buffers[1]], [child]);
+                break;
+            case "FixedSizeList":
+                type = new FixedSizeListType(StringType.Default, 1);
+                data = new ArrayData(type, 1, 0, 1, [validity], [child]);
+                break;
+            default:
+                type = new StructType([new Field("s", StringType.Default, true)]);
+                data = new ArrayData(type, 1, 0, 1, [validity], [child]);
+                break;
+        }
+        using var batch = new RecordBatch(SchemaOf(new Field("c", type, true)), [ArrowArrayFactory.BuildArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 child 0 buffer 1", useAsync, ManagerOf(childOffsets.Data.Buffers[1]));
+        Assert.That(text.Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void IngestCDataBatch_ListChildShorterThanLastOffset_RejectedBeforeExport(bool useAsync)
@@ -562,10 +601,11 @@ public sealed class ArrowCDataBatchTests
         Assert.That(((Int64Array)((ListViewArray)batch.Column(0)).Values).GetValue(0), Is.EqualTo(17));
     }
 
-    private static unsafe void AssertSizeRejected(RecordBatch batch, string path, bool useAsync)
+    private static unsafe void AssertSizeRejected(
+        RecordBatch batch, string path, bool useAsync, NativeMemoryManager? manager = null)
     {
         var stream = FakeStream();
-        var manager = GetManager(batch);
+        manager ??= GetManager(batch);
         var pointer = GetManagerPointer(manager);
 #if DEBUG
         // A missed guard must fail the test, not send the fake stream pointer to native code.
@@ -698,6 +738,37 @@ public sealed class ArrowCDataBatchTests
             new StringArray.Builder().Append("a").Append("b").Append("c").Build()));
         yield return Shape("SlicedString", () =>
             new StringArray.Builder().Append("a").Append("bc").Append("def").Append("g").Build().Slice(1, 2));
+        // Sliced parents read their children at rows other than the child's own first and last.
+        yield return Shape("SlicedListOfStrings", () =>
+        {
+            var builder = new ListArray.Builder(StringType.Default);
+            var values = (StringArray.Builder)builder.ValueBuilder;
+            builder.Append();
+            values.Append("a").Append("bc");
+            builder.Append();
+            values.Append("def");
+            builder.Append();
+            values.Append("g");
+            return builder.Build().Slice(1, 1);
+        });
+        yield return Shape("SlicedFixedSizeListOfStrings", () =>
+        {
+            var builder = new FixedSizeListArray.Builder(StringType.Default, 1);
+            var values = (StringArray.Builder)builder.ValueBuilder;
+            builder.Append();
+            values.Append("a");
+            builder.Append();
+            values.Append("bc");
+            builder.Append();
+            values.Append("def");
+            return builder.Build().Slice(1, 1);
+        });
+        yield return Shape("SlicedStruct", () =>
+        {
+            var type = new StructType([new Field("s", StringType.Default, true)]);
+            IArrowArray[] children = [new StringArray.Builder().Append("a").Append("bc").Append("def").Build()];
+            return new StructArray(type, 3, children, ArrowBuffer.Empty).Slice(1, 1);
+        });
     }
 
     [TestCaseSource(nameof(ValidShapes))]
