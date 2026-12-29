@@ -43,6 +43,20 @@ pub(crate) fn lossy_opt_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> 
     }
 }
 
+/// Reads the Avro schema strictly. It defines record values, such as string
+/// defaults, so a lone surrogate would change the data instead of failing.
+fn avro_schema_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    match obj.cast::<PyString>()?.to_cow() {
+        Ok(schema) => Ok(Some(schema.into_owned())),
+        Err(_) => Err(PyValueError::new_err(
+            "avro_schema must be valid UTF-8: it contains a lone surrogate",
+        )),
+    }
+}
+
 /// User-agent prefix emitted by this wrapper SDK. Combined with the wrapper
 /// crate version via `env!("CARGO_PKG_VERSION")` at the call site.
 pub(crate) const SDK_IDENTIFIER_PREFIX: &str = "zerobus-sdk-py";
@@ -121,7 +135,7 @@ impl TableProperties {
     fn new(
         #[pyo3(from_py_with = lossy_str)] table_name: String,
         descriptor_proto: Option<&Bound<'_, PyAny>>,
-        #[pyo3(from_py_with = lossy_opt_str)] avro_schema: Option<String>,
+        #[pyo3(from_py_with = avro_schema_str)] avro_schema: Option<String>,
     ) -> PyResult<Self> {
         let rust_descriptor = if let Some(obj) = descriptor_proto {
             if obj.is_none() {

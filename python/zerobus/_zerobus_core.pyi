@@ -47,7 +47,8 @@ class TableProperties:
                 - bytes: Serialized FileDescriptorProto
                 - Descriptor: Protobuf Descriptor object (e.g., MyMessage.DESCRIPTOR)
                 - None: For JSON mode (no descriptor needed)
-            avro_schema: Avro writer schema (JSON string); mutually exclusive with descriptor_proto
+            avro_schema: Avro writer schema (JSON string); mutually exclusive with descriptor_proto.
+                Raises ``ValueError`` if it contains a lone surrogate.
         """
         ...
 

@@ -145,9 +145,8 @@ class TestNonRetriableMapping(unittest.TestCase):
         asyncio.run(run())
 
     def test_table_properties_replaces_each_surrogate(self):
-        properties = TableProperties("c.s.\udcff\ud800\U0001f600", avro_schema="prefix\udcffsuffix")
+        properties = TableProperties("c.s.\udcff\ud800\U0001f600")
         self.assertEqual(properties.table_name, "c.s.\ufffd\ufffd\U0001f600")
-        self.assertEqual(properties.avro_schema, "prefix\ufffdsuffix")
         self.assertIsNone(TableProperties("c.s.t", avro_schema=None).avro_schema)
 
         class StringSubclass(str):
@@ -155,6 +154,13 @@ class TestNonRetriableMapping(unittest.TestCase):
                 raise AssertionError("subclass encode must not be called")
 
         self.assertEqual(TableProperties(StringSubclass("c.s.\udcff")).table_name, "c.s.\ufffd")
+
+    def test_avro_schema_rejects_lone_surrogates(self):
+        # The schema defines record values, so it is not read lossily.
+        schema = '{"type": "record", "name": "r", "fields": [{"name": "s", "type": "string", "default": "a\udcffb"}]}'
+        with self.assertRaises(ValueError) as ctx:
+            TableProperties("c.s.t", avro_schema=schema)
+        self.assertEqual(str(ctx.exception), "avro_schema must be valid UTF-8: it contains a lone surrogate")
 
     def test_converted_arguments_still_reject_non_strings(self):
         for call in (
