@@ -1431,23 +1431,55 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 }
 
 func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-invalid"})
+	server := &echoServer{streamID: "stream-invalid"}
+	conn := dialEcho(t, server)
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	defer sdk.Close()
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
+	jsonOpts := []zerobus.StreamOption{zerobus.WithJSON()}
 	tests := []struct {
 		name  string
 		table string
 		opts  []zerobus.StreamOption
+		want  string
 	}{
-		{name: "empty table name", table: ""},
-		{name: "blank table name", table: "   "},
-		{name: "default proto without descriptor", table: "main.sales.orders"},
+		{name: "empty table name", table: "", want: "table name is required"},
+		{name: "blank table name", table: "   ", want: "table name is required"},
+		{
+			name:  "one-part table name",
+			table: "orders",
+			opts:  jsonOpts,
+			want:  `table name must be catalog.schema.table, got "orders"`,
+		},
+		{
+			name:  "two-part table name",
+			table: "sales.orders",
+			opts:  jsonOpts,
+			want:  `table name must be catalog.schema.table, got "sales.orders"`,
+		},
+		{
+			name:  "empty schema part",
+			table: "main..orders",
+			opts:  jsonOpts,
+			want:  `schema part of table name is empty in "main..orders"`,
+		},
+		{
+			name:  "default proto without descriptor",
+			table: "main.sales.orders",
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
 		{
 			name:  "proto without descriptor",
 			table: "main.sales.orders",
 			opts:  []zerobus.StreamOption{zerobus.WithProto(nil)},
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
+		{
+			name:  "malformed descriptor",
+			table: "main.sales.orders",
+			opts:  []zerobus.StreamOption{zerobus.WithProto([]byte("bad descriptor"))},
+			want:  "CreateStreamWithProvider: WithProto descriptor is not a valid DescriptorProto: ",
 		},
 	}
 	for _, tc := range tests {
@@ -1460,10 +1492,16 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			if zerobus.Retryable(err) {
 				t.Errorf("error %v is retryable, want permanent", err)
 			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
 		})
 	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+	if n := server.opens.Load(); n != 0 {
+		t.Errorf("server saw %d open attempts, want 0 after rejected creates", n)
 	}
 }
 
