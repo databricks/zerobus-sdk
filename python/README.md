@@ -947,9 +947,21 @@ See [Configuration](#configuration) for full parameter list.
 
 ### `AckCallback`
 
-Callbacks run on SDK threads, so do not block them. Hand blocking work to another
-thread. Blocking sync SDK, stream and unary methods raise `NonRetriableException`
-when called from a callback.
+Callbacks run on SDK threads, so do not block them. From a callback, these sync
+calls raise `NonRetriableException`, because they can wait:
+
+- ingests, including `ingest_record_offset()` (it can wait for queue space);
+- `wait_for_offset()`, `flush()`, `close()`, `get_unacked_records()` and
+  `get_unacked_batches()`;
+- creating or recreating a stream or unary client, and unary `ingest_record()` and
+  `ingest_records()`;
+- `zerobus.get_token()`.
+
+Calls that do not wait still work from a callback: `ingest_record_nowait()`,
+`ingest_records_nowait()`, and getters such as `is_closed` and `stream_id`. Hand
+blocking work to the thread that owns the stream, for example through a
+`queue.Queue`. In async code, hand it to the event loop with
+`loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`.
 
 ```python
 from zerobus.sdk.shared import AckCallback

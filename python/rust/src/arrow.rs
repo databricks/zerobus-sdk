@@ -575,6 +575,7 @@ pub fn create_arrow_stream_sync(
     client_secret: String,
     options: Option<&ArrowStreamConfigurationOptions>,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let opts = options.cloned().unwrap_or_default();
     let sdk = sdk.clone();
     let runtime = runtime.clone();
@@ -614,6 +615,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     headers_provider: Py<PyAny>,
     options: Option<&ArrowStreamConfigurationOptions>,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let opts = options.cloned().unwrap_or_default();
     let sdk = sdk.clone();
     let runtime = runtime.clone();
@@ -650,6 +652,7 @@ pub fn recreate_arrow_stream_sync(
     py: Python,
     old_stream: &ZerobusArrowStream,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
     let runtime = runtime.clone();

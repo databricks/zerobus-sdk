@@ -21,9 +21,16 @@ failures raise immediately and do not generate a callback. ``close()`` waits at
 most ``callback_max_wait_time_ms`` (default 5000) for in-flight callbacks, so a
 callback per queued submission is not guaranteed if that budget expires.
 
-Callbacks run on SDK threads, so do not block them. Hand blocking work to another
-thread. Blocking sync SDK, stream and unary methods raise ``NonRetriableException``
-when called from a callback.
+Callbacks run on SDK threads, so do not block them. From a callback, these sync
+calls raise ``NonRetriableException``, because they can wait: ingests, including
+``ingest_record_offset()`` (it can wait for queue space); ``wait_for_offset()``,
+``flush()``, ``close()``, ``get_unacked_records()`` and ``get_unacked_batches()``;
+creating or recreating a stream or unary client, and unary ``ingest_record()`` and
+``ingest_records()``; and ``zerobus.get_token()``. Calls that do not wait still work:
+``ingest_record_nowait()``, ``ingest_records_nowait()``, and getters such as
+``is_closed`` and ``stream_id``. Hand blocking work to the thread that owns the
+stream, for example through a ``queue.Queue``. In async code, hand it to the event
+loop with ``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
 
 Example:
     >>> class MyCallback(AckCallback):

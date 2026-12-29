@@ -559,6 +559,7 @@ impl ZerobusSdk {
         settings: &PersistentStreamSettings,
         resume_stream_id: Option<String>,
     ) -> PyResult<PersistentStream> {
+        crate::runtime::check_not_in_callback()?;
         let config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
         let sdk = self.inner.clone();
@@ -593,6 +594,7 @@ impl ZerobusSdk {
         table_properties: TableProperties,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -628,6 +630,7 @@ impl ZerobusSdk {
         headers_provider: Py<PyAny>,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -664,6 +667,7 @@ impl ZerobusSdk {
         token: String,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -699,6 +703,7 @@ impl ZerobusSdk {
         table_properties: TableProperties,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         #[cfg(feature = "testing")]
         {
             let opts = options.unwrap_or_default();
@@ -753,6 +758,7 @@ impl ZerobusSdk {
         databricks_client_id: Option<String>,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
         let format = table_properties.resolve_format(opts.record_type)?;
@@ -896,6 +902,7 @@ impl ZerobusSdk {
 
     /// Recreate a closed stream with the same configuration
     fn recreate_stream(&self, py: Python, old_stream: &ZerobusStream) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let sdk = self.inner.clone();
         let old_stream_inner = old_stream.inner.clone();
         let runtime = self.runtime.clone();

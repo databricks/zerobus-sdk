@@ -30,7 +30,7 @@ impl Drop for CallbackScope {
     }
 }
 
-pub(crate) const BLOCKING_CALL_IN_CALLBACK_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to another thread instead.";
+pub(crate) const BLOCKING_CALL_IN_CALLBACK_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to the thread that owns the stream instead.";
 
 /// Whether the current thread is running an `AckCallback`.
 pub(crate) fn in_callback() -> bool {
@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use crate::common::{AckCallback, AckCallbackWrapper};
 
-    const EXPECTED_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to another thread instead.";
+    const EXPECTED_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to the thread that owns the stream instead.";
 
     #[pyclass]
     struct BlockingMethods {
@@ -149,6 +149,12 @@ mod tests {
                 .unwrap();
             locals
                 .set_item(
+                    "get_token",
+                    pyo3::wrap_pyfunction!(crate::token::get_token, py).unwrap(),
+                )
+                .unwrap();
+            locals
+                .set_item(
                     "methods",
                     Py::new(
                         py,
@@ -173,7 +179,8 @@ class Callback(AckCallback):
     def _check(self):
         for call in (methods.flush, lambda: methods.wait_for_offset(1),
                      lambda: sdk.create_stream("id", "secret", props),
-                     lambda: sdk.create_unary_client("catalog.schema.table", client_id="id", client_secret="secret")):
+                     lambda: sdk.create_unary_client("catalog.schema.table", client_id="id", client_secret="secret"),
+                     lambda: get_token("http://localhost", "catalog.schema.table", "id", "secret", "1")):
             try:
                 call()
             except BaseException as error:
@@ -223,7 +230,7 @@ callback = Callback()
                         "NonRetriableException".to_string(),
                         EXPECTED_MESSAGE.to_string()
                     );
-                    8
+                    10
                 ]
             );
             let states: Vec<(bool, bool)> = locals
@@ -233,6 +240,13 @@ callback = Callback()
                 .extract()
                 .unwrap();
             assert_eq!(states, vec![(false, true); 2]);
+            // Outside a callback the getter waits for the lock as before.
+            let outside: bool = py
+                .eval(c_str!("methods.is_closed()"), Some(&locals), Some(&locals))
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert!(!outside);
         });
         assert!(!polled.load(Ordering::SeqCst));
     }

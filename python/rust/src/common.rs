@@ -261,7 +261,7 @@ impl TableProperties {
 ///
 /// A batch ingest is one logical submission and produces one callback, not one
 /// callback per record in the batch. Do not call blocking synchronous SDK
-/// methods from a callback; hand the work to another thread instead.
+/// methods from a callback; hand the work to the thread that owns the stream.
 #[pyclass(subclass, skip_from_py_object)]
 #[derive(Clone)]
 pub struct AckCallback {
