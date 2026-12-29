@@ -675,6 +675,11 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 // The function returns immediately after spawning a background task to queue the record.
 // Ingestion errors from the background task are silently ignored.
 //
+// Nothing reports when the task has queued the record. Flush() and Close() cover only
+// records that are already queued, so they can return before this record is queued
+// and then do not cover it. When the record must be durable, call IngestRecordOffset()
+// in a loop instead, then call Flush() once.
+//
 // The payload parameter accepts either:
 //   - []byte for Protocol Buffer encoded records
 //   - string for JSON encoded records
@@ -685,11 +690,8 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //
 // Example:
 //
-//	err := stream.IngestRecordNowait(`{"field": "value"}`)
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//	if err := stream.Flush(); err != nil {
+//	// Only argument validation errors are returned; the record can still be lost.
+//	if err := stream.IngestRecordNowait(`{"field": "value"}`); err != nil {
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
@@ -717,6 +719,11 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 // IngestRecordsNowait ingests a batch of records without waiting for them to be queued (fire-and-forget).
 // Returns immediately after the records are handed off; ingestion errors from the background task are silently ignored.
 //
+// Nothing reports when the task has queued the batch. Flush() and Close() cover only
+// records that are already queued, so they can return before this batch is queued
+// and then do not cover it. When the records must be durable, call
+// IngestRecordsOffset() in a loop instead, then call Flush() once.
+//
 // The records parameter accepts a slice where each element is either:
 //   - []byte for Protocol Buffer encoded records
 //   - string for JSON encoded records
@@ -728,14 +735,12 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //
 // Example:
 //
+//	// Only argument validation errors are returned; the records can still be lost.
 //	err := stream.IngestRecordsNowait([]interface{}{
 //	    `{"field": "value1"}`,
 //	    `{"field": "value2"}`,
 //	})
 //	if err != nil {
-//	    log.Fatal(err)
-//	}
-//	if err := stream.Flush(); err != nil {
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
@@ -954,6 +959,9 @@ func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
 // then call Flush() once. Use WaitForOffset() instead when you only need to
 // confirm a specific record rather than everything queued so far.
 //
+// A record from IngestRecordNowait() or IngestRecordsNowait() is covered only if its
+// background task has already queued it, and nothing reports when that happens.
+//
 // Returns an error if:
 //   - Flush timeout is exceeded
 //   - Any record fails with a non-retryable error
@@ -981,6 +989,8 @@ func (st *ZerobusStream) Flush() error {
 
 // Close gracefully closes the stream after flushing all pending records.
 // This method ensures all records are durably stored before closing the connection.
+// Like Flush(), it can miss a record from IngestRecordNowait() or IngestRecordsNowait()
+// that its background task has not queued yet.
 //
 // The stream cannot be used after calling Close().
 // Note: This is automatically called by the garbage collector, but should be called explicitly
