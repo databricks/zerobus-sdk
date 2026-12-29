@@ -35,6 +35,10 @@ impl MuxLane for ZerobusStream {
         self.terminal_error.get().cloned()
     }
 
+    fn published_terminal_cause(&self) -> Option<ZerobusError> {
+        self.terminal_error.get().cloned()
+    }
+
     async fn reserve_slot(&self) -> ZerobusResult<Self::Reservation> {
         ZerobusStream::reserve_capacity(self).await
     }
@@ -53,6 +57,26 @@ impl MuxLane for ZerobusStream {
 
     async fn flush_lane(&self) -> ZerobusResult<()> {
         ZerobusStream::flush(self).await
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    fn flush_timeout_ms(&self) -> u64 {
+        self.options.flush_timeout_ms
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn last_target(&self) -> Option<OffsetId> {
+        self.logical_offset_id_generator.last()
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn wait_target(
+        &self,
+        offset: OffsetId,
+        started_at: tokio::time::Instant,
+    ) -> ZerobusResult<()> {
+        self.wait_for_offset_internal(offset, "Flush", started_at)
+            .await
     }
 
     async fn wait_for_local_offset(&self, offset: OffsetId) -> ZerobusResult<()> {

@@ -262,6 +262,48 @@ pub async fn flush_grpc_stream_ordered(
     stream.flush_ordered(ticket).await
 }
 
+/// Selects the next FFI mux lane and reserves its admission turn.
+#[doc(hidden)]
+pub fn mux_ingest_ticket(stream: &crate::MultiplexedStream) -> (usize, ffi_admission::Ticket) {
+    stream.ffi_ingest_ticket()
+}
+
+/// Reserves admission turns for every lane in an FFI mux flush.
+#[doc(hidden)]
+pub fn mux_flush_tickets(stream: &crate::MultiplexedStream) -> Vec<ffi_admission::Ticket> {
+    stream.ffi_flush_tickets()
+}
+
+/// Queues a record on the lane selected when its FFI call was submitted.
+#[doc(hidden)]
+pub async fn ingest_mux_record_on_lane(
+    stream: &crate::MultiplexedStream,
+    lane: usize,
+    record: crate::EncodedRecord,
+) -> crate::ZerobusResult<crate::MessageId> {
+    stream.ingest_record_on_lane(lane, record).await
+}
+
+/// Queues a batch on the lane selected when its FFI call was submitted.
+#[doc(hidden)]
+pub async fn ingest_mux_records_on_lane(
+    stream: &crate::MultiplexedStream,
+    lane: usize,
+    records: Vec<crate::EncodedRecord>,
+) -> crate::ZerobusResult<Option<crate::MessageId>> {
+    stream.ingest_records_on_lane(lane, records).await
+}
+
+/// Flushes every FFI mux lane in lane order using one call deadline.
+#[doc(hidden)]
+pub async fn flush_mux_ordered(
+    stream: &crate::MultiplexedStream,
+    started_at: tokio::time::Instant,
+    tickets: Vec<ffi_admission::Ticket>,
+) -> crate::ZerobusResult<()> {
+    stream.flush_ordered_with_tickets(started_at, tickets).await
+}
+
 /// Stops Arrow stream background work without flushing and waits for shutdown to complete.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]

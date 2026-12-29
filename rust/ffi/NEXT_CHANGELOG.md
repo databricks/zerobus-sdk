@@ -172,8 +172,10 @@
   `zerobus_sdk_create_multiplexed_stream_async` creates the mux on a runtime
   task and reports the handle through a completion callback. Async ingest,
   wait, flush, close, and unacknowledged-record recovery report completion by
-  callback. Flush and close cover earlier accepted async ingests. Async calls
-  reject a NULL callback.
+  callback. Async ingests and flushes on one sub-stream take effect in call
+  order, and a sub-stream at capacity delays later async calls on that
+  sub-stream only; see the `CZerobusMultiplexedStream` doc for the rules. Async
+  calls reject a NULL callback.
 
 - Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
   feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
