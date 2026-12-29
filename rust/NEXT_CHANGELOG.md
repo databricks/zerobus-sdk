@@ -17,8 +17,9 @@
   recreate of the same source, or one that starts while another runs, fails with a
   non-retryable `ZerobusError::InvalidStateError`. Before, each recreate replayed the
   same unacknowledged records again, so they were written twice. A recreate whose new
-  stream fails to open or to take the replay leaves the source recreatable, so it can
-  be retried.
+  stream fails to open or to take the replay, or whose future is dropped before it
+  completes, leaves the source recreatable, so it can be retried. A failed or dropped
+  replay may already have re-sent records, so a retry can write them twice.
 
   Migration: recreate the stream that `recreate_stream` or `recreate_arrow_stream`
   returned instead of the source again.

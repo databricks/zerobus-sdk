@@ -1829,6 +1829,9 @@ pub async fn recreate_stream(
 ) -> ZerobusResult<ZerobusStream>
 ```
 Recreates a failed stream, preserving and re-ingesting unacknowledged records.
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream, or one that starts while another runs, fails with a
+non-retryable `ZerobusError::InvalidStateError`; recreate the returned stream instead.
 
 ### `ZerobusStream`
 

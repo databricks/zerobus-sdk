@@ -167,7 +167,8 @@
   non-retryable `ZEROBUS_ERROR_INVALID_STATE` error. Before, each recreate replayed
   the same unacknowledged records again, so they were written twice. A recreate
   whose new stream fails to open or to take the replay leaves the source
-  recreatable.
+  recreatable; a failed replay may already have re-sent records, so a retry can
+  write them twice.
 
   Migration: recreate the stream that the recreate returned instead of the source
   again.

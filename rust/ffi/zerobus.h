@@ -2151,7 +2151,8 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
  * stream. Recreating the same source again, or while another recreate of it
  * runs, fails with a non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its
  * records are not replayed twice. A recreate whose new stream fails to open or
- * to take the replay can be retried.
+ * to take the replay can be retried; a failed replay may already have re-sent
+ * records, so a retry can write them twice.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
