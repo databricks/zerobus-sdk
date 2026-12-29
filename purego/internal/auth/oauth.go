@@ -34,9 +34,17 @@ import (
 // failure (revoked credentials, 4xx) propagates. A token left untouched past
 // expiry is not refreshed until the next call, which pays a full cold mint.
 //
+// A provider made by [NewFederatedHeadersProvider] gets its tokens by token
+// exchange instead, with the same caching.
+//
 // OAuthTokenProvider is safe for concurrent use.
 type OAuthTokenProvider struct {
 	clientCredentials
+
+	// cacheID is the client part of the cache key: the client ID, or the
+	// federation identity. idpToken is non-nil only for federation.
+	cacheID  string
+	idpToken IDPTokenSupplier
 
 	cache  *tokenCache
 	logger *slog.Logger
@@ -155,8 +163,15 @@ func NewOAuthTokenProvider(
 			ucEndpoint:   ucEndpoint,
 			client:       &http.Client{Timeout: defaultHTTPTimeout},
 		},
-		logger: slog.New(slog.DiscardHandler),
+		cacheID: clientID,
 	}
+	p.applyOptions(opts)
+	return p, nil
+}
+
+// applyOptions applies opts and fills in the default logger and cache.
+func (p *OAuthTokenProvider) applyOptions(opts []OAuthOption) {
+	p.logger = slog.New(slog.DiscardHandler)
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -166,7 +181,6 @@ func NewOAuthTokenProvider(
 		p.cache = newTokenCache(p.cacheOpts...)
 	}
 	p.cacheOpts = nil // closures are consumed; don't pin them on the provider.
-	return p, nil
 }
 
 // NewSharedTokenCache allocates a token cache that can be passed to multiple
@@ -194,7 +208,7 @@ func (p *OAuthTokenProvider) Token(ctx context.Context, tableName string) (strin
 	if err := ValidateTableName(tableName); err != nil {
 		return "", fmt.Errorf("auth: oauth: %w", err)
 	}
-	return p.cache.getOrFetch(ctx, p.clientID, p.clientSecret, tableName, p.cacheScope(),
+	return p.cache.getOrFetch(ctx, p.cacheID, p.clientSecret, tableName, p.cacheScope(),
 		func(ctx context.Context, reason mintReason) (fetchedToken, error) {
 			return p.mint(ctx, tableName, reason)
 		},
@@ -275,7 +289,13 @@ func MintToken(
 // is the single mint entry point shared by the cached and direct paths.
 func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason mintReason) (fetchedToken, error) {
 	started := time.Now()
-	fetched, err := p.fetchToken(ctx, tableName)
+	var fetched fetchedToken
+	var err error
+	if p.idpToken != nil {
+		fetched, err = p.exchangeToken(ctx, tableName)
+	} else {
+		fetched, err = p.fetchToken(ctx, tableName)
+	}
 	elapsed := time.Since(started)
 	markCallerCancellation(ctx, err)
 
@@ -322,13 +342,13 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 // invalidate is a no-op for a key with no cached entry, so an unrecognized name
 // simply does nothing.
 func (p *OAuthTokenProvider) Invalidate(_ context.Context, tableName string) {
-	p.cache.invalidate(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope())
+	p.cache.invalidate(p.cacheID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope())
 }
 
 // invalidateToken drops the cached token for tableName only while the cached
 // token equals token. It is the per-attempt counterpart of Invalidate.
 func (p *OAuthTokenProvider) invalidateToken(tableName, token string) {
-	p.cache.invalidateToken(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope(), token)
+	p.cache.invalidateToken(p.cacheID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope(), token)
 }
 
 // maxTokenResponseBytes bounds how much of an OAuth success response body is
@@ -344,33 +364,48 @@ const maxErrorResponseBytes = 4096
 // fetchToken performs the OAuth 2.0 client credentials request against Unity
 // Catalog's OIDC token endpoint.
 func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (fetchedToken, error) {
-	catalog, schema, _, err := parseTableName(tableName)
+	form, err := c.tokenForm(tableName)
 	if err != nil {
 		return fetchedToken{}, err
+	}
+	form.Set("grant_type", "client_credentials")
+	return c.requestToken(ctx, form, true)
+}
+
+// tokenForm returns the Zerobus-scoped request fields that every grant sends.
+func (c *clientCredentials) tokenForm(tableName string) (url.Values, error) {
+	catalog, schema, _, err := parseTableName(tableName)
+	if err != nil {
+		return nil, err
 	}
 
 	authDetails, err := buildAuthorizationDetails(catalog, schema, tableName)
 	if err != nil {
-		return fetchedToken{}, fmt.Errorf("auth: oauth: marshal authorization_details: %w", err)
+		return nil, fmt.Errorf("auth: oauth: marshal authorization_details: %w", err)
 	}
 
-	form := url.Values{
-		"grant_type":            {"client_credentials"},
+	return url.Values{
 		"scope":                 {"all-apis"},
 		"resource":              {c.tokenAudience()},
 		"authorization_details": {authDetails},
-	}
+	}, nil
+}
 
+// requestToken posts form to the token endpoint and parses the response.
+// basicAuth sends the client ID and secret.
+func (c *clientCredentials) requestToken(ctx context.Context, form url.Values, basicAuth bool) (fetchedToken, error) {
 	tokenURL := c.ucEndpoint + "/oidc/v1/token"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return fetchedToken{}, &TokenError{msg: fmt.Sprintf("build token request: %v", err), retryable: false, cause: err}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(c.clientID, c.clientSecret)
+	if basicAuth {
+		req.SetBasicAuth(c.clientID, c.clientSecret)
+	}
 
 	// Don't follow redirects: a same-host https→http redirect would re-send the
-	// client credentials in the clear, since Go re-attaches them without checking
+	// client credentials or the subject token in the clear, since Go re-attaches them without checking
 	// the scheme. A token endpoint has no reason to redirect, so one surfaces as a
 	// non-success response and fails through classifyHTTPError. Copy the client so
 	// a caller-supplied one (WithHTTPClient) is not mutated.
@@ -659,11 +694,8 @@ func isUsableAsHeader(token string) bool {
 // validateClientCredentials returns ucEndpoint trimmed of whitespace and
 // trailing slashes.
 func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (string, error) {
-	ucEndpoint = strings.TrimRight(strings.TrimSpace(ucEndpoint), "/")
-	if ucEndpoint == "" {
-		return "", fmt.Errorf("ucEndpoint is required")
-	}
-	if err := validateEndpoint(ucEndpoint); err != nil {
+	ucEndpoint, err := normalizeUCEndpoint(ucEndpoint)
+	if err != nil {
 		return "", err
 	}
 	if clientID == "" {
@@ -671,6 +703,18 @@ func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (strin
 	}
 	if clientSecret == "" {
 		return "", fmt.Errorf("clientSecret is required")
+	}
+	return ucEndpoint, nil
+}
+
+// normalizeUCEndpoint trims ucEndpoint and validates it.
+func normalizeUCEndpoint(ucEndpoint string) (string, error) {
+	ucEndpoint = strings.TrimRight(strings.TrimSpace(ucEndpoint), "/")
+	if ucEndpoint == "" {
+		return "", fmt.Errorf("ucEndpoint is required")
+	}
+	if err := validateEndpoint(ucEndpoint); err != nil {
+		return "", err
 	}
 	return ucEndpoint, nil
 }
