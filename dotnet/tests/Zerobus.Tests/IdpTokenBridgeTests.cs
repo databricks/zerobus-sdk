@@ -218,6 +218,115 @@ public class IdpTokenBridgeTests
         finally { Marshal.FreeHGlobal(output); }
     }
 
+    [Test]
+    public void NativeCallback_AsyncSupplier_BlocksUntilTokenReadyWithNoneToken()
+    {
+        CancellationToken? passed = null;
+        var result = InvokeCallback(AsyncSupplier(async cancellationToken =>
+        {
+            passed = cancellationToken;
+            await Task.Delay(50);
+            return "jwt-😀";
+        }));
+        try
+        {
+            Assert.That(Marshal.PtrToStringUTF8(result.Token), Is.EqualTo("jwt-😀"));
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(passed, Is.EqualTo(CancellationToken.None));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    private static IEnumerable<TestCaseData> AsyncInvalidTokens()
+    {
+        const string noToken = "The identity-provider token supplier returned no token.";
+        const string badToken = "The identity-provider token supplier returned a token that is not valid.";
+        yield return new TestCaseData(false, null, noToken).SetArgDisplayNames("null task");
+        yield return new TestCaseData(true, null, noToken).SetArgDisplayNames("null");
+        yield return new TestCaseData(true, string.Empty, noToken).SetArgDisplayNames("empty");
+        yield return new TestCaseData(true, "s3cret\0tail", badToken).SetArgDisplayNames("interior NUL");
+    }
+
+    [TestCaseSource(nameof(AsyncInvalidTokens))]
+    public void NativeCallback_AsyncInvalidToken_ReturnsNonRetryableError(bool hasTask, string? token, string expected)
+    {
+        var result = InvokeCallback(AsyncSupplier(_ => hasTask ? Task.FromResult(token!) : null!));
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.IsRetryable, Is.Zero);
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo(expected));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    // "faulted" fails the task after a yield; "thrown" throws before the supplier returns a task.
+    [TestCase("faulted", "retryable", true)]
+    [TestCase("faulted", "permanent", false)]
+    [TestCase("faulted", "ordinary", true)]
+    [TestCase("thrown", "retryable", true)]
+    [TestCase("thrown", "permanent", false)]
+    [TestCase("thrown", "ordinary", true)]
+    public void NativeCallback_AsyncException_ReturnsSupplierMessageAndRetryFlag(string how, string kind, bool retryable)
+    {
+        Exception exception = kind switch
+        {
+            "retryable" => new ZerobusException("idp down", true),
+            "permanent" => new ZerobusException("idp down", false),
+            _ => new InvalidOperationException("idp down"),
+        };
+        Func<CancellationToken, Task<string>> supplier = how == "faulted"
+            ? async _ => { await Task.Yield(); throw exception; }
+            : _ => throw exception;
+        var result = InvokeCallback(AsyncSupplier(supplier));
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("idp down"));
+            Assert.That(result.IsRetryable, Is.EqualTo(retryable ? (byte)1 : (byte)0));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_AsyncSupplier_ClearsAndRestoresSynchronizationContext()
+    {
+        SynchronizationContext? captured = new();
+        var previousContext = SynchronizationContext.Current;
+        var callerContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(callerContext);
+        var result = default(CIdpToken);
+        try
+        {
+            result = InvokeCallback(AsyncSupplier(_ =>
+            {
+                captured = SynchronizationContext.Current;
+                return Task.FromResult("jwt");
+            }));
+
+            Assert.That(captured, Is.Null);
+            Assert.That(SynchronizationContext.Current, Is.SameAs(callerContext));
+        }
+        finally
+        {
+            FreeResult(result);
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
+    // The blocking supplier that the async StreamAuth.Federated overload hands to the bridge.
+    private static Func<string> AsyncSupplier(Func<CancellationToken, Task<string>> supplier) =>
+        ((StreamAuth.FederatedAuth)StreamAuth.Federated(supplier)).IdpTokenSupplier;
+
     private static IntPtr AllocateOutput()
     {
         var size = Marshal.SizeOf<CIdpToken>();

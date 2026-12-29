@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Databricks.Zerobus.Native;
 
 namespace Databricks.Zerobus;
 
@@ -137,6 +138,62 @@ public abstract class StreamAuth
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
         ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
         return new FederatedAuth(idpTokenSupplier, clientId);
+    }
+
+    /// <summary>
+    /// Federated authentication with account federation and an asynchronous
+    /// token supplier. Like <see cref="Federated(Func{string})"/>, but the
+    /// supplier returns a task. See
+    /// <see cref="Federated(Func{CancellationToken, Task{string}}, string)"/>
+    /// for workload identity.
+    /// </summary>
+    /// <param name="idpTokenSupplier">
+    /// Returns a task with an identity-provider token. It must be thread-safe.
+    /// The SDK calls it on native threads with no synchronization context, and
+    /// blocks that thread until the task ends. The SDK passes
+    /// <see cref="CancellationToken.None"/>: it cannot cancel the call, so set an
+    /// IdP request timeout. The same rules as for
+    /// <see cref="Federated(Func{string})"/> apply. An exception or a faulted task
+    /// is retryable unless it is a <see cref="ZerobusException"/> with
+    /// <see cref="ZerobusException.IsRetryable"/> false. A null task, a null or
+    /// empty result, or one with a NUL character, is a non-retryable error.
+    /// </param>
+    /// <example>
+    /// <code>
+    /// var auth = StreamAuth.Federated(async cancellationToken =>
+    ///     (await File.ReadAllTextAsync(tokenFile, cancellationToken)).Trim());
+    /// </code>
+    /// </example>
+    /// <exception cref="ArgumentNullException"><paramref name="idpTokenSupplier"/> is null.</exception>
+    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier)
+    {
+        ArgumentNullException.ThrowIfNull(idpTokenSupplier);
+        return new FederatedAuth(IdpTokenBridge.BlockOn(idpTokenSupplier), null);
+    }
+
+    /// <summary>
+    /// Federated authentication with workload identity and an asynchronous
+    /// token supplier. Like <see cref="Federated(Func{string}, string)"/>, but
+    /// the supplier returns a task, with the rules of
+    /// <see cref="Federated(Func{CancellationToken, Task{string}})"/>.
+    /// </summary>
+    /// <param name="idpTokenSupplier">
+    /// Returns a task with an identity-provider token. See
+    /// <see cref="Federated(Func{CancellationToken, Task{string}})"/>.
+    /// </param>
+    /// <param name="clientId">The service principal's client ID.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="idpTokenSupplier"/> or <paramref name="clientId"/> is null.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="clientId"/> is empty, only white space, or contains a NUL character.
+    /// </exception>
+    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier, string clientId)
+    {
+        ArgumentNullException.ThrowIfNull(idpTokenSupplier);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
+        return new FederatedAuth(IdpTokenBridge.BlockOn(idpTokenSupplier), clientId);
     }
 
     /// <summary>The <see cref="OAuth"/> variant.</summary>
