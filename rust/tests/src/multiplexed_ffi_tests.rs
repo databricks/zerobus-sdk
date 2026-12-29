@@ -5,6 +5,7 @@
 //! layer only: C arguments, ownership, and error mapping. The core mux
 //! behavior is tested in `multiplexed_stream_tests.rs`.
 
+mod mock_oauth;
 mod utils;
 
 use std::ffi::{c_void, CStr, CString};
@@ -13,16 +14,18 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use prost::Message;
 use tokio::runtime::Runtime;
 use tonic::Status;
 use zerobus_ffi::{
-    zerobus_free_error_message, zerobus_multiplexed_stream_close, zerobus_multiplexed_stream_free,
-    zerobus_multiplexed_stream_is_closed, zerobus_sdk_builder_build,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_multiplexed_stream, zerobus_sdk_free,
-    CHeaders, CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions,
-    CZerobusMultiplexedStream, CZerobusSdk,
+    zerobus_alloc_cstring, zerobus_free_error_message, zerobus_multiplexed_stream_close,
+    zerobus_multiplexed_stream_free, zerobus_multiplexed_stream_is_closed,
+    zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+    zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_multiplexed_stream, zerobus_sdk_free, CHeaders, CIdpToken, CResult,
+    CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusMultiplexedStream,
+    CZerobusSdk,
 };
 use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockZerobusServer};
 
@@ -514,6 +517,122 @@ fn close_ok(mux: Mux) {
 // Blocking calls
 // ---------------------------------------------------------------------------
 
+/// Create a two-lane JSON mux with the selected auth kind.
+fn create_auth_mux(sdk: *mut CZerobusSdk, table: &CStr, auth: &CStreamAuth) -> Mux {
+    let options = json_options();
+    let mux = ok("auth mux create", |result| {
+        zerobus_sdk_create_multiplexed_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            auth,
+            2,
+            &options,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+            result,
+        )
+    });
+    assert!(!mux.is_null());
+    mux
+}
+
+/// OAuth mints a token and sends it on each mux lane.
+#[test]
+fn oauth_create_mints_token_and_opens_mux() {
+    const TABLE: &CStr = c"ffi.mux.oauth";
+    let (runtime, server, url) = start_server();
+    let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
+    runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("token-1")]));
+    let sdk = create_sdk_with_uc(&url, &uc_url);
+    let provider = FreeCounter::leaked();
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::OAUTH;
+    auth.user_data = provider.user_data();
+    auth.free_user_data = Some(count_free);
+    auth.client_id = c"client-id".as_ptr();
+    auth.client_secret = c"client-secret".as_ptr();
+    let mux = create_auth_mux(sdk, TABLE, &auth);
+    assert_eq!(provider.frees(), 1);
+    assert_eq!(provider.calls(), 0);
+    assert_eq!(oauth.mint_count(), 1);
+    let requests = runtime.block_on(oauth.requests());
+    assert_eq!(requests.len(), 1, "one mint for both lanes");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Basic Y2xpZW50LWlkOmNsaWVudC1zZWNyZXQ="),
+        "the mint carries the CStreamAuth client_id and secret"
+    );
+    let headers = runtime.block_on(server.get_auth_headers());
+    assert_eq!(headers.len(), 2);
+    for lane in headers {
+        assert_eq!(lane.authorization.as_deref(), Some("Bearer token-1"));
+        assert_eq!(lane.table_name.as_deref(), TABLE.to_str().ok());
+    }
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
+extern "C" fn federated_token(user_data: *mut c_void, out: *mut CIdpToken) {
+    let counter = unsafe { &*user_data.cast::<FreeCounter>() };
+    counter.calls.fetch_add(1, Ordering::SeqCst);
+    let token = b"idp-jwt-token";
+    unsafe {
+        (*out).token = zerobus_alloc_cstring(token.as_ptr(), token.len());
+    }
+}
+
+/// Federation exchanges an IdP token and opens each mux lane.
+#[test]
+fn federated_create_exchanges_token_and_opens_mux() {
+    const TABLE: &CStr = c"ffi.mux.federated";
+    let (runtime, server, url) = start_server();
+    let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
+    runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("exchanged-token")]));
+    let sdk = create_sdk_with_uc(&url, &uc_url);
+    let supplier = FreeCounter::leaked();
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::FEDERATED;
+    auth.idp_token_callback = Some(federated_token);
+    auth.user_data = supplier.user_data();
+    auth.free_user_data = Some(count_free);
+    auth.client_id = c"client-id".as_ptr();
+    auth.cache_identity = c"ffi-mux-federated".as_ptr();
+    let mux = create_auth_mux(sdk, TABLE, &auth);
+    assert_eq!(supplier.calls(), 1, "one IdP callback call for both lanes");
+    assert_eq!(supplier.frees(), 0, "the mux owns the supplier user_data");
+    assert_eq!(oauth.mint_count(), 1);
+    let requests = runtime.block_on(oauth.requests());
+    assert_eq!(requests.len(), 1, "one exchange for both lanes");
+    assert_eq!(
+        requests[0].form_value("subject_token"),
+        Some("idp-jwt-token"),
+        "the exchange sends the callback's IdP token"
+    );
+    assert_eq!(
+        requests[0].form_value("client_id"),
+        Some("client-id"),
+        "workload federation sends the CStreamAuth client_id"
+    );
+    let headers = runtime.block_on(server.get_auth_headers());
+    assert_eq!(headers.len(), 2);
+    for lane in headers {
+        assert_eq!(
+            lane.authorization.as_deref(),
+            Some("Bearer exchanged-token")
+        );
+        assert_eq!(lane.table_name.as_deref(), TABLE.to_str().ok());
+    }
+    close_ok(mux);
+    free_both(sdk, mux);
+    supplier.assert_freed_once("federated");
+}
+
 /// Every failing sync create reports its error (retryable only for a
 /// connect failure) and frees the headers and ack `user_data` once (the
 /// headers one only if the FFI could read `auth`).
@@ -591,12 +710,34 @@ fn sync_create_failures_report_and_free_once() {
             zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT,
             AUTH_UNKNOWN_KIND,
         ),
+        // One row per kind the mux accepts besides the headers provider: the
+        // auth `user_data` is freed once whether or not a supplier took it.
         (
-            "auth kind=OAUTH",
-            |c| c.auth_edit = |a| a.as_mut().unwrap().kind = CStreamAuthKind::OAUTH,
+            "auth kind=OAUTH, client_secret=NULL",
+            |c| {
+                c.auth_edit = |a| {
+                    let a = a.as_mut().unwrap();
+                    a.kind = CStreamAuthKind::OAUTH;
+                    a.client_id = c"client-id".as_ptr();
+                }
+            },
             false,
-            zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "CStreamAuthKind_OAUTH is not supported",
+            zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER,
+            "client_secret must not be NULL for CStreamAuthKind_OAUTH",
+        ),
+        (
+            "auth kind=FEDERATED, cache_identity=NULL",
+            |c| {
+                c.auth_edit = |a| {
+                    let a = a.as_mut().unwrap();
+                    a.kind = CStreamAuthKind::FEDERATED;
+                    a.headers_callback = None;
+                    a.idp_token_callback = Some(federated_token);
+                }
+            },
+            false,
+            zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER,
+            "cache_identity must be a non-null UTF-8 string",
         ),
         (
             "auth kind=PAT",
@@ -604,13 +745,6 @@ fn sync_create_failures_report_and_free_once() {
             false,
             zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT,
             "CStreamAuthKind_PAT is not supported",
-        ),
-        (
-            "auth kind=FEDERATED",
-            |c| c.auth_edit = |a| a.as_mut().unwrap().kind = CStreamAuthKind::FEDERATED,
-            false,
-            zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT,
-            "CStreamAuthKind_FEDERATED is not supported",
         ),
     ];
     let sdk = unreachable_sdk();

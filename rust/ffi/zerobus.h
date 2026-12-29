@@ -3430,28 +3430,35 @@ uintptr_t zerobus_ffi_struct_size(int32_t kind);
  * applies to persistent streams.
  *
  * `auth` selects the authentication and must not be NULL; it is copied
- * before this returns. The multiplexed create accepts only
- * `CStreamAuthKind_HEADERS_PROVIDER`. It rejects `CStreamAuthKind_OAUTH`,
- * `CStreamAuthKind_PAT`, and `CStreamAuthKind_FEDERATED` with
- * `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL `auth` is
+ * before this returns. The multiplexed create accepts
+ * `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
+ * `CStreamAuthKind_FEDERATED`, with the same fields and ownership as
+ * `zerobus_sdk_create_stream_with_auth`. See `CStreamAuth` for field and
+ * callback rules. It rejects `CStreamAuthKind_PAT` with
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL `auth` or required field is
  * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, unknown fields, unknown kind,
- * or unsupported kind is `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL
- * `headers_callback` is `ZEROBUS_ERROR_INVALID_POINTER`.
+ * or unsupported kind is `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
  * With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
  * sub-stream. Its out-parameter callback runs on a blocking SDK thread, and
- * calls are serialized, so it need not be reentrant. Because sub-streams wait
- * for each other's calls, callback time counts against every sub-stream's
- * `recovery_timeout_ms` open deadline. With many sub-streams, a slow callback
- * can make late ones time out and fail the whole create, so keep it fast.
+ * calls are serialized, so it need not be reentrant. With
+ * `CStreamAuthKind_FEDERATED`, every sub-stream shares one IdP token
+ * callback and its lock, so its calls are serialized across sub-streams too.
+ * For both kinds, callback time counts against every sub-stream's
+ * `recovery_timeout_ms` open deadline, and a hung call stops token refresh
+ * for the whole mux. With many sub-streams, a slow callback can make late
+ * ones time out and fail the whole create, so keep it fast. Auth callbacks
+ * must not call `zerobus_multiplexed_stream_*` functions.
  *
- * The FFI owns `auth->user_data` when `auth` is non-NULL and its size is in
- * range. It calls `auth->free_user_data` once, including when another field
- * check rejects the struct or the multiplexed create rejects the auth kind.
- * With a NULL `auth`, or a size below the minimum or above 4096, the FFI does
- * not take `auth->user_data`. A NULL free hook gives the caller no signal that
- * the last auth callback has returned, so keep that data valid for the life of
- * the process. An auth error is reported before other errors, such as a NULL SDK
+ * The FFI owns `auth->user_data` when `auth` is non-NULL, its size is in
+ * range, and `auth->free_user_data` is set. It calls the hook once, including
+ * when another field check rejects the struct or the multiplexed create
+ * rejects the auth kind. The hook runs at once if no callback owns the data,
+ * or after the last owner drops and its callbacks return. With a NULL
+ * `auth`, or a size below the minimum or above 4096, the FFI does not take
+ * `auth->user_data`. A NULL free hook gives the caller no signal that the last
+ * auth callback has returned, so keep that data valid for the life of the
+ * process. An auth error is reported before other errors, such as a NULL SDK
  * pointer, so it tells whether the FFI took `auth->user_data`.
  *
  * `ack_on_ack` and `ack_on_error` (either may be NULL) receive message IDs,

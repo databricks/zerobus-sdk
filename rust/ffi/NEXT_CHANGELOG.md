@@ -158,8 +158,9 @@
   `struct_size`, are set to zero.
 - Added Beta multiplexed gRPC stream create, close, closed-state query, and free
   functions. Create opens multiple sub-streams to one table and routes records
-  round-robin. The multiplexed create accepts only
-  `CStreamAuthKind_HEADERS_PROVIDER`; OAuth, PAT, and federated kinds fail with
+  round-robin. The multiplexed create accepts the headers-provider, OAuth, and
+  federated auth kinds, with the same fields and ownership as
+  `zerobus_sdk_create_stream_with_auth`. PAT fails with
   `ZEROBUS_ERROR_INVALID_ARGUMENT`.
   Mux ack callbacks receive message IDs and can run concurrently across lanes.
   Free closes the callback gate and waits for running ack callbacks. Mux create
