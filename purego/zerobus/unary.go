@@ -157,7 +157,7 @@ func (s *SDK) newUnaryClientWithAuth(op, tableName string, auth Auth, opts []Una
 // NewUnaryClient creates an OAuth-authenticated unary client for tableName.
 //
 // Deprecated: use NewUnaryClientWithAuth with OAuth(clientID, clientSecret).
-// NewUnaryClient will be removed in v2.0.0.
+// NewUnaryClient will be removed before v1.0.0.
 func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
 	return s.newUnaryClientWithAuth("NewUnaryClient", tableName, OAuth(clientID, clientSecret), opts)
 }
@@ -166,7 +166,7 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 // HeadersProvider.
 //
 // Deprecated: use NewUnaryClientWithAuth with Headers(provider).
-// NewUnaryClientWithProvider will be removed in v2.0.0.
+// NewUnaryClientWithProvider will be removed before v1.0.0.
 func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvider, opts ...UnaryOption) (*UnaryClient, error) {
 	return s.newUnaryClientWithAuth("NewUnaryClientWithProvider", tableName, Headers(provider), opts)
 }

@@ -199,7 +199,7 @@ func WithAckCallback(cb AckCallback) StreamOption {
 // the last option passed wins.
 //
 // Deprecated: waiting is the default; use WithAsyncOpen to opt out.
-// WithWaitForReady will be removed in v2.0.0.
+// WithWaitForReady will be removed before v1.0.0.
 func WithWaitForReady() StreamOption {
 	return func(c *streamConfig) { c.waitReady = true }
 }

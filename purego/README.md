@@ -128,7 +128,6 @@ custom headers or PAT authentication, which manage their own tokens:
 
 ```go
 sdk, err := zerobus.New(serverEndpoint, workspaceURL,
-    zerobus.WithTokenCacheEnabled(true),
     zerobus.WithTokenRefreshBuffer(10*time.Minute))
 if err != nil {
     log.Fatal(err)

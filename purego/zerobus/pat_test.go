@@ -212,7 +212,7 @@ func TestAuthPersonalAccessToken(t *testing.T) {
 	srv := &echoServer{streamID: "stream-pat-auth", authorizations: make(chan []string, 1)}
 	sdk := zerobus.NewWithConn(dialEcho(t, srv), "https://zerobus", "")
 	defer sdk.Close()
-	st, err := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", zerobus.PersonalAccessToken(testPAT), zerobus.WithJSON(), zerobus.WithWaitForReady())
+	st, err := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", zerobus.PersonalAccessToken(testPAT), zerobus.WithJSON())
 	if err != nil {
 		t.Fatal(err)
 	}

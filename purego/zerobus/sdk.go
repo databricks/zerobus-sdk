@@ -263,7 +263,7 @@ func (s *SDK) createStreamWithAuth(ctx context.Context, op, tableName string, au
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
 //
 // Deprecated: use CreateStreamWithAuth with OAuth(clientID, clientSecret).
-// CreateStream will be removed in v2.0.0.
+// CreateStream will be removed before v1.0.0.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -275,7 +275,7 @@ func (s *SDK) CreateStream(
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
 //
 // Deprecated: use CreateStreamWithAuth with Headers(provider).
-// CreateStreamWithProvider will be removed in v2.0.0.
+// CreateStreamWithProvider will be removed before v1.0.0.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
