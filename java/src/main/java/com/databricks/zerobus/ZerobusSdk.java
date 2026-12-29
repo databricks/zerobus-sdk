@@ -1365,7 +1365,8 @@ public class ZerobusSdk implements AutoCloseable {
     CompletableFuture<Long> handleFuture;
     try {
       handleFuture = Objects.requireNonNull(open.get());
-    } catch (RuntimeException | Error e) {
+    } catch (Throwable e) {
+      // The native create can throw a checked ZerobusException that the Supplier does not declare.
       claim.release();
       throw e;
     }

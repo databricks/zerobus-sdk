@@ -5,13 +5,18 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import com.google.protobuf.Empty;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.ServerSocket;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,51 +105,203 @@ class PatAuthNativeTest {
 
   @Test
   void consumedSourceFailsBeforeOpeningAnotherStream() throws Exception {
-    try (CountingSdk countingSdk = new CountingSdk()) {
-      ZerobusJsonStream closed =
-          new ZerobusJsonStream(
-              0,
-              TABLE,
-              StreamConfigurationOptions.builder().setRecovery(false).build(),
-              "",
-              "",
-              null);
-      closed.tryClaimRecreation().getClaim().consume();
+    for (RecreateCase scenario : recreateCases()) {
+      try (CountingSdk countingSdk = new CountingSdk()) {
+        Object closed = scenario.newSource.get();
+        consumeSource(closed);
 
-      Throwable cause = causeOf(countingSdk.recreateStream(closed));
+        Throwable cause = causeOf(scenario.recreate.apply(countingSdk, closed));
 
-      assertTrue(cause instanceof NonRetriableException, "unexpected error: " + cause);
-      assertEquals(
-          "the stream was already recreated; recreate the stream that recreate returned instead",
-          cause.getMessage());
-      assertEquals(0, countingSdk.openCalls);
+        assertTrue(cause instanceof NonRetriableException, scenario.name + ": " + cause);
+        assertEquals(
+            "the stream was already recreated; recreate the stream that recreate returned instead",
+            cause.getMessage(),
+            scenario.name);
+        assertEquals(0, countingSdk.openCalls, scenario.name);
+      }
     }
   }
 
   @Test
   void recreateCancelledBeforeTheOpenAllowsAnotherRecreate() throws Exception {
+    for (RecreateCase scenario : recreateCases()) {
+      if (!scenario.usesCountedOpen) {
+        // Arrow recreation calls private createNativeArrowStream, not the overridable test seam.
+        continue;
+      }
+      try (CountingSdk countingSdk = new CountingSdk()) {
+        Object closed = scenario.newSource.get();
+        CompletableFuture<Long> open = new CompletableFuture<>();
+        countingSdk.pendingOpen = open;
+
+        assertTrue(scenario.recreate.apply(countingSdk, closed).cancel(false), scenario.name);
+        // The stream opens after the cancel, so nothing replays the records.
+        open.complete(1L);
+        countingSdk.pendingOpen = null;
+
+        Throwable cause = causeOf(scenario.recreate.apply(countingSdk, closed));
+
+        assertEquals("stream open refused", cause.getMessage(), scenario.name);
+        assertEquals(2, countingSdk.openCalls, scenario.name);
+      }
+    }
+  }
+
+  @Test
+  void checkedCreateThrowReleasesRecreateClaim() throws Exception {
+    assertFailedOpenReleasesClaim(
+        OpenBehavior.THROW_CHECKED, ZerobusException.class, "checked create failure");
+  }
+
+  @Test
+  void nullCreateFutureReleasesRecreateClaim() throws Exception {
+    assertFailedOpenReleasesClaim(
+        OpenBehavior.RETURN_NULL_FUTURE, NullPointerException.class, null);
+  }
+
+  @Test
+  void zeroHandleReleasesRecreateClaim() throws Exception {
+    assertFailedOpenReleasesClaim(OpenBehavior.RETURN_ZERO_HANDLE, null, "null handle returned");
+  }
+
+  @Test
+  void nullHandleReleasesRecreateClaim() throws Exception {
+    assertFailedOpenReleasesClaim(OpenBehavior.RETURN_NULL_HANDLE, null, "null handle returned");
+  }
+
+  private void assertFailedOpenReleasesClaim(
+      OpenBehavior behavior, Class<? extends Throwable> synchronousFailure, String firstFailureText)
+      throws Exception {
     try (CountingSdk countingSdk = new CountingSdk()) {
-      ZerobusJsonStream closed =
-          new ZerobusJsonStream(
-              0,
-              TABLE,
-              StreamConfigurationOptions.builder().setRecovery(false).build(),
-              "",
-              "",
-              null);
-      CompletableFuture<Long> open = new CompletableFuture<>();
-      countingSdk.pendingOpen = open;
+      ZerobusJsonStream closed = closedJsonStream();
+      countingSdk.nextOpenBehavior = behavior;
 
-      assertTrue(countingSdk.recreateStream(closed).cancel(false));
-      // The stream opens after the cancel, so nothing replays the records.
-      open.complete(1L);
-      countingSdk.pendingOpen = null;
+      if (synchronousFailure != null) {
+        Throwable cause =
+            assertThrows(synchronousFailure, () -> countingSdk.recreateStream(closed));
+        if (firstFailureText != null) {
+          assertTrue(cause.getMessage().contains(firstFailureText), cause.toString());
+        }
+      } else {
+        Throwable cause = causeOf(countingSdk.recreateStream(closed));
+        assertTrue(cause.getMessage().contains(firstFailureText), cause.toString());
+      }
+      assertEquals(1, countingSdk.openCalls);
 
-      Throwable cause = causeOf(countingSdk.recreateStream(closed));
-
-      assertEquals("stream open refused", cause.getMessage());
+      Throwable retryCause = causeOf(countingSdk.recreateStream(closed));
+      assertEquals("stream open refused", retryCause.getMessage());
       assertEquals(2, countingSdk.openCalls);
     }
+  }
+
+  private static void consumeSource(Object source) {
+    RecreateGuard.ClaimResult claimResult;
+    if (source instanceof ZerobusArrowStream) {
+      claimResult = ((ZerobusArrowStream) source).tryClaimRecreation();
+    } else {
+      claimResult = ((BaseZerobusStream) source).tryClaimRecreation();
+    }
+    assertTrue(claimResult.getClaim().consume());
+  }
+
+  private static List<RecreateCase> recreateCases() {
+    return Arrays.asList(
+        new RecreateCase(
+            "JSON",
+            PatAuthNativeTest::closedJsonStream,
+            (sdk, source) -> sdk.recreateStream((ZerobusJsonStream) source),
+            true),
+        new RecreateCase(
+            "proto",
+            PatAuthNativeTest::closedProtoStream,
+            (sdk, source) -> sdk.recreateStream((ZerobusProtoStream) source),
+            true),
+        new RecreateCase(
+            "Avro",
+            PatAuthNativeTest::closedAvroStream,
+            (sdk, source) -> sdk.recreateStream((ZerobusAvroStream) source),
+            true),
+        new RecreateCase(
+            "Arrow",
+            PatAuthNativeTest::closedArrowStream,
+            (sdk, source) -> sdk.recreateArrowStream((ZerobusArrowStream) source),
+            false),
+        new RecreateCase(
+            "legacy proto",
+            PatAuthNativeTest::closedLegacyStream,
+            (sdk, source) -> sdk.recreateStream((ZerobusStream<?>) source),
+            true));
+  }
+
+  private static ZerobusJsonStream closedJsonStream() {
+    return new ZerobusJsonStream(
+        0, TABLE, StreamConfigurationOptions.builder().setRecovery(false).build(), "", "", null);
+  }
+
+  private static ZerobusProtoStream closedProtoStream() {
+    return new ZerobusProtoStream(
+        0,
+        TABLE,
+        StreamConfigurationOptions.builder().setRecovery(false).build(),
+        descriptor().toByteArray(),
+        "",
+        "");
+  }
+
+  private static ZerobusAvroStream closedAvroStream() {
+    return new ZerobusAvroStream(
+        0,
+        TABLE,
+        StreamConfigurationOptions.builder().setRecovery(false).build(),
+        "{}",
+        "",
+        "",
+        null);
+  }
+
+  private static ZerobusArrowStream closedArrowStream() {
+    return new ZerobusArrowStream(
+        0,
+        TABLE,
+        ArrowStreamConfigurationOptions.builder().setRecovery(false).build(),
+        new byte[0],
+        "",
+        "");
+  }
+
+  private static ZerobusStream<Empty> closedLegacyStream() {
+    return new ZerobusStream<>(
+        0,
+        new TableProperties<>(TABLE, Empty.getDefaultInstance()),
+        StreamConfigurationOptions.builder().setRecovery(false).build(),
+        "",
+        "");
+  }
+
+  private static final class RecreateCase {
+    private final String name;
+    private final Supplier<Object> newSource;
+    private final BiFunction<CountingSdk, Object, CompletableFuture<?>> recreate;
+    private final boolean usesCountedOpen;
+
+    private RecreateCase(
+        String name,
+        Supplier<Object> newSource,
+        BiFunction<CountingSdk, Object, CompletableFuture<?>> recreate,
+        boolean usesCountedOpen) {
+      this.name = name;
+      this.newSource = newSource;
+      this.recreate = recreate;
+      this.usesCountedOpen = usesCountedOpen;
+    }
+  }
+
+  private enum OpenBehavior {
+    REFUSE,
+    THROW_CHECKED,
+    RETURN_NULL_FUTURE,
+    RETURN_ZERO_HANDLE,
+    RETURN_NULL_HANDLE
   }
 
   @Test
@@ -195,6 +352,7 @@ class PatAuthNativeTest {
   private static final class CountingSdk extends ZerobusSdk {
     private int openCalls;
     private CompletableFuture<Long> pendingOpen;
+    private OpenBehavior nextOpenBehavior = OpenBehavior.REFUSE;
 
     private CountingSdk() throws ZerobusException {
       super("http://127.0.0.1:1", "http://127.0.0.1:1");
@@ -215,9 +373,28 @@ class PatAuthNativeTest {
       if (pendingOpen != null) {
         return pendingOpen;
       }
-      CompletableFuture<Long> failed = new CompletableFuture<>();
-      failed.completeExceptionally(new AssertionError("stream open refused"));
-      return failed;
+      OpenBehavior behavior = nextOpenBehavior;
+      nextOpenBehavior = OpenBehavior.REFUSE;
+      switch (behavior) {
+        case THROW_CHECKED:
+          return sneakyThrow(new ZerobusException("checked create failure"));
+        case RETURN_NULL_FUTURE:
+          return null;
+        case RETURN_ZERO_HANDLE:
+          return CompletableFuture.completedFuture(0L);
+        case RETURN_NULL_HANDLE:
+          return CompletableFuture.completedFuture(null);
+        case REFUSE:
+        default:
+          CompletableFuture<Long> failed = new CompletableFuture<>();
+          failed.completeExceptionally(new AssertionError("stream open refused"));
+          return failed;
+      }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T, E extends Throwable> T sneakyThrow(Throwable error) throws E {
+      throw (E) error;
     }
   }
 
