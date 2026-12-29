@@ -1806,6 +1806,57 @@ func TestCoreStreamOpenTimeoutRetriesDeadlineClassifiedError(t *testing.T) {
 	}
 }
 
+// An error that is neither temporary nor caused by the ended open context is
+// not the open timeout, even when it arrives at the deadline: a config error
+// from a HeadersProvider, such as a missing credentials file, keeps its own
+// classification and is not retried.
+func TestCoreStreamOpenTimeoutKeepsConfigErrorPermanent(t *testing.T) {
+	opener := &classifiedTimeoutOpener{err: fmt.Errorf("headers provider: %w", syscall.ENOENT)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryTimeout = 10 * time.Millisecond
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, time.Second)
+	if got := opener.attempts.Load(); got != 1 {
+		t.Fatalf("Open attempts = %d, want 1 (a config error must not be retried)", got)
+	}
+	if got := opener.timedOut.Load(); got != 0 {
+		t.Fatalf("OpenTimedOut calls = %d, want 0", got)
+	}
+	err := cs.terminalErr()
+	if !errors.Is(err, syscall.ENOENT) || isRetryable(err) {
+		t.Fatalf("terminal error = %v, want the non-retryable ENOENT", err)
+	}
+	if strings.Contains(err.Error(), "open budget exceeded") {
+		t.Fatalf("terminal error = %v, want no budget wrapper over a config error", err)
+	}
+}
+
+// A cancel that the ended open context causes counts as the open timeout, as a
+// deadline does: a provider that reports its cut-short request as a wrapped
+// context.Canceled is retried.
+func TestCoreStreamOpenTimeoutRetriesWrappedCancel(t *testing.T) {
+	opener := &classifiedTimeoutOpener{err: fmt.Errorf("headers provider: %w", context.Canceled)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryTimeout = 10 * time.Millisecond
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, time.Second)
+	if got := opener.attempts.Load(); got != 3 {
+		t.Fatalf("Open attempts = %d, want the initial attempt plus two retries", got)
+	}
+	if err := cs.terminalErr(); err == nil ||
+		!strings.Contains(err.Error(), "open budget exceeded") {
+		t.Fatalf("terminal error = %v, want open budget exhaustion", err)
+	}
+}
+
 func TestDeniesRetry(t *testing.T) {
 	tests := []struct {
 		name string

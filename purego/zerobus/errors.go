@@ -92,9 +92,10 @@ func wrapErr(op string, err error) error {
 // io.ErrUnexpectedEOF, a network timeout or a failed connection
 // (*net.OpError), a connection reset, abort, refusal or broken pipe, a failed
 // reconnect dial); a clean close of the stream by the server; an open,
-// acknowledgment or flush timeout of the SDK; a token endpoint failure with
-// HTTP status 408, 429 or 5xx, or a dropped response; and any error that
-// implements IsRetryable() bool and returns true. A cancel or deadline of the
+// acknowledgment or flush timeout of the SDK; a Flush or WaitForOffset that
+// Close or SDK.Close ended before its records were acknowledged; a token
+// endpoint failure with HTTP status 408, 429 or 5xx, or a dropped response; and
+// any error that implements IsRetryable() bool and returns true. A cancel or deadline of the
 // caller's own context is permanent, and so is another net.Error, such as a
 // raw syscall.Errno.
 //

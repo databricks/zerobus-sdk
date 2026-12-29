@@ -943,9 +943,14 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		}
 		// A deadline that happens to expire alongside a permanent rejection must
 		// not promote it to retryable: the status, or the error's own
-		// classification, still decides.
+		// classification, still decides. Only a temporary error, or one that the
+		// ended open context caused (a deadline or a cancel, as for unary
+		// calls), counts as the open timeout. Another error, such as a config
+		// error from a HeadersProvider, keeps its own classification.
 		if openTimedOut && lifecycleCtx.Err() == nil && !openingCtxDone &&
-			!transport.IsTerminalStatus(err) && !deniesRetry(err) {
+			!transport.IsTerminalStatus(err) && !deniesRetry(err) &&
+			(isRetryable(err) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, context.Canceled)) {
 			// Let the opener drop a connection whose stream RPC went unanswered.
 			if opener, ok := cs.opener.(interface{ OpenTimedOut() }); ok {
 				opener.OpenTimedOut()

@@ -16,11 +16,11 @@
 
 - `Retryable` now reports `false` for an out-of-range acknowledgment from the
   server, which fails the stream, and for an unusable server response, where it
-  previously reported `true` and the stream reconnected and replayed into the same
-  disagreement. An out-of-range acknowledgment after a failed send on the same
-  connection still reconnects. It also reports `false` for a record or batch that is too large,
-  an exhausted offset space, an unsupported record type and an invalid header
-  from the headers provider, which a retry can never fix.
+  previously reported `true` and the stream reconnected and replayed into the
+  same disagreement. An out-of-range acknowledgment after a failed send on the
+  same connection still reconnects. It also reports `false` for a record or
+  batch that is too large, an exhausted offset space, an unsupported record type
+  and an invalid header from the headers provider, which a retry can never fix.
 
 - `Flush`, `WaitForOffset` and `Close` now report `Retryable` as `true` when the
   flush timeout runs out, because a later call can succeed once the server
