@@ -40,6 +40,31 @@ internal sealed class IdpTokenBridge
     }
 
     /// <summary>
+    /// Adapts an asynchronous supplier to the blocking one the native callback
+    /// calls. The task starts with no synchronization context, so a continuation
+    /// does not post back to a context the native thread cannot run. The native
+    /// thread then blocks until the task ends. GetResult rethrows the supplier's
+    /// own exception, not an AggregateException, so it is classified like a sync
+    /// supplier's. A null task reads as no token.
+    /// </summary>
+    internal static Func<string> BlockOn(Func<CancellationToken, Task<string>> supplier) => () =>
+    {
+        Task<string>? pending;
+        var synchronizationContext = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            pending = supplier(CancellationToken.None);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+        }
+
+        return pending is null ? null! : pending.GetAwaiter().GetResult();
+    };
+
+    /// <summary>
     /// Native destroy callback. The FFI owns <paramref name="userData"/> (a
     /// <see cref="GCHandle"/> to the bridge) and invokes this exactly once,
     /// after any in-flight <see cref="NativeCallback"/> has returned. Must not

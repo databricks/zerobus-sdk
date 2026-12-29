@@ -161,6 +161,12 @@
   authentication (account federation, and workload identity with a client ID).
   The supplier returns an identity-provider token and must be thread-safe.
   See `examples/JsonFederated`.
+- Added `StreamAuth.Federated(Func<CancellationToken, Task<string>>)` and
+  `StreamAuth.Federated(Func<CancellationToken, Task<string>>, clientId)` for an
+  asynchronous identity-provider token supplier. The SDK starts the task with no
+  synchronization context and blocks a native thread until it ends. It currently
+  passes `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
+  the sync supplier's rules; a null task is a non-retryable error.
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
@@ -521,7 +527,9 @@
   creates take `TableProperties`, including the descriptor for protobuf.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
-  `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+  `StreamAuth.Federated(idpTokenSupplier, clientId)`. Both `Federated`
+  overloads take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
+  supplier.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`

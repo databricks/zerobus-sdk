@@ -131,9 +131,13 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         Assert.That(endpoint.RequestCount, Is.Zero);
     }
 
-    [TestCase(false, true)]
-    [TestCase(true, false)]
-    public async Task CreateStream_Federated_ExchangesTokenAndSendsBearer(bool useAsync, bool withClientId)
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    [TestCase(false, false, true)]
+    [TestCase(false, true, true)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, true)]
+    public async Task CreateStream_Federated_ExchangesTokenAndSendsBearer(bool useAsync, bool withClientId, bool asyncSupplier)
     {
         await using var endpoint = await TokenEndpointFixture.StartAsync(
             200, """{"access_token":"token-value","token_type":"Bearer","expires_in":3600}""");
@@ -141,8 +145,7 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("federated_stream")]);
         using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
             .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
-        Func<string> supplier = () => "jwt-😀";
-        var auth = withClientId ? StreamAuth.Federated(supplier, "id") : StreamAuth.Federated(supplier);
+        var auth = FederatedAuth(() => "jwt-😀", asyncSupplier, withClientId ? "id" : null);
         using var stream = useAsync
             ? await sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions())
             : sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions());
@@ -154,9 +157,14 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         Assert.That(endpoint.LastAuthorization, Is.Empty);
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task CreateStream_FederatedSupplierFailure_PreservesRetryability(bool ordinary)
+    [TestCase(true, false, false)]
+    [TestCase(false, false, false)]
+    [TestCase(true, false, true)]
+    [TestCase(false, false, true)]
+    [TestCase(true, true, true)]
+    [TestCase(false, true, true)]
+    public async Task CreateStream_FederatedSupplierFailure_PreservesRetryability(
+        bool ordinary, bool useAsync, bool asyncSupplier)
     {
         await using var endpoint = await TokenEndpointFixture.StartAsync(200, "{}");
         await using var fixture = await MockServerFixture.StartAsync();
@@ -165,14 +173,52 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         Func<string> supplier = ordinary
             ? () => throw new InvalidOperationException("idp down")
             : () => throw new ZerobusException("idp down", false);
-        var ex = Assert.Throws<ZerobusException>(() => sdk.CreateStream(
-            CreateTableProperties(), StreamAuth.Federated(supplier), CreateDefaultOptions() with { Recovery = false }));
+        var auth = FederatedAuth(supplier, asyncSupplier, null);
+        var options = CreateDefaultOptions() with { Recovery = false };
+        var ex = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(() => sdk.CreateStreamAsync(CreateTableProperties(), auth, options))
+            : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
         Assert.That(ex!.IsRetryable, Is.EqualTo(ordinary));
+        Assert.That(endpoint.RequestCount, Is.Zero);
         // The IdP part carries the supplier's raw message once, without the
         // "ZerobusException: " prefix of a ZerobusException supplier failure.
         var raw = ex.RawMessage;
         Assert.That(raw.Split("idp down").Length - 1, Is.EqualTo(1), raw);
         Assert.That(raw, Does.Not.Contain("ZerobusException"));
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task CreateStream_FederatedNullToken_FailsNonRetryableWithoutExchange(bool useAsync, bool asyncSupplier)
+    {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(200, "{}");
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        var auth = FederatedAuth(() => null!, asyncSupplier, null);
+        var options = CreateDefaultOptions() with { Recovery = false };
+        var ex = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(() => sdk.CreateStreamAsync(CreateTableProperties(), auth, options))
+            : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Does.Contain("The identity-provider token supplier returned no token."));
+        Assert.That(endpoint.RequestCount, Is.Zero);
+    }
+
+    // The async supplier yields first, so the token or the exception comes from a task
+    // that completes later on another thread, not from the call itself.
+    private static StreamAuth FederatedAuth(Func<string> token, bool asyncSupplier, string? clientId)
+    {
+        if (!asyncSupplier)
+            return clientId is null ? StreamAuth.Federated(token) : StreamAuth.Federated(token, clientId);
+        Func<CancellationToken, Task<string>> supplier = async _ =>
+        {
+            await Task.Yield();
+            return token();
+        };
+        return clientId is null ? StreamAuth.Federated(supplier) : StreamAuth.Federated(supplier, clientId);
     }
 
     [Test]
