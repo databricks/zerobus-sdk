@@ -79,7 +79,7 @@ const COMPLETION_LOCAL_FRAME_CAPACITY: i32 = 16;
 /// Futures complete on daemon-attached pool threads that never return to Java,
 /// so without a frame every local reference made here (the boxed result, an
 /// exception and its message) would stay alive until the thread exits.
-fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
+pub(crate) fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
     let mut complete = Some(complete);
     let result = env.with_local_frame(
         COMPLETION_LOCAL_FRAME_CAPACITY,

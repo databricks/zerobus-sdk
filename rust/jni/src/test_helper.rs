@@ -9,7 +9,7 @@
 
 use crate::async_bridge::{
     complete_after_boxing_failed, complete_with_pending_exception, create_completable_future,
-    spawn_and_complete, spawn_and_complete_void, TaskLabel,
+    in_local_frame, spawn_and_complete, spawn_and_complete_void, TaskLabel,
 };
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
@@ -420,6 +420,21 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
                 future,
                 &jni::errors::Error::NullPtr("test boxing failure"),
             )
+        })
+    })
+}
+
+/// Runs a completion that leaves an `IllegalStateException` pending inside the
+/// local frame that future completions use.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestLeaveExceptionInCompletionFrame<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    guard(env, |mut env| {
+        in_local_frame(&mut env, |env| {
+            let _ = env.throw_new("java/lang/IllegalStateException", "test leftover exception");
         })
     })
 }

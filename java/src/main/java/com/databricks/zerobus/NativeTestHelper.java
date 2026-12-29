@@ -94,6 +94,12 @@ public class NativeTestHelper {
   public static native CompletableFuture<?> nativeTestCompleteAfterBoxingFailure(boolean pending);
 
   /**
+   * Runs a native future completion that leaves an {@code IllegalStateException} pending. The
+   * native side clears it, so nothing is thrown here.
+   */
+  public static native void nativeTestLeaveExceptionInCompletionFrame();
+
+  /**
    * Blocks on the native runtime, as the blocking stream methods do.
    *
    * @throws ZerobusException a {@link NonRetriableException} on a native runtime worker thread

@@ -1,5 +1,6 @@
 package com.databricks.zerobus;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -58,7 +59,15 @@ class NativePanicGuardTest {
     CompletableFuture<?> boxing = NativeTestHelper.nativeTestCompleteAfterBoxingFailure(false);
     ExecutionException thrown =
         assertThrows(ExecutionException.class, () -> boxing.get(60, TimeUnit.SECONDS));
-    assertInstanceOf(ZerobusException.class, thrown.getCause());
+    assertEquals(ZerobusException.class, thrown.getCause().getClass());
+    assertEquals("Null pointer in test boxing failure", thrown.getCause().getMessage());
+  }
+
+  @Test
+  void exceptionLeftInACompletionIsCleared() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    assertDoesNotThrow(NativeTestHelper::nativeTestLeaveExceptionInCompletionFrame);
   }
 
   private static void assertFailsWithPendingException(CompletableFuture<?> future) {
