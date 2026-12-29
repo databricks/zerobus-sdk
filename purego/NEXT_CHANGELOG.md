@@ -30,6 +30,11 @@
   `GetUnackedBatches` on a new stream. A deadline of your own context stays not
   retryable.
 
+- After a send fails, the stream now applies a cumulative acknowledgment that
+  covers the records sent before the failed one, and recovery replays only the
+  rest. Previously recovery replayed those acknowledged records too, so they
+  were written twice.
+
 - A token endpoint response with HTTP status 408 or 429 is now retryable, for the
   OAuth token request and for both Unity Catalog requests of
   `FetchProtoDescriptorFromUC` (which already reported 429, but not 408, as
