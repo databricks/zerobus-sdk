@@ -1,0 +1,448 @@
+using System.Diagnostics;
+using Databricks.Zerobus.Native;
+using Grpc.Core;
+using NUnit.Framework;
+
+namespace Databricks.Zerobus.IntegrationTests;
+
+[TestFixture]
+[NonParallelizable]
+public class MultiplexedStreamIntegrationTests : IntegrationTestBase
+{
+    private static readonly StreamAuth Auth = StreamAuth.Headers(new TestHeadersProvider());
+
+    [Test]
+    public async Task JsonMux_NegativeIdsBatchesAndLifetime()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.RecordAckResponse(0), MockResponses.RecordAckResponse(1)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 34);
+        var ids = new List<long>();
+        for (var i = 0; i < 33; i++)
+            ids.Add(stream.IngestRecord($"{{\"id\":{i}}}"));
+        var batch = stream.IngestRecords(["{\"id\":33}", "{\"id\":34}"]);
+        Assert.That(stream.IngestRecords([]), Is.Null);
+        stream.Flush();
+
+        Assert.That(ids[32], Is.LessThan(0));
+        Assert.That(batch, Is.Not.Null.And.LessThan(0));
+        stream.WaitForMessageId(ids[32]);
+        Assert.That(() => stream.IngestRecord("{}\0ignored"), Throws.ArgumentException);
+        Assert.That(() => stream.IngestRecords(["{}", null!]), Throws.InstanceOf<ArgumentNullException>()
+            .With.Message.EqualTo("Batch record at index 1 is null. (Parameter 'records')"));
+        Assert.That(() => stream.IngestRecords(["{}", "{}\0ignored"]), Throws.ArgumentException);
+        stream.Close();
+        Assert.That(stream.IsClosed(), Is.True);
+        Assert.That(stream.GetUnackedRecords(), Is.Empty);
+        Assert.That(() => stream.IngestRecords([]), Throws.InstanceOf<ZerobusException>());
+        stream.Dispose();
+        Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
+    }
+
+    [Test]
+    public async Task JsonMux_ConcurrentIngestsAndFlush()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            Enumerable.Range(0, 40).Select(i => MockResponses.RecordAckResponse(i)).ToList());
+        using var sdk = CreateDefaultSdk(fixture);
+        using var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 2);
+        var ids = new System.Collections.Concurrent.ConcurrentBag<long>();
+        Parallel.For(0, 40, i => ids.Add(stream.IngestRecord($"{{\"id\":{i}}}")));
+        stream.Flush();
+        Assert.That(ids, Has.Count.EqualTo(40));
+        Assert.That(ids, Is.Unique);
+        stream.Close();
+    }
+
+    [Test]
+    public async Task Dispose_WaitsForAnInProgressWait()
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.RecordAckResponse(0, release: ack.Task)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        var id = stream.IngestRecord("{}");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = Task.Run(() => { entered.SetResult(); stream.WaitForMessageId(id); });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(100);
+        var dispose = Task.Run(stream.Dispose);
+        try
+        {
+            await Task.Delay(100);
+            Assert.That(waiting.IsCompleted, Is.False);
+            Assert.That(dispose.IsCompleted, Is.False);
+        }
+        finally { ack.TrySetResult(); }
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        await dispose.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(() => stream.IngestRecord("{}"), Throws.InstanceOf<ObjectDisposedException>());
+    }
+
+    [Test]
+    public async Task ProtoMux_UsesDescriptorSliceAndSnapshotsUnackedRecords()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        byte[] descriptor = [0x07, .. TestDescriptor.CreateTestDescriptorProto(), 0x07];
+        var table = new TableProperties(TestTableName, descriptor.AsMemory(1, descriptor.Length - 2));
+        var options = new MultiplexedStreamOptions
+        {
+            Options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(100) },
+        };
+        var stream = sdk.CreateProtoMultiplexedStream(table, Auth, 1, options);
+        byte[] payload = [0xff, 0x08, 0x01, 0xff];
+        stream.IngestRecord(payload.AsSpan(1, 2));
+        stream.IngestRecords([[0x08, 0x02], []]);
+        var expected = new byte[][] { [0x08, 0x01], [0x08, 0x02], [] };
+        Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
+        Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
+        Assert.That(() => stream.Dispose(), Throws.Nothing);
+    }
+
+    [TestCase("oauth", "Bearer token-value")]
+    [TestCase("headers", "Bearer test_token")]
+    [TestCase("pat", "Bearer pat-value")]
+    [TestCase("federated", "Bearer token-value")]
+    public async Task Mux_AuthKindsSendExpectedHeaders(string kind, string expected)
+    {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(
+            200, """{"access_token":"token-value","token_type":"Bearer","expires_in":3600}""");
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        var auth = kind switch
+        {
+            "oauth" => StreamAuth.OAuth("id", "secret"),
+            "headers" => StreamAuth.Headers(new TestHeadersProvider()),
+            "pat" => StreamAuth.PersonalAccessToken("pat-value"),
+            _ => StreamAuth.Federated(() => "idp-token"),
+        };
+        using var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), auth, 1);
+        stream.IngestRecord("{}");
+        stream.Flush();
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName),
+            Does.ContainKey("authorization").WithValue(expected));
+        if (kind == "federated")
+            Assert.That(endpoint.LastForm!, Does.ContainKey("subject_token").WithValue("idp-token"));
+    }
+
+    [Test]
+    public async Task JsonMux_LaneFailureRetainsExactUnackedRecords()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("lane-0"),
+            MockResponses.ErrorResponse(StatusCode.PermissionDenied, "unused", 200),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = new MultiplexedStreamOptions { Options = CreateDefaultOptions() };
+        var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1, options);
+        string[] records = ["{\"id\":0}", "{\"név\":\"Łódź 😀\"}", "{\"日本\":\"語\"}"];
+        stream.IngestRecord(records[0]);
+        stream.IngestRecords(records[1..]);
+        // The real failure shape of this scenario: the mock response ends the
+        // lane's RPC, so the flush reports a closed stream, retryable, with the
+        // mock's stop message and the transport's InternalError status.
+        Assert.That(stream.Flush, Throws.InstanceOf<ZerobusException>()
+            .With.Property(nameof(ZerobusException.ErrorCode)).EqualTo(ZerobusErrorCode.StreamClosed)
+            .And.Property(nameof(ZerobusException.GrpcCode)).EqualTo(13)
+            .And.Property(nameof(ZerobusException.IsRetryable)).True
+            .And.Property(nameof(ZerobusException.RawMessage)).Contains("mock response indicated stop"));
+        Assert.That(stream.IsClosed(), Is.True);
+        Assert.That(stream.GetUnackedRecords(), Is.EqualTo(records));
+        Assert.That(stream.GetUnackedRecords(), Is.EqualTo(records));
+        AssertDisposeTracesCloseError(stream);
+    }
+
+    [Test]
+    public void Create_ValidatesInputsBeforeCallingNative()
+    {
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint("http://127.0.0.1:1")
+            .UnityCatalogUrl("http://127.0.0.1:1").DisableTls().Build();
+        var table = new TableProperties(TestTableName);
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 0), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 65), Throws.InstanceOf<ArgumentOutOfRangeException>());
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(new TableProperties(" "), Auth, 1), Throws.ArgumentException);
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(new TableProperties("a\0b"), Auth, 1), Throws.ArgumentException);
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName, new byte[] { 1 }), Auth, 1), Throws.ArgumentException);
+        Assert.That(() => sdk.CreateProtoMultiplexedStream(table, Auth, 1), Throws.ArgumentException);
+        var tooSmallInflight = new MultiplexedStreamOptions
+        {
+            Options = StreamConfigurationOptions.Default with { MaxInflightRequests = 1 },
+        };
+#if DEBUG
+        NativeInterop.BeforeDefaultConfigCallForTest = () => throw new InvalidOperationException("default config called");
+        try
+        {
+            Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 2, tooSmallInflight), Throws.ArgumentException);
+        }
+        finally { NativeInterop.BeforeDefaultConfigCallForTest = null; }
+#else
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 2, tooSmallInflight), Throws.ArgumentException);
+#endif
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 1,
+            new MultiplexedStreamOptions { Options = StreamConfigurationOptions.Default with { AckCallback = new Ack() } }), Throws.ArgumentException);
+        Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 1,
+            new MultiplexedStreamOptions { Options = StreamConfigurationOptions.Default with { FlushTimeout = TimeSpan.FromMilliseconds(-1) } }), Throws.InstanceOf<ArgumentOutOfRangeException>());
+    }
+
+    [Test]
+    public void Create_AllAuthKindsReachNativeAndReleaseBridgesOnFailure()
+    {
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint("http://127.0.0.1:1")
+            .UnityCatalogUrl("http://127.0.0.1:1").DisableTls().Build();
+        var provider = new TestHeadersProvider();
+        Func<string> supplier = () => "idp-token";
+        StreamAuth[] auths = [StreamAuth.Headers(provider), StreamAuth.Federated(supplier)];
+        var invalidDescriptor = new TableProperties(TestTableName, new byte[] { 0xff, 0xff });
+        foreach (var auth in auths)
+            Assert.That(() => sdk.CreateProtoMultiplexedStream(invalidDescriptor, auth, 1), Throws.InstanceOf<ZerobusException>());
+#if DEBUG
+        Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+        Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.Zero);
+        NativeInterop.BeforeStreamAuthCreateCallForTest = () => throw new InvalidOperationException("before entry");
+        try
+        {
+            Assert.That(() => sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), StreamAuth.Headers(provider), 1), Throws.InvalidOperationException);
+            Assert.That(() => sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), StreamAuth.Federated(supplier), 1), Throws.InvalidOperationException);
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+            Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.Zero);
+        }
+        finally { NativeInterop.BeforeStreamAuthCreateCallForTest = null; }
+#endif
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Mux_HeadersProviderCannotCloseOrDisposeAStream(bool callClose)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var provider = new GuardingHeadersProvider { Call = callClose ? s => s.Close() : s => s.Dispose() };
+        // The provider runs while the second create opens its sub-stream; it acts
+        // on this open mux stream, which must survive the rejected call.
+        var target = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        provider.Target = target;
+        using var stream = sdk.CreateJsonMultiplexedStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(provider), 1);
+
+        var caught = provider.Caught;
+        Assert.That(caught, Is.Not.Null, callClose ? "Close" : "Dispose");
+        Assert.That(caught!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        Assert.That(caught.IsRetryable, Is.False);
+        Assert.That(caught.RawMessage, Is.EqualTo(MultiplexedCallbackScope.BlockingMessage));
+        Assert.That(target.IsClosed(), Is.False);
+
+        // The target stream stayed open and usable, and a normal Dispose works.
+        target.IngestRecord("{}");
+        target.Flush();
+        Assert.That(target.IsClosed(), Is.False);
+        Assert.That(() => target.Dispose(), Throws.Nothing);
+    }
+
+    // Only the mux headers provider is a covered callback. A mux Dispose from an
+    // ordinary stream's headers provider is not rejected: it closes and frees the mux.
+    [Test]
+    public async Task OrdinaryHeadersProvider_CanDisposeAMuxStream()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var target = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        target.IngestRecord("{}");
+        var provider = new DisposingHeadersProvider { Target = target };
+        var create = Task.Run(() => sdk.CreateJsonStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(provider)));
+        using var stream = await create.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(provider.Caught, Is.Null);
+        Assert.That(() => target.IngestRecord("{}"), Throws.TypeOf<ObjectDisposedException>());
+        Assert.That(() => target.Dispose(), Throws.Nothing);
+    }
+
+    // The provider awaits before it acts, so the call runs on a pool thread after
+    // the headers callback started. The guard must still reject it.
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Mux_AsyncHeadersProviderAfterAwait_CannotCloseOrDisposeAStream(bool callClose)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var provider = new AwaitingGuardingHeadersProvider { Call = callClose ? s => s.Close() : s => s.Dispose() };
+        var target = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        provider.Target = target;
+        // Run the create on its own task, so a deadlock fails this test at the
+        // timeout instead of hanging it.
+        var create = Task.Run(() => sdk.CreateJsonMultiplexedStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(provider), 1));
+        using var stream = await create.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var caught = provider.Caught;
+        Assert.That(caught, Is.Not.Null, callClose ? "Close" : "Dispose");
+        Assert.That(caught!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        Assert.That(caught.IsRetryable, Is.False);
+        Assert.That(caught.RawMessage, Is.EqualTo(MultiplexedCallbackScope.BlockingMessage));
+        Assert.That(target.IsClosed(), Is.False);
+
+        // The target stream stayed open and usable: ingest, flush and close work.
+        target.IngestRecord("{}");
+        target.Flush();
+        Assert.That(() => target.Close(), Throws.Nothing);
+        Assert.That(target.IsClosed(), Is.True);
+        Assert.That(() => target.Dispose(), Throws.Nothing);
+    }
+
+    // A task the headers provider starts (Task.Run) must not inherit the callback
+    // guard: after the create finished, its blocking mux call runs normally
+    // instead of being rejected as BlockingInAckCallback.
+    [Test]
+    public async Task Mux_TaskStartedByHeadersProvider_CanMakeBlockingCallsAfterTheScopeEnds()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new TaskStartingHeadersProvider { Gate = gate };
+        using var stream = sdk.CreateJsonMultiplexedStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(provider), 1);
+
+        // The create returned, so the callback scope has ended. Ingest, then
+        // release the task: its Flush must run, not be rejected.
+        provider.Target = stream;
+        stream.IngestRecord("{}");
+        gate.TrySetResult();
+        await provider.Background.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.That(provider.Caught, Is.Null, "the background task's Flush must not be rejected");
+        Assert.That(stream.GetUnackedRecords(), Is.Empty);
+    }
+
+    // Dispose logs a close error through Trace instead of throwing it.
+    private static void AssertDisposeTracesCloseError(TypedZerobusMultiplexedStream stream)
+    {
+        var listener = new LineListener();
+        Trace.Listeners.Add(listener);
+        try { Assert.That(stream.Dispose, Throws.Nothing); }
+        finally { Trace.Listeners.Remove(listener); }
+        Assert.That(listener.Lines, Has.Some.Contains("multiplexed stream close during Dispose failed"));
+    }
+
+    private sealed class LineListener : TraceListener
+    {
+        internal readonly System.Collections.Concurrent.ConcurrentQueue<string> Lines = new();
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message) => Lines.Enqueue(message ?? "");
+    }
+
+    private sealed class Ack : IAckCallback
+    {
+        public void OnAck(long offset) { }
+        public void OnError(long offset, string errorMessage) { }
+    }
+
+    // A headers provider that makes a blocking multiplexed call on a mux stream
+    // while it runs, records the rejection, and still returns valid headers.
+    private sealed class AwaitingGuardingHeadersProvider : IHeadersProvider
+    {
+        internal Action<TypedZerobusMultiplexedStream>? Call;
+        internal TypedZerobusMultiplexedStream? Target;
+        internal ZerobusException? Caught;
+
+        public IDictionary<string, string> GetHeaders() => Headers();
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            // The continuation after this await runs on a pool thread.
+            await Task.Yield();
+            var target = Target;
+            if (target is not null)
+            {
+                Assert.That(() => target.IsClosed(), Throws.Nothing);
+                try { Call!(target); }
+                catch (ZerobusException ex) { Caught = ex; }
+            }
+            return Headers();
+        }
+
+        private static Dictionary<string, string> Headers() => new()
+        {
+            ["authorization"] = "Bearer test_token",
+            ["x-databricks-zerobus-table-name"] = "test_table",
+        };
+    }
+
+    // A headers provider that starts a background task inside the callback scope. The
+    // task waits on a gate, then calls Flush after the create; the scope must not reject it.
+    private sealed class TaskStartingHeadersProvider : IHeadersProvider
+    {
+        internal TaskCompletionSource Gate = null!;
+        internal TypedZerobusMultiplexedStream Target = null!;
+        internal Task Background { get; private set; } = Task.CompletedTask;
+        internal Exception? Caught;
+
+        public IDictionary<string, string> GetHeaders()
+        {
+            // Started inside the flowing scope, so the task captures its AsyncLocal.
+            Background = Task.Run(async () =>
+            {
+                try
+                {
+                    await Gate.Task.ConfigureAwait(false);
+                    Target.Flush();
+                }
+                catch (Exception ex) { Caught = ex; }
+            });
+            return new Dictionary<string, string>
+            {
+                ["authorization"] = "Bearer test_token",
+                ["x-databricks-zerobus-table-name"] = "test_table",
+            };
+        }
+    }
+
+    private sealed class DisposingHeadersProvider : IHeadersProvider
+    {
+        internal TypedZerobusMultiplexedStream? Target;
+        internal Exception? Caught;
+
+        public IDictionary<string, string> GetHeaders()
+        {
+            try { Interlocked.Exchange(ref Target, null)?.Dispose(); }
+            catch (Exception ex) { Caught = ex; }
+            return new TestHeadersProvider().GetHeaders();
+        }
+    }
+
+    private sealed class GuardingHeadersProvider : IHeadersProvider
+    {
+        internal Action<TypedZerobusMultiplexedStream>? Call;
+        internal TypedZerobusMultiplexedStream? Target;
+        internal ZerobusException? Caught;
+
+        public IDictionary<string, string> GetHeaders()
+        {
+            var target = Target;
+            if (target is not null)
+            {
+                // IsClosed stays allowed from a headers provider.
+                Assert.That(() => target.IsClosed(), Throws.Nothing);
+                try { Call!(target); }
+                catch (ZerobusException ex) { Caught = ex; }
+            }
+            return new Dictionary<string, string>
+            {
+                ["authorization"] = "Bearer test_token",
+                ["x-databricks-zerobus-table-name"] = "test_table",
+            };
+        }
+    }
+}

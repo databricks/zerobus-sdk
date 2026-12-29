@@ -16,6 +16,9 @@ namespace Databricks.Zerobus.Native;
 internal sealed class HeadersProviderBridge
 {
     private readonly IHeadersProvider _provider;
+    // Only a multiplexed stream's provider runs in mux callback scope (see
+    // MultiplexedCallbackScope). Ordinary streams never set it.
+    private readonly bool _mux;
     private static readonly nuint HeadersMinSize =
         (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
 
@@ -40,9 +43,10 @@ internal sealed class HeadersProviderBridge
     public HeadersProviderCallback Callback { get; }
     public HeadersProviderFreeCallback FreeCallback { get; }
 
-    public HeadersProviderBridge(IHeadersProvider provider)
+    public HeadersProviderBridge(IHeadersProvider provider, bool mux = false)
     {
         _provider = provider;
+        _mux = mux;
         Callback = NativeCallback;
         FreeCallback = NativeFree;
     }
@@ -122,6 +126,18 @@ internal sealed class HeadersProviderBridge
     }
 
     private unsafe CHeaders BuildHeaders()
+    {
+        // The FFI marks the whole callback call as in-callback, so the managed
+        // scope covers it the same way: while a mux provider runs, blocking
+        // multiplexed calls are rejected before they can take a lock.
+        if (!_mux) return BuildHeadersCore();
+        // EnterFlowing also covers the provider's async continuations, which can run
+        // on another thread after an await.
+        using var _ = MultiplexedCallbackScope.EnterFlowing();
+        return BuildHeadersCore();
+    }
+
+    private unsafe CHeaders BuildHeadersCore()
     {
         var result = new CHeaders { StructSize = (nuint)sizeof(CHeaders) };
         IntPtr arrayPtr = IntPtr.Zero;
