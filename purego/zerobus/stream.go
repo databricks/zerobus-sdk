@@ -107,8 +107,8 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 // GetUnackedRecords. If the latest Flush timed out and no acknowledgment
 // arrived since, Close returns that error without waiting again. If Abort
 // stopped the stream before every record was acknowledged, Close returns an
-// error that matches ErrAborted (errors.Is). It is idempotent: every call
-// returns the result of the first.
+// error that matches ErrAborted (errors.Is). It is idempotent: otherwise every
+// call returns the result of the first.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
 	s.deregister()

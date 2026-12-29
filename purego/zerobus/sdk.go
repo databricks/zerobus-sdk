@@ -191,8 +191,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // available from its GetUnackedRecords. Close returns the errors of all
 // streams joined; a stream that Abort stopped first contributes ErrAborted
 // when it abandoned records. To stop without waiting, call Abort on each
-// stream first. After a failed Flush, Close waits again only if
-// acknowledgments arrived since; call Abort first to skip that wait.
+// stream first. After a Flush that timed out, Close waits again only if
+// acknowledgments arrived or records were ingested since; call Abort first to
+// skip that wait.
 //
 // It is idempotent: a second or concurrent call waits for the first and returns
 // the same result. After Close, CreateStream, NewUnaryClient and IngestRecords

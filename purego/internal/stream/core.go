@@ -817,8 +817,7 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 
 // Close stops admission, flushes every record admitted before the close
 // boundary, then terminates the stream and releases its transport and buffer
-// resources. It is idempotent, blocks until lifecycle teardown completes, and
-// returns the same durability result to every caller.
+// resources. It is idempotent and blocks until lifecycle teardown completes.
 // AckCallback delivery is asynchronous and may finish after Close returns.
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown and
@@ -827,10 +826,12 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // target and no acknowledgment arrived since, Close returns that error without
 // a second wait. A Terminate during the flush ends the wait at once; Close then
 // returns ErrAborted unless every record was already acknowledged. A Close after
-// a Terminate that abandoned records returns ErrAborted too. On a clean shutdown the live stream is
-// torn down gracefully (half-close, then drain any straggling acks to EOF,
-// bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
-// than an abrupt reset; see gracefulTeardown.
+// a Terminate that abandoned records returns ErrAborted too, even where
+// Terminate returned nil. Otherwise every call returns the result of the first.
+// On a clean shutdown the live stream is torn down gracefully (half-close, then
+// drain any straggling acks to EOF, bounded by DrainTimeout) so the server
+// observes an orderly END_STREAM rather than an abrupt reset; see
+// gracefulTeardown.
 func (cs *CoreStream[Req, Resp]) Close() error {
 	cs.closeOnce.Do(func() {
 		// Publish closing under the same lock used for the final admission
@@ -872,10 +873,11 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 // connection is going away and waiting for acknowledgements cannot succeed.
 //
 // It is idempotent, safe to call from an AckCallback, blocks until lifecycle
-// teardown completes, and shares its once-guard with Close, so whichever call
-// runs first decides the result both report. A Close still waiting for its
-// flush stops waiting and both report ErrAborted. Otherwise Terminate returns
-// any terminal stream failure, or nil.
+// teardown completes, and shares its once-guard with Close. A Close still
+// waiting for its flush stops waiting and both report ErrAborted. Otherwise
+// Terminate returns the result of the first Close or Terminate: any terminal
+// stream failure, or nil. A Close after a Terminate that abandoned records
+// returns ErrAborted even where Terminate returned nil.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.abort(ErrAborted)
 	cs.closeOnce.Do(func() {
