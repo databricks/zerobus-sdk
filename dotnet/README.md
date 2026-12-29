@@ -1106,13 +1106,13 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; minimum 1 (0 fails stream creation with a non-retryable `ZerobusException`); maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
-| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
@@ -1371,7 +1371,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
-| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
 | `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |

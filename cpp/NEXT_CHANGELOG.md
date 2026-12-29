@@ -79,6 +79,12 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): stream creation now throws a non-retryable
+  `ZerobusException` when `StreamOptions::max_inflight_requests` is 0, or when
+  `StreamOptions::server_lack_of_ack_timeout_ms` or
+  `ArrowStreamOptions::server_lack_of_ack_timeout_ms` is 0. Before, a zero in-flight
+  limit made the first ingest wait until the stream closed, and a zero timeout failed
+  every attempt. Migration: use a value of at least 1.
 - A slow `HeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for

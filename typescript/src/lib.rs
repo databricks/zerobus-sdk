@@ -275,12 +275,13 @@ const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_U32: f64 = 4_294_967_295.0;
 
 /// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
-/// attempt at once; the core accepts it, so the binding rejects it instead.
+/// attempt at once. The core rejects it too; the binding checks first so that the
+/// error names the TS option.
 const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
 
 /// Minimum request body limit in bytes. A value of 0 would reject every batch
-/// (the JSON array brackets alone exceed it); the core accepts it, so the
-/// binding rejects it instead.
+/// (the JSON array brackets alone exceed it). The core rejects it too; the
+/// binding checks first so that the error names the TS option.
 const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
 
 /// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as

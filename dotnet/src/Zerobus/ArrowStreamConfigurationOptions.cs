@@ -80,8 +80,9 @@ public sealed record ArrowStreamConfigurationOptions
 
     /// <summary>
     /// Server acknowledgment timeout. <c>null</c> uses the native default of 60 seconds.
-    /// Values are truncated to whole milliseconds; a positive value below 1 ms becomes zero.
-    /// Negative values are rejected at the create call.
+    /// Values are truncated to whole milliseconds. Zero, a positive value below 1 ms and
+    /// negative values are rejected at the create call; zero and values below 1 ms fail it
+    /// with a non-retryable <see cref="ZerobusException"/>.
     /// </summary>
     public TimeSpan? ServerLackOfAckTimeout { get; init; }
 
