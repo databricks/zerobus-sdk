@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Function;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -395,11 +397,10 @@ public class ZerobusSdk implements AutoCloseable {
             effectiveOptions,
             RecordFormat.PROTO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create proto stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to create proto stream: null handle returned");
-          }
           return new ZerobusProtoStream(
               handle,
               tableName,
@@ -501,11 +502,10 @@ public class ZerobusSdk implements AutoCloseable {
             effectiveOptions,
             RecordFormat.JSON.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create JSON stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to create JSON stream: null handle returned");
-          }
           return new ZerobusJsonStream(
               handle,
               tableName,
@@ -557,12 +557,10 @@ public class ZerobusSdk implements AutoCloseable {
             offsetIdSeed == null ? 0L : offsetIdSeed,
             offsetIdSeed != null);
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create persistent JSON stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException(
-                "Failed to create persistent JSON stream: null handle returned");
-          }
           return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
         });
   }
@@ -607,12 +605,10 @@ public class ZerobusSdk implements AutoCloseable {
             offsetIdSeed == null ? 0L : offsetIdSeed,
             offsetIdSeed != null);
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create persistent proto stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException(
-                "Failed to create persistent proto stream: null handle returned");
-          }
           return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
         });
   }
@@ -654,11 +650,10 @@ public class ZerobusSdk implements AutoCloseable {
             effectiveOptions,
             RecordFormat.AVRO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create Avro stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to create Avro stream: null handle returned");
-          }
           return new ZerobusAvroStream(
               handle,
               tableName,
@@ -707,11 +702,10 @@ public class ZerobusSdk implements AutoCloseable {
             closedStream.getOptions(),
             RecordFormat.AVRO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to recreate Avro stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to recreate Avro stream: null handle returned");
-          }
           ZerobusAvroStream newStream =
               new ZerobusAvroStream(
                   handle,
@@ -782,11 +776,10 @@ public class ZerobusSdk implements AutoCloseable {
             effectiveOptions,
             RecordFormat.PROTO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to create stream: null handle returned");
-          }
           return new ZerobusStream<>(
               handle, tableProperties, effectiveOptions, clientId, clientSecret);
         });
@@ -895,11 +888,10 @@ public class ZerobusSdk implements AutoCloseable {
             headersProvider,
             effectiveOptions);
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to create Arrow stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to create Arrow stream: null handle returned");
-          }
           return new ZerobusArrowStream(
               handle,
               tableName,
@@ -956,11 +948,10 @@ public class ZerobusSdk implements AutoCloseable {
             closedStream.getOptions(),
             RecordFormat.PROTO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to recreate proto stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to recreate proto stream: null handle returned");
-          }
           ZerobusProtoStream newStream =
               new ZerobusProtoStream(
                   handle,
@@ -1038,11 +1029,10 @@ public class ZerobusSdk implements AutoCloseable {
             closedStream.getOptions(),
             RecordFormat.JSON.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to recreate JSON stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to recreate JSON stream: null handle returned");
-          }
           ZerobusJsonStream newStream =
               new ZerobusJsonStream(
                   handle,
@@ -1107,11 +1097,10 @@ public class ZerobusSdk implements AutoCloseable {
             closedStream.getHeadersProvider(),
             closedStream.getOptions());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to recreate Arrow stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to recreate Arrow stream: null handle returned");
-          }
           ZerobusArrowStream newStream =
               new ZerobusArrowStream(
                   handle,
@@ -1194,11 +1183,10 @@ public class ZerobusSdk implements AutoCloseable {
             closedStream.getOptions(),
             RecordFormat.PROTO.code());
 
-    return handleFuture.thenApply(
+    return adoptStream(
+        handleFuture,
+        "Failed to recreate stream: null handle returned",
         handle -> {
-          if (handle == null || handle == 0) {
-            throw new RuntimeException("Failed to recreate stream: null handle returned");
-          }
           ZerobusStream<RecordType> newStream =
               new ZerobusStream<>(
                   handle,
@@ -1239,6 +1227,51 @@ public class ZerobusSdk implements AutoCloseable {
       nativeDestroy(handle);
       logger.debug("ZerobusSdk closed");
     }
+  }
+
+  /**
+   * Returns a future of the stream that {@code wrap} builds from the native handle.
+   *
+   * <p>A caller can complete the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, while the native open still retries. A plain {@code thenApply} then skips its
+   * function, so nothing owns the native stream and it is never closed. Here {@code wrap} always
+   * runs, and a stream that the returned future can no longer deliver is closed.
+   */
+  static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
+      CompletableFuture<Long> handleFuture, String nullHandleMessage, Function<Long, T> wrap) {
+    CompletableFuture<T> result = new CompletableFuture<>();
+    handleFuture.whenComplete(
+        (handle, error) -> {
+          if (error != null) {
+            result.completeExceptionally(asCompletionException(error));
+            return;
+          }
+          if (handle == null || handle == 0) {
+            result.completeExceptionally(
+                new CompletionException(new RuntimeException(nullHandleMessage)));
+            return;
+          }
+          T stream;
+          try {
+            stream = wrap.apply(handle);
+          } catch (Throwable t) {
+            result.completeExceptionally(asCompletionException(t));
+            return;
+          }
+          if (!result.complete(stream)) {
+            try {
+              stream.close();
+            } catch (Exception e) {
+              logger.warn("Failed to close a stream whose create future was already completed", e);
+            }
+          }
+        });
+    return result;
+  }
+
+  // Matches how thenApply reports a failure, so callers see the same exception as before.
+  private static CompletionException asCompletionException(Throwable t) {
+    return t instanceof CompletionException ? (CompletionException) t : new CompletionException(t);
   }
 
   private void ensureOpen() {
