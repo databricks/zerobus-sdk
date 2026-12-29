@@ -564,8 +564,8 @@
 - Added `ZerobusArrowStream.IngestCDataBatch` and `IngestCDataBatchAsync` (Beta), which ingest an
   Apache.Arrow `RecordBatch` through the Arrow C Data Interface. Like every Arrow stream, they need
   zerobus-ffi 2.0.0 or later: `zerobus_arrow_stream_ingest_c_data_async` is new in it
-  (`zerobus_arrow_stream_ingest_c_data` shipped in 1.6.0). A missing export gives a non-retryable `ZerobusException` (`InvalidArgument`) naming the
-  export and required FFI version.
+  (`zerobus_arrow_stream_ingest_c_data` shipped in 1.6.0). A missing export gives a non-retryable
+  `ZerobusException` (`InvalidArgument`) naming the export and required FFI version.
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.

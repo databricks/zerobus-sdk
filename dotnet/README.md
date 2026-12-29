@@ -1406,9 +1406,10 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   import.
 
 For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
-the wait only; the batch may still be queued, so a resend can write it twice. The limits of `IngestIpcBatchAsync` apply: each pending
-call keeps its imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound
-pending calls. Await each group of N ingest tasks, then flush.
+the wait only; the batch may still be queued, so a resend can write it twice. The limits of
+`IngestIpcBatchAsync` apply: each pending call keeps its imported buffers while it waits for
+capacity, and `MaxInflightBatches` does not bound pending calls. Await each group of N ingest tasks,
+then flush.
 
 `RecreateStream` and `RecreateStreamAsync` also recover a stream that ingested C Data batches.
 If the stream ingested any C Data batch, they first copy every unacknowledged batch into SDK-owned
