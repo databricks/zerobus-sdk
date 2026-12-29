@@ -105,9 +105,11 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 // minutes). If it fails, Close still tears the stream down, returns the flush
 // error, and the records that were not acknowledged stay available from
 // GetUnackedRecords. A flush timeout is not an error of Close when the
-// teardown acknowledges every record. If the latest Flush timed out and no
+// teardown acknowledges every record. If the latest Flush or WaitForOffset
+// for the last ingested record ran out of the flush timeout, and no
 // acknowledgment arrived and no record was ingested since, Close returns that
-// error without waiting again. If Abort stopped the stream before every record
+// error without waiting again. A deadline or cancel of your own context (as in
+// FlushContext) does not count: Close then waits again. If Abort stopped the stream before every record
 // was acknowledged, Close returns an error that matches ErrAborted
 // (errors.Is), or the stream failure if the stream failed. It is idempotent:
 // otherwise every call returns the result of the first.

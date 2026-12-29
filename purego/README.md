@@ -421,9 +421,11 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 - `stream.Close()` flushes queued records, waiting at most the flush timeout
   (`WithFlushTimeout`, default 5 minutes), then tears the stream down, which
   takes up to about 1 s more. If the flush fails, `Close` still tears the
-  stream down and returns the flush error. If the latest `Flush` timed out and
-  no acknowledgment arrived and no record was ingested since, `Close` returns
-  that error without waiting again. A flush timeout is not an error of `Close`
+  stream down and returns the flush error. If the latest `Flush` or
+  `WaitForOffset` for the last ingested record ran out of the flush timeout,
+  and no acknowledgment arrived and no record was ingested since, `Close`
+  returns that error without waiting again. A deadline of your own context (as
+  in `FlushContext`) does not count. A flush timeout is not an error of `Close`
   when the teardown acknowledges every record.
 - `stream.Abort()` tears the stream down without a flush; the teardown takes up
   to about 1 s. A `Close` that is still waiting for its flush stops waiting.

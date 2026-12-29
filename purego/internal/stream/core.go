@@ -866,9 +866,10 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown
 // and any remaining records are abandoned (retrievable via GetUnacked, or
-// reported through the AckCallback's OnError). If the latest flush timed out
-// for the same target, no acknowledgment arrived since and the stream has not
-// failed, Close returns that error without a second wait. A flush timeout is
+// reported through the AckCallback's OnError). If the latest wait for the same
+// target (a Flush or WaitForOffset) ran out of FlushTimeout, no acknowledgment
+// arrived since and the stream has not failed, Close returns that error
+// without a second wait; a caller context that ended the wait does not count. A flush timeout is
 // not an error of Close when the teardown acknowledges every record. A
 // Terminate during the flush ends the wait at once. Close then returns nil if
 // the teardown acknowledges every record, also when the stream fails after the
