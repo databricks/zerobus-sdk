@@ -259,10 +259,10 @@ stream can accept either protobuf bytes or JSON converted at ingest time.
 
 UC schema conversion accepts nullable arrays and maps, and arrays and maps whose
 elements or values may be null (`containsNull` or `valueContainsNull` true).
-Protobuf has no null collection: JSON ingestion on a proto stream reads a `null` array or map field
-as empty, so `null`, `[]` (or `{}`) and an omitted field encode the same. A
-`null` array element or map value cannot be encoded, and the record is
-rejected. This applies in nested structs too.
+Protobuf has no null collection: JSON ingestion on a proto stream reads a
+`null` array or map field as empty, so `null`, `[]` (or `{}`) and an omitted
+field encode the same. A `null` array element or map value cannot be encoded,
+and the record is rejected. This applies in nested structs too.
 
 ```go
 // Fetch once at startup, then reuse `descriptor` for every stream on this table.
