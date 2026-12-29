@@ -10306,11 +10306,13 @@ mod ffi_submission_order_tests {
     use zerobus_ffi::{
         zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
         zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-        zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
-        zerobus_stream_close_async, zerobus_stream_flush_async, zerobus_stream_free,
-        zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
-        zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
-        zerobus_stream_wait_for_offset_async, CHeaders, CResult, CZerobusSdk, CZerobusStream,
+        zerobus_sdk_create_avro_stream_with_auth, zerobus_sdk_create_stream_with_headers_provider,
+        zerobus_sdk_free, zerobus_stream_close_async, zerobus_stream_flush_async,
+        zerobus_stream_free, zerobus_stream_ingest_avro_record_async,
+        zerobus_stream_ingest_avro_records_async, zerobus_stream_ingest_json_record_async,
+        zerobus_stream_ingest_json_records_async, zerobus_stream_ingest_proto_record_async,
+        zerobus_stream_ingest_proto_records_async, zerobus_stream_wait_for_offset_async, CHeaders,
+        CResult, CStreamAuth, CStreamAuthKind, CZerobusSdk, CZerobusStream,
         ZEROBUS_ERROR_STREAM_CLOSED, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
     };
 
@@ -10461,12 +10463,50 @@ mod ffi_submission_order_tests {
         })
     }
 
+    const AVRO_RECORD_TYPE: i32 = 4;
+    const AVRO_SCHEMA_JSON: &str =
+        r#"{"type":"record","name":"event","fields":[{"name":"id","type":"long"}]}"#;
+
+    fn schedule_avro_record(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        // Avro datum for `id: 1` against AVRO_SCHEMA_JSON (zigzag varint of 1).
+        let record = [0x02];
+        scheduled("avro record", |user_data, result| {
+            zerobus_stream_ingest_avro_record_async(
+                stream,
+                record.as_ptr(),
+                record.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
+    fn schedule_avro_batch(stream: *mut CZerobusStream) -> UnboundedReceiver<Outcome> {
+        let records = [vec![0x02], vec![0x04]];
+        let pointers: Vec<*const u8> = records.iter().map(|record| record.as_ptr()).collect();
+        let lengths: Vec<usize> = records.iter().map(Vec::len).collect();
+        scheduled("avro batch", |user_data, result| {
+            zerobus_stream_ingest_avro_records_async(
+                stream,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                pointers.len(),
+                Some(offset_callback),
+                user_data,
+                result,
+            )
+        })
+    }
+
     #[derive(Clone, Copy)]
     enum AsyncIngestCase {
         JsonSingle,
         JsonBatch,
         ProtoSingle,
         ProtoBatch,
+        AvroSingle,
+        AvroBatch,
     }
 
     impl AsyncIngestCase {
@@ -10474,6 +10514,7 @@ mod ffi_submission_order_tests {
             match self {
                 Self::JsonSingle | Self::JsonBatch => ZEROBUS_RECORD_TYPE_JSON,
                 Self::ProtoSingle | Self::ProtoBatch => ZEROBUS_RECORD_TYPE_PROTO,
+                Self::AvroSingle | Self::AvroBatch => AVRO_RECORD_TYPE,
             }
         }
 
@@ -10486,6 +10527,8 @@ mod ffi_submission_order_tests {
                 ),
                 Self::ProtoSingle => schedule_proto_record(stream),
                 Self::ProtoBatch => schedule_proto_batch(stream),
+                Self::AvroSingle => schedule_avro_record(stream),
+                Self::AvroBatch => schedule_avro_batch(stream),
             }
         }
 
@@ -10495,6 +10538,8 @@ mod ffi_submission_order_tests {
                 Self::JsonBatch => "JSON batch",
                 Self::ProtoSingle => "proto single",
                 Self::ProtoBatch => "proto batch",
+                Self::AvroSingle => "Avro single",
+                Self::AvroBatch => "Avro batch",
             }
         }
     }
@@ -10564,17 +10609,34 @@ mod ffi_submission_order_tests {
             options.recovery = false;
             options.max_inflight_requests = max_inflight_requests;
             options.flush_timeout_ms = flush_timeout_ms;
-            let stream = zerobus_sdk_create_stream_with_headers_provider(
-                sdk,
-                table.as_ptr(),
-                descriptor_ptr,
-                descriptor.len(),
-                no_headers,
-                ptr::null_mut(),
-                None,
-                &options,
-                &mut result,
-            );
+            let stream = if record_type == AVRO_RECORD_TYPE {
+                // Avro has its own create; the generic one rejects record type 4.
+                let schema = CString::new(AVRO_SCHEMA_JSON).unwrap();
+                let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+                auth.headers_callback = Some(no_headers);
+                zerobus_sdk_create_avro_stream_with_auth(
+                    sdk,
+                    table.as_ptr(),
+                    schema.as_ptr(),
+                    &auth,
+                    &options,
+                    &mut result,
+                )
+            } else {
+                zerobus_sdk_create_stream_with_headers_provider(
+                    sdk,
+                    table.as_ptr(),
+                    descriptor_ptr,
+                    descriptor.len(),
+                    no_headers,
+                    ptr::null_mut(),
+                    None,
+                    &options,
+                    &mut result,
+                )
+            };
             assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
             (sdk as usize, stream as usize)
         })
@@ -10686,6 +10748,8 @@ mod ffi_submission_order_tests {
             AsyncIngestCase::JsonBatch,
             AsyncIngestCase::ProtoSingle,
             AsyncIngestCase::ProtoBatch,
+            AsyncIngestCase::AvroSingle,
+            AsyncIngestCase::AvroBatch,
         ];
 
         for (index, case) in cases.into_iter().enumerate() {

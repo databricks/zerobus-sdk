@@ -12,7 +12,7 @@ Root `CLAUDE.md` has the shared rules; this is the Rust-core delta. The JSON/pro
 
 From `rust/`: `make build` / `build-release`, `build-ffi` (rebuilds `zerobus.h`), `build-jni`, `lint`, `fmt`, `check`. Not obvious:
 
-- **`make test` is a feature matrix.** Workspace minus SDK+JNI, then SDK `--all-features`, then SDK `--no-default-features`, then `zerobus-jni --all-features`. Plain `cargo test --workspace` skips `avro` and no-default-features.
+- **`make test` is a feature matrix.** Workspace minus SDK+JNI, then SDK `--all-features`, then SDK `--no-default-features`, then `zerobus-jni --all-features`. Plain `cargo test --workspace` enables `pat-auth`, `eos`, and `avro` via `tests` but does not test `--no-default-features`.
 - **`examples/avro` isn't in CI** (workspace-excluded). Check it with `cd examples/avro && cargo test`.
 - **A `tests/src/` file runs only if listed as `[[test]]`** in `tests/Cargo.toml`; otherwise it builds only when a registered target `mod`s it.
 - **No wall-clock bounds in tests.** Loaded CI runners (Windows especially) stall for seconds, so don't assert elapsed-time ceilings or rely on short TTLs and real sleeps. Use paused Tokio time with mock gates (`utils::run_with_paused_time_watchdog_timeout`, `MockResponseGate::wait_until_entered`) and assert outcomes; a long real-time watchdog only catches hangs.
@@ -41,7 +41,7 @@ A public-surface change reaches: `pub` items → Rust consumers; FFI signatures/
 Off by default unless noted; these constraints aren't visible in `Cargo.toml`:
 
 - `arrow-flight` — Arrow Flight ingestion.
-- `avro` — Avro (Beta). Ephemeral streams only; raises MSRV (apache-avro).
+- `avro` — Avro (Beta). Ephemeral streams only; raises MSRV (apache-avro). The FFI crate forwards it as its own off-by-default `avro` feature (`zerobus_sdk_create_avro_stream*` and `zerobus_stream_ingest_avro_record*`, declared under `ZEROBUS_AVRO` in `zerobus.h`); the `tests` crate turns it on as a dev-dependency, so workspace tests include it and plain workspace builds don't.
 - `eos` — persistent streams (in dev). JSON + compiled protobuf only; no Arrow, Avro, dynamic protobuf, or multiplexing. The FFI crate forwards it as its own off-by-default `eos` feature (`zerobus_*persistent_stream*`, declared under `ZEROBUS_EOS` in `zerobus.h`); every Go build path (`go/Makefile`, `build_rust.sh`, `build.go`, `release-go.yml`) turns it on, and the `tests` crate turns it on as a dev-dependency.
 - `pat-auth` — personal access token auth (Private Preview; needs server-side enablement, not available for Arrow Flight streams yet). No new deps or MSRV change. Gates `StreamBuilder::personal_access_token`, `UnaryClientBuilder::personal_access_token`, `PatHeadersProvider`, and, with `eos`, `PersistentStreamBuilder::personal_access_token`. The FFI crate forwards it as its own off-by-default `pat-auth` feature (`zerobus_sdk_create_stream_with_pat[_async]`, declared under `ZEROBUS_PAT_AUTH` in `zerobus.h`); the `tests` crate turns that on as a dev-dependency, so workspace test and `--all-targets` runs include it and plain workspace builds don't.
 - `zeroparser` — zero-copy protobuf parser; opt-in (`sdk/src/zeroparser/`).

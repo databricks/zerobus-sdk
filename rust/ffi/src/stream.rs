@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 // Builder option application helpers
 
-fn apply_c_stream_options<'a>(
+pub(crate) fn apply_c_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {
@@ -333,13 +333,13 @@ async fn build_stream_from_parts(
 
 /// Runs an async create to completion, catching a panic inside it. See
 /// [`catch_task_panic`].
-async fn catch_create_panic<T>(
+pub(crate) async fn catch_create_panic<T>(
     create: impl std::future::Future<Output = ZerobusResult<T>>,
 ) -> Result<T, CResult> {
     catch_task_panic(async move { create.await.map_err(CResult::error) }, Err).await
 }
 
-fn invoke_create_stream_async_callback<T>(
+pub(crate) fn invoke_create_stream_async_callback<T>(
     callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
     stream: *mut T,
     result: CResult,
@@ -442,6 +442,8 @@ pub(crate) fn encoded_records_to_c_array(
         .map(|record| match record {
             EncodedRecord::Proto(data) => Ok((false, data)),
             EncodedRecord::Json(json_str) => Ok((true, json_str.into_bytes())),
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(data) => Ok((false, data)),
             _ => Err(ZerobusError::InvalidStateError(
                 "unacknowledged records include a record type the C API does not support"
                     .to_string(),

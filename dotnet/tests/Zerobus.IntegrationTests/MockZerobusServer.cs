@@ -50,6 +50,8 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
     private Dictionary<string, int> _responseIndices = new();
     private Dictionary<string, Dictionary<string, string>> _lastRequestHeadersByTable = new();
     private int _streamCounter;
+    private CreateIngestStreamRequest? _lastCreateRequest;
+    private readonly List<byte[]> _ingestedAvroRecords = new();
     private long _maxOffsetSent = -1;
     private ulong _writeCount;
     private int _activeEphemeralStreams;
@@ -77,12 +79,22 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         }
     }
 
-    /// <summary>
-    /// Returns the number of CreateStream calls received so far.
-    /// </summary>
     public int GetStreamCreateCount()
     {
         lock (_counterLock) { return _streamCounter; }
+    }
+
+    internal CreateIngestStreamRequest? GetLastCreateRequest()
+    {
+        lock (_counterLock) { return _lastCreateRequest?.Clone(); }
+    }
+
+    /// <summary>
+    /// Returns the Avro datums received so far, in arrival order, one entry per record.
+    /// </summary>
+    public byte[][] GetIngestedAvroRecords()
+    {
+        lock (_writeCountLock) { return _ingestedAvroRecords.ToArray(); }
     }
 
     /// <summary>
@@ -129,8 +141,12 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_responseIndicesLock) { _responseIndices = new Dictionary<string, int>(); }
         lock (_requestHeadersLock) { _lastRequestHeadersByTable = new Dictionary<string, Dictionary<string, string>>(); }
         lock (_offsetLock) { _maxOffsetSent = -1; }
-        lock (_writeCountLock) { _writeCount = 0; }
-        lock (_counterLock) { _streamCounter = 0; }
+        lock (_writeCountLock) { _writeCount = 0; _ingestedAvroRecords.Clear(); }
+        lock (_counterLock)
+        {
+            _streamCounter = 0;
+            _lastCreateRequest = null;
+        }
     }
 
     /// <summary>
@@ -195,6 +211,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_counterLock)
         {
             _streamCounter++;
+            _lastCreateRequest = createReq;
             streamId = $"test_stream_{_streamCounter}";
         }
 
@@ -322,6 +339,10 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_writeCountLock)
         {
             _writeCount++;
+            if (req.RecordCase == IngestRecordRequest.RecordOneofCase.AvroEncodedRecord)
+            {
+                _ingestedAvroRecords.Add(req.AvroEncodedRecord.ToByteArray());
+            }
         }
 
         // Process mock response.
@@ -362,6 +383,10 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         {
             recordCount = jsonBatch.Records.Count;
         }
+        else if (req.AvroBatch is { } avroBatch)
+        {
+            recordCount = avroBatch.Records.Count;
+        }
 
         // Update max offset.
         if (req.HasOffsetId)
@@ -379,6 +404,13 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_writeCountLock)
         {
             _writeCount += (ulong)recordCount;
+            if (req.AvroBatch is { } avroRecords)
+            {
+                foreach (var datum in avroRecords.Records)
+                {
+                    _ingestedAvroRecords.Add(datum.ToByteArray());
+                }
+            }
         }
 
         // Process mock response.
