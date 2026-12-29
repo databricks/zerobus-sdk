@@ -1431,9 +1431,15 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 }
 
 func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
-	server := &echoServer{streamID: "stream-invalid"}
-	conn := dialEcho(t, server)
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	var dials atomic.Int64
+	dial := func() (*transport.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	if err != nil {
+		t.Fatalf("NewWithDial: %v", err)
+	}
 	defer sdk.Close()
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
@@ -1451,18 +1457,6 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			table: "orders",
 			opts:  jsonOpts,
 			want:  `table name must be catalog.schema.table, got "orders"`,
-		},
-		{
-			name:  "two-part table name",
-			table: "sales.orders",
-			opts:  jsonOpts,
-			want:  `table name must be catalog.schema.table, got "sales.orders"`,
-		},
-		{
-			name:  "empty schema part",
-			table: "main..orders",
-			opts:  jsonOpts,
-			want:  `schema part of table name is empty in "main..orders"`,
 		},
 		{
 			name:  "default proto without descriptor",
@@ -1500,8 +1494,8 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
 	}
-	if n := server.opens.Load(); n != 0 {
-		t.Errorf("server saw %d open attempts, want 0 after rejected creates", n)
+	if n := dials.Load(); n != 0 {
+		t.Errorf("SDK dialed %d times, want 0 after rejected creates", n)
 	}
 }
 

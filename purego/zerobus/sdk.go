@@ -229,8 +229,9 @@ func (s *SDK) Close() error {
 // By default it returns quickly and first-open runs in the background.
 // Use WithWaitForReady to block until first-open succeeds or fails.
 //
-// tableName must be catalog.schema.table. A malformed name fails at once with a
-// non-retryable error, before any connection. Every create function checks it.
+// It returns a non-retryable *Error before it connects if tableName is not
+// catalog.schema.table (unquoted, three non-empty parts; no part can contain a
+// dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -251,6 +252,10 @@ func (s *SDK) CreateStream(
 }
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
+//
+// It returns a non-retryable *Error before it connects if provider is nil,
+// tableName is not catalog.schema.table (unquoted, three non-empty parts; no
+// part can contain a dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
@@ -332,6 +337,7 @@ func (s *SDK) createStreamConfigured(
 	provider HeadersProvider,
 	sc streamConfig,
 ) (*Stream, error) {
+	tableName = strings.TrimSpace(tableName)
 	if err := validateStreamArgs(tableName, sc); err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
@@ -416,14 +422,15 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	return conn, true, err
 }
 
-// validateStreamArgs fails fast on invalid stream arguments.
+// validateStreamArgs fails fast on invalid stream arguments. tableName must
+// already be trimmed.
 func validateStreamArgs(tableName string, sc streamConfig) error {
-	if strings.TrimSpace(tableName) == "" {
+	if tableName == "" {
 		return fmt.Errorf("table name is required")
 	}
 	// Token minting checks the same rule, but only after the open started, where a
 	// failure is retried; a name that can never work fails here instead.
-	if err := auth.ValidateTableName(strings.TrimSpace(tableName)); err != nil {
+	if err := auth.ValidateTableName(tableName); err != nil {
 		return err
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
