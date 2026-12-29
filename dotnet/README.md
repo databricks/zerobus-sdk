@@ -1383,13 +1383,14 @@ another array. Before export, the SDK checks that the batch has rows and that it
 stream schema (names, types, nullability, metadata), then the column types, lengths and every
 buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
 must cover each array's offset and length, including the last string or list offset. The first
-string or list offset must be between 0 and the last offset. In a dictionary, offsets must not
-decrease. C Data currently rejects unions, list views and binary/string views. Use `IngestBatch`
-for those types. A batch that fails a check throws, and it stays usable. A pre-export `ZerobusException` has
-`Data[ZerobusArrowStream.CDataBatchUsableKey]` (`"Zerobus.CDataBatchUsable"`) set to `true`
-(Beta). Errors after export starts do not have this key. If the SDK cannot read the stream
-schema, it skips the schema check; the native ingest then rejects a mismatch after export, which
-consumes the batch. The ownership check reads
+string or list offset must be between 0 and the last offset. The same applies to a child's
+offsets at the rows that its parent list, map, fixed-size list or struct reads. In a dictionary,
+offsets must not decrease. C Data currently rejects unions, list views and binary/string views. Use
+`IngestBatch` for those types. A batch that fails a check throws, and it stays usable. A pre-export
+`ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
+(`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
+key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
+rejects a mismatch after export, which consumes the batch. The ownership check reads
 Apache.Arrow internals tested with 18.x; if a version does not expose them, the call throws
 `NotSupportedException` without moving any buffers (or the async task reports it after a close
 wait), so use `IngestBatch` instead.
