@@ -13,7 +13,9 @@
   waits for stream capacity; previously only one conversion per stream ran at a
   time.
 
-- Accept nullable arrays and maps in fetched table schemas.
+- Accept nullable arrays and maps in fetched table schemas, and arrays and maps
+  whose elements or values may be null (`containsNull` or `valueContainsNull`
+  true).
 
 - JSON ingestion on a protobuf stream reads a `null` array or map field as
   empty, so `null`, an empty collection and an omitted field encode the same.
