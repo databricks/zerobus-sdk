@@ -21,6 +21,9 @@ class NativePanicGuardTest {
     assertTrue(exception.getMessage().contains("test panic"), exception.getMessage());
   }
 
+  // This checks only that the pending exception reaches the caller. Only -Xcheck:jni reports a
+  // JNI call made while it is pending; RelocatedSdkTestRunner (mvn test -Prelocation-test) runs
+  // this helper under it.
   @Test
   void throwHelpersKeepAPendingException() {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
