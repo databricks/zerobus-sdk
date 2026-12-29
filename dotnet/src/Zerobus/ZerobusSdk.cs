@@ -1536,7 +1536,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>Beta: this API may change in a minor release.</para>
     /// <para>Personal access token auth is rejected; see <see cref="ZerobusArrowStream"/>.</para>
     /// <para>The stream reports the Arrow event counters only if a listener for
-    /// <see cref="ZerobusMetrics.MeterName"/> is enabled when it is created. The gauge and errors
+    /// <see cref="ZerobusMetrics.MeterName"/> is enabled when it is created. The gauges and errors
     /// counter need no listener at create. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
     /// <param name="tableProperties">The target table and its schema IPC bytes.</param>
