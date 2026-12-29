@@ -8781,6 +8781,93 @@ mod arrow_flight_tests {
             Ok(())
         }
 
+        /// A recreate dropped before it returns leaves its source recreatable, and the
+        /// retry replays the source's unacknowledged batches.
+        #[tokio::test]
+        async fn test_dropped_recreate_arrow_stream_leaves_source_recreatable(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        // The first batch fails the stream, so both batches stay unacknowledged.
+                        MockFlightResponse::Error {
+                            status: Status::internal("source failed"),
+                            delay_ms: 0,
+                        },
+                        // The recreate's setup is held until the test drops the recreate.
+                        MockFlightResponse::FailSetupAfter {
+                            status: Status::unavailable("setup held"),
+                            delay_ms: 60_000,
+                        },
+                    ],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(false)
+                .build_arrow()
+                .await?;
+            let first = stream
+                .ingest_batch(create_test_record_batch(
+                    schema.clone(),
+                    vec![1],
+                    vec![Some("first")],
+                ))
+                .await?;
+            let second = stream
+                .ingest_batch(create_test_record_batch(
+                    schema.clone(),
+                    vec![2],
+                    vec![Some("second")],
+                ))
+                .await?;
+            assert!(stream.wait_for_offset(first).await.is_err());
+            assert!(stream.wait_for_offset(second).await.is_err());
+            assert!(stream.close().await.is_err());
+
+            // The stall notification is the point where the recreate is dropped. A timer
+            // would drop it at an arbitrary point, before or after the setup.
+            let held_setup = mock_server.delayed_setup_armed();
+            tokio::select! {
+                _ = sdk.recreate_arrow_stream(&stream) => {
+                    panic!("the recreate must still be pending at the held setup");
+                }
+                () = held_setup.notified() => {}
+            }
+
+            // The dropped recreate released the claim. The retry opens a stream and
+            // replays both batches, which the new stream acknowledges.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::BatchAck {
+                        ack_up_to_offset: 1,
+                        delay_ms: 0,
+                        ack_up_to_records: 2,
+                    }],
+                )
+                .await;
+            let mut recreated = sdk.recreate_arrow_stream(&stream).await?;
+            recreated.flush().await?;
+            recreated.close().await?;
+
+            Ok(())
+        }
+
         /// A recreate whose open fails leaves the source recreatable. Once a
         /// recreate opens its stream, a later recreate of the same source fails
         /// without a DoPut, so no batch is replayed twice. A concurrent recreate

@@ -744,6 +744,66 @@ fn recreate_stream_uses_saved_create_retries() {
     );
 }
 
+#[test]
+fn recreate_stream_rejects_recreating_same_source_twice() {
+    let (server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+
+    let mut opts = default_stream_configuration_options();
+    opts.record_type = 2;
+    opts.recovery_backoff_ms = 0;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(result.success);
+    assert!(!stream.is_null());
+    assert!(crate::zerobus_stream_close(stream, &mut result));
+    assert!(result.success);
+
+    let recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(!recreated.is_null());
+    assert!(result.success);
+
+    let second_recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(second_recreated.is_null());
+    assert!(!result.success);
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(!result.is_retryable);
+    assert!(!result.error_message.is_null());
+    let message = unsafe { CStr::from_ptr(result.error_message) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(message.contains("already recreated"), "{message}");
+    zerobus_free_error_message(result.error_message);
+
+    assert!(crate::zerobus_stream_close(recreated, &mut result));
+    assert!(result.success);
+    crate::zerobus_stream_free(recreated);
+    crate::zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    let creates = crate::common::RUNTIME
+        .block_on(server.get_create_requests())
+        .len();
+    assert_eq!(creates, 2, "the rejected recreate must not open a stream");
+}
+
 // Helper for c_str_to_string since it's private
 unsafe fn test_c_str_to_string(c_str: *const std::os::raw::c_char) -> Result<String, &'static str> {
     if c_str.is_null() {

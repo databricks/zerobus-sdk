@@ -272,7 +272,9 @@ impl ZerobusSdk {
     /// Each stream can be recreated once. Recreate the stream that this method
     /// returns, not the source again: a second recreate of the source would
     /// replay the same records twice. If the new stream fails to open or to take
-    /// the replay, the source stays recreatable, so the call can be retried.
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent records, so a retry can write them twice.
     ///
     /// # Errors
     ///
@@ -318,15 +320,12 @@ impl ZerobusSdk {
                     error!("Successfully recreated a stream but stream_id is None");
                 }
 
-                // From here a retry could write a replayed record twice.
-                claim.consume();
                 for batch in batches {
                     match new_stream.ingest_internal(batch).await {
                         Ok(ack) => {
                             tokio::spawn(ack);
                         }
                         Err(enqueue_error) => {
-                            claim.release();
                             // A replay enqueue can race the replacement's own failure: the enqueue
                             // then fails with its own error rather than the stream's terminal cause.
                             // Prefer the published cause as a guard, so the caller sees the true
@@ -339,6 +338,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the records in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {
@@ -371,7 +372,9 @@ impl ZerobusSdk {
     /// Each stream can be recreated once. Recreate the stream that this method
     /// returns, not the source again: a second recreate of the source would
     /// replay the same batches twice. If the new stream fails to open or to take
-    /// the replay, the source stays recreatable, so the call can be retried.
+    /// the replay, or this future is dropped before it completes, the source
+    /// stays recreatable, so the call can be retried. A failed or dropped replay
+    /// may already have re-sent batches, so a retry can write them twice.
     ///
     /// # Errors
     ///
@@ -442,11 +445,8 @@ impl ZerobusSdk {
                     "Successfully recreated Arrow Flight stream"
                 );
 
-                // From here a retry could write a replayed batch twice.
-                claim.consume();
                 for batch in batches {
                     if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
-                        claim.release();
                         // Same guard as the gRPC path: a replay that races the replacement's
                         // failure fails with its own enqueue error, so terminal_error()
                         // surfaces the real (possibly terminal) cause instead.
@@ -454,6 +454,8 @@ impl ZerobusSdk {
                     }
                 }
 
+                // Only now: a failed or dropped replay leaves the batches in the source.
+                claim.complete();
                 Ok(new_stream)
             }
             Err(e) => {

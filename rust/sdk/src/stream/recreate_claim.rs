@@ -3,7 +3,7 @@
 //! A recreate replays the source stream's unacknowledged records into a new
 //! stream. A second recreate of the same source would replay them again, so
 //! every record would be written twice. Each source therefore allows one
-//! recreate that reaches the replay.
+//! recreate that returns a stream.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ impl RecreateState {
     /// Claims the stream for one recreate.
     ///
     /// Fails with a non-retryable [`ZerobusError::InvalidStateError`] while
-    /// another recreate holds the claim, or after a recreate started its replay.
+    /// another recreate holds the claim, or after a recreate returned a stream.
     pub(crate) fn claim(&self) -> ZerobusResult<RecreateClaim> {
         match self
             .0
@@ -37,7 +37,7 @@ impl RecreateState {
         {
             Ok(_) => Ok(RecreateClaim {
                 state: self.clone(),
-                consumed: false,
+                completed: false,
             }),
             Err(IN_PROGRESS) => Err(ZerobusError::InvalidStateError(
                 RECREATE_IN_PROGRESS_MESSAGE.to_string(),
@@ -51,35 +51,30 @@ impl RecreateState {
 
 /// One recreate's claim on its source stream.
 ///
-/// Dropped before [`consume`](Self::consume), for example when the new stream
-/// fails to open or the recreate future is dropped, it makes the source
-/// recreatable again: no record was replayed, so a retry cannot write one twice.
+/// Dropped before [`complete`](Self::complete), for example when the new
+/// stream fails to open or to take the replay, or the recreate future is
+/// dropped, it makes the source recreatable again. Otherwise the replayed
+/// records would be stuck in a source that no call can recreate. A replay that
+/// already started may have sent records, so a retry can write them twice, as
+/// stream recovery can.
 #[derive(Debug)]
 pub(crate) struct RecreateClaim {
     state: RecreateState,
-    consumed: bool,
+    completed: bool,
 }
 
 impl RecreateClaim {
-    /// Marks the source as recreated for good. Call it once the new stream is
-    /// open, before the first replayed record is queued.
-    pub(crate) fn consume(&mut self) {
+    /// Marks the source as recreated for good. Call it once every replayed
+    /// record is queued on the new stream, just before the recreate returns it.
+    pub(crate) fn complete(&mut self) {
         self.state.0.store(CONSUMED, Ordering::Release);
-        self.consumed = true;
-    }
-
-    /// Makes the source recreatable again after a replay that failed. The new
-    /// stream is dropped with the error, so a retry replays the same records
-    /// at least once, as stream recovery does; without it they would be stuck.
-    pub(crate) fn release(&mut self) {
-        self.state.0.store(IN_PROGRESS, Ordering::Release);
-        self.consumed = false;
+        self.completed = true;
     }
 }
 
 impl Drop for RecreateClaim {
     fn drop(&mut self) {
-        if !self.consumed {
+        if !self.completed {
             self.state.0.store(AVAILABLE, Ordering::Release);
         }
     }
@@ -117,10 +112,10 @@ mod tests {
     }
 
     #[test]
-    fn consumed_claim_rejects_every_later_claim() {
+    fn completed_claim_rejects_every_later_claim() {
         let state = RecreateState::default();
         let mut claim = state.claim().unwrap();
-        claim.consume();
+        claim.complete();
         drop(claim);
         assert_eq!(
             message(state.claim()),
@@ -129,26 +124,11 @@ mod tests {
     }
 
     #[test]
-    fn released_claim_makes_the_stream_recreatable_after_its_drop() {
-        let state = RecreateState::default();
-        let mut claim = state.claim().unwrap();
-        claim.consume();
-        claim.release();
-        // Still held until the failed recreate returns.
-        assert_eq!(
-            message(state.claim()),
-            format!("Stream is in invalid state: {RECREATE_IN_PROGRESS_MESSAGE}")
-        );
-        drop(claim);
-        assert!(state.claim().is_ok());
-    }
-
-    #[test]
     fn concurrent_claims_have_one_winner() {
         let state = RecreateState::default();
         let winners: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| state.claim().map(|mut claim| claim.consume()).is_ok()))
+                .map(|_| scope.spawn(|| state.claim().map(|mut claim| claim.complete()).is_ok()))
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
