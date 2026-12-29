@@ -131,12 +131,14 @@
   code that treated a token 408 or 429 as non-retryable.
 - A custom `IHeadersProvider` can now report a temporary failure. Throw
   `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
-  retries it when `Recovery` is enabled and retry attempts remain
-  (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
+  retries it while attempts remain: on the first open up to `CreateRetries`, or
+  `RecoveryRetries` with `Recovery` enabled when it is unset; on a reconnect up to
+  `RecoveryRetries` with `Recovery` enabled. Other exceptions stay permanent.
+  Migration: a provider
   that already throws `ZerobusException(isRetryable: true)` was failing the
   stream at once; it now retries. Throw a non-retryable `ZerobusException` or
-  another exception type to keep the old behavior. When recovery is off or
-  retries are spent, `RawMessage` is `Token fetch failed: Headers provider error:
+  another exception type to keep the old behavior. When no retry attempts
+  remain, `RawMessage` is `Token fetch failed: Headers provider error:
   <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
   This needs the matching native library; with an older one the error stays
   permanent.
@@ -159,10 +161,13 @@
 - A second recreate of a source stream while one is running now fails with a
   non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
   source's unacknowledged records twice.
-  Migration: run one recreate per source at a time; wait for it before trying again.
-- `CloseAsync` waits for running async native calls before closing. After a
-  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
-  Migration: allow about twice `FlushTimeout` for `CloseAsync` after a canceled flush.
+  Migration: run one recreate per source at a time, and use the stream it returns;
+  the source is disposed on success. Try again only if that recreate failed.
+- `Close()`, `CloseAsync()`, `Dispose()` and `DisposeAsync()` wait for running async
+  native calls before closing. After a canceled flush, close or dispose can take about
+  twice `FlushTimeout`, plus close overhead; `Close()` and `Dispose()` block the calling
+  thread for that time.
+  Migration: allow about twice `FlushTimeout` for close or dispose after a canceled flush.
 
 ### New Features and Improvements
 
