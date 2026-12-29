@@ -1088,6 +1088,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+///
+/// `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -1213,8 +1217,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
 ///
-/// `callback` must not be NULL. A NULL callback returns false with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no task.
+/// `callback` and `headers_callback` must not be NULL. A NULL one returns
+/// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
+/// schedules no task; `free_user_data` is still called when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
     sdk: *mut CZerobusSdk,
@@ -1366,6 +1371,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
+///
+/// `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     sdk: *mut CZerobusSdk,

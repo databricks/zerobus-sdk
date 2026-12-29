@@ -462,6 +462,10 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
 /// is set it runs exactly once, on every path, including failure, which can be
 /// after this call returns. The caller must not free `user_data` itself.
+///
+/// `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,

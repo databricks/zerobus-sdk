@@ -940,7 +940,8 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// safe for concurrent calls.
 ///
 /// Must not be NULL: a create that gets a NULL callback fails with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still frees `user_data`.
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still calls
+/// `free_user_data` when it is set.
 pub type HeadersProviderCallback =
     Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>;
 
@@ -1918,7 +1919,7 @@ pub(crate) fn require_callback<F>(
     callback: Option<F>,
     message: &str,
     user_data: *mut std::ffi::c_void,
-    free_user_data: Option<HeadersProviderFreeCallback>,
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
     result: *mut CResult,
 ) -> Option<F> {
     if callback.is_none() {

@@ -8801,11 +8801,19 @@ fn null_auth_callback_fails_create_and_releases_user_data() {
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static FREED: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn free(_: *mut c_void) {
+    static FREED_POINTER: AtomicUsize = AtomicUsize::new(0);
+    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn free(user_data: *mut c_void) {
         FREED.fetch_add(1, Ordering::SeqCst);
+        FREED_POINTER.store(user_data as usize, Ordering::SeqCst);
     }
-    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}
-    let (s, t, d, u) = (ptr::null_mut(), ptr::null(), ptr::null(), ptr::null_mut());
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {
+        COMPLETED.fetch_add(1, Ordering::SeqCst);
+    }
+    // Never dereferenced: it only shows that `free_user_data` gets `user_data`.
+    const SENTINEL: usize = 0x5e17;
+    let (s, t, d) = (ptr::null_mut(), ptr::null(), ptr::null());
+    let u = SENTINEL as *mut c_void;
     let (o, f) = (ptr::null(), Some(free as _));
     let headers_error = "headers_callback must not be NULL";
     let idp_error = "idp_token_callback must not be NULL";
@@ -8853,6 +8861,12 @@ fn null_auth_callback_fails_create_and_releases_user_data() {
             "entry {entry}"
         );
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(
+            FREED_POINTER.swap(0, Ordering::SeqCst),
+            SENTINEL,
+            "entry {entry}"
+        );
+        assert_eq!(COMPLETED.load(Ordering::SeqCst), 0, "entry {entry}");
     }
 }
 
