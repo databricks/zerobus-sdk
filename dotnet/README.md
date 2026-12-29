@@ -958,14 +958,17 @@ policy must already be configured in Databricks. Two modes are supported:
 - **Workload identity federation** (with `clientId`): authenticate as a Databricks service
   principal that has a federation policy and no secret.
 
-The supplier must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
-timeout on the IdP request, and do not wait on SDK calls that need the token being supplied.
-A null or empty result, or one with a NUL character, is a non-retryable error. If a refresh
-fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
-create or recovery, which may retry it. An exception is retryable unless it is a
-`ZerobusException` with `IsRetryable` false.
+The supplier must be thread-safe. The SDK calls it on native threads and cannot interrupt it. A call
+can still be running after a failed or canceled create returns; state it uses must stay valid until
+it returns. Set a timeout on the IdP request, and do not wait on SDK calls that need the token being
+supplied. A null or empty result, or one with a NUL character, is a non-retryable error. If a
+refresh fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
+create or recovery, which may retry it. An exception is retryable unless it is a `ZerobusException`
+with `IsRetryable` false.
 
-The supplier can also return a `Task<string>`. The SDK starts the task with no
+The supplier can also be a `Func<CancellationToken, Task<string>>`, as in `accountAsync` above.
+A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, matches no
+overload and does not compile. The SDK starts the task with no
 synchronization context and blocks a native thread until it ends. It currently passes
 `CancellationToken.None`, so set a timeout on the IdP request.
 A faulted or canceled task follows the same rules as an exception, and a null task is a
