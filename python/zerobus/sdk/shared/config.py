@@ -26,8 +26,10 @@ calls raise ``NonRetriableException``, because they can wait: ingests, including
 ``ingest_record_offset()`` (it can wait for queue space); ``wait_for_offset()``,
 ``wait_for_ack()``, ``flush()``, ``close()``, ``get_unacked_records()`` and
 ``get_unacked_batches()``; creating or recreating a stream or unary client, and
-unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()`` works, but it blocks the callback
-thread for the whole token request. To write records from a callback, hand them to
+unary ``ingest_record()`` and ``ingest_records()``. ``zerobus.get_token()`` works,
+but it blocks the callback thread for the whole token request. While it waits,
+the stream's later callbacks wait too, and it holds a runtime thread that the
+SDK's other streams use. To write records from a callback, hand them to
 the thread that owns the stream, for example through a ``queue.Queue``. In async
 code, hand them to the event loop with ``loop.call_soon_threadsafe()`` or
 ``asyncio.run_coroutine_threadsafe()``. Getters such as ``is_closed`` and

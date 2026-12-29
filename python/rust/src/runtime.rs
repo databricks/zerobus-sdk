@@ -72,6 +72,36 @@ where
     runtime.block_on(future)
 }
 
+/// TESTING ONLY: calls `callback.on_ack(offset)` and then
+/// `callback.on_error(offset, error_message)` on a Tokio worker thread, the way
+/// a stream does, so Python tests can check what a callback may call.
+#[cfg(feature = "testing")]
+#[pyfunction]
+pub(crate) fn _run_ack_callback(
+    py: Python<'_>,
+    callback: Py<crate::common::AckCallback>,
+    offset: i64,
+    error_message: String,
+) -> PyResult<()> {
+    use databricks_zerobus_ingest_sdk::AckCallback as _;
+
+    let wrapper = crate::common::AckCallbackWrapper::new(callback);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))?;
+    py.detach(move || {
+        runtime.block_on(async move {
+            tokio::spawn(async move {
+                wrapper.on_ack(offset);
+                wrapper.on_error(offset, &error_message);
+            })
+            .await
+        })
+    })
+    .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};

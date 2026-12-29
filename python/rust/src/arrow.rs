@@ -392,7 +392,8 @@ impl ZerobusArrowStream {
         })
     }
 
-    /// Whether the stream is closed. A close that is in progress counts as closed.
+    /// Whether the stream is closed. Inside an `AckCallback`, a close in progress
+    /// counts as closed; elsewhere this waits for a running `close()` to return.
     #[getter]
     fn is_closed(&self, py: Python) -> bool {
         // Only `close()` holds the write lock, so a held lock means the stream is
