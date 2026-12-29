@@ -8,7 +8,8 @@
 #![allow(non_snake_case)]
 
 use crate::async_bridge::{
-    create_completable_future, spawn_and_complete, spawn_and_complete_void, TaskLabel,
+    complete_after_boxing_failed, complete_with_pending_exception, create_completable_future,
+    spawn_and_complete, spawn_and_complete_void, TaskLabel,
 };
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
@@ -385,6 +386,62 @@ fn native_test_spawn_panic<'local>(
 
 async fn panicking_operation<T>() -> Result<T, ZerobusError> {
     panic!("test async panic")
+}
+
+/// Completes a future through the path for a failed exception build, with an
+/// `IllegalStateException("test pending exception")` pending if `pending`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteWithPendingException<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pending: jboolean,
+) -> JObject<'local> {
+    guard(env, |env| {
+        complete_after_failed_build(env, pending, |env, future| {
+            complete_with_pending_exception(env, future, "test build failure")
+        })
+    })
+}
+
+/// Completes a future through the path for a failed `Long` boxing, with an
+/// `IllegalStateException("test pending exception")` pending if `pending`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteAfterBoxingFailure<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pending: jboolean,
+) -> JObject<'local> {
+    guard(env, |env| {
+        complete_after_failed_build(env, pending, |env, future| {
+            complete_after_boxing_failed(
+                env,
+                future,
+                &jni::errors::Error::NullPtr("test boxing failure"),
+            )
+        })
+    })
+}
+
+fn complete_after_failed_build<'local>(
+    mut env: JNIEnv<'local>,
+    pending: jboolean,
+    complete: impl FnOnce(&mut JNIEnv<'local>, &JObject<'local>),
+) -> JObject<'local> {
+    let future = match create_completable_future(&mut env) {
+        Ok(future) => future,
+        Err(_) => return JObject::null(),
+    };
+    if pending != 0
+        && env
+            .throw_new("java/lang/IllegalStateException", "test pending exception")
+            .is_err()
+    {
+        return JObject::null();
+    }
+    complete(&mut env, &future);
+    future
 }
 
 /// Blocks on the SDK runtime, as the blocking stream methods (`flush`, `close`, ...) do.

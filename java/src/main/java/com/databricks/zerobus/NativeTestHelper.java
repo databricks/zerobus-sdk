@@ -76,6 +76,24 @@ public class NativeTestHelper {
   public static native CompletableFuture<?> nativeTestSpawnPanic(boolean returnsValue);
 
   /**
+   * Completes a future through the native path for a failed exception build.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteWithPendingException(boolean pending);
+
+  /**
+   * Completes a future through the native path for a failed {@code Long} boxing.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteAfterBoxingFailure(boolean pending);
+
+  /**
    * Blocks on the native runtime, as the blocking stream methods do.
    *
    * @throws ZerobusException a {@link NonRetriableException} on a native runtime worker thread

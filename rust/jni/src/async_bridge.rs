@@ -86,6 +86,7 @@ fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
         |env| -> jni::errors::Result<()> {
             if let Some(complete) = complete.take() {
                 complete(env);
+                clear_leftover_exception(env);
             }
             Ok(())
         },
@@ -97,7 +98,19 @@ fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
         // Complete the future anyway, or its caller waits forever.
         if let Some(complete) = complete.take() {
             complete(env);
+            clear_leftover_exception(env);
         }
+    }
+}
+
+/// Clears an exception that a failed `complete` or `completeExceptionally`
+/// left, such as an `OutOfMemoryError`. Left pending, it would make every
+/// later JNI call on this pool thread fail, so the next future it completes
+/// would never complete.
+fn clear_leftover_exception(env: &mut JNIEnv) {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        tracing::error!("Completing a future left a Java exception pending; cleared it");
     }
 }
 
@@ -117,10 +130,11 @@ fn take_pending_throwable<'local>(env: &mut JNIEnv<'local>) -> Option<JThrowable
 
 /// Completes `future` after building its exception failed.
 ///
-/// The build fails only with a Java exception pending, such as an
+/// The build usually fails with a Java exception pending, such as an
 /// `OutOfMemoryError`. That exception is taken off the thread, so the pool
-/// thread stays usable, and it completes the future.
-fn complete_with_pending_exception<'local>(
+/// thread stays usable, and it completes the future. With none pending, the
+/// future completes with null.
+pub(crate) fn complete_with_pending_exception<'local>(
     env: &mut JNIEnv<'local>,
     future: &JObject<'local>,
     message: &str,
@@ -139,6 +153,25 @@ fn complete_with_pending_exception<'local>(
             );
             let _ = complete_future_void(env, future);
         }
+    }
+}
+
+/// Completes `future` after boxing its `Long` result failed with `error`.
+pub(crate) fn complete_after_boxing_failed<'local>(
+    env: &mut JNIEnv<'local>,
+    future: &JObject<'local>,
+    error: &jni::errors::Error,
+) {
+    tracing::error!("Failed to create Long object: {}", error);
+    // A failed allocation leaves its exception pending; take it first.
+    if let Some(throwable) = take_pending_throwable(env) {
+        if let Err(e) = complete_future_exceptionally(env, future, throwable.into()) {
+            tracing::error!("Failed to complete future exceptionally: {}", e);
+        }
+    } else if let Some(exc) = create_zerobus_exception(env, &error.to_string()) {
+        let _ = complete_future_exceptionally(env, future, exc.into());
+    } else {
+        complete_with_pending_exception(env, future, &error.to_string());
     }
 }
 
@@ -269,25 +302,7 @@ pub(crate) fn spawn_and_complete<F, T, C>(
                                 tracing::error!("Failed to complete future: {}", e);
                             }
                         }
-                        Err(e) => {
-                            tracing::error!("Failed to create Long object: {}", e);
-                            // A failed allocation leaves its exception pending; take it first.
-                            if let Some(throwable) = take_pending_throwable(env) {
-                                if let Err(e) =
-                                    complete_future_exceptionally(env, future, throwable.into())
-                                {
-                                    tracing::error!(
-                                        "Failed to complete future exceptionally: {}",
-                                        e
-                                    );
-                                }
-                            } else if let Some(exc) = create_zerobus_exception(env, &e.to_string())
-                            {
-                                let _ = complete_future_exceptionally(env, future, exc.into());
-                            } else {
-                                complete_with_pending_exception(env, future, &e.to_string());
-                            }
-                        }
+                        Err(e) => complete_after_boxing_failed(env, future, &e),
                     }
                 }
                 Err(failure) => complete_failure(env, future, failure),

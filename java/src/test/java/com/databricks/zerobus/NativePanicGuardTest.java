@@ -2,6 +2,7 @@ package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -37,6 +38,34 @@ class NativePanicGuardTest {
           "Internal error in Zerobus native code: test async panic",
           thrown.getCause().getMessage());
     }
+  }
+
+  @Test
+  void failedExceptionBuildCompletesWithThePendingException() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    assertFailsWithPendingException(NativeTestHelper.nativeTestCompleteWithPendingException(true));
+    assertFailsWithPendingException(NativeTestHelper.nativeTestCompleteAfterBoxingFailure(true));
+  }
+
+  @Test
+  void failedExceptionBuildWithoutAPendingExceptionStillCompletes() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    CompletableFuture<?> withNull = NativeTestHelper.nativeTestCompleteWithPendingException(false);
+    assertNull(withNull.get(60, TimeUnit.SECONDS));
+
+    CompletableFuture<?> boxing = NativeTestHelper.nativeTestCompleteAfterBoxingFailure(false);
+    ExecutionException thrown =
+        assertThrows(ExecutionException.class, () -> boxing.get(60, TimeUnit.SECONDS));
+    assertInstanceOf(ZerobusException.class, thrown.getCause());
+  }
+
+  private static void assertFailsWithPendingException(CompletableFuture<?> future) {
+    ExecutionException thrown =
+        assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+    assertInstanceOf(IllegalStateException.class, thrown.getCause());
+    assertEquals("test pending exception", thrown.getCause().getMessage());
   }
 
   @Test
