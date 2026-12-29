@@ -10,6 +10,9 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // IDPTokenSupplier returns the current token of an external identity provider.
@@ -171,11 +174,25 @@ func callIDPTokenSupplier(ctx context.Context, supplier IDPTokenSupplier) (token
 		return "", &TokenError{
 			msg:       "IdP token supplier error: " + err.Error(),
 			retryable: retryable,
-			cause:     err,
+			cause:     idpSupplierError{err},
 		}
 	}
 	if strings.TrimSpace(token) == "" {
 		return "", &TokenError{msg: "IdP token supplier returned an empty token"}
 	}
 	return token, nil
+}
+
+// idpSupplierError wraps a supplier error. A gRPC status inside it comes from
+// the identity provider, not from Zerobus, so GRPCStatus hides it: an
+// Unauthenticated or PermissionDenied status there must not read as a
+// rejection of the Databricks token. errors.Is and errors.As still reach it.
+type idpSupplierError struct{ err error }
+
+func (e idpSupplierError) Error() string { return e.err.Error() }
+func (e idpSupplierError) Unwrap() error { return e.err }
+
+// GRPCStatus reports codes.Unknown, which carries no classification.
+func (e idpSupplierError) GRPCStatus() *status.Status {
+	return status.New(codes.Unknown, e.err.Error())
 }

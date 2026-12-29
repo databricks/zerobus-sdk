@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
@@ -382,6 +383,24 @@ func TestFederatedSupplierErrors(t *testing.T) {
 			},
 			want:  "auth: oauth: IdP token supplier error: idp: consent revoked",
 			cause: permanentIDPError{},
+		},
+		{
+			// A gRPC status inside a supplier error is not a Zerobus rejection.
+			name: "permanent error wrapping PermissionDenied",
+			supplier: func(context.Context) (string, error) {
+				return "", fmt.Errorf("idp: %w: %w", permanentIDPError{},
+					status.Error(codes.PermissionDenied, "denied"))
+			},
+			want:  "auth: oauth: IdP token supplier error: idp: consent revoked: rpc error: code = PermissionDenied desc = denied",
+			cause: permanentIDPError{},
+		},
+		{
+			name: "error wrapping Unauthenticated",
+			supplier: func(context.Context) (string, error) {
+				return "", fmt.Errorf("idp: %w", status.Error(codes.Unauthenticated, "expired"))
+			},
+			want:      "auth: oauth: IdP token supplier error: idp: rpc error: code = Unauthenticated desc = expired",
+			retryable: true,
 		},
 		{
 			name:     "empty token",
