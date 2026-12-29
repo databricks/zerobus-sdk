@@ -1921,7 +1921,7 @@ pub(crate) fn release_user_data(
     owner: &str,
 ) {
     if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-        tracing::error!("{owner} free_user_data callback panicked; contained at FFI boundary");
+        tracing::error!("{owner} free callback panicked; contained at FFI boundary");
     }
 }
 
