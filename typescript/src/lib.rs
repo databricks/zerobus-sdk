@@ -27,8 +27,8 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusStream as RustZerobusStream,
 };
 use prost_types;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex;
 
 /// User-Agent header value for TypeScript SDK requests.
@@ -309,23 +309,6 @@ fn validate_create_retries(value: Option<f64>) -> Result<Option<u32>> {
             Ok(v as u32)
         })
         .transpose()
-}
-
-#[cfg(test)]
-mod header_name_tests {
-    use super::intern_header_name;
-
-    #[test]
-    fn interns_each_header_name_once() {
-        let first = intern_header_name("x-test-intern-header".to_string());
-        let second = intern_header_name("x-test-intern-header".to_string());
-        assert_eq!(first, "x-test-intern-header");
-        assert!(std::ptr::eq(first, second));
-
-        let other = intern_header_name("x-test-intern-other".to_string());
-        assert_eq!(other, "x-test-intern-other");
-        assert!(!std::ptr::eq(first, other));
-    }
 }
 
 #[cfg(test)]
@@ -1248,10 +1231,10 @@ struct StaticHeadersProvider {
 
 /// Returns a `&'static str` for a header name, which the core's
 /// `HeadersProvider` needs. Each distinct name is leaked once for the life of
-/// the process, so creating streams again does not grow memory.
+/// the process, so repeated stream and unary-client creates with the same
+/// names do not grow memory.
 fn intern_header_name(name: String) -> &'static str {
-    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
-        std::sync::OnceLock::new();
+    static NAMES: OnceLock<StdMutex<HashSet<&'static str>>> = OnceLock::new();
     // A poisoned lock still holds valid names, so keep using it.
     let mut names = NAMES
         .get_or_init(Default::default)
@@ -1291,6 +1274,50 @@ impl StaticHeadersProvider {
 impl RustHeadersProvider for StaticHeadersProvider {
     async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
         Ok(self.headers.clone())
+    }
+}
+
+#[cfg(test)]
+mod header_name_tests {
+    use super::{intern_header_name, StaticHeadersProvider};
+
+    #[test]
+    fn interns_each_header_name_once() {
+        let first = intern_header_name("x-test-intern-header".to_string());
+        let second = intern_header_name("x-test-intern-header".to_string());
+        assert_eq!(first, "x-test-intern-header");
+        assert!(std::ptr::eq(first, second));
+
+        let other = intern_header_name("x-test-intern-other".to_string());
+        assert_eq!(other, "x-test-intern-other");
+        assert!(!std::ptr::eq(first, other));
+    }
+
+    fn provider(token: &str) -> StaticHeadersProvider {
+        StaticHeadersProvider::new(vec![
+            ("authorization".to_string(), format!("Bearer {token}")),
+            (
+                "x-databricks-zerobus-table-name".to_string(),
+                "main.default.t".to_string(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn name_key(provider: &StaticHeadersProvider, name: &str) -> &'static str {
+        *provider.headers.keys().find(|key| **key == name).unwrap()
+    }
+
+    #[test]
+    fn providers_with_the_same_names_share_them() {
+        let first = provider("first");
+        let first_key = name_key(&first, "authorization");
+        drop(first);
+
+        let second = provider("second");
+
+        assert!(std::ptr::eq(first_key, name_key(&second, "authorization")));
+        assert_eq!(second.headers["authorization"], "Bearer second");
     }
 }
 
