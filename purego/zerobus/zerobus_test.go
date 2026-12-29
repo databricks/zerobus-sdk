@@ -2106,52 +2106,60 @@ func jsonIngestDescriptor(tb testing.TB) []byte {
 	return b
 }
 
+// TestJSONConversionWhileAnotherProducerIsBackpressured blocks several JSON
+// producers on stream capacity. Another producer must still convert its record
+// and get its own conversion error at once, not wait behind them (#1154).
 func TestJSONConversionWhileAnotherProducerIsBackpressured(t *testing.T) {
-	for _, firstBatch := range []bool{false, true} {
-		for _, secondBatch := range []bool{false, true} {
-			t.Run(fmt.Sprintf("firstBatch=%t/secondBatch=%t", firstBatch, secondBatch), func(t *testing.T) {
-				conn := dialEcho(t, &echoServer{streamID: "stream-backpressure", noAcks: true})
-				sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
-				t.Cleanup(func() { _ = sdk.Close() })
-				st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
-					zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
-					zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
-					t.Fatal(err)
-				}
-				firstCtx, cancelFirst := context.WithCancel(context.Background())
-				defer cancelFirst()
-				firstDone := make(chan error, 1)
+	const blocked = 3
+	for _, batch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("batch=%t", batch), func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-backpressure", noAcks: true})
+			sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+			t.Cleanup(func() { _ = sdk.Close() })
+			st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+				zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+				t.Fatal(err)
+			}
+			blockedCtx, cancelBlocked := context.WithCancel(context.Background())
+			defer cancelBlocked()
+			blockedDone := make(chan error, blocked)
+			for i := range blocked {
 				go func() {
 					var err error
-					if firstBatch {
-						_, err = st.IngestJSONRecordsOffsetContext(firstCtx, [][]byte{[]byte(`{"id":2}`)})
+					if i%2 == 0 {
+						_, err = st.IngestJSONOffsetContext(blockedCtx, []byte(`{"id":2}`))
 					} else {
-						_, err = st.IngestJSONOffsetContext(firstCtx, []byte(`{"id":2}`))
+						_, err = st.IngestJSONRecordsOffsetContext(blockedCtx, [][]byte{[]byte(`{"id":3}`)})
 					}
-					firstDone <- err
+					blockedDone <- err
 				}()
-				waitFor(t, func() bool { return st.PendingJSONCalls() == 1 }, "first producer to reach backpressure")
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				defer cancel()
-				if secondBatch {
-					_, err = st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":"invalid"}`)})
-				} else {
-					_, err = st.IngestJSONOffsetContext(ctx, []byte(`{"id":"invalid"}`))
+			}
+			waitFor(t, func() bool { return st.AdmissionWaiters() == blocked },
+				"every blocked producer to wait for stream capacity")
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if batch {
+				_, err = st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":"invalid"}`)})
+			} else {
+				_, err = st.IngestJSONOffsetContext(ctx, []byte(`{"id":"invalid"}`))
+			}
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) || errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
+				t.Errorf("converting producer error = %v, want non-retryable conversion error", err)
+			}
+			cancelBlocked()
+			for range blocked {
+				if err := <-blockedDone; !errors.Is(err, context.Canceled) {
+					t.Errorf("blocked producer error = %v, want canceled", err)
 				}
-				var zerr *zerobus.Error
-				if !errors.As(err, &zerr) || errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
-					t.Errorf("second producer error = %v, want non-retryable conversion error", err)
-				}
-				cancelFirst()
-				if err := <-firstDone; !errors.Is(err, context.Canceled) {
-					t.Errorf("first producer error = %v, want canceled", err)
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
@@ -2227,39 +2235,5 @@ func TestConcurrentJSONProtoIngest(t *testing.T) {
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestJSONPendingAdmissionIsBounded(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "bounded-json", noAcks: true})
-	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
-	t.Cleanup(func() { _ = sdk.Close() })
-	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
-		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
-		zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 2)
-	for range 2 {
-		go func() { _, err := st.IngestJSONOffsetContext(ctx, []byte(`{"id":2}`)); done <- err }()
-	}
-	waitFor(t, func() bool { return st.PendingJSONCalls() == 2 }, "two pending JSON calls")
-	thirdCtx, cancelThird := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancelThird()
-	_, err = st.IngestJSONOffsetContext(thirdCtx, []byte(`{"id":"invalid"}`))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("third producer error = %v, want deadline", err)
-	}
-	cancel()
-	for range 2 {
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Errorf("pending producer error = %v, want canceled", err)
-		}
 	}
 }

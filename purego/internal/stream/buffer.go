@@ -144,6 +144,13 @@ func (b *buffer[Req]) reserve(ctx context.Context, weight int64) error {
 	}
 }
 
+// waiting reports how many reservations wait for capacity.
+func (b *buffer[Req]) waiting() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waiters.Len()
+}
+
 func (b *buffer[Req]) canReserveLocked(weight int64) bool {
 	return b.usedItems < b.maxInflight &&
 		weight <= b.maxBufferedBytes-b.usedBytes

@@ -120,5 +120,5 @@ func ResolveUnaryConfig(opts ...UnaryOption) (retries int, backoff, attemptTimeo
 	return c.retries, c.backoff, c.attemptTimeout, c.maxPayloadBytes
 }
 
-// PendingJSONCalls reports calls holding a JSON admission slot.
-func (s *Stream) PendingJSONCalls() int { return len(s.pendingJSON) }
+// AdmissionWaiters reports how many ingest calls wait for stream capacity.
+func (s *Stream) AdmissionWaiters() int { return s.core.AdmissionWaiters() }

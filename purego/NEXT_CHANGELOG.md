@@ -4,12 +4,15 @@
 
 ### New Features and Improvements
 
-- Speed up JSON-to-protobuf conversion with indexed field lookup and by skipping
-  unnecessary collection-null validation.
+- Speed up JSON-to-protobuf conversion, mostly for wide tables: field lookup
+  uses the descriptor index, and the null-collection check runs only when the
+  schema has collections and the record contains `null`.
 
 ### Bug Fixes
 
-- Allow a second JSON producer to convert while another waits for stream capacity.
+- JSON ingestion into a proto stream no longer blocks other producers while one
+  waits for stream capacity; previously only one conversion per stream ran at a
+  time.
 
 - Accept nullable arrays and maps in fetched table schemas. JSON ingestion on a
   protobuf stream still rejects null collections, elements, and map values.

@@ -34,10 +34,6 @@ func (s *Stream) IngestJSONOffsetContext(ctx context.Context, record []byte) (in
 	if err := s.validateJSONBatch(1, len(record)); err != nil {
 		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
 	}
-	if err := s.acquireJSONSlot(ctx); err != nil {
-		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
-	}
-	defer s.releaseJSONSlot()
 	if err := ctx.Err(); err != nil {
 		return -1, &Error{Op: "IngestJSONOffset", cause: err, retryable: false}
 	}
@@ -71,10 +67,6 @@ func (s *Stream) IngestJSONRecordsOffsetContext(ctx context.Context, records [][
 	if len(records) == 0 {
 		return -1, nil
 	}
-	if err := s.acquireJSONSlot(ctx); err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
-	}
-	defer s.releaseJSONSlot()
 	batch, err := s.encodeJSONBatchContext(ctx, records)
 	if err != nil {
 		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
@@ -129,29 +121,6 @@ func (s *Stream) validateJSONBatch(recordCount, rawBytes int) error {
 			stream.ErrPayloadTooLarge, maxBufferedBytes)
 	}
 	return nil
-}
-
-// A slot bounds converted data outside the core buffer while allowing two
-// producers to convert concurrently. It stays held until core admission ends.
-func (s *Stream) acquireJSONSlot(ctx context.Context) error {
-	if s.jsonConverterErr != nil {
-		return fmt.Errorf("JSON conversion is unavailable: %w", s.jsonConverterErr)
-	}
-	if s.pendingJSON == nil {
-		return fmt.Errorf("JSON conversion is unavailable")
-	}
-	select {
-	case s.pendingJSON <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (s *Stream) releaseJSONSlot() {
-	if s.pendingJSON != nil {
-		<-s.pendingJSON
-	}
 }
 
 func totalByteLength(records [][]byte) (int, error) {

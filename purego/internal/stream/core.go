@@ -831,6 +831,12 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 	return cs.closeErr
 }
 
+// AdmissionWaiters reports how many ingest calls wait for buffer capacity
+// (backpressure). It is meant for tests and diagnostics.
+func (cs *CoreStream[Req, Resp]) AdmissionWaiters() int {
+	return cs.buf.waiting()
+}
+
 // IsClosed reports whether the stream has been closed or failed terminally.
 func (cs *CoreStream[Req, Resp]) IsClosed() bool {
 	return cs.isClosed()

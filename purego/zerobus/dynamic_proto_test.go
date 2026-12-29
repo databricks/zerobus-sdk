@@ -108,7 +108,6 @@ func TestStreamEncodeJSONBatch(t *testing.T) {
 	ds := &Stream{
 		recordType:    zerobuspb.RecordType_PROTO,
 		jsonConverter: c,
-		pendingJSON:   make(chan struct{}, 1),
 	}
 	out, err := ds.encodeJSONBatchContext(context.Background(), [][]byte{
 		[]byte(`{"id":1}`),
@@ -178,7 +177,6 @@ func TestStreamJSONConversionRejectsUnsupportedDescriptor(t *testing.T) {
 			stream := &Stream{
 				recordType:       zerobuspb.RecordType_PROTO,
 				jsonConverterErr: converterErr,
-				pendingJSON:      make(chan struct{}, 1),
 			}
 			if _, err := stream.IngestJSONOffset([]byte(`{"id":1}`)); err == nil ||
 				!strings.Contains(err.Error(), "JSON conversion is unavailable") {
@@ -191,7 +189,6 @@ func TestStreamJSONConversionRejectsUnsupportedDescriptor(t *testing.T) {
 func TestStreamRejectsJSONBatchBeforeConversion(t *testing.T) {
 	ds := &Stream{
 		recordType:              zerobuspb.RecordType_PROTO,
-		pendingJSON:             make(chan struct{}, 1),
 		maxBatchRecords:         1,
 		maxBufferedPayloadBytes: 64,
 	}
