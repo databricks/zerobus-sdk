@@ -72,9 +72,10 @@ func (h *harnessService) lookup(streamID string) (*streamEntry, error) {
 }
 
 // closeAll terminates any streams the orchestrator did not Close. Called only after
-// the gRPC server has stopped, so no RPC can race it. It uses SDK.Close (no flush),
-// so shutdown does not block on acks. SDK.Close is idempotent, so streams already
-// closed by the orchestrator are harmless to close again.
+// the gRPC server has stopped, so no RPC can race it. SDK.Close flushes open
+// streams, so each stream is aborted first and shutdown does not block on acks.
+// Abort and SDK.Close are idempotent, so streams already closed by the
+// orchestrator are harmless to close again.
 func (h *harnessService) closeAll() {
 	h.mu.Lock()
 	entries := make([]*streamEntry, 0, len(h.streams))
@@ -83,6 +84,7 @@ func (h *harnessService) closeAll() {
 	}
 	h.mu.Unlock()
 	for _, e := range entries {
+		_ = e.stream.Abort()
 		if err := e.sdk.Close(); err != nil {
 			slog.Warn("closing leftover stream at shutdown", "err", err)
 		}

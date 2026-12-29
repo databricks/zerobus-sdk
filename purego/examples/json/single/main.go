@@ -110,6 +110,8 @@ func recoverUnacked(sdk *zerobus.SDK, cfg config.Settings, unacked [][]byte) err
 		}
 	}
 	if err := retry.Flush(); err != nil {
+		// Abort, so the deferred Close does not wait a second flush timeout.
+		_ = retry.Abort()
 		return fmt.Errorf("re-flush: %w", err)
 	}
 	log.Println("Recovered records re-ingested and acknowledged.")
