@@ -185,7 +185,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // Close closes every open stream as Stream.Close does, then releases the
 // connections, including the one shared by unary clients. The streams close in
 // parallel: each one flushes its queued records within its own flush timeout,
-// then tears down, so Close can take up to the longest flush timeout. A stream
+// then tears down, so Close can take up to the longest flush timeout plus about
+// 1 s of teardown. A stream
 // whose flush fails still closes, and its records that were not acknowledged stay
 // available from its GetUnackedRecords. Close returns the errors of all streams
 // joined. To stop without waiting, call Abort on each stream first.

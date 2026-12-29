@@ -92,7 +92,9 @@ func (s *Stream) GetUnackedRecords() ([][]byte, error) {
 
 // GetUnackedBatches returns unacknowledged records grouped for replay: one group
 // per ingest call, minus any prefix already made durable.
-// Call only after Close, Abort or a terminal failure.
+// Call only after Close, Abort or a terminal failure; on an active stream it
+// returns an error. A record that is not acknowledged may still be durable, so a
+// replay is at-least-once.
 func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	return batches, wrapErr("GetUnackedBatches", err)
@@ -116,7 +118,8 @@ func (s *Stream) Close() error {
 //
 // Abort returns a terminal stream failure, or nil. It is idempotent and safe to
 // call concurrently with Close and from an AckCallback. A Close that is still
-// waiting for its flush stops waiting, and both calls return the same error.
+// waiting for its flush stops waiting, and both calls return an error with the
+// same cause.
 func (s *Stream) Abort() error {
 	err := errors.Join(s.core.Terminate(), s.closeStreamConn())
 	s.deregister()

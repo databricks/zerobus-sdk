@@ -17,6 +17,7 @@
   and returned `nil`, so records that were not yet acknowledged were lost unless the
   caller read them from each stream. A second or concurrent `SDK.Close` now returns
   the result of the first; previously it returned `nil` at once.
+
 - The JSON single-record example now calls `Abort` after a failed `Flush`, then
   replays the records that were not acknowledged. Previously `GetUnackedRecords`
   failed on the still-active stream and the example exited without its cleanup.
@@ -36,9 +37,10 @@
 ### Breaking Changes
 
 - `SDK.Close` now flushes every open stream before it closes it, so it can take up
-  to the longest stream flush timeout (`WithFlushTimeout`) instead of returning at
-  once, and it returns an error if a flush fails. Migration: to keep the fast stop
-  without a flush, call `Abort` on each stream before `SDK.Close`.
+  to the longest stream flush timeout (`WithFlushTimeout`) plus about 1 s of
+  teardown instead of returning at once, and it returns an error if a flush fails.
+  Migration: to keep the fast stop without a flush, call `Abort` on each stream
+  before `SDK.Close`.
 
 ### Deprecations
 

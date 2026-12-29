@@ -1772,7 +1772,7 @@ func TestCreateStreamWithProviderWaitForReadyFailsFastOnOpenError(t *testing.T) 
 	}
 }
 
-func TestSDKCloseTerminatesOpenStreams(t *testing.T) {
+func TestSDKCloseFlushesAndClosesOpenStreams(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
@@ -1791,6 +1791,10 @@ func TestSDKCloseTerminatesOpenStreams(t *testing.T) {
 	}
 	if !st.IsClosed() {
 		t.Error("stream still open after SDK.Close")
+	}
+	// The server acknowledges, so the flush leaves nothing to replay.
+	if got, err := st.GetUnackedRecords(); err != nil || len(got) != 0 {
+		t.Errorf("GetUnackedRecords after SDK.Close = %q, %v; want none", got, err)
 	}
 	if err := sdk.Close(); err != nil {
 		t.Errorf("second SDK.Close: %v, want nil (idempotent)", err)
@@ -2092,6 +2096,9 @@ func TestIngestContextCancelsBackpressure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateStreamWithProvider: %v", err)
 			}
+			// The server never acknowledges: abort, so SDK.Close does not wait
+			// for the flush timeout.
+			t.Cleanup(func() { _ = st.Abort() })
 			if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
 				t.Fatalf("first IngestJSONOffset: %v", err)
 			}

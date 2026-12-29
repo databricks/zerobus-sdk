@@ -419,13 +419,15 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 ## Shutdown
 
 - `stream.Close()` flushes queued records, waiting at most the flush timeout
-  (`WithFlushTimeout`), then tears the stream down. If the flush fails, `Close`
-  still tears the stream down and returns the flush error.
+  (`WithFlushTimeout`), then tears the stream down, which takes up to about
+  1 s more. If the flush fails, `Close` still tears the stream down and returns
+  the flush error.
 - `stream.Abort()` tears the stream down at once, without a flush. A `Close`
   that is still waiting for its flush stops waiting.
 - `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
   and returns the errors of all streams joined. It can take up to the longest
-  flush timeout. A second or concurrent call returns the same result.
+  flush timeout plus about 1 s of teardown. A second or concurrent call returns
+  the same result.
 - After `Close` or `Abort`, records that were not acknowledged are available
   from `GetUnackedRecords` / `GetUnackedBatches`. A record that was not
   acknowledged can still be durable, so a replay is at-least-once.
