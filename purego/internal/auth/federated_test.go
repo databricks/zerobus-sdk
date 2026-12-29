@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 func TestIDPTokenSupplierCallerCancellationIsNotRetryable(t *testing.T) {
@@ -18,6 +20,20 @@ func TestIDPTokenSupplierCallerCancellationIsNotRetryable(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || isRetryable(err) {
 		t.Fatalf("err = %v, want non-retryable context.Canceled", err)
+	}
+}
+
+// The SDK's own header budget is not a caller cancellation: a supplier that
+// returns ctx.Err() when it ends stays retryable.
+func TestIDPTokenSupplierHeaderBudgetIsRetryable(t *testing.T) {
+	ctx, cancel := context.WithTimeoutCause(context.Background(), time.Millisecond, authctx.ErrHeadersBudgetExceeded)
+	defer cancel()
+	<-ctx.Done()
+	_, err := callIDPTokenSupplier(ctx, func(ctx context.Context) (string, error) {
+		return "", ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !isRetryable(err) {
+		t.Fatalf("err = %v, want retryable context.DeadlineExceeded", err)
 	}
 }
 
