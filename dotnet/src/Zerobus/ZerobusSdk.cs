@@ -1868,10 +1868,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
-    /// <para>Unacknowledged batches from <see cref="ZerobusArrowStream.IngestCDataBatch"/> are first
-    /// copied into SDK-owned buffers; IPC batches are replayed without a copy. The copy needs memory
-    /// for the unacknowledged data and temporary IPC buffers, and more when batches share a dictionary.
-    /// A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
+    /// <para>If the source ingested any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), every unacknowledged batch is first
+    /// copied into SDK-owned buffers. A source without C Data batches is replayed without a copy. The
+    /// copy needs memory for the unacknowledged data and temporary IPC buffers, and more when batches
+    /// share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
+    /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
+    /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
+    /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>
@@ -1938,10 +1942,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>The source is disposed on success. On failure, the caller keeps ownership unless it
     /// disposed the source. A failed recreate may already have re-sent batches, so a retry can
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
-    /// <para>Unacknowledged batches from <see cref="ZerobusArrowStream.IngestCDataBatch"/> are first
-    /// copied into SDK-owned buffers; IPC batches are replayed without a copy. The copy needs memory
-    /// for the unacknowledged data and temporary IPC buffers, and more when batches share a dictionary.
-    /// A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/> and sends nothing.</para>
+    /// <para>If the source ingested any C Data batch (<see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/>), every unacknowledged batch is first
+    /// copied into SDK-owned buffers. A source without C Data batches is replayed without a copy. The
+    /// copy needs memory for the unacknowledged data and temporary IPC buffers, and more when batches
+    /// share a dictionary. A copy failure fails with <see cref="ZerobusErrorCode.InvalidArgument"/>,
+    /// sends nothing and keeps the source. <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> and
+    /// <see cref="ZerobusArrowStream.GetUnackedBatches()"/> use the same IPC encoding and can fail the
+    /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
     /// </remarks>

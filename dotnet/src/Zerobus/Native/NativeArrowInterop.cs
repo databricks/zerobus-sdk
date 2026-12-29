@@ -168,7 +168,7 @@ internal static class NativeArrowInterop
         return ptr;
     }
 
-    // Copies unacknowledged C Data batches into SDK-owned buffers; IPC batches replay as they are.
+    // After any C Data ingest, copies every unacknowledged batch into SDK-owned buffers first.
     internal static IntPtr RecreateStream(IntPtr sdk, IntPtr source)
     {
         var result = CResult.Create();

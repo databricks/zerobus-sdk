@@ -435,7 +435,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
-    /// it. Batches stored before the failure can be written twice.
+    /// it. Batches stored before the failure can be written twice. A C Data ingest
+    /// (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that failed after export
+    /// started consumed its batch, so rebuild that batch from your source data.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -471,7 +473,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// of each async ingest (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
-    /// it. Batches that reached the server before the failure can be written twice by the replay.
+    /// it. Batches that reached the server before the failure can be written twice by the replay. A
+    /// C Data ingest (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that
+    /// failed after export started consumed its batch, so rebuild that batch from your source data.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
