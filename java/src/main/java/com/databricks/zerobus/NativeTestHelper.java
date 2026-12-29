@@ -1,5 +1,7 @@
 package com.databricks.zerobus;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * Native test helpers for JNI integration testing.
  *
@@ -63,6 +65,15 @@ public class NativeTestHelper {
    * @throws ZerobusException always: a {@link NonRetriableException} carrying the panic message
    */
   public static native void nativeTestPanic() throws ZerobusException;
+
+  /**
+   * Starts a native async operation that panics, through the path the SDK's async methods use.
+   *
+   * @param returnsValue {@code true} for an operation that produces a {@code Long}, as {@code
+   *     createStream} does; {@code false} for one that produces {@code Void}
+   * @return the operation's future
+   */
+  public static native CompletableFuture<?> nativeTestSpawnPanic(boolean returnsValue);
 
   /**
    * Blocks on the native runtime, as the blocking stream methods do.

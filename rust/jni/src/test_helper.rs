@@ -7,6 +7,7 @@
 
 #![allow(non_snake_case)]
 
+use crate::async_bridge::{create_completable_future, spawn_and_complete, spawn_and_complete_void};
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::guard;
@@ -17,7 +18,7 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback, FederatedTokenProvider, HeadersProvider, ZerobusError,
 };
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::jint;
+use jni::sys::{jboolean, jint};
 use jni::JNIEnv;
 use std::sync::Arc;
 use std::time::Duration;
@@ -342,6 +343,38 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestPa
     _class: JClass<'local>,
 ) {
     guard(env, |_env| panic!("test panic"))
+}
+
+/// Starts an async operation that panics, through the bridge the SDK's async
+/// methods use, and returns its `CompletableFuture`.
+///
+/// With `returns_value` the operation produces a `Long`, as `createStream`
+/// does; otherwise `Void`, as `ingestRecord` does.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSpawnPanic<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    returns_value: jboolean,
+) -> JObject<'local> {
+    guard(env, |mut env| {
+        let future = match create_completable_future(&mut env) {
+            Ok(future) => future,
+            Err(_) => return JObject::null(),
+        };
+        let future_ref = match env.new_global_ref(&future) {
+            Ok(future_ref) => future_ref,
+            Err(_) => return JObject::null(),
+        };
+        if returns_value != 0 {
+            spawn_and_complete(future_ref, panicking_operation::<i64>(), |value| value);
+        } else {
+            spawn_and_complete_void(future_ref, panicking_operation());
+        }
+        future
+    })
+}
+
+async fn panicking_operation<T>() -> Result<T, ZerobusError> {
+    panic!("test async panic")
 }
 
 /// Blocks on the SDK runtime, as the blocking stream methods (`flush`, `close`, ...) do.

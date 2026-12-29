@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -19,6 +22,21 @@ class NativePanicGuardTest {
     NonRetriableException exception =
         assertThrows(NonRetriableException.class, NativeTestHelper::nativeTestPanic);
     assertTrue(exception.getMessage().contains("test panic"), exception.getMessage());
+  }
+
+  @Test
+  void asyncPanicCompletesTheFutureExceptionally() {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+
+    for (boolean returnsValue : new boolean[] {true, false}) {
+      CompletableFuture<?> future = NativeTestHelper.nativeTestSpawnPanic(returnsValue);
+      ExecutionException thrown =
+          assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+      assertInstanceOf(NonRetriableException.class, thrown.getCause());
+      assertTrue(
+          thrown.getCause().getMessage().contains("test async panic"),
+          thrown.getCause().getMessage());
+    }
   }
 
   @Test

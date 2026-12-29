@@ -4389,6 +4389,7 @@ dependencies = [
  "arrow-schema",
  "async-trait",
  "databricks-zerobus-ingest-sdk",
+ "futures",
  "jni",
  "prost",
  "prost-types",

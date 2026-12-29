@@ -4,12 +4,65 @@
 //! CompletableFutures, allowing async results to be propagated back to Java.
 
 use crate::class_cache::{as_jclass, get_class_cache};
-use crate::errors::{create_exception_from_error, create_zerobus_exception};
+use crate::errors::{
+    create_exception_from_error, create_non_retriable_exception, create_zerobus_exception,
+    panic_message,
+};
 use crate::runtime::{get_jvm, spawn};
 use databricks_zerobus_ingest_sdk::ZerobusError;
+use futures::FutureExt;
 use jni::objects::{GlobalRef, JObject, JValue};
 use jni::JNIEnv;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
+
+/// Why an async operation failed.
+enum Failure {
+    Error(ZerobusError),
+    /// The operation panicked; holds the message for the Java exception.
+    Panic(String),
+}
+
+/// Awaits `future`, catching a panic in it.
+///
+/// A panic would otherwise end the Tokio task before it completes the Java
+/// future, and the caller would wait forever. `AssertUnwindSafe` is sound: on a
+/// panic the operation is abandoned and only the message is used.
+async fn run_catching_panic<T>(
+    future: impl Future<Output = Result<T, ZerobusError>>,
+) -> Result<T, Failure> {
+    match AssertUnwindSafe(future).catch_unwind().await {
+        Ok(result) => result.map_err(Failure::Error),
+        Err(payload) => Err(Failure::Panic(panic_message(payload.as_ref()))),
+    }
+}
+
+/// Completes `future` exceptionally for `failure`: a panic becomes a
+/// `NonRetriableException`, an error the exception for its class.
+fn complete_failure<'local>(env: &mut JNIEnv<'local>, future: &JObject<'local>, failure: Failure) {
+    let (exception, message) = match &failure {
+        Failure::Error(error) => (create_exception_from_error(env, error), error.to_string()),
+        Failure::Panic(message) => (
+            create_non_retriable_exception(env, message),
+            message.clone(),
+        ),
+    };
+    match exception {
+        Some(exc) => {
+            if let Err(e) = complete_future_exceptionally(env, future, exc.into()) {
+                tracing::error!("Failed to complete future exceptionally: {}", e);
+            }
+        }
+        None => {
+            // Last resort: complete with null to avoid hanging the future
+            tracing::error!(
+                "Failed to create exception for error: {}. Completing future with null.",
+                message
+            );
+            let _ = complete_future_void(env, future);
+        }
+    }
+}
 
 /// Complete a Java CompletableFuture with a successful result.
 ///
@@ -80,7 +133,7 @@ where
     C: FnOnce(T) -> jni::sys::jlong + Send + 'static,
 {
     spawn(async move {
-        let result = async_fn.await;
+        let result = run_catching_panic(async_fn).await;
 
         // Complete the future on the blocking thread pool to avoid issues when
         // Java callbacks call back into JNI methods that use block_on.
@@ -119,21 +172,7 @@ where
                         }
                     }
                 }
-                Err(error) => {
-                    if let Some(exc) = create_exception_from_error(&mut env, &error) {
-                        if let Err(e) = complete_future_exceptionally(&mut env, future, exc.into())
-                        {
-                            tracing::error!("Failed to complete future exceptionally: {}", e);
-                        }
-                    } else {
-                        // Last resort: complete with null to avoid hanging the future
-                        tracing::error!(
-                            "Failed to create exception for error: {}. Completing future with null.",
-                            error
-                        );
-                        let _ = complete_future_void(&mut env, future);
-                    }
-                }
+                Err(failure) => complete_failure(&mut env, future, failure),
             }
         });
         if let Err(e) = handle.await {
@@ -153,7 +192,7 @@ where
     F: Future<Output = Result<(), ZerobusError>> + Send + 'static,
 {
     spawn(async move {
-        let result = async_fn.await;
+        let result = run_catching_panic(async_fn).await;
 
         // Complete the future on the blocking thread pool to avoid issues when
         // Java callbacks call back into JNI methods that use block_on.
@@ -176,21 +215,7 @@ where
                         tracing::error!("Failed to complete future: {}", e);
                     }
                 }
-                Err(error) => {
-                    if let Some(exc) = create_exception_from_error(&mut env, &error) {
-                        if let Err(e) = complete_future_exceptionally(&mut env, future, exc.into())
-                        {
-                            tracing::error!("Failed to complete future exceptionally: {}", e);
-                        }
-                    } else {
-                        // Last resort: complete with null to avoid hanging the future
-                        tracing::error!(
-                            "Failed to create exception for error: {}. Completing future with null.",
-                            error
-                        );
-                        let _ = complete_future_void(&mut env, future);
-                    }
-                }
+                Err(failure) => complete_failure(&mut env, future, failure),
             }
         });
         if let Err(e) = handle.await {
