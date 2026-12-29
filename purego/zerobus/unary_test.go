@@ -796,6 +796,32 @@ func TestUnaryClientWaitsTheRetryInfoDelayOnResourceExhausted(t *testing.T) {
 	}
 }
 
+// retryAfterErr is a temporary provider error that carries a token endpoint's
+// Retry-After hint.
+type retryAfterErr struct{ delay time.Duration }
+
+func (retryAfterErr) Error() string               { return "token endpoint busy" }
+func (retryAfterErr) IsRetryable() bool           { return true }
+func (e retryAfterErr) RetryAfter() time.Duration { return e.delay }
+
+// A Retry-After hint on a provider's token error is waited out before the retry,
+// not just the configured base backoff.
+func TestUnaryClientWaitsTheTokenRetryAfterHint(t *testing.T) {
+	const hint = 300 * time.Millisecond
+	sdk, _ := newUnarySDK(t, &unaryServer{})
+	provider := &countingProvider{
+		first: make(chan struct{}), failFirst: true, failure: retryAfterErr{delay: hint},
+	}
+	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(1))
+	start := time.Now()
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < hint {
+		t.Fatalf("retry came after %v, want at least the %v Retry-After hint", elapsed, hint)
+	}
+}
+
 // A RetryInfo hint on a code other than ResourceExhausted is ignored: the wait
 // is the jittered base backoff (10 ms here), not the hinted delay.
 func TestUnaryClientIgnoresRetryInfoOnOtherCodes(t *testing.T) {

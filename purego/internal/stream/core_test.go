@@ -1569,6 +1569,35 @@ func TestCoreStreamFlushTimeoutRetryability(t *testing.T) {
 	})
 }
 
+// A Retry-After hint on a failed open sets the minimum wait before the next
+// attempt, for the first open and for a reconnect.
+func TestCoreStreamWaitsRetryAfterHint(t *testing.T) {
+	const hint = 300 * time.Millisecond
+	lost := newFakeRPC()
+	lost.close()
+	for _, tc := range []struct {
+		name  string
+		steps []openStep
+	}{
+		{"first open", []openStep{{err: retryAfterError{delay: hint}}, {rpc: newFakeRPC()}}},
+		{"reconnect", []openStep{{rpc: lost}, {err: retryAfterError{delay: hint}}, {rpc: newFakeRPC()}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opener := &scriptedOpenOpener{steps: tc.steps}
+			cfg := testConfig()
+			cfg.RecoveryBackoff = time.Millisecond
+			start := time.Now()
+			cs := newCoreForTest(testParams(), cfg, opener, nil)
+			t.Cleanup(func() { cs.Close() })
+
+			waitCondition(t, func() bool { return opener.openCount() == len(tc.steps) }, 5*time.Second)
+			if elapsed := time.Since(start); elapsed < hint {
+				t.Fatalf("stream reopened after %v, want at least the %v Retry-After hint", elapsed, hint)
+			}
+		})
+	}
+}
+
 func TestCoreStreamRetriesOpenTimeout(t *testing.T) {
 	opener := &timeoutOpener{}
 	cfg := testConfig()

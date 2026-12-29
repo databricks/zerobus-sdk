@@ -124,6 +124,8 @@ func TestGetTokenHTTPErrorRetryability(t *testing.T) {
 	}{
 		{http.StatusUnauthorized, false},
 		{http.StatusServiceUnavailable, true},
+		{http.StatusRequestTimeout, true},
+		{http.StatusTooManyRequests, true},
 	}
 	for _, tc := range cases {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {

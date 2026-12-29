@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"time"
@@ -37,9 +38,20 @@ func retryDelay(base time.Duration, err error) time.Duration {
 	return floor + jitter
 }
 
-// serverRetryDelay returns the delay the server asked for in a google.rpc.RetryInfo
-// detail, for a ResourceExhausted status. It reports false otherwise.
+// retryAfterHinter is implemented by an error that carries a Retry-After wait
+// from a token endpoint.
+type retryAfterHinter interface{ RetryAfter() time.Duration }
+
+// serverRetryDelay returns the delay the server asked for: the Retry-After wait
+// of a token endpoint error, or the google.rpc.RetryInfo detail of a
+// ResourceExhausted status. It reports false otherwise.
 func serverRetryDelay(err error) (time.Duration, bool) {
+	var hinter retryAfterHinter
+	if errors.As(err, &hinter) {
+		if d := hinter.RetryAfter(); d > 0 {
+			return d, true
+		}
+	}
 	st, ok := status.FromError(err)
 	if !ok || st.Code() != codes.ResourceExhausted {
 		return 0, false

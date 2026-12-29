@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -72,5 +73,22 @@ func TestRetryDelayZeroBaseWithoutHintIsZero(t *testing.T) {
 func TestRetryDelaySaturatesInsteadOfOverflowing(t *testing.T) {
 	if got := retryDelay(time.Duration(math.MaxInt64), nil); got != math.MaxInt64 {
 		t.Fatalf("retryDelay(MaxInt64) = %v, want MaxInt64", got)
+	}
+}
+
+// retryAfterError is an error that carries a token endpoint's Retry-After hint.
+type retryAfterError struct{ delay time.Duration }
+
+func (retryAfterError) Error() string               { return "token endpoint busy" }
+func (retryAfterError) IsRetryable() bool           { return true }
+func (e retryAfterError) RetryAfter() time.Duration { return e.delay }
+
+func TestRetryDelayHonorsRetryAfterHint(t *testing.T) {
+	err := fmt.Errorf("open: %w", retryAfterError{delay: 60 * time.Second})
+	for range 200 {
+		got := retryDelay(2*time.Second, err)
+		if got < 60*time.Second || got >= 120*time.Second {
+			t.Fatalf("retryDelay with a 60s Retry-After = %v, want [60s, 120s)", got)
+		}
 	}
 }

@@ -782,35 +782,60 @@ func TestOAuthTokenProviderSharedCacheKeyedByEndpoint(t *testing.T) {
 	}
 }
 
-func TestOAuthTokenProvider429IsNonRetryable(t *testing.T) {
-	srv := &tokenServer{statusCode: http.StatusTooManyRequests}
-	p, ts := newTestProvider(t, srv)
-	defer ts.Close()
+func TestOAuthTokenProviderTemporaryStatusIsRetryable(t *testing.T) {
+	for _, code := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			srv := &tokenServer{statusCode: code}
+			p, ts := newTestProvider(t, srv)
+			defer ts.Close()
 
-	_, err := p.Token(context.Background(), "cat.sch.tbl")
-	if err == nil {
-		t.Fatal("want error for 429, got nil")
-	}
-	var te *TokenError
-	if !asTokenError(err, &te) || te.IsRetryable() {
-		t.Fatalf("want non-retryable TokenError for 429, got %T (retryable=%v): %v",
-			err, te != nil && te.IsRetryable(), err)
+			_, err := p.Token(context.Background(), "cat.sch.tbl")
+			var te *TokenError
+			if !asTokenError(err, &te) || !te.IsRetryable() {
+				t.Fatalf("want retryable TokenError for %d, got %T (retryable=%v): %v",
+					code, err, te != nil && te.IsRetryable(), err)
+			}
+		})
 	}
 }
 
-func TestOAuthTokenProvider408IsNonRetryable(t *testing.T) {
-	srv := &tokenServer{statusCode: http.StatusRequestTimeout}
-	p, ts := newTestProvider(t, srv)
-	defer ts.Close()
+// retryAfterHint is the hint accessor that a stream or unary retry reads.
+type retryAfterHint interface{ RetryAfter() time.Duration }
 
-	_, err := p.Token(context.Background(), "cat.sch.tbl")
-	if err == nil {
-		t.Fatal("want error for 408, got nil")
-	}
-	var te *TokenError
-	if !asTokenError(err, &te) || te.IsRetryable() {
-		t.Fatalf("want non-retryable TokenError for 408, got %T (retryable=%v): %v",
-			err, te != nil && te.IsRetryable(), err)
+// A 408 or 429 keeps its Retry-After hint and does not wait for the response
+// body, which a stalled server never finishes.
+func TestOAuthTemporaryStatusKeepsRetryAfterWithStalledBody(t *testing.T) {
+	for _, code := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			release := make(chan struct{})
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(code)
+				w.(http.Flusher).Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			defer ts.Close()
+			defer close(release)
+			p, err := NewOAuthTokenProvider("id", "secret", "https://ws.example.com", ts.URL, WithHTTPClient(ts.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+
+			_, err = p.FetchToken(ctx, "c.s.t")
+			var te *TokenError
+			var hint retryAfterHint
+			if !errors.As(err, &te) || !te.IsRetryable() || ctx.Err() != nil {
+				t.Fatalf("FetchToken error = %v (ctx=%v), want a retryable TokenError without waiting for the body", err, ctx.Err())
+			}
+			if !errors.As(err, &hint) || hint.RetryAfter() != 7*time.Second {
+				t.Fatalf("FetchToken error = %v, want a Retry-After hint of 7s", err)
+			}
+		})
 	}
 }
 

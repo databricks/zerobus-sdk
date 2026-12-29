@@ -380,7 +380,8 @@ permanent:
   `WaitForOffset` that ran out of the flush timeout. A flush timeout also matches
   `context.DeadlineExceeded`. A deadline or cancel of your own context does not
   count: it is permanent.
-- A token endpoint failure with HTTP status 5xx, or a dropped response.
+- A token endpoint failure with HTTP status 408, 429 or 5xx, or a dropped
+  response.
 - An error from a headers provider that implements `IsRetryable() bool` and
   returns `true`. To keep a custom error temporary, add that method to it.
 
@@ -421,8 +422,8 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 ```
 
 Each first-open retry waits as `WithRecoveryBackoff` sets: between the base and
-twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay and
-twice that. Each attempt is bounded by `WithRecoveryTimeout` (15 s by default).
+twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay (or a
+token endpoint `Retry-After`, capped at 60 s) and twice that. Each attempt is bounded by `WithRecoveryTimeout` (15 s by default).
 Both apply even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
 before its one retry.
@@ -493,8 +494,9 @@ How a call behaves:
 - **Retries:** a retryable error is retried `WithUnaryRecoveryRetries` times
   (default 4). Each wait includes random jitter and is in [base, 2 × base),
   where base is `WithUnaryRecoveryBackoff` (default 2 seconds, so [2 s, 4 s)).
-  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, the wait
-  is in [floor, 2 × floor), where floor is the larger of the hint and base.
+  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, or the
+  token endpoint answers 408 or 429 with a `Retry-After` header (capped at 60 s),
+  the wait is in [floor, 2 × floor), where floor is the larger of the hint and base.
   A retried batch can be written twice if an earlier attempt reached the server
   (at-least-once). With `WithUnaryRecovery(zerobus.RecoveryDisabled)`, nothing
   is retried, so the SDK never writes a batch twice. One authentication
