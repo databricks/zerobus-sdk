@@ -938,7 +938,14 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// it returns. A call from a failed create can still be running when a later
 /// create passes the same `user_data`, so calls can overlap; make the callback
 /// safe for concurrent calls.
+///
+/// Must not be NULL: a create that gets a NULL callback fails with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still frees `user_data`.
 pub type HeadersProviderCallback =
+    Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>;
+
+/// A headers callback that a create has checked for NULL.
+pub(crate) type RequiredHeadersCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
@@ -1206,14 +1213,14 @@ pub(crate) struct CallbackHeadersProvider {
 /// from `Drop`, i.e. once every task that could call the callback is gone,
 /// including a blocking task whose caller has stopped waiting for it.
 struct CallbackHeadersState {
-    callback: HeadersProviderCallback,
+    callback: RequiredHeadersCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
 }
 
 impl CallbackHeadersProvider {
     pub(crate) fn new(
-        callback: HeadersProviderCallback,
+        callback: RequiredHeadersCallback,
         user_data: *mut std::ffi::c_void,
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
@@ -1902,6 +1909,28 @@ pub(crate) fn write_null_callback(result: *mut CResult) {
         false,
         ZEROBUS_ERROR_INVALID_POINTER,
     );
+}
+
+/// Returns a create's required callback. On NULL it frees `user_data`, which the
+/// create owns from the moment it is called, and writes a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error.
+pub(crate) fn require_callback<F>(
+    callback: Option<F>,
+    message: &str,
+    user_data: *mut std::ffi::c_void,
+    free_user_data: Option<HeadersProviderFreeCallback>,
+    result: *mut CResult,
+) -> Option<F> {
+    if callback.is_none() {
+        if let Some(free) = free_user_data {
+            // Contain panics: unwinding across the FFI boundary is UB.
+            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+                tracing::error!("free_user_data callback panicked; contained at FFI boundary");
+            }
+        }
+        write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+    }
+    callback
 }
 
 /// Write an invalid-argument error.

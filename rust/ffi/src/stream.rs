@@ -1109,6 +1109,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work. It
         // owns `user_data`, so on every error path below its Drop invokes
         // `free_user_data` exactly once. This gives the caller one contract —
@@ -1229,6 +1238,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         return false;
     }
     ffi_guard(result, false, move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return false;
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work (as the
         // synchronous path does). It owns `user_data`, so its Drop invokes
         // `free_user_data` exactly once on every path — including the synchronous
@@ -1370,6 +1388,15 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(idp_token_callback) = require_callback(
+            idp_token_callback,
+            "idp_token_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);

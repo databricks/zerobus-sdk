@@ -838,6 +838,15 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work (see
         // the proto path in stream.rs). It owns `user_data`, so its Drop invokes
         // `free_user_data` exactly once on every path — the free-once contract
@@ -933,6 +942,15 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(idp_token_callback) = require_callback(
+            idp_token_callback,
+            "idp_token_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);

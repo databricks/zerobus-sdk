@@ -563,6 +563,9 @@ typedef struct CResult {
  * it returns. A call from a failed create can still be running when a later
  * create passes the same `user_data`, so calls can overlap; make the callback
  * safe for concurrent calls.
+ *
+ * Must not be NULL: a create that gets a NULL callback fails with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still frees `user_data`.
  */
 typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
@@ -616,6 +619,9 @@ typedef struct CIdpToken {
  * internal blocking thread, may run concurrently for streams on different
  * tables, and may perform a network call, so it must be thread-safe. It must
  * not unwind across the FFI boundary.
+ *
+ * Must not be NULL: a create that gets a NULL callback fails with a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still frees `user_data`.
  */
 typedef void (*IdpTokenSupplierCallback)(void *user_data, struct CIdpToken *out);
 

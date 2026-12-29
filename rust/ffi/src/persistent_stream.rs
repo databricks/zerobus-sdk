@@ -484,6 +484,15 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider before any fallible work, so its Drop
         // frees `user_data` on every error path below. See
         // `zerobus_sdk_create_stream_with_headers_provider`.
@@ -995,7 +1004,7 @@ mod tests {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             ptr::null(),

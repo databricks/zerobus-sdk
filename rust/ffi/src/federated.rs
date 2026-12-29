@@ -64,7 +64,15 @@ const _: () = assert!(size_of::<CIdpToken>() == offset_of!(CIdpToken, reserved0)
 /// internal blocking thread, may run concurrently for streams on different
 /// tables, and may perform a network call, so it must be thread-safe. It must
 /// not unwind across the FFI boundary.
-pub type IdpTokenSupplierCallback = extern "C" fn(user_data: *mut c_void, out: *mut CIdpToken);
+///
+/// Must not be NULL: a create that gets a NULL callback fails with a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still frees `user_data`.
+pub type IdpTokenSupplierCallback =
+    Option<extern "C" fn(user_data: *mut c_void, out: *mut CIdpToken)>;
+
+/// An IdP token callback that a create has checked for NULL.
+pub(crate) type RequiredIdpTokenCallback =
+    extern "C" fn(user_data: *mut c_void, out: *mut CIdpToken);
 
 /// Owns a C IdP token callback and its `user_data`.
 ///
@@ -72,7 +80,7 @@ pub type IdpTokenSupplierCallback = extern "C" fn(user_data: *mut c_void, out: *
 /// reference is gone. Every in-flight callback holds its own `Arc` clone, so
 /// that happens only after any running callback has returned.
 pub(crate) struct CallbackIdpTokenSupplier {
-    callback: IdpTokenSupplierCallback,
+    callback: RequiredIdpTokenCallback,
     user_data: *mut c_void,
     free_user_data: Option<extern "C" fn(user_data: *mut c_void)>,
 }
@@ -86,7 +94,7 @@ impl CallbackIdpTokenSupplier {
     /// Takes ownership of `user_data`. Construct this before any fallible work
     /// in an FFI entry point so that its `Drop` frees `user_data` on every path.
     pub(crate) fn new(
-        callback: IdpTokenSupplierCallback,
+        callback: RequiredIdpTokenCallback,
         user_data: *mut c_void,
         free_user_data: Option<extern "C" fn(user_data: *mut c_void)>,
     ) -> Arc<Self> {
@@ -522,7 +530,7 @@ mod tests {
             table.as_ptr(),
             ptr::null(),
             0,
-            scripted,
+            Some(scripted),
             user_data,
             Some(free_state),
             ptr::null(),
@@ -563,7 +571,7 @@ mod tests {
             table.as_ptr(),
             ptr::null(),
             0,
-            scripted,
+            Some(scripted),
             user_data,
             Some(free_state),
             ptr::null(),
@@ -606,7 +614,7 @@ mod tests {
                 table.as_ptr(),
                 ptr::null(),
                 0,
-                scripted,
+                Some(scripted),
                 user_data,
                 Some(free_state),
                 ptr::null(),
@@ -626,7 +634,7 @@ mod tests {
                 table.as_ptr(),
                 ptr::null(),
                 0,
-                scripted,
+                Some(scripted),
                 user_data,
                 Some(free_state),
                 ptr::null(),
@@ -659,7 +667,7 @@ mod tests {
                 table.as_ptr(),
                 ptr::null(),
                 0,
-                scripted,
+                Some(scripted),
                 user_data,
                 Some(free_state),
                 client_id,

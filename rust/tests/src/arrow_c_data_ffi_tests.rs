@@ -32,8 +32,11 @@ mod ffi_c_data_lifetime_tests {
         zerobus_sdk_create_arrow_stream_with_auth,
         zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_free, CArrowArray,
         CArrowSchema, CArrowStreamConfigurationOptions, CHeader, CHeaders, CResult, CStreamAuth,
-        CStreamAuthKind, HeadersProviderCallback,
+        CStreamAuthKind,
     };
+
+    /// A non-NULL headers callback, as the helpers below take it.
+    type HeadersCallback = extern "C" fn(*mut c_void, *mut CHeaders);
 
     use super::{
         create_test_arrow_schema, create_test_record_batch, start_mock_flight_server, Arc, Array,
@@ -528,7 +531,7 @@ mod ffi_c_data_lifetime_tests {
     pub(crate) async fn create_ffi_stream_with(
         server_url: String,
         schema: Arc<Schema>,
-        callback: HeadersProviderCallback,
+        callback: HeadersCallback,
         options: CArrowStreamConfigurationOptions,
     ) -> Result<(usize, usize), (String, bool, bool)> {
         tokio::task::spawn_blocking(move || {
@@ -549,7 +552,7 @@ mod ffi_c_data_lifetime_tests {
                 table_name.as_ptr(),
                 schema_bytes.as_ptr(),
                 schema_bytes.len(),
-                callback,
+                Some(callback),
                 ptr::null_mut(),
                 None,
                 &options,
@@ -573,7 +576,7 @@ mod ffi_c_data_lifetime_tests {
     pub(crate) async fn create_ffi_stream_with_auth(
         server_url: String,
         schema: Arc<Schema>,
-        callback: HeadersProviderCallback,
+        callback: HeadersCallback,
         user_data: usize,
         free_hook: extern "C" fn(*mut c_void),
         options: CArrowStreamConfigurationOptions,
@@ -633,7 +636,7 @@ mod ffi_c_data_lifetime_tests {
     pub(crate) async fn create_ffi_stream_with_user_data(
         server_url: String,
         schema: Arc<Schema>,
-        callback: HeadersProviderCallback,
+        callback: HeadersCallback,
         user_data: usize,
         free_hook: extern "C" fn(*mut c_void),
         options: CArrowStreamConfigurationOptions,
@@ -656,7 +659,7 @@ mod ffi_c_data_lifetime_tests {
                 table_name.as_ptr(),
                 schema_bytes.as_ptr(),
                 schema_bytes.len(),
-                callback,
+                Some(callback),
                 user_data as *mut c_void,
                 Some(free_hook),
                 &options,
@@ -808,7 +811,7 @@ mod ffi_c_data_lifetime_tests {
                     table.as_ptr(),
                     schema_bytes.as_ptr(),
                     schema_bytes.len(),
-                    temporary_error,
+                    Some(temporary_error),
                     Arc::as_ptr(&callback_counts).cast_mut().cast(),
                     Some(free_counts),
                     &options,
