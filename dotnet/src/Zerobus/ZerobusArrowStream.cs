@@ -483,7 +483,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
-    /// it. Batches stored before the failure can be written twice.
+    /// it. Batches stored before the failure can be written twice. Beta: if the stream ingested
+    /// batches with <see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>,
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> fails with a non-retryable
+    /// <see cref="ZerobusErrorCode.InvalidArgument"/>, so send the batches to a new stream instead.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -521,6 +524,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
     /// it. Batches that reached the server before the failure can be written twice by the replay.
     /// </para>
+    /// <para>Beta: if the stream ingested batches with <see cref="IngestCDataBatch"/> or
+    /// <see cref="IngestCDataBatchAsync"/>, <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>
+    /// fails with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>, so send the batches
+    /// to a new stream instead.</para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
