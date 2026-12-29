@@ -14,7 +14,8 @@ import (
 func TestAuthFormatting(t *testing.T) {
 	const secret = "test-secret"
 	oauth := zerobus.OAuth("client", secret)
-	headers := zerobus.Headers(zerobus.NewStaticHeadersProvider(map[string]string{"authorization": secret}))
+	// A value-type provider: fmt prints its fields unless Headers hides it.
+	headers := zerobus.Headers(secretHeaders{token: secret})
 	for _, values := range [][]any{
 		{oauth, struct{ auth zerobus.Auth }{oauth}, struct{ Auth zerobus.Auth }{oauth}},
 		{headers, struct{ auth zerobus.Auth }{headers}, struct{ Auth zerobus.Auth }{headers}},
@@ -28,6 +29,15 @@ func TestAuthFormatting(t *testing.T) {
 		}
 	}
 }
+
+// secretHeaders is a HeadersProvider that holds its credential in a field.
+type secretHeaders struct{ token string }
+
+func (p secretHeaders) GetHeaders(context.Context, string) (map[string]string, error) {
+	return map[string]string{"authorization": "Bearer " + p.token}, nil
+}
+
+func (secretHeaders) Invalidate(context.Context, string) {}
 
 func TestAuthValidation(t *testing.T) {
 	sdk, _ := newUnarySDK(t, &unaryServer{})
