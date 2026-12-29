@@ -114,6 +114,74 @@ class AdoptStreamTest {
   }
 
   @Test
+  void skipsRecreateReplayWhenReturnedFutureWasCancelledFirst() {
+    // A replay after a cancel would write the old stream's records, and a retried recreate
+    // would write them again.
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicInteger replays = new AtomicInteger();
+    AtomicInteger discards = new AtomicInteger();
+    FakeStream[] built = new FakeStream[1];
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "null handle",
+            h -> built[0] = new FakeStream(h),
+            stream -> replays.incrementAndGet(),
+            stream -> discards.incrementAndGet());
+
+    assertTrue(result.cancel(false));
+    handleFuture.complete(9L);
+
+    assertEquals(0, replays.get());
+    assertEquals(1, discards.get());
+    assertEquals(0, built[0].closes.get(), "discard must replace close, which would flush");
+  }
+
+  @Test
+  void replaysBeforeDeliveringRecreatedStream() throws Exception {
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicInteger replays = new AtomicInteger();
+    AtomicInteger discards = new AtomicInteger();
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "null handle",
+            FakeStream::new,
+            stream -> {
+              assertFalse(stream.closes.get() > 0);
+              replays.incrementAndGet();
+            },
+            stream -> discards.incrementAndGet());
+
+    handleFuture.complete(3L);
+
+    FakeStream stream = result.get(5, TimeUnit.SECONDS);
+    assertEquals(1, replays.get());
+    assertEquals(0, discards.get());
+    assertEquals(0, stream.closes.get());
+  }
+
+  @Test
+  void failsRecreateWhenReplayFails() {
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    RuntimeException failure = new RuntimeException("Failed to re-ingest unacked records");
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "null handle",
+            FakeStream::new,
+            stream -> {
+              throw failure;
+            },
+            stream -> fail("the replay discards its own stream"));
+
+    handleFuture.complete(4L);
+
+    CompletionException got = assertThrows(CompletionException.class, result::join);
+    assertSame(failure, got.getCause());
+  }
+
+  @Test
   void rejectsNullHandleWithoutWrapping() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     AtomicInteger wraps = new AtomicInteger();

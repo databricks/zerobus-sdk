@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
@@ -705,17 +706,16 @@ public class ZerobusSdk implements AutoCloseable {
     return adoptStream(
         handleFuture,
         "Failed to recreate Avro stream: null handle returned",
-        handle -> {
-          ZerobusAvroStream newStream =
-              new ZerobusAvroStream(
-                  handle,
-                  closedStream.getTableName(),
-                  closedStream.getOptions(),
-                  closedStream.getAvroSchemaJson(),
-                  closedStream.getClientId(),
-                  closedStream.getClientSecret(),
-                  closedStream.getHeadersProvider());
-
+        handle ->
+            new ZerobusAvroStream(
+                handle,
+                closedStream.getTableName(),
+                closedStream.getOptions(),
+                closedStream.getAvroSchemaJson(),
+                closedStream.getClientId(),
+                closedStream.getClientSecret(),
+                closedStream.getHeadersProvider()),
+        newStream -> {
           boolean replaySucceeded = false;
           try {
             for (EncodedBatch batch : unackedBatches) {
@@ -730,9 +730,8 @@ public class ZerobusSdk implements AutoCloseable {
               newStream.discardFailedRecreation();
             }
           }
-
-          return newStream;
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   // ==================== Legacy Stream Creation (Deprecated) ====================
@@ -951,17 +950,16 @@ public class ZerobusSdk implements AutoCloseable {
     return adoptStream(
         handleFuture,
         "Failed to recreate proto stream: null handle returned",
-        handle -> {
-          ZerobusProtoStream newStream =
-              new ZerobusProtoStream(
-                  handle,
-                  closedStream.getTableName(),
-                  closedStream.getOptions(),
-                  closedStream.getDescriptorProtoBytes(),
-                  closedStream.getClientId(),
-                  closedStream.getClientSecret(),
-                  closedStream.getHeadersProvider());
-
+        handle ->
+            new ZerobusProtoStream(
+                handle,
+                closedStream.getTableName(),
+                closedStream.getOptions(),
+                closedStream.getDescriptorProtoBytes(),
+                closedStream.getClientId(),
+                closedStream.getClientSecret(),
+                closedStream.getHeadersProvider()),
+        newStream -> {
           // Re-ingest unacked records
           boolean replaySucceeded = false;
           try {
@@ -977,9 +975,8 @@ public class ZerobusSdk implements AutoCloseable {
               newStream.discardFailedRecreation();
             }
           }
-
-          return newStream;
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -1032,16 +1029,15 @@ public class ZerobusSdk implements AutoCloseable {
     return adoptStream(
         handleFuture,
         "Failed to recreate JSON stream: null handle returned",
-        handle -> {
-          ZerobusJsonStream newStream =
-              new ZerobusJsonStream(
-                  handle,
-                  closedStream.getTableName(),
-                  closedStream.getOptions(),
-                  closedStream.getClientId(),
-                  closedStream.getClientSecret(),
-                  closedStream.getHeadersProvider());
-
+        handle ->
+            new ZerobusJsonStream(
+                handle,
+                closedStream.getTableName(),
+                closedStream.getOptions(),
+                closedStream.getClientId(),
+                closedStream.getClientSecret(),
+                closedStream.getHeadersProvider()),
+        newStream -> {
           // Re-ingest unacked records
           boolean replaySucceeded = false;
           try {
@@ -1057,9 +1053,8 @@ public class ZerobusSdk implements AutoCloseable {
               newStream.discardFailedRecreation();
             }
           }
-
-          return newStream;
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -1100,17 +1095,16 @@ public class ZerobusSdk implements AutoCloseable {
     return adoptStream(
         handleFuture,
         "Failed to recreate Arrow stream: null handle returned",
-        handle -> {
-          ZerobusArrowStream newStream =
-              new ZerobusArrowStream(
-                  handle,
-                  closedStream.getTableName(),
-                  closedStream.getOptions(),
-                  closedStream.getSchemaIpc(),
-                  closedStream.getClientId(),
-                  closedStream.getClientSecret(),
-                  closedStream.getHeadersProvider());
-
+        handle ->
+            new ZerobusArrowStream(
+                handle,
+                closedStream.getTableName(),
+                closedStream.getOptions(),
+                closedStream.getSchemaIpc(),
+                closedStream.getClientId(),
+                closedStream.getClientSecret(),
+                closedStream.getHeadersProvider()),
+        newStream -> {
           boolean replaySucceeded = false;
           try {
             for (byte[] batchIpc : unackedBatches) {
@@ -1125,9 +1119,8 @@ public class ZerobusSdk implements AutoCloseable {
               newStream.discardFailedRecreation();
             }
           }
-
-          return newStream;
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -1186,15 +1179,14 @@ public class ZerobusSdk implements AutoCloseable {
     return adoptStream(
         handleFuture,
         "Failed to recreate stream: null handle returned",
-        handle -> {
-          ZerobusStream<RecordType> newStream =
-              new ZerobusStream<>(
-                  handle,
-                  tableProperties,
-                  closedStream.getOptions(),
-                  closedStream.getClientId(),
-                  closedStream.getClientSecret());
-
+        handle ->
+            new ZerobusStream<>(
+                handle,
+                tableProperties,
+                closedStream.getOptions(),
+                closedStream.getClientId(),
+                closedStream.getClientSecret()),
+        newStream -> {
           // Re-ingest unacked records as raw bytes
           boolean replaySucceeded = false;
           try {
@@ -1210,9 +1202,8 @@ public class ZerobusSdk implements AutoCloseable {
               newStream.discardFailedRecreation();
             }
           }
-
-          return newStream;
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -1239,6 +1230,25 @@ public class ZerobusSdk implements AutoCloseable {
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
       CompletableFuture<Long> handleFuture, String nullHandleMessage, Function<Long, T> wrap) {
+    return adoptStream(handleFuture, nullHandleMessage, wrap, null, null);
+  }
+
+  /**
+   * Like {@link #adoptStream(CompletableFuture, String, Function)}, for a recreate: {@code replay}
+   * re-ingests the old stream's records into the new one before the future completes.
+   *
+   * <p>If the returned future is already complete when the stream opens, the replay does not run
+   * and {@code discard} destroys the stream without a flush. Otherwise a later {@code
+   * recreateStream} of the same closed stream replays its records again, and each record is written
+   * twice. A cancel that arrives during the replay cannot stop it: those records are flushed, then
+   * the stream is closed.
+   */
+  static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
+      CompletableFuture<Long> handleFuture,
+      String nullHandleMessage,
+      Function<Long, T> wrap,
+      Consumer<T> replay,
+      Consumer<T> discard) {
     CompletableFuture<T> result = new CompletableFuture<>();
     handleFuture.whenComplete(
         (handle, error) -> {
@@ -1257,6 +1267,18 @@ public class ZerobusSdk implements AutoCloseable {
           } catch (Throwable t) {
             result.completeExceptionally(asCompletionException(t));
             return;
+          }
+          if (replay != null) {
+            if (result.isDone()) {
+              discard.accept(stream);
+              return;
+            }
+            try {
+              replay.accept(stream);
+            } catch (Throwable t) {
+              result.completeExceptionally(asCompletionException(t));
+              return;
+            }
           }
           if (!result.complete(stream)) {
             try {
