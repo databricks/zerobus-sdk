@@ -1164,9 +1164,8 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
         // built; checking it here too keeps the rejection before any async work and
         // names the TS property. Like the core, only this check trims: the token is
         // sent as given.
-        // The stream helper's "token must be a string" text does not name the
-        // TS property, so a non-string token gets the same text as an empty one.
-        let token = personal_access_token_from_js(token).map_err(|e| {
+        // A non-string token gets the same property-specific text as an empty one.
+        let token = secret_string_from_js(token, "token").map_err(|e| {
             Error::new(
                 e.status,
                 "auth.personalAccessToken must be a non-empty string".to_string(),
@@ -1190,19 +1189,15 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     unreachable!("exactly one auth variant was set")
 }
 
-/// Reads one unary OAuth credential. napi's own `String` conversion echoes a
-/// non-string value in its error, so the type is checked here; a non-string
-/// value gets the same fixed text as an empty one, which names only the field.
+/// Reads one unary OAuth credential without echoing a non-string value.
 // napi::Error is large; the napi entry points return it as is.
 #[allow(clippy::result_large_err)]
 fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
-    let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
-    if value.get_type()? != ValueType::String {
-        return Err(invalid());
-    }
-    let value = JsString::from_unknown(value)?.into_utf8()?.into_owned()?;
+    let value = secret_string_from_js(value, field)?;
     if value.is_empty() {
-        return Err(invalid());
+        return Err(Error::from_reason(format!(
+            "{field} must be a non-empty string"
+        )));
     }
     Ok(value)
 }
@@ -1546,8 +1541,10 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and optional schema
-    /// * `client_id` - OAuth 2.0 client ID (ignored if headers_provider is provided)
-    /// * `client_secret` - OAuth 2.0 client secret (ignored if headers_provider is provided)
+    /// * `client_id` - OAuth client ID (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret (ignored if headers_provider is provided).
+    ///   Must be a string even with a headers provider, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
     /// * `headers_provider` - Optional custom headers provider for authentication.
     ///   If not provided, uses OAuth with client_id and client_secret.
@@ -1901,7 +1898,7 @@ impl ZerobusSdk {
         #[napi(ts_arg_type = "string")] token: Unknown,
         options: Option<StreamConfigurationOptions>,
     ) -> Result<JsObject> {
-        let token = personal_access_token_from_js(token)?;
+        let token = secret_string_from_js(token, "token")?;
         let request = StreamRequest::new(table_properties, options)?;
         let sdk = self.inner.clone();
 
@@ -2109,12 +2106,6 @@ fn secret_string_from_js(value: Unknown, name: &str) -> Result<String> {
         ));
     }
     JsString::from_unknown(value)?.into_utf8()?.into_owned()
-}
-
-/// Reads the token argument of `createStreamWithPersonalAccessToken`.
-#[cfg(feature = "pat-auth")]
-fn personal_access_token_from_js(token: Unknown) -> Result<String> {
-    secret_string_from_js(token, "token")
 }
 
 /// Helper function to decode base64 strings.
@@ -2637,8 +2628,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and Arrow schema
-    /// * `client_id` - OAuth 2.0 client ID
-    /// * `client_secret` - OAuth 2.0 client secret
+    /// * `client_id` - OAuth client ID. Must be a string, or rejects with `clientId must be a string` without the value.
+    /// * `client_secret` - OAuth client secret. Must be a string, or rejects with `clientSecret must be a string` without the value.
     /// * `options` - Optional stream configuration
     ///
     /// # Returns

@@ -197,7 +197,7 @@ class OAuthToken {
 }
 
 async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
-  // The native conversion error would echo a non-string secret; name only the argument.
+  // Match the message and code in secret_string_from_js in src/lib.rs; never echo the value.
   for (const [name, value] of [['clientId', clientId], ['clientSecret', clientSecret]]) {
     if (typeof value !== 'string') {
       const error = new Error(`${name} must be a string`);

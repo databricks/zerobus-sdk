@@ -65,6 +65,8 @@ type ArrowSupport<T> = T extends { createArrowStream: (...args: infer A) => infe
          * Creates an Arrow Flight stream using `ArrowTableProperties` with `schemaFields`, or
          * `ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
          * `arrowSchema` requires apache-arrow. Batches must have the same schema as the stream.
+         * `clientId` and `clientSecret` must be strings. Otherwise, the call rejects with
+         * `<name> must be a string`, without the value.
          */
         createArrowStream(tableProperties: ArrowTableProperties | ArrowSchemaTableProperties, ...args: Rest): R
       }
@@ -81,6 +83,8 @@ declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusS
  */
 export interface ZerobusSdkError extends Error {
   isRetryable?: boolean
+  /** Set for argument errors, for example `StringExpected` when an argument is not a string. */
+  code?: string
 }
 
 /**
@@ -164,6 +168,10 @@ export interface UnaryHeadersProvider {
  * built with Arrow support.
  */
 export declare class ZerobusSdk extends SdkBase {
+  /**
+   * `clientId` and `clientSecret` must be strings, even with a headers provider. Otherwise,
+   * the call rejects with `<name> must be a string`, without the value.
+   */
   createStream(tableProperties: TableProperties, clientId: string, clientSecret: string, options?: StreamConfigurationOptions | undefined | null, headersProvider?: JsHeadersProvider | undefined | null): Promise<ZerobusStream>
   /**
    * Creates a stream authenticated with a Databricks personal access token (PAT).
@@ -264,6 +272,8 @@ export declare class OAuthToken {
 /**
  * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
  * client's SASL/OAUTHBEARER. Every call mints a new token.
+ * @param clientId - Must be a string, or rejects with `clientId must be a string` without the value.
+ * @param clientSecret - Must be a string, or rejects with `clientSecret must be a string` without the value.
  */
 export declare function getToken(workspaceUrl: string, tableName: string, clientId: string, clientSecret: string, workspaceId: string): Promise<OAuthToken>
 
