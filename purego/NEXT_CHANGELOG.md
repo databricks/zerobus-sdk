@@ -35,9 +35,9 @@
 
 - `SDK.Close` now flushes every open stream, as `Stream.Close` does, before it
   tears the streams down, and returns the flush errors of all streams joined.
-  Previously it stopped the streams without a flush and returned `nil`, so
-  records that were not yet acknowledged were lost unless the caller read them
-  from each stream. It can now take up to the longest stream flush timeout
+  Previously it stopped the streams without a flush and returned only teardown
+  errors, so records that were not yet acknowledged were lost unless the caller
+  read them from each stream. It can now take up to the longest stream flush timeout
   (`WithFlushTimeout`, default 5 minutes) plus about 1 s of teardown instead of
   returning at once. A second or concurrent `SDK.Close` now returns the result
   of the first; previously it returned `nil` at once. Migration: to keep the
