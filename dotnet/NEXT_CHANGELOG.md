@@ -72,6 +72,13 @@
   that use only JSON or protobuf streams. A project that references Apache.Arrow
   directly at a lower version fails restore with NU1605. Migration: raise the
   direct Apache.Arrow reference to 18.0.0 or later.
+- The main package now depends on Microsoft.Extensions.Logging.Abstractions 8.0.3
+  or later, which brings Microsoft.Extensions.DependencyInjection.Abstractions
+  8.0.2 or later. A project that references either package directly at a lower
+  version fails restore with NU1605. Migration: raise the direct
+  Microsoft.Extensions.Logging.Abstractions reference to 8.0.3 or later and the
+  direct Microsoft.Extensions.DependencyInjection.Abstractions reference to 8.0.2
+  or later.
 - Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
   non-retryable. Stream creation fails after one attempt and a lost stream is
   not reconnected when the server answers with `FailedPrecondition` ("the system
@@ -101,16 +108,6 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. Migration: to keep the
   total retry window close to the previous one, lower `RecoveryRetries`.
-- Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
-  above 576,460,752,303,423,487 on a 64-bit process (from 268,435,456 to
-  4,294,967,295 on a 32-bit process) now makes stream creation throw a
-  non-retryable `ZerobusException`. Before, on a 64-bit process a value up to
-  1,152,921,504,606,846,975 crashed the process, and a larger one made the async
-  creates never complete and the sync creates throw a generic panic
-  `ZerobusException`. A value below the maximum whose memory cannot be
-  reserved also makes stream creation throw a non-retryable `ZerobusException`; on
-  Linux, the OS can still kill the process later if it overcommits memory.
-  Migration: set `MaxInflightRequests` at or below the maximum for the process.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
@@ -246,7 +243,8 @@
   dependency on Microsoft.Extensions.Logging.Abstractions 8.0.3 or later, which
   brings Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2 or later.
   Apps on older versions move up. A project that references either package
-  directly at a lower version must raise it, or restore fails with NU1605.
+  directly at a lower version must raise it, or restore fails with NU1605; see
+  Breaking Changes.
 - Configure up to n first-open retries independently of reconnect retries. Unset
   preserves existing behavior; zero fails fast. `RecreateStream` is also a first
   open and uses the stream's saved retry options. Before this option, turning off
@@ -410,6 +408,15 @@
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
   throw a retryable timeout `ZerobusException` for an offset that the server
   acknowledged just before the timeout, so a retry does not write the record twice.
+- Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
+  above 576,460,752,303,423,487 on a 64-bit process (from 268,435,456 to
+  4,294,967,295 on a 32-bit process) now makes stream creation throw a
+  non-retryable `ZerobusException`. Before, on a 64-bit process a value up to
+  1,152,921,504,606,846,975 crashed the process, and a larger one made the async
+  creates never complete and the sync creates throw a generic panic
+  `ZerobusException`. A value below the maximum whose memory cannot be
+  reserved also makes stream creation throw a non-retryable `ZerobusException`; on
+  Linux, the OS can still kill the process later if it overcommits memory.
 - When a stream creation or recovery attempt times out on a connection that had
   already opened a stream before the attempt started, the next attempt now uses a
   new connection. Previously every retry reused the same connection, so when a
