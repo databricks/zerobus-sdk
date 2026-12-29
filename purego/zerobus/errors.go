@@ -10,6 +10,11 @@ import (
 // It wraps the underlying cause and reports whether reconnecting or retrying
 // the operation could succeed.
 //
+// For stream open, unary attempt, and stream acknowledgment timeouts,
+// status.Code reports codes.DeadlineExceeded. It also reports that code when a
+// Flush, WaitForOffset, or Close wait deadline expires. Wait deadline errors
+// are not retryable; use Retryable to check the error's classification.
+//
 // Not every error returned by the SDK is an *Error; wrapped standard-library
 // and context errors also flow through. Use errors.As to test for it, or the
 // package-level Retryable helper, which handles both cases:

@@ -719,7 +719,11 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
 	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
 	defer cancel()
-	return cs.wm.waitFor(boundedCtx, offset)
+	err := cs.wm.waitFor(boundedCtx, offset)
+	if err == context.DeadlineExceeded {
+		return &deadlineExceeded{cause: err}
+	}
+	return err
 }
 
 // GetUnackedBatches returns records that were ingested but never acknowledged,
@@ -1739,9 +1743,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			if cs.buf.inFlight() == 0 {
 				continue
 			}
-			handleTerminal(fmt.Errorf(
+			handleTerminal(&deadlineExceeded{cause: fmt.Errorf(
 				"stream: no ack from server for %s", cs.cfg.LackOfAckTimeout,
-			))
+			)})
 			return
 		case <-pauseC:
 			pauseTimer = nil

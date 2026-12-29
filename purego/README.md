@@ -367,6 +367,11 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 }
 ```
 
+For stream open, unary attempt, and stream acknowledgment timeouts,
+`status.Code(err)` reports `codes.DeadlineExceeded`. It also reports this code
+when the flush, offset wait, or close wait deadline expires. Those wait deadline
+errors remain non-retryable; use `Retryable(err)` to check each error.
+
 ## Recovery
 
 Streams reconnect automatically on recoverable failures (default 4 retries).

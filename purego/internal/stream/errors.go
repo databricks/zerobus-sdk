@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
@@ -67,3 +70,17 @@ func (e *openBudgetExceeded) Error() string {
 func (e *openBudgetExceeded) Unwrap() error { return e.cause }
 
 func (*openBudgetExceeded) IsRetryable() bool { return true }
+
+func (e *openBudgetExceeded) GRPCStatus() *status.Status {
+	return status.New(codes.DeadlineExceeded, e.Error())
+}
+
+// deadlineExceeded preserves the original error and retry classification while
+// exposing an SDK wait or acknowledgement timeout as a gRPC deadline.
+type deadlineExceeded struct{ cause error }
+
+func (e *deadlineExceeded) Error() string { return e.cause.Error() }
+func (e *deadlineExceeded) Unwrap() error { return e.cause }
+func (e *deadlineExceeded) GRPCStatus() *status.Status {
+	return status.New(codes.DeadlineExceeded, e.Error())
+}
