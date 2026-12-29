@@ -11,7 +11,6 @@ package auth
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"strings"
 	"sync"
@@ -124,6 +123,16 @@ func bearerHeaders(token, tableName string) map[string]string {
 	}
 }
 
+// nonRetryableError is an error that stream recovery does not retry.
+type nonRetryableError struct{ msg string }
+
+func (e *nonRetryableError) Error() string   { return e.msg }
+func (*nonRetryableError) IsRetryable() bool { return false }
+
+// errEmptyStaticHeaders is returned by a StaticHeadersProvider with no headers.
+// A retry cannot fix it, so the stream fails at once with this error.
+var errEmptyStaticHeaders = &nonRetryableError{msg: "auth: static headers are empty"}
+
 // StaticHeadersProvider returns a fixed header set.
 type StaticHeadersProvider struct {
 	headers map[string]string
@@ -142,7 +151,7 @@ func NewStaticHeadersProvider(headers map[string]string) *StaticHeadersProvider 
 // GetHeaders returns a copy of the configured headers.
 func (p *StaticHeadersProvider) GetHeaders(_ context.Context, _ string) (map[string]string, error) {
 	if len(p.headers) == 0 {
-		return nil, fmt.Errorf("auth: static headers are empty")
+		return nil, errEmptyStaticHeaders
 	}
 	out := make(map[string]string, len(p.headers))
 	maps.Copy(out, p.headers)

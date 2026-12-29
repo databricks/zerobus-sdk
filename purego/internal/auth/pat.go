@@ -38,12 +38,6 @@ var errNoPersonalAccessToken = &nonRetryableError{
 	msg: "auth: personal access token provider has no token; create it with NewPersonalAccessTokenHeadersProvider",
 }
 
-// nonRetryableError is an error that stream recovery does not retry.
-type nonRetryableError struct{ msg string }
-
-func (e *nonRetryableError) Error() string   { return e.msg }
-func (*nonRetryableError) IsRetryable() bool { return false }
-
 // NewPersonalAccessTokenHeadersProvider returns a provider that sends token.
 // Surrounding whitespace is trimmed. It rejects an empty or whitespace-only
 // token, and one containing control or non-ASCII characters (which gRPC cannot

@@ -3,6 +3,7 @@ package zerobus_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,5 +81,25 @@ func TestCreateStreamOpenMode(t *testing.T) {
 			}
 			defer st.Close()
 		})
+	}
+}
+
+// A static headers provider with no headers can never open a stream. Creation
+// must return that error, not retry it until the context deadline.
+func TestCreateStreamReportsEmptyStaticHeaders(t *testing.T) {
+	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{}), "https://example.com", "https://example.com")
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithAuth(ctx, "main.sales.orders",
+		zerobus.Headers(zerobus.NewStaticHeadersProvider(nil)), zerobus.WithJSON())
+	if st != nil {
+		defer st.Close()
+	}
+	if st != nil || err == nil || zerobus.Retryable(err) {
+		t.Fatalf("CreateStreamWithAuth = (%v, %v), want non-retryable error", st, err)
+	}
+	if !strings.Contains(err.Error(), "auth: static headers are empty") {
+		t.Errorf("error = %q, want the empty static headers error", err)
 	}
 }
