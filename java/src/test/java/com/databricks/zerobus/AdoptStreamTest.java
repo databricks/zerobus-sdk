@@ -219,6 +219,33 @@ class AdoptStreamTest {
   }
 
   @Test
+  void leavesCancelledRecreateCancelledWhenReplayFailsAfterTheCancel() {
+    // The caller's future is already complete, so the failure can only be logged; the stream is
+    // not closed, since the replay discards its own stream.
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicReference<CompletableFuture<FakeStream>> result = new AtomicReference<>();
+    AtomicInteger discards = new AtomicInteger();
+    FakeStream[] built = new FakeStream[1];
+    result.set(
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "t",
+            "null handle",
+            h -> built[0] = new FakeStream(h),
+            stream -> {
+              result.get().cancel(false);
+              throw new RuntimeException("Failed to re-ingest unacked records");
+            },
+            stream -> discards.incrementAndGet()));
+
+    handleFuture.complete(7L);
+
+    assertTrue(result.get().isCancelled());
+    assertEquals(0, discards.get());
+    assertEquals(0, built[0].closes.get());
+  }
+
+  @Test
   void rejectsNullHandleWithoutWrapping() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     AtomicInteger wraps = new AtomicInteger();

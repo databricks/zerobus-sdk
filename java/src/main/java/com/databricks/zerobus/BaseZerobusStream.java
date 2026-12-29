@@ -254,7 +254,10 @@ abstract class BaseZerobusStream implements AutoCloseable {
     return getCachedUnackedRecords();
   }
 
-  /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */
+  /**
+   * Destroys a replacement stream whose recovery replay failed, or was skipped because the caller's
+   * future was already complete, without flushing it.
+   */
   final void discardFailedRecreation() {
     long handle = nativeHandle;
     if (handle != 0) {

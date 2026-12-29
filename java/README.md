@@ -1599,12 +1599,12 @@ Creates a new JSON ingestion stream with custom configuration. No Protocol Buffe
 ```java
 CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream)
 ```
-Recreates a Proto stream from a closed stream, re-ingesting unacknowledged records and flushing.
+Recreates a Proto stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
 
 ```java
 CompletableFuture<ZerobusJsonStream> recreateStream(ZerobusJsonStream closedStream)
 ```
-Recreates a JSON stream from a closed stream, re-ingesting unacknowledged records and flushing.
+Recreates a JSON stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
 
 ```java
 CompletableFuture<ZerobusArrowStream> createArrowStream(
@@ -1630,7 +1630,7 @@ Same as above with custom configuration. _Deprecated — use [`streamBuilder()`]
 ```java
 CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream closedStream)
 ```
-Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
+Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
 
 ```java
 static OAuthToken getToken(
