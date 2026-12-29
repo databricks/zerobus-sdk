@@ -684,7 +684,9 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel}) before the new stream
-   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice. Once
+   * the new stream has opened, completing the returned future does not stop the replay: the source
+   * stream then counts as recreated and no stream comes back, so create a new stream.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -960,7 +962,9 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel}) before the new stream
-   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice. Once
+   * the new stream has opened, completing the returned future does not stop the replay: the source
+   * stream then counts as recreated and no stream comes back, so create a new stream.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1068,7 +1072,9 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel}) before the new stream
-   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice. Once
+   * the new stream has opened, completing the returned future does not stop the replay: the source
+   * stream then counts as recreated and no stream comes back, so create a new stream.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1174,7 +1180,9 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel}) before the new stream
-   * opens. A failed replay may already have re-sent batches, so a retry can write them twice.
+   * opens. A failed replay may already have re-sent batches, so a retry can write them twice. Once
+   * the new stream has opened, completing the returned future does not stop the replay: the source
+   * stream then counts as recreated and no stream comes back, so create a new stream.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1278,7 +1286,9 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
    * caller completes the returned future (for example with {@code cancel}) before the new stream
-   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice. Once
+   * the new stream has opened, completing the returned future does not stop the replay: the source
+   * stream then counts as recreated and no stream comes back, so create a new stream.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type

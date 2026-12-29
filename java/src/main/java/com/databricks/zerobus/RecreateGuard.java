@@ -2,7 +2,7 @@ package com.databricks.zerobus;
 
 import java.util.concurrent.CompletableFuture;
 
-/** Prevents more than one replay from the same source stream. */
+/** Allows one replay at a time from a source stream, and none after a replay succeeds. */
 final class RecreateGuard {
 
   static final String IN_PROGRESS_MESSAGE =

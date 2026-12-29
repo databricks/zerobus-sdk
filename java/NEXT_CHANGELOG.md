@@ -16,7 +16,9 @@
   unacknowledged records again, so they were written twice. A recreate whose new
   stream fails to open or to take the replay, or whose returned future is completed
   (for example cancelled) before the new stream opens, can be retried; a failed
-  replay may already have re-sent records, so a retry can write them twice.
+  replay may already have re-sent records, so a retry can write them twice. Once the new
+  stream has opened, completing the returned future does not stop the replay: the source
+  stream then counts as recreated and no stream comes back, so create a new stream.
 
   Migration: recreate the stream that the recreate returned instead of the original
   stream again.
