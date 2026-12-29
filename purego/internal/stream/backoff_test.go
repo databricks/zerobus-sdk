@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 // errWithRetryInfo returns a gRPC error with the given code and a RetryInfo detail.
@@ -89,6 +91,19 @@ func TestRetryDelayHonorsRetryAfterHint(t *testing.T) {
 		got := retryDelay(2*time.Second, err)
 		if got < 60*time.Second || got >= 120*time.Second {
 			t.Fatalf("retryDelay with a 60s Retry-After = %v, want [60s, 120s)", got)
+		}
+	}
+}
+
+// A hint from a custom headers provider is not parsed by the SDK, so it is
+// capped where it is read.
+func TestRetryDelayCapsALongRetryAfterHint(t *testing.T) {
+	err := fmt.Errorf("open: %w", retryAfterError{delay: time.Hour})
+	for range 200 {
+		got := retryDelay(time.Millisecond, err)
+		if got < authctx.MaxRetryAfter || got >= 2*authctx.MaxRetryAfter {
+			t.Fatalf("retryDelay with a 1h hint = %v, want [%v, %v)",
+				got, authctx.MaxRetryAfter, 2*authctx.MaxRetryAfter)
 		}
 	}
 }

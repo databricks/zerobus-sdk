@@ -276,9 +276,10 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 //     terminal ones (InvalidArgument, Unauthenticated, PermissionDenied,
 //     OutOfRange, Unimplemented, NotFound, FailedPrecondition). A server
 //     Canceled or Unknown status is temporary.
-//  5. a lost connection is temporary: io.EOF, io.ErrUnexpectedEOF, a net.Error
-//     or a connection reset, abort, broken pipe or refusal. gRPC reports a
-//     broken stream to Send as io.EOF.
+//  5. a lost connection is temporary: io.EOF, io.ErrUnexpectedEOF, a
+//     connection reset, abort, broken pipe or refusal, a network timeout or a
+//     failed connection (*net.OpError). gRPC reports a broken stream to Send
+//     as io.EOF. Another net.Error, such as a raw errno, is permanent.
 //
 // Everything else is permanent. This covers an invalid header from the headers
 // provider, ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type,
@@ -313,8 +314,15 @@ func isRetryable(err error) bool {
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) {
 		return true
 	}
+	// A network timeout or a failed connection is temporary. Any other
+	// net.Error is not: a raw syscall.Errno (ENOENT, EINVAL), a DNS miss or an
+	// address that does not parse is a config error.
 	var netErr net.Error
-	return errors.As(err, &netErr)
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
 }
 
 // deniesRetry reports whether err already classifies itself as permanently

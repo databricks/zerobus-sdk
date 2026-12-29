@@ -385,7 +385,7 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 	}
 	// A 408 or 429 doesn't use its body: don't read or drain it, so a body that
 	// stalls can't delay the Retry-After hint.
-	if isRetryAfterStatus(resp.StatusCode) {
+	if authctx.IsRetryAfterStatus(resp.StatusCode) {
 		retryAfter := authctx.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
 		_ = resp.Body.Close()
 		return fetchedToken{}, &TokenError{
@@ -590,13 +590,7 @@ func markCallerCancellation(ctx context.Context, err error) {
 // suppressing when a cached token can be served: 5xx, 408 and 429. Every other
 // 4xx is non-retryable.
 func isRetryableStatus(code int) bool {
-	return code >= 500 || isRetryAfterStatus(code)
-}
-
-// isRetryAfterStatus reports whether a response may carry a Retry-After hint
-// that the SDK honors.
-func isRetryAfterStatus(code int) bool {
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
+	return code >= 500 || authctx.IsRetryAfterStatus(code)
 }
 
 func classifyHTTPError(resp *http.Response) error {

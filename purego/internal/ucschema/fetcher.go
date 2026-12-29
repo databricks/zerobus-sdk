@@ -145,7 +145,7 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 	}
 	defer func() {
 		// A 408 or 429 isn't read, so a stalled body can't delay its Retry-After hint.
-		if !isRetryAfterStatus(resp.StatusCode) {
+		if !authctx.IsRetryAfterStatus(resp.StatusCode) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxSchemaResponseBytes))
 		}
 		_ = resp.Body.Close()
@@ -221,7 +221,7 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 		}
 	}
 	defer func() {
-		if !isRetryAfterStatus(resp.StatusCode) {
+		if !authctx.IsRetryAfterStatus(resp.StatusCode) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainResponseBytes))
 		}
 		_ = resp.Body.Close()
@@ -263,7 +263,7 @@ func (f *Fetcher) doNoRedirect(req *http.Request) (*http.Response, error) {
 }
 
 func classifyHTTPError(op string, resp *http.Response) error {
-	if isRetryAfterStatus(resp.StatusCode) {
+	if authctx.IsRetryAfterStatus(resp.StatusCode) {
 		return &FetchError{
 			op:         op,
 			msg:        fmt.Sprintf("%s HTTP %d", op, resp.StatusCode),
@@ -282,12 +282,6 @@ func classifyHTTPError(op string, resp *http.Response) error {
 		msg:       msg,
 		retryable: resp.StatusCode >= 500,
 	}
-}
-
-// isRetryAfterStatus reports whether a response is temporary and may carry a
-// Retry-After hint that the SDK honors.
-func isRetryAfterStatus(code int) bool {
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
 }
 
 type responseReadError struct{ cause error }

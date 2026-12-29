@@ -9,6 +9,8 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 )
 
 // RetryDelay returns the stream retry delay for use by other internal clients.
@@ -48,8 +50,10 @@ type retryAfterHinter interface{ RetryAfter() time.Duration }
 func serverRetryDelay(err error) (time.Duration, bool) {
 	var hinter retryAfterHinter
 	if errors.As(err, &hinter) {
+		// Cap the hint here, not only in the parser: a custom headers provider
+		// can return any wait.
 		if d := hinter.RetryAfter(); d > 0 {
-			return d, true
+			return min(d, authctx.MaxRetryAfter), true
 		}
 	}
 	st, ok := status.FromError(err)

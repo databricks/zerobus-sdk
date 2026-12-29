@@ -11,6 +11,13 @@ import (
 // so a server that asks for hours delays one retry by at most this long.
 const MaxRetryAfter = 60 * time.Second
 
+// IsRetryAfterStatus reports whether an HTTP status is one whose Retry-After
+// hint the SDK honors: 408 Request Timeout or 429 Too Many Requests. Both are
+// temporary.
+func IsRetryAfterStatus(code int) bool {
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
+}
+
 // ParseRetryAfter reads a Retry-After header value, either delta-seconds or an
 // HTTP-date measured from now. A date is rounded up to whole seconds. A wait above
 // MaxRetryAfter is capped, including a number too large to parse. It returns zero,

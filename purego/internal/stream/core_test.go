@@ -1436,6 +1436,14 @@ func TestCoreStreamGetUnackedWithoutCallback(t *testing.T) {
 	}
 }
 
+// timeoutNetError is a net.Error that reports a timeout, like a dial or read
+// deadline in the net package.
+type timeoutNetError struct{}
+
+func (timeoutNetError) Error() string   { return "i/o timeout" }
+func (timeoutNetError) Timeout() bool   { return true }
+func (timeoutNetError) Temporary() bool { return true }
+
 func TestIsRetryable(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1467,6 +1475,14 @@ func TestIsRetryable(t *testing.T) {
 		{name: "unexpected stream end", err: fmt.Errorf("recv: %w", io.ErrUnexpectedEOF), want: true},
 		{name: "network error", err: &net.OpError{Op: "read", Err: syscall.ECONNRESET}, want: true},
 		{name: "connection reset", err: fmt.Errorf("write: %w", syscall.ECONNRESET), want: true},
+		{name: "connection abort", err: fmt.Errorf("write: %w", syscall.ECONNABORTED), want: true},
+		{name: "broken pipe", err: fmt.Errorf("write: %w", syscall.EPIPE), want: true},
+		{name: "failed dial", err: &net.OpError{Op: "dial", Err: errors.New("no route to host")}, want: true},
+		{name: "network timeout", err: fmt.Errorf("read: %w", timeoutNetError{}), want: true},
+		// A net.Error that is neither a timeout nor a failed connection is a
+		// config error. A raw syscall.Errno satisfies net.Error.
+		{name: "raw errno", err: fmt.Errorf("open token file: %w", syscall.ENOENT), want: false},
+		{name: "bad address", err: &net.AddrError{Err: "missing port", Addr: "host"}, want: false},
 		{name: "status unknown", err: status.Error(codes.Unknown, "server"), want: true},
 		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", ErrPayloadTooLarge), want: false},
 		{name: "offset exhausted", err: ErrOffsetExhausted, want: false},
