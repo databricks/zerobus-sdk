@@ -153,8 +153,8 @@ public abstract class StreamAuth
     /// blocks that thread until the task ends. The SDK passes
     /// <see cref="CancellationToken.None"/>: it cannot cancel the call, so set an
     /// IdP request timeout. The same rules as for
-    /// <see cref="Federated(Func{string})"/> apply. An exception or a faulted task
-    /// is retryable unless it is a <see cref="ZerobusException"/> with
+    /// <see cref="Federated(Func{string})"/> apply. An exception, or a faulted or
+    /// canceled task, is retryable unless it is a <see cref="ZerobusException"/> with
     /// <see cref="ZerobusException.IsRetryable"/> false. A null task, a null or
     /// empty result, or one with a NUL character, is a non-retryable error.
     /// </param>

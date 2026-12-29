@@ -301,6 +301,23 @@ public class IdpTokenBridgeTests
         }
     }
 
+    // An HttpClient timeout ends the task as canceled; it is retryable like any other exception.
+    [Test]
+    public void NativeCallback_AsyncCanceledTask_ReturnsRetryableError()
+    {
+        var result = InvokeCallback(AsyncSupplier(_ => Task.FromCanceled<string>(new CancellationToken(true))));
+        try
+        {
+            Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(result.IsRetryable, Is.EqualTo((byte)1));
+        }
+        finally
+        {
+            FreeResult(result);
+        }
+    }
+
     [Test]
     public void NativeCallback_AsyncSupplier_ClearsAndRestoresSynchronizationContext()
     {

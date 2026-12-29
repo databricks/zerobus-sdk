@@ -527,8 +527,9 @@
   creates take `TableProperties`, including the descriptor for protobuf.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
-  `StreamAuth.Federated(idpTokenSupplier, clientId)`, each with a
-  `Func<string>` and a `Func<CancellationToken, Task<string>>` supplier.
+  `StreamAuth.Federated(idpTokenSupplier, clientId)`. Both `Federated`
+  overloads take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
+  supplier.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
