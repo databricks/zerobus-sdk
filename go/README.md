@@ -1640,7 +1640,7 @@ Waits for the server to acknowledge that a specific record has been durably writ
 - To implement checkpoint-based processing (wait for batches at certain intervals)
 - When you need explicit confirmation before marking work as complete
 
-Unlike `Flush()` which waits for all pending records, this waits only for a specific offset, allowing more granular control.
+Unlike `Flush()`, which waits for every queued record, this waits only for a specific offset, allowing more granular control.
 
 > Use `WaitForOffset()` when a specific record must be confirmed before
 > continuing; acks are ordered, so waiting on the last offset of a group confirms
@@ -1721,7 +1721,7 @@ offset, err := ack.Await()  // Blocks until the server acknowledges
 func (st *ZerobusStream) Flush() error
 ```
 
-Waits for the server to acknowledge all records that have been sent. This ensures that all pending records are durably written before continuing. Blocks until all in-flight records receive confirmation from the server.
+Waits for the server to acknowledge every record that is already queued. This ensures that those records are durably written before continuing. A record from `IngestRecordNowait` or `IngestRecordsNowait` is covered only if its background task has already queued it, and nothing reports when that happens.
 
 **When to use:**
 - Before closing a stream to ensure no data is lost
@@ -1748,10 +1748,10 @@ log.Println("All 1000 records confirmed by server")
 func (st *ZerobusStream) Close() error
 ```
 
-Gracefully shuts down the stream, first waiting for all pending records to be acknowledged, then releasing resources. Always call this when done with a stream to avoid data loss.
+Gracefully shuts down the stream, first waiting for every record that is already queued to be acknowledged, then releasing resources. Always call this when done with a stream to avoid data loss. Like `Flush()`, it can miss a record from `IngestRecordNowait` or `IngestRecordsNowait` that its background task has not queued yet.
 
 **What happens:**
-1. Waits for all pending records to be acknowledged (like calling `Flush()`)
+1. Waits for every record that is already queued to be acknowledged (like calling `Flush()`)
 2. Closes the connection to the server
 3. Frees SDK resources
 
