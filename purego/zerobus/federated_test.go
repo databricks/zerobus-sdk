@@ -2,6 +2,7 @@ package zerobus_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -197,6 +198,64 @@ func TestFederatedTokenCacheOptions(t *testing.T) {
 				t.Fatalf("token requests = %d, supplier calls = %d, want %d", got, supplied.Load(), tc.want)
 			}
 		})
+	}
+}
+
+// jwtWithExp returns an unsigned JWT whose exp claim is exp.
+func jwtWithExp(exp time.Time) string {
+	payload, _ := json.Marshal(map[string]any{"exp": exp.Unix()})
+	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+}
+
+// The exchanged token is cached no longer than its subject JWT is valid. The
+// server reports a one-hour expires_in, but the subject expires in 10 minutes,
+// so the default 5-minute refresh buffer starts a new exchange at minute 5.
+func TestFederatedTokenCappedToSubjectExpiry(t *testing.T) {
+	var offset atomic.Int64
+	clock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+	// Each exchange gets a subject that expires 10 minutes after the cache clock.
+	supplier := func(context.Context) (string, error) {
+		return jwtWithExp(clock().Add(10 * time.Minute)), nil
+	}
+	sdk, exchange := newFederatedSDK(t, &unaryServer{}, zerobus.WithTokenCacheClock(clock))
+	a := zerobus.Federated(supplier)
+	for _, step := range []struct {
+		at   time.Duration
+		want int
+	}{
+		{0, 1},
+		{4 * time.Minute, 1},
+		{6 * time.Minute, 2},
+	} {
+		offset.Store(int64(step.at))
+		if err := ingestUnary(t, sdk, "main.sales.orders", a); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(exchange.requests()); got != step.want {
+			t.Fatalf("at %v: token requests = %d, want %d", step.at, got, step.want)
+		}
+	}
+}
+
+// A subject that has already expired gives no usable token. The SDK exchanges
+// again with the next subject the supplier returns.
+func TestFederatedExpiredSubjectExchangesAgain(t *testing.T) {
+	var supplied atomic.Int64
+	supplier := func(context.Context) (string, error) {
+		if supplied.Add(1) == 1 {
+			return jwtWithExp(time.Now().Add(-time.Minute)), nil
+		}
+		return jwtWithExp(time.Now().Add(time.Hour)), nil
+	}
+	srv := &unaryServer{}
+	sdk, exchange := newFederatedSDK(t, srv)
+	if err := ingestUnary(t, sdk, "main.sales.orders", zerobus.Federated(supplier)); err != nil {
+		t.Fatal(err)
+	}
+	calls := srv.recordedCalls()
+	if supplied.Load() != 2 || len(exchange.requests()) != 2 || len(calls) != 1 || calls[0].auth != "Bearer db-token-2" {
+		t.Fatalf("supplier calls = %d, token requests = %d, calls = %+v, want a second exchange",
+			supplied.Load(), len(exchange.requests()), calls)
 	}
 }
 

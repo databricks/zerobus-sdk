@@ -2,10 +2,14 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // IDPTokenSupplier returns the current token of an external identity provider.
@@ -67,7 +71,80 @@ func (p *OAuthTokenProvider) exchangeToken(ctx context.Context, tableName string
 	if p.clientID != "" {
 		form.Set("client_id", p.clientID)
 	}
-	return p.requestToken(ctx, form, false)
+	fetched, err := p.requestToken(ctx, form, false)
+	if err != nil {
+		return fetchedToken{}, err
+	}
+	return capToSubjectExpiry(fetched, subjectToken, p.clock())
+}
+
+// clock returns the token cache's clock, so a test clock also governs the
+// subject expiry check.
+func (p *OAuthTokenProvider) clock() time.Time {
+	if p.cache != nil && p.cache.now != nil {
+		return p.cache.now()
+	}
+	return time.Now()
+}
+
+// capToSubjectExpiry caps the exchanged token's lifetime at the subject JWT's
+// remaining life, as the Rust SDK does. The exchanged token inherits the
+// subject's expiry, but expires_in can be longer. A subject that has already
+// expired gives a retryable error, so the token is neither cached nor served.
+// A missing expires_in, or a subject without a readable exp, keeps the server's
+// value.
+func capToSubjectExpiry(fetched fetchedToken, subjectToken string, now time.Time) (fetchedToken, error) {
+	if fetched.expiresIn == nil {
+		return fetched, nil
+	}
+	remaining, ok := subjectRemainingLife(subjectToken, now)
+	if !ok {
+		return fetched, nil
+	}
+	if remaining <= 0 {
+		return fetchedToken{}, newExpiredOnArrivalError()
+	}
+	if remaining < *fetched.expiresIn {
+		fetched.expiresIn = &remaining
+	}
+	return fetched, nil
+}
+
+// maxNumericDate bounds an exp claim before it is converted to a time. It is
+// far beyond any real expiry and still an exact float64 value.
+const maxNumericDate = 1 << 53
+
+// subjectRemainingLife returns how long the subject JWT stays valid, from its
+// exp claim (RFC 7519 NumericDate). It reads the claim without verifying the
+// signature: exp only shortens our own cache TTL, and the server validates the
+// subject during the exchange. It returns zero for an exp in the past, and
+// ok false when the token is not a JWT with a numeric exp.
+func subjectRemainingLife(subjectToken string, now time.Time) (remaining time.Duration, ok bool) {
+	parts := strings.Split(subjectToken, ".")
+	if len(parts) < 2 {
+		return 0, false
+	}
+	// The spec uses unpadded base64url, but some issuers pad the payload.
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.URLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return 0, false
+		}
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return 0, false
+	}
+	// JSON numbers decode as float64. A fractional exp is truncated to whole
+	// seconds, which is far finer than a token TTL needs.
+	exp, isNumber := claims["exp"].(float64)
+	if !isNumber {
+		return 0, false
+	}
+	exp = math.Max(0, math.Min(math.Trunc(exp), maxNumericDate))
+	// time.Time.Sub saturates, so a very distant exp cannot overflow.
+	return time.Unix(int64(exp), 0).Sub(now), true
 }
 
 // callIDPTokenSupplier calls supplier and classifies a failure as a
