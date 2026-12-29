@@ -1647,6 +1647,27 @@ func TestCoreStreamFlushTimeoutRetryability(t *testing.T) {
 	})
 }
 
+// A wait whose flush timeout ran out after the stream failed terminally
+// reports the stream failure, not a bare deadline: the failure is the cause,
+// and it decides whether a retry can help.
+func TestCoreStreamFlushTimeoutAfterTerminalFailureReportsTheFailure(t *testing.T) {
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	// The flush timeout has run out before the wait checks the watermark.
+	cfg.FlushTimeout = time.Nanosecond
+	cs := newCoreForTest(testParams(), cfg, &fakeOpener{openErr: errors.New("open failed")}, nil)
+	t.Cleanup(func() { _ = cs.Close() })
+	waitCondition(t, cs.IsClosed, time.Second)
+
+	err := cs.WaitForOffset(context.Background(), 42)
+	if err == nil || !strings.Contains(err.Error(), "open failed") {
+		t.Fatalf("WaitForOffset error = %v, want the terminal open failure", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForOffset error = %v, want the failure, not the deadline", err)
+	}
+}
+
 // A Retry-After hint on a failed open sets the minimum wait before the next
 // attempt, for the first open and for a reconnect.
 func TestCoreStreamWaitsRetryAfterHint(t *testing.T) {

@@ -720,8 +720,15 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
 	err := cs.wm.waitFor(boundedCtx, offset)
-	if err != nil && errors.Is(err, context.DeadlineExceeded) &&
-		ctx.Err() == nil && cs.terminalErr() == nil &&
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// The flush timeout can run out after the stream failed: report the
+	// failure, which is the real cause.
+	if terminal := cs.terminalErr(); terminal != nil {
+		return terminal
+	}
+	if errors.Is(err, context.DeadlineExceeded) &&
 		errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
 		return &flushTimeoutError{timeout: cs.cfg.FlushTimeout}
 	}
