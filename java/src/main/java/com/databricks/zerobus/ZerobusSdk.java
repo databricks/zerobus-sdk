@@ -1162,6 +1162,11 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
+   * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
+   * records. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. Do not ingest them again or recreate the old stream again.
+   *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
    * @return a CompletableFuture that completes with the new stream after unacked records are
