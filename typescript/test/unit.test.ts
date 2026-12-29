@@ -1779,6 +1779,78 @@ describe('Personal access token authentication (Private Preview)', () => {
     }
 });
 
+describe('OAuth client credential type validation', () => {
+    const SECRET = 'credential-type-test-secret-value';
+    const value = { value: SECRET };
+    const REFUSED_ENDPOINT = 'http://127.0.0.1:1';
+    const tableProperties: TableProperties = { tableName: 'main.default.credential_type_test' };
+    const options: StreamConfigurationOptions = { recordType: RecordType.Json, recovery: false };
+
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+        try {
+            await call();
+        } catch (err) {
+            assert.ok(err instanceof Error, 'expected an Error');
+            return err;
+        }
+        assert.fail('expected the call to reject');
+    }
+
+    function assertInvalidCredential(err: ZerobusSdkError & { code?: string }, name: 'clientId' | 'clientSecret') {
+        assert.strictEqual(err.message, `${name} must be a string`);
+        assert.strictEqual(err.code, 'StringExpected');
+        assert.ok(!err.message.includes(SECRET), 'error message must not contain the secret');
+        assert.ok(!String(err.stack).includes(SECRET), 'error stack must not contain the secret');
+    }
+
+    for (const [entry, Sdk] of [
+        ['native binding', ZerobusSdk],
+        ['wrapper', WrappedZerobusSdk],
+    ] as const) {
+        const newSdk = () => new Sdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
+
+        for (const name of ['clientId', 'clientSecret'] as const) {
+            it(`${entry} createStream rejects non-string ${name} without echoing its value`, async () => {
+                const err = await rejectionOf(() => name === 'clientId'
+                    ? newSdk().createStream(tableProperties, value as any, 'unused-secret', options)
+                    : newSdk().createStream(tableProperties, 'unused-id', value as any, options));
+                assertInvalidCredential(err, name);
+            });
+        }
+
+        if (typeof (ZerobusSdk.prototype as any).createArrowStream === 'function') {
+            for (const name of ['clientId', 'clientSecret'] as const) {
+                it(`${entry} createArrowStream rejects non-string ${name} without echoing its value`, async () => {
+                    const create = (sdk: any) => name === 'clientId'
+                        ? sdk.createArrowStream(
+                            { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                            value,
+                            'unused-secret',
+                            { recovery: false },
+                        )
+                        : sdk.createArrowStream(
+                            { tableName: 'main.default.credential_type_test', schemaFields: [{ name: 'x', dataType: ArrowDataType.Int32 }] },
+                            'unused-id',
+                            value,
+                            { recovery: false },
+                        );
+                    const err = await rejectionOf(() => create(newSdk()));
+                    assertInvalidCredential(err, name);
+                });
+            }
+        }
+    }
+
+    for (const name of ['clientId', 'clientSecret'] as const) {
+        it(`getToken rejects non-string ${name} without echoing its value`, async () => {
+            const err = await rejectionOf(() => name === 'clientId'
+                ? getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', value as any, 'unused-secret', 'test-workspace')
+                : getToken(REFUSED_ENDPOINT, 'main.default.credential_type_test', 'unused-id', value as any, 'test-workspace'));
+            assertInvalidCredential(err, name);
+        });
+    }
+});
+
 describe('Unary client', () => {
     // Connections target a refused loopback port, so a call that gets past argument
     // validation fails fast on the connection. The client is created without network

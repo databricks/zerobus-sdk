@@ -64,6 +64,11 @@
   not be reserved crashed the process. On 32-bit targets, a `maxInflightRequests` value above
   536,870,911, and any `maxInflightBatches` value above its maximum, made stream creation
   reject with a generic panic error.
+- A non-string `clientId` or `clientSecret` passed to `createStream`, `createArrowStream`, or
+  `getToken` now fails with `clientId must be a string` or `clientSecret must be a string` and
+  code `StringExpected`. The error does not echo the invalid value. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+- JSON records with their own `constructor` field or a null prototype are now ingested as JSON.
+  ([#1393](https://github.com/databricks/zerobus-sdk/issues/1393))
 
 ### Documentation
 

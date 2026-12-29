@@ -6,6 +6,55 @@ import { RecordType, ZerobusSdk } from '../index';
 import { ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
 import type { ZerobusSdkError } from '../wrapper';
 
+function readVarint(buf: Buffer, position: number): [number, number] {
+    let value = 0;
+    let shift = 0;
+    let byte: number;
+    do {
+        byte = buf[position++];
+        value += (byte & 0x7f) * 2 ** shift;
+        shift += 7;
+    } while (byte & 0x80);
+    return [value, position];
+}
+
+function grpcFrame(message: Buffer): Buffer {
+    const header = Buffer.alloc(5);
+    header.writeUInt32BE(message.length, 1);
+    return Buffer.concat([header, message]);
+}
+
+function ackUpTo(offset: number): Buffer {
+    const offsetBytes = Buffer.from([0x08, offset]);
+    return grpcFrame(Buffer.concat([Buffer.from([0x12, offsetBytes.length]), offsetBytes]));
+}
+
+function decodeJsonIngest(message: Buffer): { offset: number; json: string } | undefined {
+    if (message[0] !== 0x12) return undefined;
+    const [requestLength, start] = readVarint(message, 1);
+    const end = start + requestLength;
+    let position = start;
+    let offset: number | undefined;
+    let json: string | undefined;
+    while (position < end) {
+        const tag = message[position++];
+        const field = tag >> 3;
+        const wire = tag & 7;
+        if (wire === 0) {
+            const [value, next] = readVarint(message, position);
+            if (field === 1) offset = value;
+            position = next;
+        } else if (wire === 2) {
+            const [length, valueStart] = readVarint(message, position);
+            if (field === 3) json = message.subarray(valueStart, valueStart + length).toString();
+            position = valueStart + length;
+        } else {
+            return undefined;
+        }
+    }
+    return offset === undefined || json === undefined ? undefined : { offset, json };
+}
+
 describe('Native ingest errors', () => {
     it('carries core retryability on all ingest methods', { timeout: 15_000 }, async () => {
         assert.strictEqual(typeof require('../index').testingBuild, 'function', 'native ingest tests require a testing build');
@@ -110,6 +159,70 @@ describe('Native ingest errors', () => {
             } finally {
                 await stream.close().catch(() => {});
             }
+        } finally {
+            for (const session of sessions) session.destroy();
+            server.close();
+        }
+    });
+
+    it('ingests JSON records with a constructor field and a null prototype', { timeout: 15_000 }, async () => {
+        assert.strictEqual(typeof require('../index').testingBuild, 'function', 'native ingest tests require a testing build');
+        const server = http2.createServer();
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const received: string[][] = [];
+        server.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        server.on('stream', (call) => {
+            const callIndex = received.length;
+            received[callIndex] = [];
+            let pending = Buffer.alloc(0);
+            call.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            call.on('wantTrailers', () => call.sendTrailers({ 'grpc-status': '0' }));
+            call.on('data', (chunk: Buffer) => {
+                pending = Buffer.concat([pending, chunk]);
+                while (pending.length >= 5) {
+                    const frameLength = 5 + pending.readUInt32BE(1);
+                    if (pending.length < frameLength) break;
+                    const message = pending.subarray(5, frameLength);
+                    pending = pending.subarray(frameLength);
+                    if (message[0] === 0x0a) {
+                        call.write(Buffer.from([0, 0, 0, 0, 8, 10, 6, 10, 4, 116, 101, 115, 116]));
+                        continue;
+                    }
+                    const ingest = decodeJsonIngest(message);
+                    if (ingest) {
+                        received[callIndex].push(ingest.json);
+                        call.write(ackUpTo(ingest.offset));
+                    }
+                }
+            });
+            call.on('end', () => call.end());
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const expected = ['{"id":1,"constructor":"x"}', '{"id":2}'];
+        const nullPrototypeRecord = Object.assign(Object.create(null) as Record<string, unknown>, { id: 2 });
+        try {
+            for (const Sdk of [ZerobusSdk, WrappedZerobusSdk]) {
+                const sdk = new Sdk(url, url, { noTls: true } as any);
+                const stream = await sdk.createStream(
+                    { tableName: 'c.s.t' }, '', '',
+                    { recordType: RecordType.Json, noAuth: true, recovery: false } as any
+                );
+                try {
+                    const offsets = [
+                        await stream.ingestRecordOffset({ id: 1, constructor: 'x' }),
+                        await stream.ingestRecordOffset(nullPrototypeRecord),
+                    ];
+                    assert.deepStrictEqual(offsets, [0n, 1n]);
+                    await stream.flush();
+                } finally {
+                    await stream.close();
+                }
+            }
+            assert.deepStrictEqual(received, [expected, expected]);
         } finally {
             for (const session of sessions) session.destroy();
             server.close();
