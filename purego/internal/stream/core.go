@@ -830,8 +830,10 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // any remaining records are abandoned (retrievable via GetUnacked, or reported
 // through the AckCallback's OnError). If the latest flush timed out for the same
 // target and no acknowledgment arrived since, Close returns that error without
-// a second wait. A Terminate during the flush ends the wait at once; Close then
-// returns ErrAborted unless every record was already acknowledged. A Close after
+// a second wait. A flush timeout is not an error of Close when the teardown
+// acknowledges every record. A Terminate during the flush ends the wait at
+// once; Close then returns ErrAborted unless every record was already
+// acknowledged. A Close after
 // a Terminate that abandoned records returns ErrAborted too, even where
 // Terminate returned nil. Otherwise every call returns the result of the first.
 // On a clean shutdown the live stream is torn down gracefully (half-close, then
@@ -863,6 +865,13 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		// The teardown drains late acks. A flush timeout whose records became
+		// durable meanwhile is a clean Close: a caller that replays on the
+		// timeout would write them twice.
+		if errors.Is(cs.closeErr, context.DeadlineExceeded) && cs.abortCtx.Err() == nil &&
+			cs.wm.current() >= target {
+			cs.closeErr = nil
+		}
 	})
 	// When Terminate ran first, its nil result does not mean the records are
 	// durable: tell a Close caller they were abandoned.

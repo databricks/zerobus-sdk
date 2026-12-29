@@ -409,6 +409,46 @@ func TestCoreStreamCloseAfterFlushTimeoutDoesNotWaitAgain(t *testing.T) {
 	}
 }
 
+// ackOnCloseSendRPC delivers an ack for offset when the client half-closes, so
+// the ack arrives during Close's graceful teardown.
+type ackOnCloseSendRPC struct {
+	*fakeRPC
+	offset  int64
+	ackOnce sync.Once
+}
+
+// CloseSend also runs when the stream is closed, so the ack is sent once.
+func (f *ackOnCloseSendRPC) CloseSend() error {
+	f.ackOnce.Do(func() { f.ack(f.offset) })
+	return f.fakeRPC.CloseSend()
+}
+
+// Close reuses a timed-out Flush instead of waiting again, but the teardown
+// still drains late acks. If they make every record durable, Close must return
+// nil: a caller that replays on the old timeout writes the records twice.
+func TestCoreStreamCloseAfterFlushTimeoutWithAckInTeardownIsClean(t *testing.T) {
+	rpc := &ackOnCloseSendRPC{fakeRPC: newFakeRPC()}
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg,
+		&mixedOpener{streams: []wireStream[encodedMsg, ephemeralResp]{&serverIDStream{
+			wireStream: transport.NewFakeStreamForTesting(rpc),
+			serverID:   "fake-stream",
+		}}}, nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+}
+
 // The last ack can land after a Flush ran out of its timeout but before the
 // timeout is recorded, so the record already holds the target. Close must see
 // that the records are durable and return nil: a caller that replays on the
