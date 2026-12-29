@@ -15,11 +15,9 @@ func TestAuthFormatting(t *testing.T) {
 	const secret = "test-secret"
 	oauth := zerobus.OAuth("client", secret)
 	headers := zerobus.Headers(zerobus.NewStaticHeadersProvider(map[string]string{"authorization": secret}))
-	// A custom provider's own fields are its concern, so Headers is checked
-	// only when formatted directly.
 	for _, values := range [][]any{
 		{oauth, struct{ auth zerobus.Auth }{oauth}, struct{ Auth zerobus.Auth }{oauth}},
-		{headers},
+		{headers, struct{ auth zerobus.Auth }{headers}, struct{ Auth zerobus.Auth }{headers}},
 	} {
 		for _, value := range values {
 			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
@@ -97,7 +95,7 @@ func TestCreateStreamWithAuth(t *testing.T) {
 			srv := &echoServer{streamID: "auth-test", authorizations: make(chan []string, 1)}
 			sdk := zerobus.NewWithConn(dialEcho(t, srv), "https://ws.zerobus.databricks.com", uc.URL)
 			defer sdk.Close()
-			st, err := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", tc.auth, zerobus.WithJSON(), zerobus.WithWaitForReady())
+			st, err := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", tc.auth, zerobus.WithJSON())
 			if err != nil {
 				t.Fatal(err)
 			}

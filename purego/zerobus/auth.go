@@ -13,15 +13,16 @@ type Auth interface {
 	isAuth()
 }
 
-// The secret is behind a pointer so that fmt cannot print it when an Auth is
-// an unexported field of another struct, where Format is not called.
+// The secret and the provider are behind a pointer so that fmt cannot print
+// them when an Auth is an unexported field of another struct, where Format is
+// not called.
 type oauthAuth struct {
 	clientID     string
 	clientSecret *string
 }
 
 type headersAuth struct {
-	provider HeadersProvider
+	provider *HeadersProvider
 }
 
 func (oauthAuth) isAuth()   {}
@@ -36,14 +37,15 @@ func (headersAuth) Format(f fmt.State, _ rune) {
 }
 
 // OAuth authenticates with OAuth client credentials. Streams and unary clients
-// share the SDK's token cache.
+// share the SDK's token cache, unless WithTokenCacheEnabled(false) turns it
+// off.
 func OAuth(clientID, clientSecret string) Auth {
 	return oauthAuth{clientID: clientID, clientSecret: &clientSecret}
 }
 
 // Headers authenticates with a custom headers provider.
 func Headers(provider HeadersProvider) Auth {
-	return headersAuth{provider: provider}
+	return headersAuth{provider: &provider}
 }
 
 // providerAuth is an Auth that builds its own provider, such as the
@@ -66,7 +68,9 @@ func (s *SDK) resolveAuth(op string, a Auth) (HeadersProvider, error) {
 		}
 		provider, err = auth.NewOAuthHeadersProvider(a.clientID, *a.clientSecret, s.zerobusEndpoint, s.ucEndpoint, opts...)
 	case headersAuth:
-		provider = a.provider
+		if a.provider != nil {
+			provider = *a.provider
+		}
 		if provider == nil {
 			err = fmt.Errorf("headers provider is required")
 		}
