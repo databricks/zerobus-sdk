@@ -56,8 +56,6 @@ abstract class BaseZerobusStream implements AutoCloseable {
   protected volatile List<byte[]> cachedUnackedRecords;
   protected volatile List<EncodedBatch> cachedUnackedBatches;
 
-  private final RecreateGuard recreateGuard = new RecreateGuard();
-
   /**
    * Creates a new BaseZerobusStream.
    *
@@ -254,10 +252,6 @@ abstract class BaseZerobusStream implements AutoCloseable {
   final List<byte[]> cacheAndReleaseUnackedRecords() throws ZerobusException {
     cacheAndReleaseUnackedBatches();
     return getCachedUnackedRecords();
-  }
-
-  final RecreateGuard.ClaimResult tryClaimRecreation() {
-    return recreateGuard.tryClaim();
   }
 
   /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */

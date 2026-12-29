@@ -6,9 +6,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Supplier;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -677,10 +675,6 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
-   *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
    * @throws IllegalStateException if the original stream is not closed
@@ -692,79 +686,59 @@ public class ZerobusSdk implements AutoCloseable {
 
     ensureOpen();
 
-    RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
-    if (claimResult.getFailure() != null) {
-      return failedFuture(claimResult.getFailure());
-    }
-    RecreateGuard.Claim claim = claimResult.getClaim();
-
     List<EncodedBatch> unackedBatches;
     try {
       unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
     } catch (ZerobusException e) {
-      claim.release();
-      return failedFuture(e);
-    } catch (RuntimeException | Error e) {
-      claim.release();
-      throw e;
+      CompletableFuture<ZerobusAvroStream> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
     }
 
     CompletableFuture<Long> handleFuture =
-        openWithClaim(
-            claim,
-            () ->
-                createNativeStream(
-                    nativeHandle,
-                    closedStream.getTableName(),
-                    null,
-                    closedStream.getAvroSchemaJson(),
-                    closedStream.getClientId(),
-                    closedStream.getClientSecret(),
-                    closedStream.getHeadersProvider(),
-                    closedStream.getOptions(),
-                    RecordFormat.AVRO.code()));
+        createNativeStream(
+            nativeHandle,
+            closedStream.getTableName(),
+            null,
+            closedStream.getAvroSchemaJson(),
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
+            closedStream.getOptions(),
+            RecordFormat.AVRO.code());
 
-    return releaseIfAbandoned(
-        claim,
-        handleFuture.thenApply(
-            handle -> {
-              if (handle == null || handle == 0) {
-                claim.release();
-                throw new RuntimeException("Failed to recreate Avro stream: null handle returned");
-              }
-              if (!claim.consume()) {
-                // The caller completed the result first, which freed the claim: don't replay.
-                throw new CancellationException("The recreate was abandoned");
-              }
-              ZerobusAvroStream newStream =
-                  new ZerobusAvroStream(
-                      handle,
-                      closedStream.getTableName(),
-                      closedStream.getOptions(),
-                      closedStream.getAvroSchemaJson(),
-                      closedStream.getClientId(),
-                      closedStream.getClientSecret(),
-                      closedStream.getHeadersProvider());
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate Avro stream: null handle returned");
+          }
+          ZerobusAvroStream newStream =
+              new ZerobusAvroStream(
+                  handle,
+                  closedStream.getTableName(),
+                  closedStream.getOptions(),
+                  closedStream.getAvroSchemaJson(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
-              boolean replaySucceeded = false;
-              try {
-                for (EncodedBatch batch : unackedBatches) {
-                  newStream.ingestRecordsOffset(batch.getRecords());
-                }
-                newStream.flush();
-                replaySucceeded = true;
-              } catch (ZerobusException e) {
-                throw new RuntimeException("Failed to re-ingest unacked records", e);
-              } finally {
-                if (!replaySucceeded) {
-                  // The records are unconfirmed, so a retry may replay them, as recovery does.
-                  claim.release();
-                  newStream.discardFailedRecreation();
-                }
-              }
+          boolean replaySucceeded = false;
+          try {
+            for (EncodedBatch batch : unackedBatches) {
+              newStream.ingestRecordsOffset(batch.getRecords());
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
 
-              return newStream;
-            }));
+          return newStream;
+        });
   }
 
   // ==================== Legacy Stream Creation (Deprecated) ====================
@@ -947,10 +921,6 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
-   *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
    *     re-ingested
@@ -963,82 +933,62 @@ public class ZerobusSdk implements AutoCloseable {
 
     ensureOpen();
 
-    RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
-    if (claimResult.getFailure() != null) {
-      return failedFuture(claimResult.getFailure());
-    }
-    RecreateGuard.Claim claim = claimResult.getClaim();
-
     // Get unacked batches from the closed stream
     List<EncodedBatch> unackedBatches;
     try {
       unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
     } catch (ZerobusException e) {
-      claim.release();
-      return failedFuture(e);
-    } catch (RuntimeException | Error e) {
-      claim.release();
-      throw e;
+      CompletableFuture<ZerobusProtoStream> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
     }
 
     // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        openWithClaim(
-            claim,
-            () ->
-                createNativeStream(
-                    nativeHandle,
-                    closedStream.getTableName(),
-                    closedStream.getDescriptorProtoBytes(),
-                    null,
-                    closedStream.getClientId(),
-                    closedStream.getClientSecret(),
-                    closedStream.getHeadersProvider(),
-                    closedStream.getOptions(),
-                    RecordFormat.PROTO.code()));
+        createNativeStream(
+            nativeHandle,
+            closedStream.getTableName(),
+            closedStream.getDescriptorProtoBytes(),
+            null,
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
+            closedStream.getOptions(),
+            RecordFormat.PROTO.code());
 
-    return releaseIfAbandoned(
-        claim,
-        handleFuture.thenApply(
-            handle -> {
-              if (handle == null || handle == 0) {
-                claim.release();
-                throw new RuntimeException("Failed to recreate proto stream: null handle returned");
-              }
-              if (!claim.consume()) {
-                // The caller completed the result first, which freed the claim: don't replay.
-                throw new CancellationException("The recreate was abandoned");
-              }
-              ZerobusProtoStream newStream =
-                  new ZerobusProtoStream(
-                      handle,
-                      closedStream.getTableName(),
-                      closedStream.getOptions(),
-                      closedStream.getDescriptorProtoBytes(),
-                      closedStream.getClientId(),
-                      closedStream.getClientSecret(),
-                      closedStream.getHeadersProvider());
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate proto stream: null handle returned");
+          }
+          ZerobusProtoStream newStream =
+              new ZerobusProtoStream(
+                  handle,
+                  closedStream.getTableName(),
+                  closedStream.getOptions(),
+                  closedStream.getDescriptorProtoBytes(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
-              // Re-ingest unacked records
-              boolean replaySucceeded = false;
-              try {
-                for (EncodedBatch batch : unackedBatches) {
-                  newStream.ingestRecordsOffset(batch.getRecords());
-                }
-                newStream.flush();
-                replaySucceeded = true;
-              } catch (ZerobusException e) {
-                throw new RuntimeException("Failed to re-ingest unacked records", e);
-              } finally {
-                if (!replaySucceeded) {
-                  // The records are unconfirmed, so a retry may replay them, as recovery does.
-                  claim.release();
-                  newStream.discardFailedRecreation();
-                }
-              }
+          // Re-ingest unacked records
+          boolean replaySucceeded = false;
+          try {
+            for (EncodedBatch batch : unackedBatches) {
+              newStream.ingestRecordsOffset(batch.getRecords());
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
 
-              return newStream;
-            }));
+          return newStream;
+        });
   }
 
   /**
@@ -1048,10 +998,6 @@ public class ZerobusSdk implements AutoCloseable {
    * re-ingests any records that were not acknowledged before the stream was closed.
    *
    * <p>The original stream must be closed before calling this method.
-   *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1065,12 +1011,6 @@ public class ZerobusSdk implements AutoCloseable {
 
     ensureOpen();
 
-    RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
-    if (claimResult.getFailure() != null) {
-      return failedFuture(claimResult.getFailure());
-    }
-    RecreateGuard.Claim claim = claimResult.getClaim();
-
     // Get unacked records from the closed stream
     List<String> unackedRecords;
     try {
@@ -1080,78 +1020,60 @@ public class ZerobusSdk implements AutoCloseable {
         unackedRecords.add(new String(record, StandardCharsets.UTF_8));
       }
     } catch (ZerobusException e) {
-      claim.release();
-      return failedFuture(e);
-    } catch (RuntimeException | Error e) {
-      claim.release();
-      throw e;
+      CompletableFuture<ZerobusJsonStream> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
     }
 
     // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        openWithClaim(
-            claim,
-            () ->
-                createNativeStream(
-                    nativeHandle,
-                    closedStream.getTableName(),
-                    null,
-                    null,
-                    closedStream.getClientId(),
-                    closedStream.getClientSecret(),
-                    closedStream.getHeadersProvider(),
-                    closedStream.getOptions(),
-                    RecordFormat.JSON.code()));
+        createNativeStream(
+            nativeHandle,
+            closedStream.getTableName(),
+            null,
+            null,
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
+            closedStream.getOptions(),
+            RecordFormat.JSON.code());
 
-    return releaseIfAbandoned(
-        claim,
-        handleFuture.thenApply(
-            handle -> {
-              if (handle == null || handle == 0) {
-                claim.release();
-                throw new RuntimeException("Failed to recreate JSON stream: null handle returned");
-              }
-              if (!claim.consume()) {
-                // The caller completed the result first, which freed the claim: don't replay.
-                throw new CancellationException("The recreate was abandoned");
-              }
-              ZerobusJsonStream newStream =
-                  new ZerobusJsonStream(
-                      handle,
-                      closedStream.getTableName(),
-                      closedStream.getOptions(),
-                      closedStream.getClientId(),
-                      closedStream.getClientSecret(),
-                      closedStream.getHeadersProvider());
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate JSON stream: null handle returned");
+          }
+          ZerobusJsonStream newStream =
+              new ZerobusJsonStream(
+                  handle,
+                  closedStream.getTableName(),
+                  closedStream.getOptions(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
-              // Re-ingest unacked records
-              boolean replaySucceeded = false;
-              try {
-                for (String json : unackedRecords) {
-                  newStream.ingestRecordOffset(json);
-                }
-                newStream.flush();
-                replaySucceeded = true;
-              } catch (ZerobusException e) {
-                throw new RuntimeException("Failed to re-ingest unacked records", e);
-              } finally {
-                if (!replaySucceeded) {
-                  // The records are unconfirmed, so a retry may replay them, as recovery does.
-                  claim.release();
-                  newStream.discardFailedRecreation();
-                }
-              }
+          // Re-ingest unacked records
+          boolean replaySucceeded = false;
+          try {
+            for (String json : unackedRecords) {
+              newStream.ingestRecordOffset(json);
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
 
-              return newStream;
-            }));
+          return newStream;
+        });
   }
 
   /**
    * Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches.
-   *
-   * <p>Only one recreate can replay batches from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1166,77 +1088,57 @@ public class ZerobusSdk implements AutoCloseable {
 
     ensureOpen();
 
-    RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
-    if (claimResult.getFailure() != null) {
-      return failedFuture(claimResult.getFailure());
-    }
-    RecreateGuard.Claim claim = claimResult.getClaim();
-
     List<byte[]> unackedBatches;
     try {
       unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
     } catch (ZerobusException e) {
-      claim.release();
-      return failedFuture(e);
-    } catch (RuntimeException | Error e) {
-      claim.release();
-      throw e;
+      CompletableFuture<ZerobusArrowStream> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
     }
 
     CompletableFuture<Long> handleFuture =
-        openWithClaim(
-            claim,
-            () ->
-                createNativeArrowStream(
-                    nativeHandle,
-                    closedStream.getTableName(),
-                    closedStream.getSchemaIpc(),
-                    closedStream.getClientId(),
-                    closedStream.getClientSecret(),
-                    closedStream.getHeadersProvider(),
-                    closedStream.getOptions()));
+        createNativeArrowStream(
+            nativeHandle,
+            closedStream.getTableName(),
+            closedStream.getSchemaIpc(),
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
+            closedStream.getOptions());
 
-    return releaseIfAbandoned(
-        claim,
-        handleFuture.thenApply(
-            handle -> {
-              if (handle == null || handle == 0) {
-                claim.release();
-                throw new RuntimeException("Failed to recreate Arrow stream: null handle returned");
-              }
-              if (!claim.consume()) {
-                // The caller completed the result first, which freed the claim: don't replay.
-                throw new CancellationException("The recreate was abandoned");
-              }
-              ZerobusArrowStream newStream =
-                  new ZerobusArrowStream(
-                      handle,
-                      closedStream.getTableName(),
-                      closedStream.getOptions(),
-                      closedStream.getSchemaIpc(),
-                      closedStream.getClientId(),
-                      closedStream.getClientSecret(),
-                      closedStream.getHeadersProvider());
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate Arrow stream: null handle returned");
+          }
+          ZerobusArrowStream newStream =
+              new ZerobusArrowStream(
+                  handle,
+                  closedStream.getTableName(),
+                  closedStream.getOptions(),
+                  closedStream.getSchemaIpc(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
-              boolean replaySucceeded = false;
-              try {
-                for (byte[] batchIpc : unackedBatches) {
-                  newStream.ingestBatchIpc(batchIpc);
-                }
-                newStream.flush();
-                replaySucceeded = true;
-              } catch (ZerobusException e) {
-                throw new RuntimeException("Failed to re-ingest unacked Arrow batches", e);
-              } finally {
-                if (!replaySucceeded) {
-                  // The records are unconfirmed, so a retry may replay them, as recovery does.
-                  claim.release();
-                  newStream.discardFailedRecreation();
-                }
-              }
+          boolean replaySucceeded = false;
+          try {
+            for (byte[] batchIpc : unackedBatches) {
+              newStream.ingestBatchIpc(batchIpc);
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked Arrow batches", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
 
-              return newStream;
-            }));
+          return newStream;
+        });
   }
 
   /**
@@ -1246,10 +1148,6 @@ public class ZerobusSdk implements AutoCloseable {
    * re-ingests any records that were not acknowledged before the stream was closed.
    *
    * <p>The original stream must be closed before calling this method.
-   *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
@@ -1269,12 +1167,6 @@ public class ZerobusSdk implements AutoCloseable {
 
     TableProperties<RecordType> tableProperties = closedStream.getTableProperties();
 
-    RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
-    if (claimResult.getFailure() != null) {
-      return failedFuture(claimResult.getFailure());
-    }
-    RecreateGuard.Claim claim = claimResult.getClaim();
-
     // Snapshot and release the unacked records. A stream that failed on its own (and was not
     // closed first) has nothing cached yet, so read from the native stream, and fail the future
     // if that read fails, instead of recreating with an empty set and losing records.
@@ -1282,68 +1174,57 @@ public class ZerobusSdk implements AutoCloseable {
     try {
       unackedRecords = closedStream.cacheAndReleaseUnackedRecords();
     } catch (ZerobusException e) {
-      claim.release();
-      return failedFuture(e);
-    } catch (RuntimeException | Error e) {
-      claim.release();
-      throw e;
+      CompletableFuture<ZerobusStream<RecordType>> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
     }
 
+    byte[] descriptorProtoBytes = tableProperties.getDescriptorProto().toByteArray();
+
+    // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        openWithClaim(
-            claim,
-            () ->
-                createNativeStream(
-                    nativeHandle,
-                    tableProperties.getTableName(),
-                    tableProperties.getDescriptorProto().toByteArray(),
-                    null,
-                    closedStream.getClientId(),
-                    closedStream.getClientSecret(),
-                    null,
-                    closedStream.getOptions(),
-                    RecordFormat.PROTO.code()));
+        createNativeStream(
+            nativeHandle,
+            tableProperties.getTableName(),
+            descriptorProtoBytes,
+            null,
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            null,
+            closedStream.getOptions(),
+            RecordFormat.PROTO.code());
 
-    return releaseIfAbandoned(
-        claim,
-        handleFuture.thenApply(
-            handle -> {
-              if (handle == null || handle == 0) {
-                claim.release();
-                throw new RuntimeException("Failed to recreate stream: null handle returned");
-              }
-              if (!claim.consume()) {
-                // The caller completed the result first, which freed the claim: don't replay.
-                throw new CancellationException("The recreate was abandoned");
-              }
-              ZerobusStream<RecordType> newStream =
-                  new ZerobusStream<>(
-                      handle,
-                      tableProperties,
-                      closedStream.getOptions(),
-                      closedStream.getClientId(),
-                      closedStream.getClientSecret());
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate stream: null handle returned");
+          }
+          ZerobusStream<RecordType> newStream =
+              new ZerobusStream<>(
+                  handle,
+                  tableProperties,
+                  closedStream.getOptions(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret());
 
-              // Re-ingest unacked records as raw bytes
-              boolean replaySucceeded = false;
-              try {
-                for (byte[] record : unackedRecords) {
-                  newStream.ingestEncoded(record);
-                }
-                newStream.flush();
-                replaySucceeded = true;
-              } catch (ZerobusException e) {
-                throw new RuntimeException("Failed to re-ingest unacked records", e);
-              } finally {
-                if (!replaySucceeded) {
-                  // The records are unconfirmed, so a retry may replay them, as recovery does.
-                  claim.release();
-                  newStream.discardFailedRecreation();
-                }
-              }
+          // Re-ingest unacked records as raw bytes
+          boolean replaySucceeded = false;
+          try {
+            for (byte[] record : unackedRecords) {
+              newStream.ingestEncoded(record);
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
 
-              return newStream;
-            }));
+          return newStream;
+        });
   }
 
   /**
@@ -1360,48 +1241,13 @@ public class ZerobusSdk implements AutoCloseable {
     }
   }
 
-  private static CompletableFuture<Long> openWithClaim(
-      RecreateGuard.Claim claim, Supplier<CompletableFuture<Long>> open) {
-    CompletableFuture<Long> handleFuture;
-    try {
-      handleFuture = Objects.requireNonNull(open.get());
-    } catch (Throwable e) {
-      // The native create can throw a checked ZerobusException that the Supplier does not declare.
-      claim.release();
-      throw e;
-    }
-    return handleFuture.whenComplete(
-        (handle, error) -> {
-          if (error != null || handle == null || handle == 0) {
-            claim.release();
-          }
-        });
-  }
-
-  /**
-   * A caller can complete the returned future first, for example with {@code cancel} or {@code
-   * orTimeout}, while the new stream still opens. {@code thenApply} then skips its function, so
-   * nothing replays the records. This frees the claim, so a later recreate can replay them.
-   */
-  private static <T> CompletableFuture<T> releaseIfAbandoned(
-      RecreateGuard.Claim claim, CompletableFuture<T> result) {
-    result.whenComplete((stream, error) -> claim.abandon());
-    return result;
-  }
-
-  private static <T> CompletableFuture<T> failedFuture(Throwable error) {
-    CompletableFuture<T> future = new CompletableFuture<>();
-    future.completeExceptionally(error);
-    return future;
-  }
-
   private void ensureOpen() {
     if (nativeHandle == 0) {
       throw new IllegalStateException("SDK has been closed");
     }
   }
 
-  CompletableFuture<Long> createNativeStream(
+  private CompletableFuture<Long> createNativeStream(
       long sdkHandle,
       String tableName,
       byte[] descriptorProto,
