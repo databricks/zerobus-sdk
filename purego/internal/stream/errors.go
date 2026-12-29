@@ -63,15 +63,16 @@ func (*temporaryError) IsRetryable() bool { return true }
 var errFlushTimeout = errors.New("stream: flush timeout")
 
 // flushTimeoutError is returned when WaitForOffset or Flush runs out of
-// Config.FlushTimeout. It matches context.DeadlineExceeded and is temporary,
-// unlike the caller's own deadline.
+// Config.FlushTimeout. It unwraps to context.DeadlineExceeded, so errors.As
+// finds the net.Error that zerobus.Error exposes, and it is temporary, unlike
+// the caller's own deadline.
 type flushTimeoutError struct{ timeout time.Duration }
 
 func (e *flushTimeoutError) Error() string {
 	return fmt.Sprintf("stream: flush timed out after %s: %s", e.timeout, context.DeadlineExceeded)
 }
-func (*flushTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
-func (*flushTimeoutError) IsRetryable() bool    { return true }
+func (*flushTimeoutError) Unwrap() error     { return context.DeadlineExceeded }
+func (*flushTimeoutError) IsRetryable() bool { return true }
 
 // openFailure distinguishes failures before a transport stream is established
 // from failures on a live or recovering stream.

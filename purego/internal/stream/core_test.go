@@ -1551,6 +1551,16 @@ func TestCoreStreamFlushTimeoutRetryability(t *testing.T) {
 		if !isRetryable(err) {
 			t.Fatalf("SDK flush timeout %v is not retryable", err)
 		}
+		// Wrappers surface this message, so it is pinned.
+		const want = "stream: flush timed out after 25ms: context deadline exceeded"
+		if err.Error() != want {
+			t.Fatalf("message = %q, want %q", err.Error(), want)
+		}
+		// Callers that match a timeout through net.Error keep working.
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			t.Fatalf("flush timeout %v is not a net.Error timeout", err)
+		}
 	})
 	t.Run("caller deadline", func(t *testing.T) {
 		cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(newFakeRPC()), nil)

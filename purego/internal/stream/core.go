@@ -721,7 +721,8 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 	defer cancel()
 	err := cs.wm.waitFor(boundedCtx, offset)
 	if err != nil && errors.Is(err, context.DeadlineExceeded) &&
-		ctx.Err() == nil && errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
+		ctx.Err() == nil && cs.terminalErr() == nil &&
+		errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
 		return &flushTimeoutError{timeout: cs.cfg.FlushTimeout}
 	}
 	return err
