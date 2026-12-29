@@ -1999,6 +1999,16 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 			}
 		}
 	}
+	// One bad record keeps the whole batch out of the stream.
+	if _, err := dynamic.IngestJSONRecordsOffset([][]byte{
+		[]byte(`{"id":"9","payload":{"name":"good"}}`),
+		[]byte(`{"id":"9","tags":[null]}`),
+	}); err == nil || zerobus.Retryable(err) {
+		t.Fatalf("mixed batch: error %v, want non-retryable error", err)
+	}
+	if got := len(ingests); got != 0 {
+		t.Fatalf("mixed batch queued %d requests, want 0", got)
+	}
 	if _, err := dynamic.IngestJSONOffset(
 		[]byte(`{"payload":{"name":"missing id"}}`),
 	); err == nil {
