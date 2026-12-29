@@ -490,7 +490,7 @@ func (c *tokenCache) pruneExpiredLocked() {
 }
 
 func (c *tokenCache) needsRefresh(cached *cachedToken) bool {
-	return c.now().After(cached.refreshAt)
+	return !c.now().Before(cached.refreshAt)
 }
 
 // isRetryable reports whether the error tree holds a retryable [retryableError],

@@ -1109,6 +1109,20 @@ func TestTokenCacheZeroRefreshBufferDisablesProactiveRefresh(t *testing.T) {
 	}
 }
 
+// With a zero buffer the refresh point is the expiry itself: at that exact
+// instant the token is expired and must be minted again, not served.
+func TestTokenCacheZeroRefreshBufferRemintsAtExpiry(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	c := newTokenCache(CacheRefreshBuffer(0), CacheClock(func() time.Time { return now }))
+	if got := getOrFetch(t, c, "id", "secret", "c.s.t", makeMint("first", 3600)); got != "first" {
+		t.Fatalf("first token = %q, want first", got)
+	}
+	now = now.Add(time.Hour)
+	if got := getOrFetch(t, c, "id", "secret", "c.s.t", makeMint("second", 3600)); got != "second" {
+		t.Fatalf("token at expiry = %q, want a new token", got)
+	}
+}
+
 func TestTokenCacheNegativeRefreshBufferKeepsDefault(t *testing.T) {
 	if c := newTokenCache(); c.refreshBuffer != defaultRefreshBuffer {
 		t.Fatalf("unset refresh buffer = %v, want default %v", c.refreshBuffer, defaultRefreshBuffer)
