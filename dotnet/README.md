@@ -1385,7 +1385,7 @@ them, the call throws `NotSupportedException` without moving any buffers (or the
 it after a close wait), so use `IngestBatch` instead.
 
 When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
-finalization, or stream disposal. Do not read or reuse the batch after the call starts. You may
+finalization, or stream disposal. Do not read or reuse the batch after export starts. You may
 dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
 including when the task fails or is canceled. Buffer release can run on an SDK thread, not only on the
 thread that called ingest.
@@ -1395,7 +1395,9 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
 - A `ZerobusException` from the native ingest (for example, a closed or failed stream) consumes
   the batch. Resume from your source data, not at the failed call.
 - After an `OperationCanceledException`, treat the batch as consumed unless the token was already
-  canceled when you called. A cancel before export leaves the batch usable.
+  canceled when you called. A cancel before export leaves the batch usable. After export, the batch
+  may still be queued, so a resend can write it twice: flush, then resend only what is not
+  acknowledged.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
   stream schema, a column type or buffer check (all `InvalidArgument`), or a recreate claim
   (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
@@ -1404,7 +1406,7 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   import.
 
 For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
-the wait only; the batch may still be queued. The limits of `IngestIpcBatchAsync` apply: each pending
+the wait only; the batch may still be queued, so a resend can write it twice. The limits of `IngestIpcBatchAsync` apply: each pending
 call keeps its imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound
 pending calls. Await each group of N ingest tasks, then flush.
 

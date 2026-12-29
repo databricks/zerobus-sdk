@@ -31,8 +31,11 @@ internal sealed record GracefulClose(ulong DurationMs, long Offset = -1, ulong R
 /// <summary>Rejects the next DoPut with <paramref name="Code"/> after it reads the schema message, before the ready ack.</summary>
 internal sealed record FailSetup(StatusCode Code) : FlightStep;
 
-/// <summary>A batch the mock read. <see cref="Values"/> is copied out before the batch is disposed.</summary>
-internal sealed record ReceivedBatch(long Offset, long[] Values)
+/// <summary>
+/// A batch the mock read. <see cref="Values"/> (column 0) and <see cref="Names"/> (column 1, if it is a
+/// string column) are copied out before the batch is disposed.
+/// </summary>
+internal sealed record ReceivedBatch(long Offset, long[] Values, string?[] Names)
 {
     public int Rows => Values.Length;
 }
@@ -102,7 +105,10 @@ public sealed class MockFlightServer : FlightServer
             expectedOffset = offset + 1;
             records += (ulong)batch.Length;
             var column = (Int64Array)batch.Column(0);
-            lock (_lock) _batches.Add(new ReceivedBatch(offset, column.Values.ToArray()));
+            var names = batch.ColumnCount > 1 && batch.Column(1) is StringArray strings
+                ? Enumerable.Range(0, strings.Length).Select(i => strings.GetString(i)).ToArray()
+                : [];
+            lock (_lock) _batches.Add(new ReceivedBatch(offset, column.Values.ToArray(), names));
 
             var (step, autoAck) = TakeStep(offset);
             switch (step)

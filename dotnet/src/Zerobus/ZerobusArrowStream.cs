@@ -258,8 +258,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </para>
     /// <para>
     /// Cancellation before export starts does not move the batch. After export starts, cancellation
-    /// stops the wait only; the batch may still be queued. Ingest batches in a loop, await the tasks,
-    /// then call <see cref="Flush()"/>.
+    /// stops the wait only; the batch may still be queued, so a resend can write it twice. Flush, then
+    /// resend only what is not acknowledged. Ingest batches in a loop, await the tasks, then call
+    /// <see cref="Flush()"/>.
     /// </para>
     /// <para>
     /// The limits in <see cref="IngestIpcBatchAsync"/> apply: each pending call keeps its imported
@@ -269,7 +270,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>
     /// After export starts, the batch is consumed on success and on error. After an
     /// <see cref="OperationCanceledException"/>, treat the batch as consumed unless the token was
-    /// already canceled when you called. Keep the source data to rebuild it.
+    /// already canceled when you called. Keep the source data to rebuild it, but resend only the rows
+    /// that are not acknowledged after a flush.
     /// </para>
     /// </remarks>
     /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
@@ -284,7 +286,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
-    /// <exception cref="OperationCanceledException">The wait was canceled. The native operation may still queue the batch.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled. The native operation may still queue the batch, so a resend can write it twice; flush, then resend only what is not acknowledged.</exception>
     public Task<long> IngestCDataBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
     {
         _lifetime.ThrowIfDisposed();

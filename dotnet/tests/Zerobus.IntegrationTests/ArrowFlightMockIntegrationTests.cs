@@ -11,8 +11,10 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class ArrowFlightMockIntegrationTests
 {
     private const string Table = "catalog.schema.table";
+    // The nullable string column sends offsets, values and validity buffers through each path.
     private static readonly Schema Schema = new Schema.Builder()
-        .Field(f => f.Name("id").DataType(Int64Type.Default).Nullable(false)).Build();
+        .Field(f => f.Name("id").DataType(Int64Type.Default).Nullable(false))
+        .Field(f => f.Name("name").DataType(StringType.Default).Nullable(true)).Build();
     private static readonly ArrowStreamConfigurationOptions Options = new()
     {
         Recovery = false,
@@ -22,12 +24,17 @@ public class ArrowFlightMockIntegrationTests
         FlushTimeout = TimeSpan.FromSeconds(5),
     };
 
-    // Batch n holds the values n*100 + i, so every batch has its own values.
+    // Batch n holds the ids n*100 + i, so every batch has its own values. Each odd row has a null name.
     private static RecordBatch MakeBatch(int rows, int batchNumber)
     {
         var values = new Int64Array.Builder();
-        for (int i = 0; i < rows; i++) values.Append(batchNumber * 100 + i);
-        return new RecordBatch(Schema, [values.Build()], rows);
+        var names = new StringArray.Builder();
+        for (int i = 0; i < rows; i++)
+        {
+            values.Append(batchNumber * 100 + i);
+            if (i % 2 == 0) names.Append($"n{batchNumber * 100 + i}"); else names.AppendNull();
+        }
+        return new RecordBatch(Schema, [values.Build(), names.Build()], rows);
     }
 
     private static byte[] ToIpc(RecordBatch batch)
@@ -103,6 +110,7 @@ public class ArrowFlightMockIntegrationTests
             new long[] { 300, 301, 302 },
             new long[] { 400, 401, 402, 403 },
         }));
+        Assert.That(flight.MockServer.Batches[2].Names, Is.EqualTo(new[] { "n300", null, "n302" }));
         Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table }));
     }
 
@@ -144,7 +152,8 @@ public class ArrowFlightMockIntegrationTests
     }
 
     // The stream schema check runs before export, on a created and on a recreated stream, so the
-    // batch stays usable and can go to the right stream.
+    // batch stays usable and can go to the right stream. useAsync also creates and recreates the
+    // stream with the async calls, so each path must pass the stream schema on.
     [TestCase(false, false)]
     [TestCase(true, false)]
     [TestCase(false, true)]
@@ -153,11 +162,16 @@ public class ArrowFlightMockIntegrationTests
     {
         await using var flight = await FlightFixture.StartAsync();
         using var sdk = flight.CreateSdk();
-        var stream = CreateStream(sdk);
+        var stream = useAsync
+            ? await sdk.CreateArrowStreamAsync(
+                new ArrowTableProperties(Table, Schema), StreamAuth.Headers(new TestHeadersProvider()), Options)
+            : CreateStream(sdk);
         if (recreated)
         {
-            stream.Close();
-            stream = sdk.RecreateStream(stream);
+            var source = stream;
+            if (useAsync) await source.CloseAsync(); else source.Close();
+            stream = useAsync ? await sdk.RecreateStreamAsync(source) : sdk.RecreateStream(source);
+            source.Dispose();
         }
         using var _ = stream;
         var schema = new Schema.Builder()
