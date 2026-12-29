@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Apache.Arrow;
 using Apache.Arrow.Flight;
 using Apache.Arrow.Flight.Server;
 using Google.Protobuf;
@@ -12,13 +13,29 @@ using Microsoft.Extensions.Logging;
 
 namespace Databricks.Zerobus.IntegrationTests;
 
+/// <summary>A scripted reply. The mock takes the step at the head of its queue; see <see cref="MockFlightServer"/>.</summary>
 internal abstract record FlightStep;
+
+/// <summary>Sends an ack for <paramref name="Offset"/> and <paramref name="Records"/> when the batch at that offset arrives. Earlier batches get no auto-ack.</summary>
 internal sealed record BatchAck(long Offset, ulong Records) : FlightStep;
+
+/// <summary>Fails the DoPut call with <paramref name="Code"/> when the next batch arrives.</summary>
 internal sealed record FlightError(StatusCode Code) : FlightStep;
+
+/// <summary>Ends the DoPut call without an ack when the next batch arrives. That batch is recorded. Later batches on this connection are not read.</summary>
 internal sealed record CloseStream : FlightStep;
+
+/// <summary>Sends an ack that carries the graceful close signal (<c>close_stream_duration_ms</c>) when the next batch arrives. The client then rotates its connection.</summary>
 internal sealed record GracefulClose(ulong DurationMs, long Offset = -1, ulong Records = 0) : FlightStep;
+
+/// <summary>Rejects the next DoPut with <paramref name="Code"/> after it reads the schema message, before the ready ack.</summary>
 internal sealed record FailSetup(StatusCode Code) : FlightStep;
-internal sealed record ReceivedBatch(long Offset, int Rows);
+
+/// <summary>A batch the mock read. <see cref="Values"/> is copied out before the batch is disposed.</summary>
+internal sealed record ReceivedBatch(long Offset, long[] Values)
+{
+    public int Rows => Values.Length;
+}
 
 public sealed class MockFlightServer : FlightServer
 {
@@ -26,8 +43,10 @@ public sealed class MockFlightServer : FlightServer
     private readonly Queue<FlightStep> _steps = new();
     private readonly List<ReceivedBatch> _batches = new();
     private readonly List<string?> _tables = new();
+    private readonly TaskCompletionSource _halfClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _halfCloses;
 
+    /// <summary>Adds steps to the queue. One queue serves all tables and all connections.</summary>
     internal void Enqueue(params FlightStep[] steps)
     {
         lock (_lock)
@@ -38,6 +57,15 @@ public sealed class MockFlightServer : FlightServer
     internal string?[] Tables { get { lock (_lock) return _tables.ToArray(); } }
     internal int HalfCloses => Volatile.Read(ref _halfCloses);
 
+    /// <summary>Completes after the mock reads the client's end-of-stream and increments <see cref="HalfCloses"/>.</summary>
+    internal Task HalfClosed => _halfClosed.Task;
+
+    /// <summary>
+    /// Picks the step for one event. <paramref name="offset"/> is null for setup and the batch
+    /// offset otherwise. A head <see cref="FailSetup"/> applies only to setup, and it stops
+    /// auto-ack on the open connection. A head <see cref="BatchAck"/> stops auto-ack for lower
+    /// offsets. Auto-ack runs only when the queue is empty.
+    /// </summary>
     private (FlightStep? Step, bool AutoAck) TakeStep(long? offset)
     {
         lock (_lock)
@@ -54,6 +82,8 @@ public sealed class MockFlightServer : FlightServer
     {
         lock (_lock)
             _tables.Add(context.RequestHeaders.FirstOrDefault(h => h.Key == "x-databricks-zerobus-table-name")?.Value);
+        // The ready ack follows the schema message, as on the Rust mock (scripted.rs).
+        await requestStream.Schema;
         if (TakeStep(null).Step is FailSetup fail)
             throw new RpcException(new Status(fail.Code, "injected setup failure"));
 
@@ -65,7 +95,8 @@ public sealed class MockFlightServer : FlightServer
             using var metadata = JsonDocument.Parse(requestStream.ApplicationMetadata.Last().ToStringUtf8());
             long offset = metadata.RootElement.GetProperty("offset_id").GetInt64();
             records += (ulong)batch.Length;
-            lock (_lock) _batches.Add(new ReceivedBatch(offset, batch.Length));
+            var column = (Int64Array)batch.Column(0);
+            lock (_lock) _batches.Add(new ReceivedBatch(offset, column.Values.ToArray()));
 
             var (step, autoAck) = TakeStep(offset);
             switch (step)
@@ -86,6 +117,7 @@ public sealed class MockFlightServer : FlightServer
             }
         }
         Interlocked.Increment(ref _halfCloses);
+        _halfClosed.TrySetResult();
     }
 
     private static Task SendAck(IAsyncStreamWriter<FlightPutResult> stream, long offset, ulong records, ulong? durationMs = null)
@@ -97,16 +129,17 @@ public sealed class MockFlightServer : FlightServer
     }
 }
 
-internal sealed class FlightFixture : IAsyncDisposable
+public sealed class FlightFixture : IAsyncDisposable
 {
     private readonly WebApplication _app;
-    internal MockFlightServer Server { get; }
-    internal string ServerUrl { get; }
+    public MockFlightServer MockServer { get; }
+    public string ServerUrl { get; }
 
     private FlightFixture(WebApplication app, MockFlightServer server, string serverUrl) =>
-        (_app, Server, ServerUrl) = (app, server, serverUrl);
+        (_app, MockServer, ServerUrl) = (app, server, serverUrl);
 
-    internal static async Task<FlightFixture> StartAsync(MockFlightServer? server = null)
+    /// <summary>Starts a mock Arrow Flight server on a random loopback port.</summary>
+    public static async Task<FlightFixture> StartAsync(MockFlightServer? server = null)
     {
         server ??= new MockFlightServer();
         var builder = WebApplication.CreateBuilder();
@@ -121,7 +154,7 @@ internal sealed class FlightFixture : IAsyncDisposable
         return new FlightFixture(app, server, app.Urls.First());
     }
 
-    internal ZerobusSdk CreateSdk() => ZerobusSdk.CreateBuilder().Endpoint(ServerUrl).DisableTls().Build();
+    public ZerobusSdk CreateSdk() => ZerobusSdk.CreateBuilder().Endpoint(ServerUrl).DisableTls().Build();
 
     public async ValueTask DisposeAsync()
     {

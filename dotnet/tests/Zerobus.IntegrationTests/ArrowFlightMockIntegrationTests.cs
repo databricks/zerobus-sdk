@@ -22,10 +22,11 @@ public class ArrowFlightMockIntegrationTests
         FlushTimeout = TimeSpan.FromSeconds(5),
     };
 
-    private static RecordBatch MakeBatch(int rows)
+    // Batch n holds the values n*100 + i, so every batch has its own values.
+    private static RecordBatch MakeBatch(int rows, int batchNumber)
     {
         var values = new Int64Array.Builder();
-        for (int i = 0; i < rows; i++) values.Append(i);
+        for (int i = 0; i < rows; i++) values.Append(batchNumber * 100 + i);
         return new RecordBatch(Schema, [values.Build()], rows);
     }
 
@@ -55,15 +56,23 @@ public class ArrowFlightMockIntegrationTests
         var offsets = new List<long>();
         for (int rows = 1; rows <= 4; rows++)
         {
-            using var batch = MakeBatch(rows);
+            using var batch = MakeBatch(rows, rows);
             offsets.Add(useAsync ? await stream.IngestBatchAsync(batch) : stream.IngestBatch(batch));
         }
         if (useAsync) await stream.FlushAsync(); else stream.Flush();
 
         Assert.That(offsets, Is.EqualTo(new long[] { 0, 1, 2, 3 }));
-        Assert.That(flight.Server.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
-        Assert.That(flight.Server.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3, 4 }));
-        Assert.That(flight.Server.Tables, Is.EqualTo(new[] { Table }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3, 4 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[]
+        {
+            new long[] { 100 },
+            new long[] { 200, 201 },
+            new long[] { 300, 301, 302 },
+            new long[] { 400, 401, 402, 403 },
+        }));
+        Assert.That(stream.GetStats().LastAckedOffset, Is.EqualTo(3L));
+        Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table }));
     }
 
     [TestCase(false)]
@@ -143,13 +152,14 @@ public class ArrowFlightMockIntegrationTests
         await using var flight = await FlightFixture.StartAsync();
         using var sdk = flight.CreateSdk();
         using var stream = CreateStream(sdk);
-        using var batch = MakeBatch(2);
+        using var batch = MakeBatch(2, 1);
         byte[] ipc = ToIpc(batch);
         long offset = useAsync ? await stream.IngestIpcBatchAsync(ipc) : stream.IngestIpcBatch(ipc);
         if (useAsync) await stream.FlushAsync(); else stream.Flush();
 
         Assert.That(offset, Is.Zero);
-        Assert.That(flight.Server.Batches, Is.EqualTo(new[] { new ReceivedBatch(0, 2) }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[] { new long[] { 100, 101 } }));
     }
 
     [TestCase(false)]
@@ -161,13 +171,16 @@ public class ArrowFlightMockIntegrationTests
         using var stream = CreateStream(sdk);
         for (int i = 0; i < 3; i++)
         {
-            using var batch = MakeBatch(i + 1);
+            using var batch = MakeBatch(i + 1, i + 1);
             if (useAsync) await stream.IngestBatchAsync(batch); else stream.IngestBatch(batch);
         }
         if (useAsync) await stream.CloseAsync(); else stream.Close();
 
-        Assert.That(flight.Server.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3 }));
-        Assert.That(flight.Server.HalfCloses, Is.EqualTo(1));
+        // Close can return at its drain deadline before the server sees end-of-stream.
+        // The wait is a hang guard only; the mock signals the half-close when it sees it.
+        await flight.MockServer.HalfClosed.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3 }));
+        Assert.That(flight.MockServer.HalfCloses, Is.EqualTo(1));
         Assert.That(useAsync ? await stream.GetUnackedIpcBatchesAsync() : stream.GetUnackedIpcBatches(), Is.Empty);
     }
 
@@ -182,15 +195,16 @@ public class ArrowFlightMockIntegrationTests
         var stream = CreateStream(sdk);
         try
         {
-            using var batch = MakeBatch(1);
+            using var batch = MakeBatch(1, 1);
             if (useAsync) await stream.IngestBatchAsync(batch); else stream.IngestBatch(batch);
             var error = useAsync
                 ? Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync())
                 : Assert.Throws<ZerobusException>(() => stream.Flush());
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+            Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(flight.Server.Batches, Is.EqualTo(new[] { new ReceivedBatch(0, 1) }));
+            Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0 }));
         }
         finally
         {
@@ -219,7 +233,7 @@ public class ArrowFlightMockIntegrationTests
         Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
         Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
         Assert.That(error.IsRetryable, Is.False);
-        Assert.That(flight.Server.Tables, Is.EqualTo(new[] { Table }));
+        Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table }));
     }
 
     private static ZerobusArrowStream CreateRecoveringStream(ZerobusSdk sdk) => sdk.CreateArrowStream(
@@ -242,14 +256,17 @@ public class ArrowFlightMockIntegrationTests
         using var stream = CreateRecoveringStream(sdk);
         for (int rows = 1; rows <= 2; rows++)
         {
-            using var batch = MakeBatch(rows);
+            using var batch = MakeBatch(rows, rows);
             stream.IngestBatch(batch);
         }
         stream.Flush();
 
         Assert.That(stream.GetStats().Reconnects, Is.EqualTo(1));
-        Assert.That(flight.Server.Tables, Has.Length.EqualTo(2));
-        Assert.That(flight.Server.Batches.Select(b => b.Offset).Distinct(), Is.EqualTo(new long[] { 0, 1 }));
+        Assert.That(flight.MockServer.Tables, Has.Length.EqualTo(2));
+        // Connection 1 reads batch 0 and then drops, so it records only batch 0. Connection 2
+        // replays unacked batch 0, then batch 1. The mock records only batches it reads, so the
+        // order is exact: a lost replay or a duplicate of batch 1 would change it.
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0, 1 }));
     }
 
     [Test]
@@ -260,11 +277,13 @@ public class ArrowFlightMockIntegrationTests
         await using var flight = await FlightFixture.StartAsync(server);
         using var sdk = flight.CreateSdk();
         using var stream = CreateRecoveringStream(sdk);
-        using var batch = MakeBatch(1);
+        using var batch = MakeBatch(1, 1);
         stream.IngestBatch(batch);
         stream.Flush();
 
-        Assert.That(flight.Server.Tables, Has.Length.EqualTo(2));
-        Assert.That(flight.Server.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0 }));
+        Assert.That(stream.GetStats().Reconnects, Is.EqualTo(1));
+        Assert.That(stream.GetStats().LastError, Is.Null);
+        Assert.That(flight.MockServer.Tables, Has.Length.EqualTo(2));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0 }));
     }
 }
