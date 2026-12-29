@@ -7,8 +7,21 @@ import (
 	"math"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
+
+// attemptHeadersProvider returns the provider for one open attempt. The SDK's
+// OAuth streams share one token cache, so each attempt gets its own view that
+// invalidates only the token it sent: a late rejection of an old token must not
+// drop a newer one that another stream already fetched. Other providers are
+// used as is.
+func attemptHeadersProvider(p transport.HeadersProvider) transport.HeadersProvider {
+	if oauth, ok := p.(*auth.OAuthHeadersProvider); ok {
+		return oauth.ForAttempt()
+	}
+	return p
+}
 
 // supervise runs the connect, stream, and recovery lifecycle. firstOpenCtx
 // bounds every attempt and backoff before the first successful open;
@@ -116,7 +129,8 @@ superviseLoop:
 		if !openedOnce {
 			openingCtx = firstOpenCtx
 		}
-		runErr, resetRecoveryBudget := cs.runOnce(lifecycleCtx, openingCtx)
+		provider := attemptHeadersProvider(cs.params.HeadersProvider)
+		runErr, resetRecoveryBudget := cs.runOnce(lifecycleCtx, openingCtx, provider)
 
 		// Lifecycle cancellation is a clean exit via Close. Don't treat
 		// server-side EOF as clean.
@@ -124,9 +138,8 @@ superviseLoop:
 			// A definitive rejection still invalidates the credential that
 			// caused it, even when Close raced the completed Open/Recv. The
 			// provider contract requires Invalidate to be non-blocking.
-			if transport.IsAuthRejection(runErr) &&
-				cs.params.HeadersProvider != nil {
-				cs.params.HeadersProvider.Invalidate(
+			if transport.IsAuthRejection(runErr) && provider != nil {
+				provider.Invalidate(
 					context.WithoutCancel(lifecycleCtx), cs.params.TableName,
 				)
 			}
@@ -199,9 +212,8 @@ superviseLoop:
 		if !isOpenFailure {
 			openedOnce = true
 		}
-		if transport.IsAuthRejection(runErr) &&
-			cs.params.HeadersProvider != nil {
-			cs.params.HeadersProvider.Invalidate(lifecycleCtx, cs.params.TableName)
+		if transport.IsAuthRejection(runErr) && provider != nil {
+			provider.Invalidate(lifecycleCtx, cs.params.TableName)
 		}
 
 		err = runErr
