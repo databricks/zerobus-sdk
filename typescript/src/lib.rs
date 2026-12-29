@@ -57,7 +57,8 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// Default: 1,000,000. Minimum 1: 0 makes stream creation reject with a non-retryable
+            /// error. On 32-bit targets, a value above 268,435,455 makes stream creation
             /// reject with a non-retryable error. On any target, so does a value whose memory
             /// cannot be reserved. On Linux, the OS can still kill the process later if it
             /// overcommits memory.
@@ -110,7 +111,8 @@ macro_rules! define_stream_configuration_options {
             pub flush_timeout_ms: Option<u32>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
@@ -2204,7 +2206,8 @@ macro_rules! define_arrow_stream_configuration_options {
             pub create_retries: Option<f64>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Timeout for flush operations in milliseconds.
