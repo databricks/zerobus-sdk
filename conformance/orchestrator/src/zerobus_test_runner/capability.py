@@ -32,7 +32,7 @@ class Capability:
 
 
 # What each SDK ships (gate 2), independent of what the conformance harness wires (see WIRED).
-# avro ships on rust/python/typescript/java; Arrow Flight ships on rust/python/cpp/typescript/java.
+# avro ships on rust/python/typescript/java/dotnet; Arrow Flight ships on rust/python/cpp/typescript/java.
 # Intentionally absent: purec (unreleased, no harness) and the cgo "go" SDK (no conformance harness;
 # the pure-Go "purego" SDK is the Go target here).
 CAPABILITIES = {
@@ -41,7 +41,7 @@ CAPABILITIES = {
     "typescript": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "java": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "avro", "arrow"})),
     "cpp": Capability(frozenset({"grpc", "arrow_flight"}), frozenset({"proto", "json", "arrow"})),
-    "dotnet": Capability(frozenset({"grpc"}), frozenset({"proto", "json"})),
+    "dotnet": Capability(frozenset({"grpc"}), frozenset({"proto", "json", "avro"})),
     "purego": Capability(frozenset({"grpc"}), frozenset({"proto", "json"})),
 }
 

@@ -31,4 +31,23 @@ public sealed record TableProperties(
 
     private static ReadOnlyMemory<byte>? Normalize(ReadOnlyMemory<byte>? descriptor) =>
         descriptor is { IsEmpty: true } ? null : descriptor;
+
+    /// <summary>
+    /// Avro writer schema as a JSON string (Beta). Required for
+    /// <see cref="RecordType.Avro"/> streams and mutually exclusive with
+    /// <see cref="DescriptorProto"/>; rejected for all other record types.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// var properties = new TableProperties("catalog.schema.table")
+    /// {
+    ///     AvroSchema = """{"type":"record","name":"r","fields":[{"name":"id","type":"long"}]}""",
+    /// };
+    /// using var stream = sdk.CreateAvroStream(properties, StreamAuth.OAuth(clientId, clientSecret));
+    /// byte[][] datums = [[0x02], [0x04]]; // IDs 1 and 2, encoded as Avro longs.
+    /// foreach (var datum in datums) stream.IngestRecord(datum);
+    /// stream.Flush();
+    /// </code>
+    /// </example>
+    public string? AvroSchema { get; init; }
 }

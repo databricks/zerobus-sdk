@@ -71,6 +71,33 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2, 3, 4 }));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OnAck_DeliversOffsetsForAvroStreamAfterFlush(bool useAsyncCreate)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        const int recordCount = 3;
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("ack_avro"),
+            .. Enumerable.Range(0, recordCount).Select(i => MockResponses.RecordAckResponse(i)),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var callback = new RecordingAckCallback();
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+
+        await using var stream = useAsyncCreate
+            ? await sdk.CreateAvroStreamAsync(table, StreamAuth.Headers(new TestHeadersProvider()), options)
+            : sdk.CreateAvroStream(table, StreamAuth.Headers(new TestHeadersProvider()), options);
+        for (var i = 0; i < recordCount; i++)
+            _ = stream.IngestRecord(AvroTestDatum.Encode(i, "test"));
+        await stream.FlushAsync();
+        await stream.DisposeAsync();
+
+        Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2 }));
+    }
+
     [Test]
     public async Task OnAck_ExceptionIsContained_AndLaterAcksStillArrive()
     {
@@ -216,6 +243,57 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         await WaitForActiveStreamsAsync(fixture.MockServer, 0,
             "the stream delivered to the canceled create must be disposed");
         await AssertCollectedAsync(weakCallback, "The canceled async create did not release the callback registration.");
+    }
+
+    [Test]
+    public async Task FailedAvroCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.Unavailable, "create unavailable")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var (weakCallback, error) = FailAvroCreate(sdk);
+
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        await AssertCollectedAsync(weakCallback, "The failed sync Avro create did not release the callback registration.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Callback, ZerobusException Error) FailAvroCreate(ZerobusSdk sdk)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+
+        var error = Assert.Throws<ZerobusException>(
+            () => sdk.CreateAvroStream(table, StreamAuth.Headers(new TestHeadersProvider()), options));
+        return (weakCallback, error!);
+    }
+
+    [Test]
+    public async Task FailedAsyncAvroCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.Unavailable, "create unavailable")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var (create, weakCallback) = StartAsyncAvroCreate(sdk);
+
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await create);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        await AssertCollectedAsync(weakCallback, "The failed async Avro create did not release the callback registration.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Task<AvroZerobusStream> Create, WeakReference Callback) StartAsyncAvroCreate(ZerobusSdk sdk)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+        var create = sdk.CreateAvroStreamAsync(table, StreamAuth.Headers(new TestHeadersProvider()), options);
+        return (create, weakCallback);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
