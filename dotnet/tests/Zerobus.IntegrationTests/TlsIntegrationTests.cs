@@ -222,7 +222,8 @@ public class TlsIntegrationTests : IntegrationTestBase
     public async Task Create_DomainNameOverride_MatchesServerCertificate()
     {
         var ca = TestPki.CreateCa("domain-ca");
-        var serverCertificate = TestPki.CreateServerCertificate(ca, "zerobus.test");
+        // No 127.0.0.1 SAN: the connection to 127.0.0.1 verifies only through the override.
+        var serverCertificate = TestPki.CreateServerCertificate(ca, "zerobus.test", loopbackIp: false);
         await using var fixture = await MockServerFixture.StartAsync(new TlsServerOptions(serverCertificate));
         InjectIngestResponses(fixture, "tls_domain");
         using var sdk = TlsBuilder(fixture)

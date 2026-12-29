@@ -237,15 +237,18 @@ public static class TestPki
         return new TestCa(Reimport(cert), cert.ExportCertificatePem());
     }
 
-    /// <summary>A server certificate signed by <paramref name="ca"/> for the given DNS names and 127.0.0.1.</summary>
-    public static X509Certificate2 CreateServerCertificate(TestCa ca, params string[] dnsNames)
+    /// <summary>
+    /// A server certificate signed by <paramref name="ca"/> for <paramref name="dnsName"/>, and
+    /// for 127.0.0.1 when <paramref name="loopbackIp"/> is true.
+    /// </summary>
+    public static X509Certificate2 CreateServerCertificate(TestCa ca, string dnsName, bool loopbackIp = true)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest($"CN={dnsNames[0]}", key, HashAlgorithmName.SHA256);
+        var request = new CertificateRequest($"CN={dnsName}", key, HashAlgorithmName.SHA256);
         var san = new SubjectAlternativeNameBuilder();
-        foreach (var name in dnsNames)
-            san.AddDnsName(name);
-        san.AddIpAddress(IPAddress.Loopback);
+        san.AddDnsName(dnsName);
+        if (loopbackIp)
+            san.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(san.Build());
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
