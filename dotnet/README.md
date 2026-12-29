@@ -290,6 +290,8 @@ await using var sdk = ZerobusSdk.CreateBuilder()
 | `ApplicationName(name)` | Not set | Adds the application name to the `User-Agent`. See [User agent](#user-agent). |
 | `ProducerId(id)` | Not set | Adds a `producer/<id>` token to the `User-Agent`. See [User agent](#user-agent). |
 | `ConnectionPerStream(enabled)` | `true` | Gives each JSON or protobuf stream its own connection. See the text below. |
+| `TokenCacheEnabled(enabled)` | `true` | Caches OAuth and federated tokens and reuses them until near expiry. See [Token cache](#token-cache). |
+| `TokenRefreshBuffer(buffer)` | 5 minutes | Sets how long before expiry a cached token is refreshed. See [Token cache](#token-cache). |
 | `DisableTls()` | TLS on | Turns TLS off for the gRPC connection. See [TLS settings](#tls-settings). |
 | `TlsCaCertificatePem`, `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`, `TlsDomainName`, `TlsWithoutNativeRoots` | System CA certificates | Set the CA certificates, client identity, server name and trust roots. See [TLS settings](#tls-settings). |
 
@@ -409,6 +411,32 @@ settings the SDK cannot read or use still fail stream creation.
 With TLS disabled, stream creation works only for an `http://` endpoint. An
 endpoint with no scheme becomes `https://` at build, so stream creation fails.
 See [`examples/JsonTls`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonTls) for a runnable version.
+
+#### Token cache
+
+Tokens minted by the built-in OAuth and federated authentication paths are
+cached per table and reused across stream creations and recoveries until near
+expiry. Tokens are shared only across streams of the same `ZerobusSdk`, so reuse
+the SDK. This is enabled by default; call `TokenCacheEnabled(false)` to mint a
+fresh token for every stream creation and recovery. When the token cache is on,
+reuse one `StreamAuth` value per identity; see [`StreamAuth`](#streamauth). Personal access token
+authentication and `IHeadersProvider` streams are unaffected.
+
+There is no background refresh. A stream creation or recovery in the last 5
+minutes of a cached token's lifetime mints a new token. Call
+`TokenRefreshBuffer` with a `TimeSpan` to change this lead time. The real lead
+time is capped at half the cached token's lifetime; `TimeSpan.Zero` refreshes
+only at expiry.
+
+```csharp
+await using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    // Mint a new token 10 minutes before expiry (default 5).
+    // TokenCacheEnabled(false) mints one for every create and recovery.
+    .TokenRefreshBuffer(TimeSpan.FromMinutes(10))
+    .Build();
+```
 
 #### `CreateJsonStream`
 
@@ -977,9 +1005,10 @@ non-retryable error.
 A headers provider or token supplier must not call the stream it authenticates. A recreate
 or close of that stream can wait for the call to return (deadlock).
 
-Reuse one `Federated` value per identity. Tokens are cached per SDK and table. Without a
-client ID, account federation caches per value. Workload identity caches per client ID:
-values with the same client ID share tokens, so a supplier might not be called.
+Reuse one `Federated` value per identity. When the token cache is on (the default), tokens
+are cached per SDK and table. Without a client ID, account federation caches per value.
+Workload identity caches per client ID: values with the same client ID share tokens, so a
+supplier might not be called.
 
 A value is immutable and can be used for several streams. Then the SDK can call one headers
 provider or token supplier from several threads at the same time. `ToString()` never shows

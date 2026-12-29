@@ -17,6 +17,9 @@ await using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
     .ProducerId("orders-writer")
+    // Mint a new token 10 minutes before expiry (default 5).
+    // TokenCacheEnabled(false) mints one for every create and recovery.
+    .TokenRefreshBuffer(TimeSpan.FromMinutes(10))
     .Build();
 
 // Configure stream options (optional).
