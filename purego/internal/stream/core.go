@@ -932,8 +932,8 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 // waiting for its flush stops waiting and both report ErrAborted, or the
 // stream failure if the stream failed, unless the teardown acknowledges every
 // record. Otherwise Terminate returns the result of the first Close or
-// Terminate: any terminal stream failure, or nil. A Close after a Terminate that abandoned records
-// returns ErrAborted even where Terminate returned nil.
+// Terminate: any terminal stream failure, or nil. A Close after a Terminate
+// that abandoned records returns ErrAborted even where Terminate returned nil.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.abort(ErrAborted)
 	cs.closeOnce.Do(func() {
