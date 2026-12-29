@@ -10,9 +10,6 @@
   is still waiting for its flush stops waiting and returns an error that matches
   `ErrAborted`, unless every record was already acknowledged.
 
-- `Stream.Close` after a `Flush` that timed out, with no acknowledgment since,
-  returns that error at once. Previously it waited a second full flush timeout.
-
 ### Bug Fixes
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
@@ -43,6 +40,12 @@
   the result of the first; previously it returned `nil` at once. Migration: to
   keep the fast stop without a flush, call `Abort` on each stream before
   `SDK.Close`.
+
+- `Stream.Close` and `SDK.Close` after a `Flush` that timed out, with no
+  acknowledgment and no new record since, return that error at once, unless the
+  teardown acknowledges every record. Previously `Close` waited a second full
+  flush timeout. Migration: call `Flush` again before `Close` to wait for
+  acknowledgments again.
 
 ### Deprecations
 

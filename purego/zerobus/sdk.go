@@ -189,11 +189,12 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // to the longest flush timeout plus about 1 s of teardown. A stream whose flush
 // fails still closes, and its records that were not acknowledged stay
 // available from its GetUnackedRecords. Close returns the errors of all
-// streams joined; a stream that Abort stopped first contributes ErrAborted
-// when it abandoned records. To stop without waiting, call Abort on each
-// stream first. After a Flush that timed out, Close waits again only if
-// acknowledgments arrived or records were ingested since; call Abort first to
-// skip that wait.
+// streams joined. A stream already stopped with Abort is not part of Close;
+// its own Close reports ErrAborted when it abandoned records. To stop without
+// waiting, call Abort on each stream first. After a Flush that timed out,
+// Close waits again only if acknowledgments arrived or records were ingested
+// since; call Abort first to skip that wait. A flush timeout is not an error
+// of Close when the teardown acknowledges every record.
 //
 // It is idempotent: a second or concurrent call waits for the first and returns
 // the same result. After Close, CreateStream, NewUnaryClient and IngestRecords
