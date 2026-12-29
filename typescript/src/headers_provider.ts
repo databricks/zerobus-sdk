@@ -3,8 +3,11 @@
  *
  * The native adapter calls `getHeadersCallback` once during stream creation,
  * awaits it if it returns a Promise, and stores the returned tuples. If it
- * throws, rejects or returns anything else, `createStream()` rejects. Token
- * refresh is not currently wired through this callback. This interface types
+ * throws, rejects or returns anything else, `createStream()` rejects. It
+ * waits for the Promise with no time limit, so a callback that fetches a token
+ * over the network needs its own timeout, for example
+ * `fetch(url, { signal: AbortSignal.timeout(10_000) })`. Token refresh is not
+ * currently wired through this callback. This interface types
  * the synchronous form only, so code that calls `getHeadersCallback()` itself
  * keeps working; `createStream()` takes either form.
  *

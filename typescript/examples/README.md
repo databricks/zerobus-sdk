@@ -37,6 +37,7 @@ The SDK supports four serialization formats and three ingestion methods:
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `npm run example:json:single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `npm run example:json:batch` |
 | [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `npm run example:json:pat` |
+| [JSON Headers Callback](json/README.md#headers-callback-example) | JSON | Single-record, custom headers from an async callback | `npm run example:json:headers` |
 | [JSON Unary](json/README.md#unary-example) | JSON | Unary batch, no stream | `npm run example:json:unary` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `npm run example:proto:single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `npm run example:proto:batch` |
