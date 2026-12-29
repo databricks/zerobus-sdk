@@ -24,17 +24,24 @@ pub(crate) struct ArrowRecreateSource {
     headers_provider: Arc<dyn crate::HeadersProvider>,
     options: crate::ArrowStreamConfigurationOptions,
     stats_exporter: Option<Arc<dyn crate::stats::StatsExporter>>,
+    claim: crate::stream::recreate_claim::RecreateClaim,
 }
 
 #[cfg(feature = "arrow-flight")]
 impl ArrowRecreateSource {
-    pub(crate) fn capture(stream: &ZerobusArrowStream) -> Self {
-        Self {
+    /// Claims the stream for one recreate and captures its configuration.
+    ///
+    /// Call it before the unacknowledged-batch snapshot, so two recreates
+    /// cannot both replay the same batches.
+    pub(crate) fn capture(stream: &ZerobusArrowStream) -> ZerobusResult<Self> {
+        let claim = stream.recreate_state.claim()?;
+        Ok(Self {
             table_properties: stream.table_properties.clone(),
             headers_provider: stream.headers_provider(),
             options: stream.options().clone(),
             stats_exporter: stream.stats_exporter(),
-        }
+            claim,
+        })
     }
 }
 
@@ -284,6 +291,8 @@ impl ZerobusSdk {
     /// ```
     #[instrument(level = "debug", skip_all)]
     pub async fn recreate_stream(&self, stream: &ZerobusStream) -> ZerobusResult<ZerobusStream> {
+        // Claim before the snapshot, so two recreates cannot both replay it.
+        let mut claim = stream.recreate_state.claim()?;
         let batches = stream.get_unacked_batches().await?;
         let channel = self.stream_channel_source();
         let new_stream = ZerobusStream::new_stream(
@@ -302,6 +311,8 @@ impl ZerobusSdk {
                     error!("Successfully recreated a stream but stream_id is None");
                 }
 
+                // From here a retry could write a replayed record twice.
+                claim.consume();
                 for batch in batches {
                     match new_stream.ingest_internal(batch).await {
                         Ok(ack) => {
@@ -384,18 +395,9 @@ impl ZerobusSdk {
         &self,
         stream: &ZerobusArrowStream,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let source = ArrowRecreateSource::capture(stream)?;
         let batches = stream.get_unacked_batches().await?;
-        self.recreate_arrow_stream_from_batches(stream, batches)
-            .await
-    }
-
-    #[cfg(feature = "arrow-flight")]
-    pub(crate) async fn recreate_arrow_stream_from_batches(
-        &self,
-        stream: &ZerobusArrowStream,
-        batches: Vec<crate::RecordBatch>,
-    ) -> ZerobusResult<ZerobusArrowStream> {
-        self.recreate_arrow_stream_from_source(ArrowRecreateSource::capture(stream), batches)
+        self.recreate_arrow_stream_from_source(source, batches)
             .await
     }
 
@@ -405,6 +407,7 @@ impl ZerobusSdk {
         source: ArrowRecreateSource,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
+        let mut claim = source.claim;
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),
@@ -424,6 +427,8 @@ impl ZerobusSdk {
                     "Successfully recreated Arrow Flight stream"
                 );
 
+                // From here a retry could write a replayed batch twice.
+                claim.consume();
                 for batch in batches {
                     if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
                         // Same guard as the gRPC path: a replay that races the replacement's

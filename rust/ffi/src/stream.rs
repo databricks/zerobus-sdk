@@ -3158,6 +3158,8 @@ async fn checked_arrow_recreate(
     stream: &ZerobusArrowStream,
     mode: ArrowRecreateMode,
 ) -> ZerobusResult<ZerobusArrowStream> {
+    // Claim before the snapshot, so two recreates cannot both replay it.
+    let source = capture_arrow_recreate_source(stream)?;
     // Check after the closed snapshot: C Data is marked before batch admission.
     // An earlier check could miss a batch admitted just before closure.
     let mut batches = stream.get_unacked_batches().await?;
@@ -3173,7 +3175,6 @@ async fn checked_arrow_recreate(
             }
         }
     }
-    let source = capture_arrow_recreate_source(stream);
     recreate_arrow_stream_from_source(sdk, source, batches).await
 }
 
@@ -3184,6 +3185,8 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     pending: StatsOwner,
     copy: CopyBatchFn,
 ) -> ZerobusResult<ArrowStreamHandle> {
+    // Claim before the snapshot, as above.
+    let source = capture_arrow_recreate_source(&stream)?;
     // Check the C Data flag only after taking the closed snapshot, as above.
     let mut batches = stream.get_unacked_batches().await?;
     if arrow_stream_has_ingested_c_data(&stream) {
@@ -3208,7 +3211,6 @@ pub(crate) async fn checked_arrow_recreate_with_copy_async(
     } else {
         drop(copy_guard);
     }
-    let source = capture_arrow_recreate_source(&stream);
     drop(stream);
     let recreated = recreate_arrow_stream_from_source(sdk, source, batches).await?;
     Ok(ArrowStreamHandle::new(recreated, pending))

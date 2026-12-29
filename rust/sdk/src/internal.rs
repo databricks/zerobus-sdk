@@ -315,11 +315,15 @@ pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> b
 #[doc(hidden)]
 pub struct ArrowRecreateSource(crate::sdk::ArrowRecreateSource);
 
-/// Captures the source configuration without retaining the stream.
+/// Claims the stream for one recreate and captures its configuration without
+/// retaining the stream. Call it before the unacknowledged-batch snapshot.
+/// Dropping the source before the recreate opens its stream releases the claim.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
-pub fn capture_arrow_recreate_source(stream: &crate::ZerobusArrowStream) -> ArrowRecreateSource {
-    ArrowRecreateSource(crate::sdk::ArrowRecreateSource::capture(stream))
+pub fn capture_arrow_recreate_source(
+    stream: &crate::ZerobusArrowStream,
+) -> crate::ZerobusResult<ArrowRecreateSource> {
+    crate::sdk::ArrowRecreateSource::capture(stream).map(ArrowRecreateSource)
 }
 
 /// Recreates an Arrow stream from captured configuration and checked batches.

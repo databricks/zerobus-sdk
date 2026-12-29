@@ -8780,6 +8780,88 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        /// A recreate whose open fails leaves the source recreatable. Once a
+        /// recreate opens its stream, a later recreate of the same source fails
+        /// without a DoPut, so no batch is replayed twice. A concurrent recreate
+        /// fails while the first one holds the claim.
+        #[tokio::test]
+        async fn test_recreate_arrow_stream_only_once() -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(false)
+                .create_retries(0)
+                .build_arrow()
+                .await?;
+            stream.close().await?;
+
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unavailable("recreate refused"),
+                    }],
+                )
+                .await;
+            assert!(
+                sdk.recreate_arrow_stream(&stream).await.is_err(),
+                "the refused open must fail the first recreate"
+            );
+
+            // join! polls the first recreate first; it claims the source before
+            // it waits on the network, so the second one finds the claim held.
+            let (first, second) = tokio::join!(
+                sdk.recreate_arrow_stream(&stream),
+                sdk.recreate_arrow_stream(&stream)
+            );
+            assert!(first.is_ok(), "the retried recreate must open a stream");
+            let error = match second {
+                Ok(_) => panic!("the concurrent recreate must fail"),
+                Err(error) => error,
+            };
+            assert!(!error.is_retryable());
+            assert_eq!(
+                error.to_string(),
+                "Stream is in invalid state: the stream is already being recreated; \
+                 use the stream that recreate returns"
+            );
+            assert_eq!(mock_server.get_do_put_times().await.len(), 3);
+
+            let error = match sdk.recreate_arrow_stream(&stream).await {
+                Ok(_) => panic!("a second recreate of the same stream must fail"),
+                Err(error) => error,
+            };
+            assert!(
+                matches!(error, ZerobusError::InvalidStateError(_)),
+                "got: {error:?}"
+            );
+            assert!(!error.is_retryable());
+            assert_eq!(
+                error.to_string(),
+                "Stream is in invalid state: the stream was already recreated; \
+                 recreate the stream that recreate returned instead"
+            );
+            assert_eq!(
+                mock_server.get_do_put_times().await.len(),
+                3,
+                "the rejected recreate must not open a stream"
+            );
+
+            Ok(())
+        }
     }
 }
 
