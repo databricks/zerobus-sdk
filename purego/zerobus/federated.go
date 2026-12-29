@@ -1,0 +1,89 @@
+package zerobus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
+)
+
+// FederatedOption configures the Auth that Federated returns.
+type FederatedOption func(*federatedAuth)
+
+// WithClientID selects workload identity federation: the SDK authenticates as
+// the Databricks service principal with this client ID, which has a federation
+// policy and needs no secret. Leading and trailing whitespace is removed. An
+// empty ID makes stream and unary client creation fail.
+func WithClientID(id string) FederatedOption {
+	id = strings.TrimSpace(id)
+	return func(a *federatedAuth) { a.clientID, a.hasClientID = id, true }
+}
+
+type federatedAuth struct {
+	supplier    func(ctx context.Context) (string, error)
+	clientID    string
+	hasClientID bool
+	// identity partitions the token cache for account-level federation.
+	identity string
+}
+
+func (federatedAuth) isAuth() {}
+
+func (federatedAuth) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprint(f, "Federated{supplier: <redacted>}")
+}
+
+// federatedIdentities numbers the account-level identities. A number is never
+// reused, unlike the address of a supplier.
+var federatedIdentities atomic.Uint64
+
+// Federated authenticates with a token from an external identity provider, such
+// as Microsoft Entra ID. The SDK exchanges the token that supplier returns for
+// a Databricks token (RFC 8693 token exchange), caches it, and on next use
+// refreshes it before it expires. A federation policy must already exist in
+// Databricks.
+//
+// Without options this is account-level federation: the token's subject
+// resolves to an identity in the Databricks account. WithClientID selects
+// workload identity federation.
+//
+// Tokens are cached per table in the SDK's token cache, which
+// WithTokenCacheEnabled and WithTokenRefreshBuffer configure. For account-level
+// federation, the streams and unary clients that use one Auth value share
+// tokens, and two Federated calls do not. For workload identity federation,
+// all uses of one client ID share tokens, so their suppliers must return tokens
+// for the same identity.
+//
+// supplier is called only when a token must be exchanged, not for each record.
+// It must be safe for concurrent use. It gets the context of the operation that
+// needs the token; it must return when that context is done and should set its
+// own timeouts, because the SDK waits for it.
+//
+// A supplier error is retried like a failed token request. For a permanent
+// failure, return an error that implements IsRetryable() bool and returns
+// false; it may be wrapped. An empty or whitespace-only token is a permanent
+// failure. A panic in supplier is recovered and is a permanent failure.
+func Federated(supplier func(ctx context.Context) (string, error), opts ...FederatedOption) Auth {
+	a := federatedAuth{
+		supplier: supplier,
+		identity: strconv.FormatUint(federatedIdentities.Add(1), 10),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&a)
+		}
+	}
+	return a
+}
+
+func (a federatedAuth) validate() error {
+	if a.supplier == nil {
+		return errors.New("IdP token supplier is required")
+	}
+	if a.hasClientID && a.clientID == "" {
+		return errors.New("federated client ID must not be empty")
+	}
+	return nil
+}

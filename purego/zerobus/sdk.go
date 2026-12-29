@@ -131,7 +131,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
 // PersonalAccessToken authentication (zerobus_pat build tag) does not use it,
 // so it may be empty when only PAT streams or unary clients are created;
-// OAuth and FetchProtoDescriptorFromUC still need it. See the
+// OAuth, Federated and FetchProtoDescriptorFromUC still need it. See the
 // [connection URL table] for cloud-specific formats.
 //
 // TLS uses host root CAs unless overridden by WithTLSConfig.
