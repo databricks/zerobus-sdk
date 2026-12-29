@@ -17,6 +17,9 @@
 ### Internal Changes
 
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
+- Native mux FFI async ingests use per-lane submit-order queues. Each call reserves its
+  selected lane before return; flush reserves every lane, waits for all lanes at the
+  same time, and shares one timeout across those waits and acknowledgment waits.
 
 ### Breaking Changes
 

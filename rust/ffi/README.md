@@ -1172,19 +1172,25 @@ zerobus_multiplexed_stream_free(mux);
   be NULL only for a count of 0; a protobuf element may be NULL only with
   length 0, and a JSON element must not be NULL.
 - A batch goes to one sub-stream. Send at least `stream_count` batches to use
-  all sub-streams. An ingest waits up to 30 seconds when its selected
-  sub-stream is full. A failed ingest queues no records; keep them separately.
-  A terminal lane error describes the stream, not necessarily that record.
-- `get_unacked_records` closes the mux and returns a snapshot on every call.
+  all sub-streams. A failed ingest queues no records; keep them separately. A
+  terminal lane error describes the stream, not necessarily that record.
+- Async ingests and flushes on one sub-stream take effect in call order; a
+  sub-stream at capacity delays later async calls on that sub-stream only. The
+  `CZerobusMultiplexedStream` doc in `zerobus.h` gives the full rules, including
+  the shared flush budget and calls made during a close. A flush timeout does
+  not mean records are lost; recover them with `get_unacked_records`.
+- `wait_for_message_id`, `close`, and `get_unacked_records` are not ordered with
+  async calls. Close still waits for accepted async ingests, including capacity waits.
+  `get_unacked_records` closes the mux and returns a snapshot on every call.
   Re-send the snapshot only once. A returned JSON buffer has no NUL terminator;
   add one before passing it to a JSON ingest.
 - All calls except `_free` are thread-safe on one handle. Overlapping ingests
-  have no defined order, and flush covers every ingest that returned before
-  it started. Call `_free` after close and every other call on the handle
-  return. Do not start a call while `_free` runs. A free racing any other call
-  is not supported. Ack callbacks still pending when their gates close are
-  skipped. An async call that returned true keeps the mux alive, and its
-  completion callback can run after free.
+  have no defined order. A flush can also cover later ingests. Call `_free`
+  after close and every other call on the handle return. Do not start a call
+  while `_free` runs. A free racing any other call is not supported. Ack
+  callbacks still pending when their gates close are skipped. An async call
+  that returned true keeps the mux alive, and its completion callback can run
+  after free.
 - Ack callbacks are create parameters (`ack_on_ack`, `ack_on_error`,
   `ack_user_data`, `free_ack_user_data`); the `ack_on_*` fields of
   `CStreamConfigurationOptions` must stay NULL, and its `ack_user_data` is
@@ -1296,27 +1302,29 @@ zerobus_multiplexed_stream_free(mux);
   until it ends. Do not block the runtime thread in a completion callback. A
   completion callback may call the async mux functions and
   `zerobus_multiplexed_stream_is_closed`. A callback may free the mux only
-  after the call that started it returns. Because the callback can run first,
-  have the calling thread signal that the call returned, or free the mux on the
-  calling thread instead. Async ingests copy their input before return and have
-  no back-pressure. Limit outstanding calls. Tasks can queue records in a
-  different order from calls. Keep a record until its ingest callback succeeds.
-  A failed ingest is not in the unacknowledged snapshot. An ack may precede its
-  ingest callback.
-- Both flush variants cover earlier accepted async ingests. They wait up to
-  `flush_timeout_ms` for those ingests to queue, then up to that value again for
-  acknowledgments. Lock wait is additional. If the first wait times out, the
-  flush still flushes queued records, then reports an error. A flush timeout
-  does not mean the records are lost; recover them with
-  `zerobus_multiplexed_stream_get_unacked_records`. Close and recovery also
-  wait for earlier accepted async ingests, but not for their callbacks. Before
-  using a recovery snapshot, wait for every pending ingest callback. Drop each
-  kept copy on success; re-send it only on failure. Completion callbacks may
-  run after close or free. Do not race free with the start of a call.
-- Calling flush then close can use up to 3 x `flush_timeout_ms`, plus lock wait.
-  Flush can use two timeout periods; close uses one. Close also waits for
-  earlier accepted async ingests; each waits at most 30 seconds for capacity,
-  then fails.
+  after the call that started it returns.
+  Because the callback can run first, have the calling thread signal that the
+  call returned, or free the mux on the calling thread instead. Async ingests
+  copy their input before return and have no back-pressure. Limit outstanding
+  calls. Async calls follow the order rules above. Callbacks can run in a
+  different order. Keep a record until its ingest callback succeeds. A failed
+  ingest is not in the unacknowledged snapshot. An ack may precede its ingest
+  callback.
+- Flush covers earlier async ingests that succeed, even if their callbacks have
+  not run, and may also cover later ingests. Both flush variants wait for a
+  close in progress, then report on the closed mux; the budget does not cut
+  that wait short. A flush timeout does not mean records are lost; recover them
+  with `zerobus_multiplexed_stream_get_unacked_records`. Close and recovery wait
+  for earlier accepted async ingests and flushes, but not for their callbacks.
+  Before using a recovery snapshot, wait for every pending ingest callback. Drop
+  each kept copy on success; re-send it only on failure. Completion callbacks
+  may run after close or free. Do not race free with the start of a call.
+- One flush is bounded by one `flush_timeout_ms` budget. A separate flush then
+  close can use up to 2 x `flush_timeout_ms`, plus lock wait and callback drain.
+  Close also waits for accepted async ingests; each capacity wait is at most
+  30 seconds after the earlier async calls on its sub-stream are done, so
+  several queued ingests on one sub-stream can extend close by several such
+  waits.
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)

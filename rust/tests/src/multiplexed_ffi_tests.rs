@@ -15,10 +15,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use databricks_zerobus_ingest_sdk::internal::{
+    flush_mux_ordered, ingest_mux_record_on_lane, mux_flush_tickets, mux_ingest_ticket,
+};
+use databricks_zerobus_ingest_sdk::{EncodedRecord, NoTlsConfig, ZerobusSdk};
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use prost::Message;
 use tokio::runtime::Runtime;
 use tonic::Status;
+use utils::{run_with_paused_time_watchdog_timeout, TestHeadersProvider};
 use zerobus_ffi::{
     zerobus_alloc_cstring, zerobus_free_error_message, zerobus_free_record_array,
     zerobus_multiplexed_stream_close, zerobus_multiplexed_stream_flush,
@@ -2863,4 +2868,87 @@ fn async_flush_reports_terminal_error_and_unacked_records() {
     assert!(done.success && done.mux == 1, "{done:?}");
     assert_eq!(done.payloads, vec![b"{}".to_vec()]);
     f.free();
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordered_mux_flush_waits_for_every_lane_ack() {
+    let (server, endpoint) = start_mock_server().await.unwrap();
+    run_with_paused_time_watchdog_timeout(
+        async {
+            const TABLES: [&str; 2] = ["ffi.mux.flush.lane_zero", "ffi.mux.flush.lane_one"];
+            let lane_zero_gate = Arc::new(MockResponseGate::new());
+            let lane_one_gate = Arc::new(MockResponseGate::new());
+            for (table, gate) in TABLES.into_iter().zip([&lane_zero_gate, &lane_one_gate]) {
+                server
+                    .inject_responses(
+                        table,
+                        vec![
+                            lane_open(),
+                            MockResponse::GatedRecordAck {
+                                ack_up_to_offset: 0,
+                                gate: Arc::clone(gate),
+                            },
+                        ],
+                    )
+                    .await;
+            }
+            let sdk = ZerobusSdk::builder()
+                .endpoint(&endpoint)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()
+                .unwrap();
+            let mut streams = Vec::new();
+            for table in TABLES {
+                streams.push(
+                    sdk.stream_builder()
+                        .table(table)
+                        .headers_provider(Arc::new(TestHeadersProvider::default()))
+                        .json()
+                        .max_inflight_requests(1)
+                        .flush_timeout_ms(60_000)
+                        .recovery(true)
+                        .build()
+                        .await
+                        .unwrap(),
+                );
+            }
+            let mut mux = databricks_zerobus_ingest_sdk::MultiplexedStream::new(streams);
+
+            let (lane_zero, ticket) = mux_ingest_ticket(&mux);
+            assert_eq!(lane_zero, 0);
+            let admission = ticket.wait().await;
+            let lane_zero_id =
+                ingest_mux_record_on_lane(&mux, lane_zero, EncodedRecord::Json("{}".to_string()))
+                    .await
+                    .unwrap();
+            drop(admission);
+            lane_zero_gate.wait_until_entered().await;
+
+            let (lane_one, ticket) = mux_ingest_ticket(&mux);
+            assert_eq!(lane_one, 1);
+            let admission = ticket.wait().await;
+            let lane_one_second_id =
+                ingest_mux_record_on_lane(&mux, lane_one, EncodedRecord::Json("{}".to_string()))
+                    .await
+                    .unwrap();
+            drop(admission);
+            lane_one_gate.wait_until_entered().await;
+
+            let tickets = mux_flush_tickets(&mux);
+            let started_at = tokio::time::Instant::now();
+            let mut flush = Box::pin(flush_mux_ordered(&mux, started_at, tickets));
+            assert!(futures::poll!(&mut flush).is_pending());
+            lane_zero_gate.release();
+            mux.wait_for_message_id(lane_zero_id).await.unwrap();
+            assert!(futures::poll!(&mut flush).is_pending());
+
+            lane_one_gate.release();
+            mux.wait_for_message_id(lane_one_second_id).await.unwrap();
+            flush.await.unwrap();
+            mux.close().await.unwrap();
+        },
+        Duration::from_secs(120),
+    )
+    .await;
 }

@@ -68,7 +68,7 @@ impl ZerobusStream {
     /// Internal method to wait for a specific offset to be acknowledged.
     /// Used by `flush()`, `wait_for_offset()` and the ordered async flush. The wait ends
     /// `flush_timeout_ms` after `started_at`.
-    async fn wait_for_offset_internal(
+    pub(crate) async fn wait_for_offset_internal(
         &self,
         offset_to_wait: OffsetId,
         operation_name: &str,

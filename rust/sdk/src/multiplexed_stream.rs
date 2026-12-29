@@ -248,6 +248,72 @@ impl MultiplexedStream {
         self.core.flush().await
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_ingest_ticket(&self) -> (usize, crate::internal::ffi_admission::Ticket) {
+        self.core.ffi_ingest_ticket()
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) fn ffi_flush_tickets(&self) -> Vec<crate::internal::ffi_admission::Ticket> {
+        self.core.ffi_flush_tickets()
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn ingest_record_on_lane(
+        &self,
+        lane: usize,
+        payload: impl Into<PreparedInput>,
+    ) -> ZerobusResult<MessageId> {
+        self.core
+            .ingest_on_lane(lane, |stream| stream.prepare_record(payload))
+            .await
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn ingest_records_on_lane<I, T>(
+        &self,
+        lane: usize,
+        payload: I,
+    ) -> ZerobusResult<Option<MessageId>>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<PreparedInput>,
+    {
+        self.core.check_closed()?;
+        let mut records = payload.into_iter().peekable();
+        if records.peek().is_none() {
+            return Ok(None);
+        }
+        self.core
+            .ingest_on_lane(lane, |stream| stream.prepare_records(records))
+            .await
+            .map(Some)
+    }
+
+    #[cfg(feature = "internal-arrow-c-data")]
+    pub(crate) async fn flush_ordered_with_tickets(
+        &self,
+        started_at: tokio::time::Instant,
+        tickets: Vec<crate::internal::ffi_admission::Ticket>,
+    ) -> ZerobusResult<()> {
+        self.core.flush_ordered(started_at, tickets).await
+    }
+
+    // The gRPC close tests exercise the ordered flush on a single lane.
+    #[cfg(all(test, feature = "internal-arrow-c-data"))]
+    pub(crate) fn ffi_admission_ticket(&self) -> crate::internal::ffi_admission::Ticket {
+        self.ffi_ingest_ticket().1
+    }
+
+    #[cfg(all(test, feature = "internal-arrow-c-data"))]
+    pub(crate) async fn flush_ordered(
+        &self,
+        started_at: tokio::time::Instant,
+    ) -> ZerobusResult<()> {
+        self.flush_ordered_with_tickets(started_at, self.ffi_flush_tickets())
+            .await
+    }
+
     /// Waits for server acknowledgment of the record or batch behind a
     /// [`MessageId`] returned from [`ingest_record`](Self::ingest_record) or
     /// [`ingest_records`](Self::ingest_records).

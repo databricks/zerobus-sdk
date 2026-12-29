@@ -66,6 +66,10 @@ pub(crate) trait MuxLane: Send + Sync {
     /// Return the finalized cause; call only after `is_terminal()` is true.
     /// May wait for terminal finalization and return `None` after a clean close.
     async fn terminal_cause(&self) -> Option<ZerobusError>;
+    /// The terminal cause the lane has already stored, read without waiting. `None` when
+    /// nothing is stored yet. May be `Some` while `is_terminal()` is still false, because
+    /// a lane can store its cause before it marks itself closed. Error paths only.
+    fn published_terminal_cause(&self) -> Option<ZerobusError>;
     /// Reserve one lane slot without consuming an offset.
     async fn reserve_slot(&self) -> ZerobusResult<Self::Reservation>;
     /// Check mux admission under the lane lock, then assign an offset and enqueue.
@@ -79,6 +83,19 @@ pub(crate) trait MuxLane: Send + Sync {
         F: FnOnce() -> ZerobusResult<()> + Send;
     /// Wait for this lane's queued batches to be acknowledged.
     async fn flush_lane(&self) -> ZerobusResult<()>;
+    /// FFI flush timeout, shared by every lane in a mux.
+    #[cfg(feature = "internal-arrow-c-data")]
+    fn flush_timeout_ms(&self) -> u64;
+    /// Snapshot the last assigned offset for an ordered FFI flush.
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn last_target(&self) -> Option<OffsetId>;
+    /// Wait for the snapshot using the caller's flush start time.
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn wait_target(
+        &self,
+        offset: OffsetId,
+        started_at: tokio::time::Instant,
+    ) -> ZerobusResult<()>;
     /// Wait for one lane-local offset.
     async fn wait_for_local_offset(&self, offset: OffsetId) -> ZerobusResult<()>;
     /// Complete any lane flush that must precede concurrent teardown.
@@ -116,6 +133,9 @@ impl MuxLane for crate::ZerobusArrowStream {
     async fn terminal_cause(&self) -> Option<ZerobusError> {
         crate::ZerobusArrowStream::terminal_error(self).await
     }
+    fn published_terminal_cause(&self) -> Option<ZerobusError> {
+        crate::ZerobusArrowStream::published_terminal_cause(self)
+    }
     async fn reserve_slot(&self) -> ZerobusResult<Self::Reservation> {
         crate::ZerobusArrowStream::reserve_capacity(self).await
     }
@@ -132,6 +152,23 @@ impl MuxLane for crate::ZerobusArrowStream {
     }
     async fn flush_lane(&self) -> ZerobusResult<()> {
         crate::ZerobusArrowStream::flush(self).await
+    }
+    #[cfg(feature = "internal-arrow-c-data")]
+    fn flush_timeout_ms(&self) -> u64 {
+        self.options.flush_timeout_ms
+    }
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn last_target(&self) -> Option<OffsetId> {
+        self.mux_last_target().await
+    }
+    #[cfg(feature = "internal-arrow-c-data")]
+    async fn wait_target(
+        &self,
+        offset: OffsetId,
+        started_at: tokio::time::Instant,
+    ) -> ZerobusResult<()> {
+        self.wait_for_offset_internal(offset, "Flush", started_at)
+            .await
     }
     async fn wait_for_local_offset(&self, offset: OffsetId) -> ZerobusResult<()> {
         crate::ZerobusArrowStream::wait_for_offset(self, offset).await
