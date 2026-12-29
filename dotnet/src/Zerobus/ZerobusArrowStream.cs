@@ -203,22 +203,30 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </para>
     /// <para>
     /// A batch that fails the pre-export checks stays usable: no rows, a schema that differs from the
-    /// stream schema (names, types, nullability, metadata), a column type, or the buffer ownership.
+    /// stream schema (names, types, nullability, metadata), a column type or length, buffer ownership,
+    /// or buffer sizes. Buffers and children must cover each array's offset and length, including the
+    /// last string or list offset. Types without a supported size check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. After export starts, the batch is
     /// consumed on success and on error, including a native ingest error such as a closed or failed
     /// stream, or an <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import. Keep the
-    /// source data to rebuild the batch: a failed call does not leave it for replay.
+    /// source data to rebuild the batch: a native ingest failure does not queue it or leave it for
+    /// replay. Send the rebuilt batch on the new stream after the replayed batches.
+    /// </para>
+    /// <para>
+    /// Beta: a pre-export <see cref="ZerobusException"/> has
+    /// <c>Data["Zerobus.CDataBatchUsable"]</c> set to <c>true</c>. The batch stays usable. Errors after
+    /// export starts do not have this key.
     /// </para>
     /// </remarks>
     /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ZerobusException">
-    /// The batch fails the pre-export checks (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable;
-    /// the batch stays usable), the stream is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the
-    /// batch stays usable), or the native ingest failed after export started, with any code (the batch is
-    /// consumed).
+    /// The batch fails the pre-export schema, type, length, ownership or size checks
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), the stream
+    /// is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or the native
+    /// ingest failed after export started, with any code (the batch is consumed).
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
@@ -226,6 +234,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     {
         _lifetime.ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
+        var exportStarted = false;
         try
         {
             _lifetime.ThrowIfClaimed();
@@ -233,10 +242,15 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
             // Take the pointer before export: a recreate claim that lands later makes the call throw
             // before any buffer moves. NativeArrowInterop.IngestCDataBatch disposes the export on every path.
             var ptr = _lifetime.GetNativePointerForCall();
-            var export = ArrowCDataExport.Create(batch, _schema);
+            var export = ArrowCDataExport.Create(batch, _schema, out exportStarted);
             return NativeArrowInterop.IngestCDataBatch(ptr, export);
         }
-        catch (ZerobusException ex) { _lifetime.RecordError(ex); throw; }
+        catch (ZerobusException ex)
+        {
+            if (!exportStarted) ex.Data["Zerobus.CDataBatchUsable"] = true;
+            _lifetime.RecordError(ex);
+            throw;
+        }
     }
 
     /// <summary>
@@ -250,7 +264,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// export. Do not dispose it until the task completes. You may dispose it after the task completes,
     /// including when the task fails or is canceled. The stream owns the buffers until acknowledgment,
     /// recovery finalization, or stream disposal. A batch rejected by a pre-export check (no rows, a
-    /// schema that differs from the stream schema, a column type, or the buffer ownership) stays usable.
+    /// schema that differs from the stream schema, a column type or length, buffer ownership, or buffer
+    /// sizes) stays usable. Buffers and children must cover each array's offset and length, including
+    /// the last string or list offset. Types without a supported size check are rejected; use IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. The batch must use this stream's
     /// schema. Build it with Apache.Arrow's default native allocator and do not share or reuse its
@@ -258,9 +274,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// </para>
     /// <para>
     /// Cancellation before export starts does not move the batch. After export starts, cancellation
-    /// stops the wait only; the batch may still be queued, so a resend can write it twice. Flush, then
-    /// resend only what is not acknowledged. Ingest batches in a loop, await the tasks, then call
-    /// <see cref="Flush()"/>.
+    /// stops the wait only. A canceled async ingest may or may not be queued, so resending it can
+    /// write it twice and skipping it can lose it. Ingest batches in a loop, await the tasks, then
+    /// call <see cref="Flush()"/>.
     /// </para>
     /// <para>
     /// The limits in <see cref="IngestIpcBatchAsync"/> apply: each pending call keeps its imported
@@ -270,8 +286,13 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>
     /// After export starts, the batch is consumed on success and on error. After an
     /// <see cref="OperationCanceledException"/>, treat the batch as consumed unless the token was
-    /// already canceled when you called. Keep the source data to rebuild it, but resend only the rows
-    /// that are not acknowledged after a flush.
+    /// already canceled when you called. Keep the source data to rebuild it. A canceled async ingest
+    /// may or may not be queued, so resending it can write it twice and skipping it can lose it.
+    /// </para>
+    /// <para>
+    /// Beta: a pre-export <see cref="ZerobusException"/> has
+    /// <c>Data["Zerobus.CDataBatchUsable"]</c> set to <c>true</c>. The batch stays usable. Errors after
+    /// export starts do not have this key.
     /// </para>
     /// </remarks>
     /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
@@ -279,25 +300,40 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
     /// <exception cref="ZerobusException">
-    /// The returned task reports a pre-export rejection (<see cref="ZerobusErrorCode.InvalidArgument"/>,
-    /// non-retryable; the batch stays usable), a claimed stream (<see cref="ZerobusErrorCode.InvalidState"/>;
-    /// the batch stays usable), or an operation failure after export started, with any code, including
+    /// The returned task reports a pre-export schema, type, length, ownership or size rejection
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), a claimed
+    /// stream (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or an operation
+    /// failure after export started, with any code, including
     /// <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import (the batch is consumed).
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
-    /// <exception cref="OperationCanceledException">The wait was canceled. The native operation may still queue the batch, so a resend can write it twice; flush, then resend only what is not acknowledged.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled. A canceled async ingest may or may not be queued, so resending it can write it twice and skipping it can lose it.</exception>
     public Task<long> IngestCDataBatchAsync(RecordBatch batch, CancellationToken cancellationToken = default)
     {
         _lifetime.ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(batch);
-        return _lifetime.RunCancelableAsync(
+        var exportStarted = false;
+        var task = _lifetime.RunCancelableAsync(
             ptr =>
             {
-                var export = ArrowCDataExport.Create(batch, _schema);
+                var export = ArrowCDataExport.Create(batch, _schema, out exportStarted);
                 return NativeArrowInterop.IngestCDataBatchAsync(ptr, export, nameof(IngestCDataBatchAsync));
             },
             cancellationToken);
+        // The usual path already exported; do not add another task to it. A close wait can still
+        // defer export, so mark any pre-export rejection when that task finishes.
+        return exportStarted ? task : MarkPreExportRejectionAsync();
+
+        async Task<long> MarkPreExportRejectionAsync()
+        {
+            try { return await task.ConfigureAwait(false); }
+            catch (ZerobusException ex)
+            {
+                if (!exportStarted) ex.Data["Zerobus.CDataBatchUsable"] = true;
+                throw;
+            }
+        }
     }
 
     /// <summary>

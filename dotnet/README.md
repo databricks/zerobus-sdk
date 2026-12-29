@@ -1321,9 +1321,11 @@ replacement.Flush();
 ```
 
 Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
-queued, so `RecreateStream` does not replay it. C Data batches are the exception: see
-[Arrow C Data batch ingestion](#arrow-c-data-batch-ingestion-beta). After a failed `Flush()`, every batch is
-already queued, so resend none. Batches that reached the server before the failure can be
+queued, so `RecreateStream` does not replay it. For C Data, a `ZerobusException` from the native
+ingest (for example, a closed or failed stream) consumes the batch, which was not queued.
+Rebuild it from your source data and send it on the new stream after the replayed batches. See
+[Arrow C Data batch ingestion](#arrow-c-data-batch-ingestion-beta). After a failed `Flush()`, every
+batch is already queued, so resend none. Batches that reached the server before the failure can be
 written twice by the replay. A non-retryable error needs a fix to the input or the
 configuration first.
 
@@ -1366,6 +1368,7 @@ for (var i = 0; i < 10; i++)
 {
     using var batch = new RecordBatch.Builder() // Builds a batch that matches the stream schema.
         .Append("id", false, col => col.Int64(b => b.AppendRange([1L, 2L])))
+        .Append("name", true, col => col.String(b => b.Append("a").Append("b")))
         .Build();
     stream.IngestCDataBatch(batch); // Queues the batch. Do not wait per batch.
 }
@@ -1377,12 +1380,17 @@ They use the default native allocator, which the SDK requires. Every non-empty b
 exclusive ownership from that allocator. Do not use managed buffers (for example `new ArrowBuffer`
 over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
 another array. Before export, the SDK checks that the batch has rows and that its schema equals the
-stream schema (names, types, nullability, metadata), then the column types and every buffer. A batch
-that fails a check throws, and it stays usable. If the SDK cannot read the stream schema, it skips
-the schema check; the native ingest then rejects a mismatch after export, which consumes the batch.
-The ownership check reads Apache.Arrow internals tested with 18.x; if a version does not expose
-them, the call throws `NotSupportedException` without moving any buffers (or the async task reports
-it after a close wait), so use `IngestBatch` instead.
+stream schema (names, types, nullability, metadata), then the column types, lengths and every
+buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
+must cover each array's offset and length, including the last string or list offset. C Data
+currently rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A
+batch that fails a check throws, and it stays usable. A pre-export `ZerobusException` has
+`Data["Zerobus.CDataBatchUsable"]` set to `true` (Beta). Errors after export starts do not have
+this key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest
+then rejects a mismatch after export, which consumes the batch. The ownership check reads
+Apache.Arrow internals tested with 18.x; if a version does not expose them, the call throws
+`NotSupportedException` without moving any buffers (or the async task reports it after a close
+wait), so use `IngestBatch` instead.
 
 When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
 finalization, or stream disposal. Do not read or reuse the batch after export starts. You may
@@ -1393,23 +1401,23 @@ thread that called ingest.
 C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
 
 - A `ZerobusException` from the native ingest (for example, a closed or failed stream) consumes
-  the batch. Resume from your source data, not at the failed call.
+  the batch, which was not queued. Rebuild it from your source data and send it on the new stream
+  after the replayed batches. `GetUnackedIpcBatches()` and replay omit this batch.
 - After an `OperationCanceledException`, treat the batch as consumed unless the token was already
-  canceled when you called. A cancel before export leaves the batch usable. After export, the batch
-  may still be queued, so a resend can write it twice: flush, then resend only what is not
-  acknowledged.
+  canceled when you called. A cancel before export leaves the batch usable. A canceled async ingest
+  may or may not be queued, so resending it can write it twice and skipping it can lose it.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
-  stream schema, a column type or buffer check (all `InvalidArgument`), or a recreate claim
-  (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
-  native ingest rejects a mismatch after export.
+  stream schema, a column type, length, ownership or size check (all `InvalidArgument`), or a
+  recreate claim (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema
+  check, and the native ingest rejects a mismatch after export.
 - Any error after export starts consumes the batch, including an `InvalidArgument` from the native
   import.
 
 For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
-the wait only; the batch may still be queued, so a resend can write it twice. The limits of
-`IngestIpcBatchAsync` apply: each pending call keeps its imported buffers while it waits for
-capacity, and `MaxInflightBatches` does not bound pending calls. Await each group of N ingest tasks,
-then flush.
+the wait only. A canceled async ingest may or may not be queued, so resending it can write it twice
+and skipping it can lose it. The limits of `IngestIpcBatchAsync` apply: each pending call keeps its
+imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound pending calls.
+Await each group of N ingest tasks, then flush.
 
 `RecreateStream` and `RecreateStreamAsync` also recover a stream that ingested C Data batches.
 If the stream imported any C Data batch, even one whose ingest then failed, they first copy every
