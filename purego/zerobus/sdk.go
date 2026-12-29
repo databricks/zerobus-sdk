@@ -268,7 +268,8 @@ func (s *SDK) CreateStreamWithProvider(
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
 // SDK does not cache the result. A dropped connection or interrupted response
 // body is retryable. Nullable arrays and maps map to protobuf collections.
-// JSON ingestion rejects null collections, array elements, and map values.
+// JSON ingestion reads a null array or map field as empty and rejects a null
+// array element or map value.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,

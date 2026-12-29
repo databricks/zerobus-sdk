@@ -42,7 +42,6 @@ func main() {
 	}
 	defer stream.Close()
 
-	// For array and map fields, send [] or {} instead of null.
 	now := exampleutil.NowMicros()
 	records := [][]byte{
 		[]byte(exampleutil.MakeOrderJSON(1, "Alice Smith", "Wireless Mouse", 2, 25.99, "pending", now)),

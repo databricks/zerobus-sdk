@@ -1978,13 +1978,11 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	}
 	defer dynamic.Close()
 
+	// A null array element or map value cannot be encoded. A null array or map
+	// field is read as empty; the converter tests cover it.
 	for _, record := range []string{
-		`{"id":1,"tags":null}`,
-		`{"id":1,"attributes":null}`,
 		`{"id":1,"tags":[null]}`,
 		`{"id":1,"attributes":{"x":null}}`,
-		`{"id":1,"payload":{"name":"bad","tags":null}}`,
-		`{"id":1,"payload":{"name":"bad","attributes":null}}`,
 		`{"id":1,"payload":{"name":"bad","tags":[null]}}`,
 		`{"id":1,"payload":{"name":"bad","attributes":{"x":null}}}`,
 	} {
@@ -2108,7 +2106,7 @@ func jsonIngestDescriptor(tb testing.TB) []byte {
 
 // TestJSONConversionWhileAnotherProducerIsBackpressured blocks several JSON
 // producers on stream capacity. Another producer must still convert its record
-// and get its own conversion error at once, not wait behind them (#1154).
+// and get its own conversion error at once, not wait behind them.
 func TestJSONConversionWhileAnotherProducerIsBackpressured(t *testing.T) {
 	const blocked = 3
 	for _, batch := range []bool{false, true} {

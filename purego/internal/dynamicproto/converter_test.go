@@ -72,9 +72,6 @@ func TestConverter_EncodeJSONBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
 	}
-	if c.validateNullCollections {
-		t.Fatal("scalar descriptor unexpectedly requires collection validation")
-	}
 	out, err := c.EncodeJSONBytes([]byte(`{"id": 123, "customer":"alice"}`))
 	if err != nil {
 		t.Fatalf("EncodeJSONBytes() error = %v", err)
@@ -207,65 +204,51 @@ func TestConverter_UnknownFieldRejected(t *testing.T) {
 	}
 }
 
-func TestConverter_RejectsNullCollections(t *testing.T) {
+// assertNullCollections checks that each null record decodes like empty, and
+// that each bad record fails with a null error from the JSON parser.
+func assertNullCollections(t *testing.T, converter *Converter, empty string, nulls, bad []string) {
+	t.Helper()
+	want, err := converter.EncodeJSONBytes([]byte(empty))
+	if err != nil {
+		t.Fatalf("EncodeJSONBytes(%s) error = %v", empty, err)
+	}
+	for _, record := range nulls {
+		got, err := converter.EncodeJSONBytes([]byte(record))
+		if err != nil {
+			t.Errorf("EncodeJSONBytes(%s) error = %v, want the bytes of %s", record, err, empty)
+			continue
+		}
+		gotMsg, wantMsg := dynamicpb.NewMessage(converter.message), dynamicpb.NewMessage(converter.message)
+		if err := proto.Unmarshal(got, gotMsg); err != nil {
+			t.Fatalf("decode %x: %v", got, err)
+		}
+		if err := proto.Unmarshal(want, wantMsg); err != nil {
+			t.Fatalf("decode %x: %v", want, err)
+		}
+		if !proto.Equal(gotMsg, wantMsg) {
+			t.Errorf("EncodeJSONBytes(%s) = %x, want the message of %s (%x)", record, got, empty, want)
+		}
+	}
+	for _, record := range bad {
+		_, err := converter.EncodeJSONBytes([]byte(record))
+		if err == nil || !strings.HasPrefix(err.Error(), "dynamicproto: parse JSON payload: ") ||
+			!strings.Contains(err.Error(), "null") {
+			t.Errorf("EncodeJSONBytes(%s) error = %v, want a JSON parse error about null", record, err)
+		}
+	}
+}
+
+func TestConverter_NullCollections(t *testing.T) {
 	converter, err := NewFromDescriptorProtoBytes(collectionDescriptorBytes(t))
 	if err != nil {
 		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
 	}
-	if !converter.validateNullCollections {
-		t.Fatal("collection descriptor does not require collection validation")
-	}
-	for _, record := range []string{
-		`{}`,
-		`{"items":[],"lookup":{}}`,
-		`{"items":[],"lookup":{"null-key":1}}`,
-	} {
-		if _, err := converter.EncodeJSONBytes([]byte(record)); err != nil {
-			t.Fatalf("valid record %s rejected: %v", record, err)
-		}
-	}
-	tests := []struct {
-		name   string
-		record string
-	}{
-		{name: "array field", record: `{"items":null,"lookup":{}}`},
-		{name: "map field", record: `{"items":[],"lookup":null}`},
-		{name: "array element", record: `{"items":[null],"lookup":{}}`},
-		{name: "map value", record: `{"items":[],"lookup":{"a":null}}`},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := converter.EncodeJSONBytes([]byte(tc.record)); err == nil {
-				t.Fatalf("null collection value in %s was accepted", tc.record)
-			}
-		})
-	}
-}
-
-func TestConverter_DetectsNestedCollections(t *testing.T) {
-	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{{
-		Name:     "payload",
-		TypeName: "STRUCT",
-		TypeJSON: `{"type":"struct","fields":[{"name":"items","type":` +
-			`{"type":"array","elementType":"long","containsNull":false},"nullable":false}]}`,
-		Position: 0,
-	}}, "NestedCollections")
-	if err != nil {
-		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
-	}
-	encoded, err := proto.Marshal(desc)
-	if err != nil {
-		t.Fatalf("marshal descriptor: %v", err)
-	}
-	converter, err := NewFromDescriptorProtoBytes(encoded)
-	if err != nil {
-		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
-	}
-	if !converter.validateNullCollections {
-		t.Fatal("nested collection descriptor does not require collection validation")
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"payload":{"items":[null]}}`)); err == nil {
-		t.Fatal("null nested collection element was accepted")
+	assertNullCollections(t, converter, `{}`,
+		[]string{`{"items":null}`, `{"lookup":null}`, `{"items":null,"lookup":null}`, `{"items":[],"lookup":{}}`},
+		[]string{`{"items":[null]}`, `{"items":[1,null]}`, `{"lookup":{"a":null}}`},
+	)
+	if _, err := converter.EncodeJSONBytes([]byte(`{"items":[],"lookup":{"null-key":1}}`)); err != nil {
+		t.Fatalf("map key named null rejected: %v", err)
 	}
 }
 
@@ -338,34 +321,7 @@ func BenchmarkConverter_EncodeJSONBytes_CollectionsWithoutNull(b *testing.B) {
 	}
 }
 
-func TestConverter_JSONNameTakesPrecedenceOverProtoName(t *testing.T) {
-	desc := &descriptorpb.DescriptorProto{
-		Name: proto.String("Names"),
-		Field: []*descriptorpb.FieldDescriptorProto{
-			{Name: proto.String("fooBar"), JsonName: proto.String("other"), Number: proto.Int32(1), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()},
-			{Name: proto.String("foo_bar"), JsonName: proto.String("fooBar"), Number: proto.Int32(2), Label: descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum()},
-		},
-	}
-	data, err := proto.Marshal(desc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	converter, err := NewFromDescriptorProtoBytes(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"fooBar":null}`)); err == nil || !strings.Contains(err.Error(), "collection field") {
-		t.Fatalf("error = %v, want null collection error for JSON name", err)
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"foo_bar":null}`)); err == nil || !strings.Contains(err.Error(), "collection field") {
-		t.Fatalf("error = %v, want null collection error for proto name", err)
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"other":null}`)); err != nil {
-		t.Fatalf("nullable scalar rejected: %v", err)
-	}
-}
-
-func TestConverter_RejectsNestedNullCollections(t *testing.T) {
+func TestConverter_NestedNullCollections(t *testing.T) {
 	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{{
 		Name: "payload", TypeName: "STRUCT", Nullable: true,
 		TypeJSON: `{"type":"struct","fields":[` +
@@ -383,20 +339,13 @@ func TestConverter_RejectsNestedNullCollections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []string{
-		`{"payload":{"items":null}}`, `{"payload":{"lookup":null}}`,
-		`{"payload":{"items":[null]}}`, `{"payload":{"lookup":{"a":null}}}`,
-	} {
-		if _, err := converter.EncodeJSONBytes([]byte(record)); err == nil {
-			t.Errorf("accepted %s", record)
-		}
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"payload":{"items":[],"lookup":{}}}`)); err != nil {
-		t.Fatal(err)
-	}
+	assertNullCollections(t, converter, `{"payload":{}}`,
+		[]string{`{"payload":{"items":null}}`, `{"payload":{"lookup":null}}`, `{"payload":{"items":[],"lookup":{}}}`},
+		[]string{`{"payload":{"items":[null]}}`, `{"payload":{"lookup":{"a":null}}}`},
+	)
 }
 
-func TestConverter_RejectsNullCollectionsInArrayAndMapMessages(t *testing.T) {
+func TestConverter_NullCollectionsInArrayAndMapMessages(t *testing.T) {
 	inner := `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},{"name":"lookup","type":{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true},"nullable":true}]}`
 	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{
 		{Name: "outer_list", TypeName: "ARRAY", Nullable: true, TypeJSON: `{"type":"array","elementType":` + inner + `,"containsNull":true}`},
@@ -413,16 +362,14 @@ func TestConverter_RejectsNullCollectionsInArrayAndMapMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, record := range []string{
-		`{"outer_list":[{"items":null}]}`, `{"outer_list":[{"lookup":null}]}`,
-		`{"outer_map":{"a":{"items":null}}}`, `{"outer_map":{"a":{"lookup":null}}}`,
-		`{"outer_list":[null]}`, `{"outer_map":{"a":null}}`,
-	} {
-		if _, err := converter.EncodeJSONBytes([]byte(record)); err == nil {
-			t.Errorf("accepted %s", record)
-		}
-	}
-	if _, err := converter.EncodeJSONBytes([]byte(`{"outer_list":[{"items":[],"lookup":{}}],"outer_map":{"a":{"items":[],"lookup":{}}}}`)); err != nil {
-		t.Fatal(err)
-	}
+	assertNullCollections(t, converter, `{"outer_list":[{}],"outer_map":{"a":{}}}`,
+		[]string{
+			`{"outer_list":[{"items":null,"lookup":null}],"outer_map":{"a":{"items":null,"lookup":null}}}`,
+			`{"outer_list":[{"items":[],"lookup":{}}],"outer_map":{"a":{"items":[],"lookup":{}}}}`,
+		},
+		[]string{
+			`{"outer_list":[null]}`, `{"outer_map":{"a":null}}`,
+			`{"outer_list":[{"items":[null]}]}`, `{"outer_map":{"a":{"lookup":{"k":null}}}}`,
+		},
+	)
 }

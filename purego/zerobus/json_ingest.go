@@ -19,8 +19,9 @@ func (s *Stream) MessageDescriptor() protoreflect.MessageDescriptor {
 }
 
 // IngestJSONOffset queues one JSON payload.
-// Proto streams convert it to protobuf before ingestion. Null collections,
-// array elements, and map values cannot be represented and are rejected.
+// Proto streams convert it to protobuf before ingestion. A null array or map
+// field is read as empty, the same as [], {} or an omitted field. A null array
+// element or map value cannot be encoded, and the record is rejected.
 func (s *Stream) IngestJSONOffset(record []byte) (int64, error) {
 	return s.IngestJSONOffsetContext(context.Background(), record)
 }
@@ -46,7 +47,10 @@ func (s *Stream) IngestJSONOffsetContext(ctx context.Context, record []byte) (in
 }
 
 // IngestJSONRecordsOffset queues JSON payloads as one batch.
-// Proto streams convert them to protobuf before ingestion.
+// Proto streams convert them to protobuf before ingestion, with the null rule
+// of IngestJSONOffset: a null array or map field is read as empty, and a null
+// array element or map value is rejected. If one record fails conversion, no
+// record of the batch is queued.
 func (s *Stream) IngestJSONRecordsOffset(records [][]byte) (int64, error) {
 	return s.IngestJSONRecordsOffsetContext(context.Background(), records)
 }
