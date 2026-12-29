@@ -347,6 +347,11 @@ type CoreStream[Req, Resp any] struct {
 
 	closeOnce sync.Once
 	closeErr  error
+	// lastTimeout is the latest WaitForOffset that ran out of FlushTimeout.
+	// Close reuses its error when nothing changed since, so a Flush that timed
+	// out and the Close after it do not each wait the full timeout.
+	lastTimeoutMu sync.Mutex
+	lastTimeout   *flushTimeout
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
 }
@@ -726,7 +731,32 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
 	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
 	defer cancel()
-	return cs.wm.waitFor(boundedCtx, offset)
+	err := cs.wm.waitFor(boundedCtx, offset)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		cs.lastTimeoutMu.Lock()
+		cs.lastTimeout = &flushTimeout{target: offset, watermark: cs.wm.current(), err: err}
+		cs.lastTimeoutMu.Unlock()
+	}
+	return err
+}
+
+// flushTimeout records a WaitForOffset that ran out of FlushTimeout.
+type flushTimeout struct {
+	target    int64
+	watermark int64
+	err       error
+}
+
+// repeatedTimeout returns the error of the latest flush timeout for target
+// when no acknowledgment arrived since, so waiting again would only repeat it.
+func (cs *CoreStream[Req, Resp]) repeatedTimeout(target int64) error {
+	cs.lastTimeoutMu.Lock()
+	last := cs.lastTimeout
+	cs.lastTimeoutMu.Unlock()
+	if last == nil || last.target != target || cs.wm.current() != last.watermark {
+		return nil
+	}
+	return last.err
 }
 
 // GetUnackedBatches returns records that were ingested but never acknowledged,
@@ -793,8 +823,11 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown and
 // any remaining records are abandoned (retrievable via GetUnacked, or reported
-// through the AckCallback's OnError). A Terminate during the flush ends the wait
-// at once; Close then returns ErrAborted. On a clean shutdown the live stream is
+// through the AckCallback's OnError). If the latest flush timed out for the same
+// target and no acknowledgment arrived since, Close returns that error without
+// a second wait. A Terminate during the flush ends the wait at once; Close then
+// returns ErrAborted unless every record was already acknowledged. A Close after
+// a Terminate that abandoned records returns ErrAborted too. On a clean shutdown the live stream is
 // torn down gracefully (half-close, then drain any straggling acks to EOF,
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
@@ -808,14 +841,27 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		target := cs.lastEnqueued.Load()
 		cs.offsetMu.Unlock()
 
-		cs.closeErr = cs.flushThrough(cs.abortCtx, target)
-		if errors.Is(cs.closeErr, context.Canceled) && errors.Is(context.Cause(cs.abortCtx), ErrAborted) {
+		if cs.closeErr = cs.repeatedTimeout(target); cs.closeErr == nil {
+			cs.closeErr = cs.flushThrough(cs.abortCtx, target)
+		}
+		// A Terminate during the flush cancels abortCtx. Report that only when
+		// the wait ended because of it and the records are not all durable: a
+		// target that was already reached is a clean Close.
+		if cs.abortCtx.Err() != nil && errors.Is(cs.closeErr, context.Canceled) {
 			cs.closeErr = ErrAborted
+			if cs.wm.current() >= target {
+				cs.closeErr = nil
+			}
 		}
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
 	})
+	// When Terminate ran first, its nil result does not mean the records are
+	// durable: tell a Close caller they were abandoned.
+	if cs.closeErr == nil && cs.wm.current() < cs.lastEnqueued.Load() {
+		return ErrAborted
+	}
 	return cs.closeErr
 }
 
@@ -829,7 +875,7 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 // teardown completes, and shares its once-guard with Close, so whichever call
 // runs first decides the result both report. A Close still waiting for its
 // flush stops waiting and both report ErrAborted. Otherwise Terminate returns
-// any terminal stream failure, nil otherwise.
+// any terminal stream failure, or nil.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.abort(ErrAborted)
 	cs.closeOnce.Do(func() {

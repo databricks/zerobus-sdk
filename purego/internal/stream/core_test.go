@@ -383,6 +383,54 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	}
 }
 
+// A Close after a Flush that timed out, with no acknowledgment since, returns
+// that error at once instead of waiting a second full flush timeout.
+func TestCoreStreamCloseAfterFlushTimeoutDoesNotWaitAgain(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = time.Second
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	flushErr := cs.Flush(context.Background())
+	if !errors.Is(flushErr, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", flushErr)
+	}
+	start := time.Now()
+	closeErr := cs.Close()
+	if elapsed := time.Since(start); elapsed > cfg.FlushTimeout/2 {
+		t.Fatalf("Close waited %v after a timed-out Flush, want no second flush wait", elapsed)
+	}
+	if !errors.Is(closeErr, context.DeadlineExceeded) {
+		t.Fatalf("Close error = %v, want the Flush timeout", closeErr)
+	}
+}
+
+// A Terminate that races a Close whose records are all acknowledged must not
+// turn the clean result into ErrAborted: a caller would replay durable records.
+func TestCoreStreamCloseAfterAbortWithEveryRecordAckedIsClean(t *testing.T) {
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	if err := cs.WaitForOffset(context.Background(), offset); err != nil {
+		t.Fatalf("WaitForOffset: %v", err)
+	}
+	// The abort context is canceled before Close checks the watermark, as when
+	// Terminate runs at the same moment.
+	cs.abort(ErrAborted)
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	}
+}
+
 func TestCoreStreamCloseLinearizesWithIngest(t *testing.T) {
 	rpc := newFakeRPC()
 	release := make(chan struct{})

@@ -30,7 +30,6 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
@@ -2011,8 +2010,10 @@ func TestStreamAbortAfterFailedFlushReturnsUnackedRecords(t *testing.T) {
 	if err := st.Abort(); err != nil {
 		t.Errorf("second Abort: %v, want nil (idempotent)", err)
 	}
-	if err := st.Close(); err != nil {
-		t.Errorf("Close after Abort: %v, want nil", err)
+	// The records were abandoned, so a Close after Abort must not report
+	// success: a caller would read nil as "all durable".
+	if err := st.Close(); !errors.Is(err, zerobus.ErrAborted) {
+		t.Errorf("Close after Abort: %v, want ErrAborted", err)
 	}
 }
 
@@ -2044,12 +2045,12 @@ func TestStreamAbortStopsAWaitingClose(t *testing.T) {
 	for range 2 {
 		select {
 		case err := <-closed:
-			if !errors.Is(err, stream.ErrAborted) {
-				t.Fatalf("Close error = %v, want ErrAborted", err)
+			if !errors.Is(err, zerobus.ErrAborted) || zerobus.Retryable(err) {
+				t.Fatalf("Close error = %v, want a non-retryable ErrAborted", err)
 			}
 		case err := <-aborted:
-			if !errors.Is(err, stream.ErrAborted) {
-				t.Fatalf("Abort error = %v, want ErrAborted", err)
+			if !errors.Is(err, zerobus.ErrAborted) || zerobus.Retryable(err) {
+				t.Fatalf("Abort error = %v, want a non-retryable ErrAborted", err)
 			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("Close and Abort kept waiting for the flush after Abort")
