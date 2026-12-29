@@ -191,7 +191,9 @@ describe('ZerobusSdk', () => {
         }
 
         async function firstOpenAttempts(
-            kind: 'json' | 'arrow' | 'pat',
+            // 'wrapped' is the JSON case through the package entry, which wraps the
+            // headers callback.
+            kind: 'json' | 'wrapped' | 'arrow' | 'pat',
             options: StreamConfigurationOptions & ArrowStreamConfigurationOptions,
             invalidValue = false,
         ): Promise<number> {
@@ -234,17 +236,24 @@ describe('ZerobusSdk', () => {
 
                 const sdk = new ZerobusSdk(endpoint, workspace);
                 const streamOptions = { ...options, recoveryBackoffMs: 0 };
+                const headersProvider = { getHeadersCallback: (): Array<[string, string]> => {
+                    headerCalls++;
+                    return [
+                        ['authorization', 'Bearer test-token'],
+                        ['x-databricks-zerobus-table-name', 'catalog.schema.table'],
+                    ];
+                } };
                 const creation = kind === 'json'
                     ? sdk.createStream(
                         { tableName: 'catalog.schema.table' }, '', '',
                         { ...streamOptions, recordType: RecordType.Json },
-                        { getHeadersCallback: () => {
-                            headerCalls++;
-                            return [
-                                ['authorization', 'Bearer test-token'],
-                                ['x-databricks-zerobus-table-name', 'catalog.schema.table'],
-                            ];
-                        } },
+                        headersProvider,
+                    )
+                    : kind === 'wrapped'
+                    ? new WrappedZerobusSdk(endpoint, workspace).createStream(
+                        { tableName: 'catalog.schema.table' }, '', '',
+                        { ...streamOptions, recordType: RecordType.Json },
+                        headersProvider,
                     )
                     : kind === 'pat'
                     ? sdk.createStreamWithPersonalAccessToken(
@@ -268,6 +277,10 @@ describe('ZerobusSdk', () => {
                 if (kind === 'json') {
                     if (invalidValue) assert.strictEqual(headerCalls, 0, 'invalid options must not invoke the headers callback');
                     else assert.ok(headerCalls > 0, 'JSON must invoke the headers callback');
+                }
+                if (kind === 'wrapped') {
+                    // Once per create, even with retries, and only after the options pass.
+                    assert.strictEqual(headerCalls, invalidValue ? 0 : 1);
                 }
                 return requests;
             } finally {
@@ -298,6 +311,7 @@ describe('ZerobusSdk', () => {
 
         for (const [kind, method] of [
             ['json', 'createStream'],
+            ['wrapped', 'package entry createStream'],
             ['arrow', 'createArrowStream'],
             ['pat', 'createStreamWithPersonalAccessToken'],
         ] as const) {
@@ -313,7 +327,9 @@ describe('ZerobusSdk', () => {
                     }, true), 0);
                 });
             }
-            for (const value of [null, '2']) {
+            // The package entry's createStream rejects instead of throwing; the native
+            // cases cover the conversion.
+            for (const value of kind === 'wrapped' ? [] : [null, '2']) {
                 it(`${method} rejects ${value === null ? 'null' : 'string'} createRetries at conversion`, { timeout: 30_000 }, () => {
                     const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
                     const options = { recovery: false, createRetries: value as unknown as number };
@@ -437,8 +453,15 @@ describe('createStream headers callback', () => {
         });
     }
 
+    it('package entry: rejects a getHeadersCallback that is not a function', async () => {
+        await assert.rejects(createWrappedWith(42 as unknown as () => unknown), {
+            message: 'headersProvider.getHeadersCallback must be a function',
+        });
+    });
+
     for (const [name, callback] of [
         ['returns a number', () => 42],
+        ['returns a pair with three strings', () => [['authorization', 'Bearer x', 'extra']]],
         ['returns a Promise of pairs of numbers', async () => [[1, 2]]],
     ] as const) {
         it(`package entry: rejects when the callback ${name}`, async () => {

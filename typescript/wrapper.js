@@ -137,11 +137,17 @@ class ZerobusSdk {
     // error would lose the thrown value, so the wrapper's error is kept.
     let callbackError;
     let nativeProvider = headersProvider;
-    if (headersProvider != null && typeof headersProvider.getHeadersCallback === 'function') {
+    if (headersProvider != null) {
+      if (typeof headersProvider.getHeadersCallback !== 'function') {
+        throw new Error('headersProvider.getHeadersCallback must be a function');
+      }
       nativeProvider = {
+        // Resolve to null instead of rethrowing: the native layer then rejects with
+        // its own error, while an error thrown from JS would stay referenced by the
+        // native layer.
         getHeadersCallback: () => resolveHeaders(headersProvider, 'headersProvider').catch((err) => {
           callbackError = err;
-          throw err;
+          return null;
         }),
       };
     }
