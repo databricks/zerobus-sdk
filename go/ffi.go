@@ -1803,7 +1803,7 @@ func cStringNoNUL(s, what string) (*C.char, error) {
 	return C.CString(s), nil
 }
 
-// checkJSONRecordsNoNUL is cStringNoNUL for a batch. It checks every record
+// checkJSONRecordsNoNUL runs the cStringNoNUL check on every record of a batch
 // before any is copied, so a rejected batch sends nothing.
 func checkJSONRecordsNoNUL(records []string) error {
 	for i, record := range records {
