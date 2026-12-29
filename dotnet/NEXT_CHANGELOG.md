@@ -260,6 +260,10 @@
   the table name and, for reconnects, the reason. An Arrow stream reports these counters
   only if a listener for the meter is enabled when the stream is created. See the README
   "Metrics" section.
+- Added the `zerobus.client.stream.reconnects` observable gauge (Beta) for every stream
+  kind: the sum of `StreamStats.Reconnects` over the open streams, per table and stream
+  kind. It is a current value and goes down when a stream closes, fails or is recreated.
+  For a count that only goes up, use the Arrow `zerobus.client.reconnects` counter.
 
 ### Deprecations
 

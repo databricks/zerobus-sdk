@@ -60,6 +60,13 @@ internal sealed class StreamMetricsRegistry
                 "Records accepted by ingest and not yet acknowledged.");
         }
         catch (Exception ex) { failures.Add(("zerobus.client.records.in_flight", ex)); }
+        try
+        {
+            _meter.CreateObservableGauge(
+                "zerobus.client.stream.reconnects", ObserveReconnects, "{reconnect}",
+                "Completed reconnects of the open streams. It goes down when a stream closes, fails or is recreated.");
+        }
+        catch (Exception ex) { failures.Add(("zerobus.client.stream.reconnects", ex)); }
         return failures;
     }
 
@@ -95,9 +102,13 @@ internal sealed class StreamMetricsRegistry
 
     internal void Remove(Entry entry) => _entries.TryRemove(entry, out _);
 
+    internal IEnumerable<Measurement<long>> Observe() => Observe(static stats => stats.RecordsInFlight);
+
+    internal IEnumerable<Measurement<long>> ObserveReconnects() => Observe(static stats => stats.Reconnects);
+
     // One point per table and stream kind: a callback must not return two points with the same
     // tags, because an aggregator keeps only one of them.
-    internal IEnumerable<Measurement<long>> Observe()
+    private List<Measurement<long>> Observe(Func<StreamStats, ulong> select)
     {
         var sums = new Dictionary<(string Table, string Kind), long>();
         foreach (var (entry, _) in _entries)
@@ -109,7 +120,7 @@ internal sealed class StreamMetricsRegistry
             }
             try
             {
-                if (lifetime.TryGetRecordsInFlight(entry.GetStats, entry.IsBusy, out var value))
+                if (lifetime.TryGetStatsValue(entry.GetStats, entry.IsBusy, select, out var value))
                     sums[entry.Key] = checked(sums.GetValueOrDefault(entry.Key) + value);
             }
             catch { /* A failed stream must not stop collection of other streams. */ }

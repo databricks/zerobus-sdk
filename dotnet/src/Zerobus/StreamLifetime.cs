@@ -61,7 +61,8 @@ internal sealed class StreamLifetime
         if (entry is not null) StreamMetricsRegistry.Default.Remove(entry);
     }
 
-    internal bool TryGetRecordsInFlight(Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy, out long value)
+    internal bool TryGetStatsValue(
+        Func<IntPtr, StreamStats> getStats, Func<bool>? isBusy, Func<StreamStats, ulong> select, out long value)
     {
         value = 0;
         if (!_lifetimeLock.TryEnterReadLock(0)) return false;
@@ -71,7 +72,7 @@ internal sealed class StreamLifetime
                 || isBusy?.Invoke() == true
                 // Skip a running or finished close. After a failed close, _isClosed decides.
                 || Volatile.Read(ref _pendingClose) is { IsFaulted: false } || _isClosed(_ptr)) return false;
-            value = checked((long)getStats(_ptr).RecordsInFlight);
+            value = checked((long)select(getStats(_ptr)));
             return true;
         }
         finally { _lifetimeLock.ExitReadLock(); }

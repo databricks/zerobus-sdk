@@ -1445,7 +1445,7 @@ Beta: this API may change in a minor release before it is stable.
 
 The SDK publishes metrics through `System.Diagnostics.Metrics`, on the meter
 `Databricks.Zerobus` (`ZerobusMetrics.MeterName`). The five event counters are reported only
-by Arrow Flight streams. The in-flight gauge and errors counter cover every stream kind.
+by Arrow Flight streams. The two gauges and the errors counter cover every stream kind.
 
 An Arrow stream reports event counters only if a listener for the meter is enabled when it
 is created. Enable the listener before you create the stream. An Arrow stream created before
@@ -1480,20 +1480,22 @@ Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 | `zerobus.client.batches.acked` | Counter, `long` | `{batch}` | Batches acknowledged by the server. |
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
 | `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
+| `zerobus.client.stream.reconnects` | Observable gauge, `long` | `{reconnect}` | Completed reconnects of the open streams, from `StreamStats.Reconnects`. A current value: it goes down when a stream closes, fails or is recreated. For a count that only goes up, use `zerobus.client.reconnects` (Arrow streams, with the reason). |
 | `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error that `Dispose()` and `DisposeAsync()` throw. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
 `unknown`. The `unknown` value covers a reconnect with no reason, and a reason that this SDK
-version does not know. Each reconnect still counts. The gauge and errors counter also have
+version does not know. Each reconnect still counts. The gauges and errors counter also have
 `zerobus.stream.kind` (`json`, `proto`, or `arrow`). Errors have `error.type`, the
 `ZerobusErrorCode` name; a new error code adds a value.
 
-The gauge reads the streams only when a listener collects. It reports one value per table and
+The gauges read the streams only when a listener collects. Each reports one value per table and
 stream kind: the sum over the open streams of that kind on that table. A stream that is closing,
-closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. Collection
-never waits for a close or a flush, and does not keep abandoned streams alive. The gauge and
-errors counter also cover streams created before the listener was enabled.
+closed, failed, being recreated or disposed is not reported; call `GetStats()` on it. A recreated
+stream starts again at zero reconnects. Collection never waits for a close or a flush, and does
+not keep abandoned streams alive. The gauges and errors counter also cover streams created
+before the listener was enabled.
 
 The `records.sent`, `bytes.sent` and `bytes.uncompressed` counters can undercount. A batch
 canceled before its final frame, or one whose IPC stats cannot be read, adds nothing to them.
