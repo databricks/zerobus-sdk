@@ -22,7 +22,7 @@ most ``callback_max_wait_time_ms`` (default 5000) for in-flight callbacks, so a
 callback per queued submission is not guaranteed if that budget expires.
 
 Callbacks run on SDK threads, so do not block them. Hand blocking work to another
-thread. Blocking sync stream and unary methods raise ``NonRetriableException``
+thread. Blocking sync SDK, stream and unary methods raise ``NonRetriableException``
 when called from a callback.
 
 Example:

@@ -31,8 +31,13 @@ impl Drop for CallbackScope {
 
 pub(crate) const BLOCKING_CALL_IN_CALLBACK_MESSAGE: &str = "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that must not block. Hand the work to another thread instead.";
 
+/// Whether the current thread is running an `AckCallback`.
+pub(crate) fn in_callback() -> bool {
+    IN_CALLBACK.with(Cell::get)
+}
+
 pub(crate) fn check_not_in_callback() -> PyResult<()> {
-    if IN_CALLBACK.with(Cell::get) {
+    if in_callback() {
         Err(NonRetriableException::new_err(
             BLOCKING_CALL_IN_CALLBACK_MESSAGE,
         ))

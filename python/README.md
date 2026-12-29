@@ -948,7 +948,7 @@ See [Configuration](#configuration) for full parameter list.
 ### `AckCallback`
 
 Callbacks run on SDK threads, so do not block them. Hand blocking work to another
-thread. Blocking sync stream and unary methods raise `NonRetriableException`
+thread. Blocking sync SDK, stream and unary methods raise `NonRetriableException`
 when called from a callback.
 
 ```python

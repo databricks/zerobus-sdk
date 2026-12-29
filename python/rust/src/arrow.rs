@@ -333,6 +333,8 @@ impl ArrowStreamConfigurationOptions {
 pub struct ZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    // Kept here so the getter needs no lock and works inside an `AckCallback`.
+    table_name: String,
 }
 
 #[pymethods]
@@ -392,28 +394,29 @@ impl ZerobusArrowStream {
 
     /// Check if the stream has been closed.
     #[getter]
-    fn is_closed(&self, py: Python) -> PyResult<bool> {
+    fn is_closed(&self, py: Python) -> bool {
+        if crate::runtime::in_callback() {
+            // A callback must not wait. Only `close()` holds the write lock, so a
+            // held lock means the stream is closing.
+            return self
+                .inner
+                .try_read()
+                .map_or(true, |guard| guard.is_closed());
+        }
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
         py.detach(|| {
-            crate::runtime::block_on(&runtime, async move {
+            runtime.block_on(async move {
                 let guard = stream.read().await;
-                Ok(guard.is_closed())
+                guard.is_closed()
             })
         })
     }
 
     /// Get the table name.
     #[getter]
-    fn table_name(&self, py: Python) -> PyResult<String> {
-        let stream = self.inner.clone();
-        let runtime = self.runtime.clone();
-        py.detach(|| {
-            crate::runtime::block_on(&runtime, async move {
-                let guard = stream.read().await;
-                Ok(guard.table_name().to_string())
-            })
-        })
+    fn table_name(&self) -> String {
+        self.table_name.clone()
     }
 
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
@@ -606,6 +609,7 @@ pub fn create_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -644,6 +648,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -673,6 +678,7 @@ pub fn recreate_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })

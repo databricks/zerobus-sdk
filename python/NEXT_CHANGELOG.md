@@ -8,7 +8,8 @@
 
 ### Bug Fixes
 
-- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a clear message instead of `PanicException`.
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a clear message instead of `PanicException`
+  ([#1241](https://github.com/databricks/zerobus-sdk/issues/1241)).
 
 ### Documentation
 
