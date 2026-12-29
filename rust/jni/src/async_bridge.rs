@@ -73,12 +73,9 @@ async fn run_catching_panic<T>(
 /// Completes `future` exceptionally for `failure`: a panic becomes a
 /// `NonRetriableException`, an error the exception for its class.
 fn complete_failure<'local>(env: &mut JNIEnv<'local>, future: &JObject<'local>, failure: Failure) {
-    let (exception, message) = match &failure {
-        Failure::Error(error) => (create_exception_from_error(env, error), error.to_string()),
-        Failure::Panic(message) => (
-            create_non_retriable_exception(env, message),
-            message.clone(),
-        ),
+    let exception = match &failure {
+        Failure::Error(error) => create_exception_from_error(env, error),
+        Failure::Panic(message) => create_non_retriable_exception(env, message),
     };
     match exception {
         Some(exc) => {
@@ -88,6 +85,10 @@ fn complete_failure<'local>(env: &mut JNIEnv<'local>, future: &JObject<'local>, 
         }
         None => {
             // Last resort: complete with null to avoid hanging the future
+            let message = match &failure {
+                Failure::Error(error) => error.to_string(),
+                Failure::Panic(message) => message.clone(),
+            };
             tracing::error!(
                 "Failed to create exception for error: {}. Completing future with null.",
                 message
