@@ -1599,12 +1599,12 @@ Creates a new JSON ingestion stream with custom configuration. No Protocol Buffe
 ```java
 CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream)
 ```
-Recreates a Proto stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
+Recreates a Proto stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it. After a cancel it is unknown whether the replay ran, so recreating the old stream again can write its records twice. Only completing the returned future itself counts: after a `get(timeout, unit)` times out, call `cancel` on the future so the SDK closes the stream when it opens. If the replay fails, the SDK discards the new stream and logs the error.
 
 ```java
 CompletableFuture<ZerobusJsonStream> recreateStream(ZerobusJsonStream closedStream)
 ```
-Recreates a JSON stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
+Recreates a JSON stream from a closed stream, re-ingesting unacknowledged records and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it. After a cancel it is unknown whether the replay ran, so recreating the old stream again can write its records twice. Only completing the returned future itself counts: after a `get(timeout, unit)` times out, call `cancel` on the future so the SDK closes the stream when it opens. If the replay fails, the SDK discards the new stream and logs the error.
 
 ```java
 CompletableFuture<ZerobusArrowStream> createArrowStream(
@@ -1630,7 +1630,7 @@ Same as above with custom configuration. _Deprecated — use [`streamBuilder()`]
 ```java
 CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream closedStream)
 ```
-Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it.
+Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing. If the caller cancels the returned future (or `orTimeout` completes it) before the new stream opens, the SDK destroys that stream without a replay; a cancel during the replay does not stop it. After a cancel it is unknown whether the replay ran, so recreating the old stream again can write its batches twice. Only completing the returned future itself counts: after a `get(timeout, unit)` times out, call `cancel` on the future so the SDK closes the stream when it opens. If the replay fails, the SDK discards the new stream and logs the error.
 
 ```java
 static OAuthToken getToken(

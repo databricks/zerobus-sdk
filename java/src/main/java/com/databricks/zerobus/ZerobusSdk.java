@@ -678,10 +678,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
-   * records. A cancel during the replay does not stop it: the records are written, then the new
-   * stream is closed. Do not ingest them again or recreate the old stream again. If that replay
-   * fails, the SDK logs the error, and you can recreate the old stream again; records written
-   * before the failure are then written twice.
+   * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
+   * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
+   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
+   * stream again can write its records twice. If the replay fails, the SDK discards the new stream
+   * and logs the error; you can recreate the old stream again, and the records written before the
+   * failure are then written twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -729,19 +732,13 @@ public class ZerobusSdk implements AutoCloseable {
                 closedStream.getClientSecret(),
                 closedStream.getHeadersProvider()),
         newStream -> {
-          boolean replaySucceeded = false;
           try {
             for (EncodedBatch batch : unackedBatches) {
               newStream.ingestRecordsOffset(batch.getRecords());
             }
             newStream.flush();
-            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
-          } finally {
-            if (!replaySucceeded) {
-              newStream.discardFailedRecreation();
-            }
           }
         },
         stream -> stream.discardFailedRecreation());
@@ -929,10 +926,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
-   * records. A cancel during the replay does not stop it: the records are written, then the new
-   * stream is closed. Do not ingest them again or recreate the old stream again. If that replay
-   * fails, the SDK logs the error, and you can recreate the old stream again; records written
-   * before the failure are then written twice.
+   * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
+   * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
+   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
+   * stream again can write its records twice. If the replay fails, the SDK discards the new stream
+   * and logs the error; you can recreate the old stream again, and the records written before the
+   * failure are then written twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -984,19 +984,13 @@ public class ZerobusSdk implements AutoCloseable {
                 closedStream.getHeadersProvider()),
         newStream -> {
           // Re-ingest unacked records
-          boolean replaySucceeded = false;
           try {
             for (EncodedBatch batch : unackedBatches) {
               newStream.ingestRecordsOffset(batch.getRecords());
             }
             newStream.flush();
-            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
-          } finally {
-            if (!replaySucceeded) {
-              newStream.discardFailedRecreation();
-            }
           }
         },
         stream -> stream.discardFailedRecreation());
@@ -1012,10 +1006,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
-   * records. A cancel during the replay does not stop it: the records are written, then the new
-   * stream is closed. Do not ingest them again or recreate the old stream again. If that replay
-   * fails, the SDK logs the error, and you can recreate the old stream again; records written
-   * before the failure are then written twice.
+   * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
+   * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
+   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
+   * stream again can write its records twice. If the replay fails, the SDK discards the new stream
+   * and logs the error; you can recreate the old stream again, and the records written before the
+   * failure are then written twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1070,19 +1067,13 @@ public class ZerobusSdk implements AutoCloseable {
                 closedStream.getHeadersProvider()),
         newStream -> {
           // Re-ingest unacked records
-          boolean replaySucceeded = false;
           try {
             for (String json : unackedRecords) {
               newStream.ingestRecordOffset(json);
             }
             newStream.flush();
-            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
-          } finally {
-            if (!replaySucceeded) {
-              newStream.discardFailedRecreation();
-            }
           }
         },
         stream -> stream.discardFailedRecreation());
@@ -1093,10 +1084,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
-   * batches. A cancel during the replay does not stop it: the batches are written, then the new
-   * stream is closed. Do not ingest them again or recreate the old stream again. If that replay
-   * fails, the SDK logs the error, and you can recreate the old stream again; batches written
-   * before the failure are then written twice.
+   * batches. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
+   * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
+   * it opens. A cancel during the replay does not stop it: the batches are written, then the new
+   * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
+   * stream again can write its batches twice. If the replay fails, the SDK discards the new stream
+   * and logs the error; you can recreate the old stream again, and the batches written before the
+   * failure are then written twice.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1144,19 +1138,13 @@ public class ZerobusSdk implements AutoCloseable {
                 closedStream.getClientSecret(),
                 closedStream.getHeadersProvider()),
         newStream -> {
-          boolean replaySucceeded = false;
           try {
             for (byte[] batchIpc : unackedBatches) {
               newStream.ingestBatchIpc(batchIpc);
             }
             newStream.flush();
-            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked Arrow batches", e);
-          } finally {
-            if (!replaySucceeded) {
-              newStream.discardFailedRecreation();
-            }
           }
         },
         stream -> stream.discardFailedRecreation());
@@ -1172,10 +1160,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
-   * records. A cancel during the replay does not stop it: the records are written, then the new
-   * stream is closed. Do not ingest them again or recreate the old stream again. If that replay
-   * fails, the SDK logs the error, and you can recreate the old stream again; records written
-   * before the failure are then written twice.
+   * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
+   * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
+   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
+   * stream again can write its records twice. If the replay fails, the SDK discards the new stream
+   * and logs the error; you can recreate the old stream again, and the records written before the
+   * failure are then written twice.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
@@ -1235,19 +1226,13 @@ public class ZerobusSdk implements AutoCloseable {
                 closedStream.getClientSecret()),
         newStream -> {
           // Re-ingest unacked records as raw bytes
-          boolean replaySucceeded = false;
           try {
             for (byte[] record : unackedRecords) {
               newStream.ingestEncoded(record);
             }
             newStream.flush();
-            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
-          } finally {
-            if (!replaySucceeded) {
-              newStream.discardFailedRecreation();
-            }
           }
         },
         stream -> stream.discardFailedRecreation());
@@ -1291,8 +1276,8 @@ public class ZerobusSdk implements AutoCloseable {
    * and {@code discard} destroys the stream without a flush. Without this skip, a later {@code
    * recreateStream} of the same closed stream would replay its records again, and each record would
    * be written twice. A cancel that arrives during the replay cannot stop it: those records are
-   * flushed, then the stream is closed. If the replay fails after the cancel, the failure is
-   * logged, since the caller's future can no longer report it.
+   * flushed, then the stream is closed. If the replay fails, {@code discard} destroys the stream
+   * too, and the failure is logged when the caller's future can no longer report it.
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
       CompletableFuture<Long> handleFuture,
@@ -1329,6 +1314,13 @@ public class ZerobusSdk implements AutoCloseable {
             try {
               replay.accept(stream);
             } catch (Throwable t) {
+              // The replay left the stream open; discard it either way, and keep the replay
+              // error as the one reported.
+              try {
+                discard.accept(stream);
+              } catch (Throwable discardError) {
+                t.addSuppressed(discardError);
+              }
               if (!result.completeExceptionally(asCompletionException(t))) {
                 logger.error(
                     "Failed to replay records into the recreated stream for table {} after its"

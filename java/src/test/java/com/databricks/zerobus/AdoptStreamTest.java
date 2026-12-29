@@ -3,6 +3,8 @@ package com.databricks.zerobus;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -30,6 +32,20 @@ class AdoptStreamTest {
     @Override
     public void close() {
       closes.incrementAndGet();
+    }
+  }
+
+  /** A stream whose close fails, to test the close-failure log. */
+  private static final class FailingCloseStream implements AutoCloseable {
+    final long handle;
+
+    FailingCloseStream(long handle) {
+      this.handle = handle;
+    }
+
+    @Override
+    public void close() {
+      throw new IllegalStateException("native destroy failed");
     }
   }
 
@@ -186,7 +202,7 @@ class AdoptStreamTest {
 
     CompletionException got = assertThrows(CompletionException.class, result::join);
     assertSame(failure, got.getCause());
-    assertEquals(0, discards.get(), "the replay discards its own stream");
+    assertEquals(1, discards.get(), "a failed replay discards the stream so it cannot leak");
   }
 
   @Test
@@ -220,8 +236,8 @@ class AdoptStreamTest {
 
   @Test
   void leavesCancelledRecreateCancelledWhenReplayFailsAfterTheCancel() {
-    // The caller's future is already complete, so the failure can only be logged; the stream is
-    // not closed, since the replay discards its own stream.
+    // The caller's future is already complete, so the failure can only be logged; the helper
+    // still discards the stream, so it cannot leak.
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     AtomicReference<CompletableFuture<FakeStream>> result = new AtomicReference<>();
     AtomicInteger discards = new AtomicInteger();
@@ -229,7 +245,7 @@ class AdoptStreamTest {
     result.set(
         ZerobusSdk.adoptStream(
             handleFuture,
-            "t",
+            "replay-fail-after-cancel-table",
             "null handle",
             h -> built[0] = new FakeStream(h),
             stream -> {
@@ -238,11 +254,44 @@ class AdoptStreamTest {
             },
             stream -> discards.incrementAndGet()));
 
-    handleFuture.complete(7L);
+    PrintStream originalErr = System.err;
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    System.setErr(new PrintStream(captured, true));
+    try {
+      handleFuture.complete(7L);
+    } finally {
+      System.setErr(originalErr);
+    }
 
     assertTrue(result.get().isCancelled());
-    assertEquals(0, discards.get());
+    assertEquals(1, discards.get());
     assertEquals(0, built[0].closes.get());
+    String log = captured.toString();
+    assertTrue(log.contains("replay-fail-after-cancel-table"), log);
+    assertTrue(log.contains("Failed to re-ingest unacked records"), log);
+  }
+
+  @Test
+  void logsCloseFailureWhenReturnedFutureWasAlreadyCompleted() {
+    // The caller's future can no longer receive the close failure, so it must reach the log.
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    PrintStream originalErr = System.err;
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    CompletableFuture<FailingCloseStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture, "close-failure-table", "null handle", FailingCloseStream::new);
+
+    assertTrue(result.cancel(false));
+    System.setErr(new PrintStream(captured, true));
+    try {
+      handleFuture.complete(8L);
+    } finally {
+      System.setErr(originalErr);
+    }
+
+    String log = captured.toString();
+    assertTrue(log.contains("close-failure-table"), log);
+    assertTrue(log.contains("native destroy failed"), log);
   }
 
   @Test
