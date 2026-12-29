@@ -16,9 +16,9 @@
 - Accept nullable arrays and maps in fetched table schemas.
 
 - JSON ingestion on a protobuf stream reads a `null` array or map field as
-  empty, as the Rust SDK does, so `null`, an empty collection and an omitted
-  field encode the same. Previously it rejected the record. A `null` array
-  element or map value is still rejected.
+  empty, so `null`, an empty collection and an omitted field encode the same.
+  Previously it rejected the record. A `null` array element or map value is
+  still rejected.
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
