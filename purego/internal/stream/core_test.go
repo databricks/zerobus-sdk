@@ -413,28 +413,40 @@ func TestCoreStreamCloseAfterFlushTimeoutDoesNotWaitAgain(t *testing.T) {
 // the ack arrives during Close's graceful teardown.
 type ackOnCloseSendRPC struct {
 	*fakeRPC
-	offset  int64
-	ackOnce sync.Once
+	offset int64
+	// beforeAck, if set, runs in the teardown just before the ack is sent.
+	beforeAck func()
+	ackOnce   sync.Once
 }
 
 // CloseSend also runs when the stream is closed, so the ack is sent once.
 func (f *ackOnCloseSendRPC) CloseSend() error {
-	f.ackOnce.Do(func() { f.ack(f.offset) })
+	f.ackOnce.Do(func() {
+		if f.beforeAck != nil {
+			f.beforeAck()
+		}
+		f.ack(f.offset)
+	})
 	return f.fakeRPC.CloseSend()
+}
+
+func newAckOnCloseSendCore(cfg Config) (*testStream, *ackOnCloseSendRPC) {
+	rpc := &ackOnCloseSendRPC{fakeRPC: newFakeRPC()}
+	cs := newCoreForTest(testParams(), cfg,
+		&mixedOpener{streams: []wireStream[encodedMsg, ephemeralResp]{&serverIDStream{
+			wireStream: transport.NewFakeStreamForTesting(rpc),
+			serverID:   "fake-stream",
+		}}}, nil)
+	return cs, rpc
 }
 
 // Close reuses a timed-out Flush instead of waiting again, but the teardown
 // still drains late acks. If they make every record durable, Close must return
 // nil: a caller that replays on the old timeout writes the records twice.
 func TestCoreStreamCloseAfterFlushTimeoutWithAckInTeardownIsClean(t *testing.T) {
-	rpc := &ackOnCloseSendRPC{fakeRPC: newFakeRPC()}
 	cfg := testConfig()
 	cfg.FlushTimeout = 25 * time.Millisecond
-	cs := newCoreForTest(testParams(), cfg,
-		&mixedOpener{streams: []wireStream[encodedMsg, ephemeralResp]{&serverIDStream{
-			wireStream: transport.NewFakeStreamForTesting(rpc),
-			serverID:   "fake-stream",
-		}}}, nil)
+	cs, rpc := newAckOnCloseSendCore(cfg)
 	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
 	if err != nil {
 		t.Fatalf("Ingest: %v", err)
@@ -446,6 +458,147 @@ func TestCoreStreamCloseAfterFlushTimeoutWithAckInTeardownIsClean(t *testing.T) 
 	}
 	if err := cs.Close(); err != nil {
 		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+}
+
+// A Terminate during the teardown of a Close whose flush timed out must not
+// keep the timeout when the teardown acknowledges every record: a caller that
+// replays on it writes the records twice.
+func TestCoreStreamCloseAfterFlushTimeoutWithTerminateInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	terminated := make(chan error, 1)
+	rpc.beforeAck = func() {
+		go func() { terminated <- cs.Terminate() }()
+		// Terminate cancels abortCtx first, then waits for this Close.
+		for cs.abortCtx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if err := <-terminated; err != nil {
+		t.Fatalf("Terminate = %v, want nil", err)
+	}
+}
+
+// A Terminate that ends Close's flush wait gives ErrAborted, but not when the
+// teardown then acknowledges every record: nothing was abandoned.
+func TestCoreStreamTerminateDuringCloseWithAckInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 30 * time.Second // only the Terminate ends the wait
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- cs.Close() }()
+	waitCondition(t, func() bool {
+		cs.offsetMu.Lock()
+		defer cs.offsetMu.Unlock()
+		return cs.closing
+	}, time.Second)
+	if err := cs.Terminate(); err != nil {
+		t.Fatalf("Terminate = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+	if batches, err := cs.GetUnackedBatches(); err != nil || len(batches) != 0 {
+		t.Fatalf("GetUnackedBatches = (%d batches, %v), want none", len(batches), err)
+	}
+}
+
+// A background open that fails with an error that wraps a deadline is a
+// stream failure, not a flush timeout: Close must report it.
+func TestCoreStreamCloseReportsOpenFailureThatWrapsADeadline(t *testing.T) {
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	openErr := fmt.Errorf("token request: %w", context.DeadlineExceeded)
+	cs := newCoreForTest(testParams(), cfg, &fakeOpener{openErr: openErr}, nil)
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	if err := cs.Close(); !errors.Is(err, openErr) {
+		t.Fatalf("Close = %v, want the open failure %v", err, openErr)
+	}
+}
+
+// After a timed-out Flush, a stream failure must reach Close as the typed
+// stream error, not as the earlier timeout.
+func TestCoreStreamCloseAfterFlushTimeoutReportsLaterStreamFailure(t *testing.T) {
+	rpc := newTerminalRecvRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	waitCondition(t, cs.IsClosed, time.Second)
+	if err := cs.Close(); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("Close = %v, want the PermissionDenied stream error", err)
+	}
+}
+
+// Close reuses a flush timeout only for the same target and watermark: a record
+// ingested or an ack received since makes a new wait worth it.
+func TestCoreStreamRepeatedTimeoutNeedsSameTargetAndWatermark(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	t.Cleanup(func() { cs.Terminate() })
+	first, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	second, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 2 }, time.Second)
+	if err := cs.Flush(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want DeadlineExceeded", err)
+	}
+	if cs.repeatedTimeout(second) == nil {
+		t.Fatal("repeatedTimeout = nil for the timed-out target, want the timeout")
+	}
+	// A wait for a lower offset that times out keeps the higher target.
+	if err := cs.WaitForOffset(context.Background(), first); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitForOffset error = %v, want DeadlineExceeded", err)
+	}
+	if cs.repeatedTimeout(second) == nil {
+		t.Fatal("repeatedTimeout = nil after a lower wait timed out, want the timeout")
+	}
+	third, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if err := cs.repeatedTimeout(third); err != nil {
+		t.Fatalf("repeatedTimeout = %v for a new target, want nil", err)
+	}
+	rpc.ack(first)
+	waitCondition(t, func() bool { return cs.wm.current() == first }, time.Second)
+	if err := cs.repeatedTimeout(second); err != nil {
+		t.Fatalf("repeatedTimeout = %v after an ack, want nil", err)
 	}
 }
 
@@ -469,6 +622,9 @@ func TestCoreStreamCloseAfterLateAckIgnoresTheStaleTimeout(t *testing.T) {
 	cs.lastTimeoutMu.Lock()
 	cs.lastTimeout = &flushTimeout{target: offset, watermark: cs.wm.current(), err: context.DeadlineExceeded}
 	cs.lastTimeoutMu.Unlock()
+	if err := cs.repeatedTimeout(offset); err != nil {
+		t.Fatalf("repeatedTimeout = %v after the ack, want nil", err)
+	}
 	if err := cs.Close(); err != nil {
 		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
 	}

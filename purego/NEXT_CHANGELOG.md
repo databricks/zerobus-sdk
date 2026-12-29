@@ -8,7 +8,7 @@
   `GetUnackedRecords` and `GetUnackedBatches` return the records that were not
   acknowledged, so a caller can replay them after a failed `Flush`. A `Close` that
   is still waiting for its flush stops waiting and returns an error that matches
-  `ErrAborted`, unless every record was already acknowledged.
+  `ErrAborted`, unless every record is acknowledged by the end of the teardown.
 
 ### Bug Fixes
 
