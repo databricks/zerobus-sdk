@@ -9,6 +9,14 @@ namespace Databricks.Zerobus.Native;
 
 internal static partial class NativeInterop
 {
+#if DEBUG
+    internal static Func<IntPtr, CResult>? MultiplexedCloseForTest;
+    internal static Func<IntPtr, bool>? MultiplexedIsClosedForTest;
+    internal static Action<IntPtr>? MultiplexedFreeForTest;
+    internal static Func<IntPtr, Task>? MultiplexedFlushAsyncForTest;
+    internal static Action<IntPtr, long>? MultiplexedWaitForMessageIdForTest;
+#endif
+
     /// <summary>
     /// The native arrays of one batch call: the record pointers, and for
     /// protobuf the lengths. Both hold at least one slot, so no pointer the FFI
@@ -80,6 +88,7 @@ internal static partial class NativeInterop
 
         public static BatchBuffers Json(string[] records)
         {
+            ArgumentNullException.ThrowIfNull(records);
             var batch = new BatchBuffers(records.Length, proto: false);
             try
             {
@@ -138,18 +147,23 @@ internal static partial class NativeInterop
 
     // --- Create ---
 
-    public static unsafe IntPtr SdkCreateMultiplexedStream(
+    private unsafe delegate T MuxCreateCall<T>(
+        IntPtr sdkPtr, IntPtr tablePtr, byte* descPtr, nuint descLength,
+        ref CStreamAuth auth, nuint streamCount, ref CStreamConfigurationOptions options,
+        (IntPtr OnAck, IntPtr OnError, IntPtr UserData, IntPtr Free) ack, ref CResult result);
+
+    private static unsafe T CallCreate<T>(
         IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptor, StreamAuth auth,
-        int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
+        int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback,
+        MuxCreateCall<T> call, string export, string feature, ref CResult result)
     {
         CheckStreamAuthSize();
         CheckPatSupport(auth);
-        var result = CResult.Create();
         var nativeAuth = default(CStreamAuth);
         var tablePtr = IntPtr.Zero;
         var entered = false;
         MultiplexedAckCallbackRegistration? registration = null;
-        IntPtr mux;
+        T output;
         try
         {
             nativeAuth = ToNativeStreamAuth(auth, mux: true);
@@ -165,9 +179,8 @@ internal static partial class NativeInterop
 #if DEBUG
                 AfterStreamAuthCreateEntryForTest?.Invoke();
 #endif
-                mux = NativeMethods.SdkCreateMultiplexedStream(
-                    sdkPtr, tablePtr, descPtr, (nuint)descriptor.Length, ref nativeAuth,
-                    (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData, ack.Free, ref result);
+                output = call(sdkPtr, tablePtr, descPtr, (nuint)descriptor.Length, ref nativeAuth,
+                    (nuint)streamCount, ref options, ack, ref result);
             }
         }
         // The missing-export catch comes first: NotEntered is also true for a
@@ -177,13 +190,14 @@ internal static partial class NativeInterop
             // A missing export fails at binding, so the FFI never took user_data.
             FreeUserDataBeforeEntry(in nativeAuth);
             registration?.Release();
-            throw NativeMethods.RequiresNewerFfi(
-                "zerobus_sdk_create_multiplexed_stream", "CreateMultiplexedStream", e);
+            throw NativeMethods.RequiresNewerFfi(export, feature, e);
         }
         catch (Exception e) when (NotEntered(entered, e))
         {
             FreeUserDataBeforeEntry(in nativeAuth);
             registration?.Release();
+            if (e is EntryPointNotFoundException missing)
+                throw NativeMethods.RequiresNewerFfi(export, feature, missing);
             throw;
         }
         finally
@@ -191,6 +205,21 @@ internal static partial class NativeInterop
             Marshal.FreeCoTaskMem(tablePtr);
             FreeStreamAuthStrings(in nativeAuth);
         }
+        return output;
+    }
+
+    public static unsafe IntPtr SdkCreateMultiplexedStream(
+        IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptor, StreamAuth auth,
+        int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
+    {
+        var result = CResult.Create();
+        var mux = CallCreate(sdkPtr, tableName, descriptor, auth, streamCount, ref options, callback,
+            static (IntPtr sdk, IntPtr table, byte* desc, nuint length, ref CStreamAuth nativeAuth,
+                nuint count, ref CStreamConfigurationOptions nativeOptions,
+                (IntPtr OnAck, IntPtr OnError, IntPtr UserData, IntPtr Free) ack, ref CResult nativeResult) =>
+                NativeMethods.SdkCreateMultiplexedStream(sdk, table, desc, length, ref nativeAuth, count,
+                    ref nativeOptions, ack.OnAck, ack.OnError, ack.UserData, ack.Free, ref nativeResult),
+            "zerobus_sdk_create_multiplexed_stream", "CreateMultiplexedStream", ref result);
         if (mux == IntPtr.Zero)
             throw ToException(ref result) ?? new ZerobusException("Failed to create multiplexed stream", isRetryable: false);
         return mux;
@@ -281,6 +310,9 @@ internal static partial class NativeInterop
 
     public static void MultiplexedWaitForMessageId(IntPtr mux, long messageId)
     {
+#if DEBUG
+        if (MultiplexedWaitForMessageIdForTest is { } test) { test(mux, messageId); return; }
+#endif
         var result = CResult.Create();
         NativeMethods.MultiplexedStreamWaitForMessageId(mux, messageId, ref result);
         ThrowIfFailed(ref result, "Wait failed with unknown error");
@@ -292,14 +324,6 @@ internal static partial class NativeInterop
         NativeMethods.MultiplexedStreamFlush(mux, ref result);
         ThrowIfFailed(ref result, "Flush failed with unknown error");
     }
-
-#if DEBUG
-    // Test hooks: replace the native mux close, is-closed and free, like
-    // StreamCloseForTest and its companions.
-    internal static Func<IntPtr, CResult>? MultiplexedCloseForTest;
-    internal static Func<IntPtr, bool>? MultiplexedIsClosedForTest;
-    internal static Action<IntPtr>? MultiplexedFreeForTest;
-#endif
 
     internal static bool MultiplexedIsClosed(IntPtr mux)
     {
@@ -340,4 +364,188 @@ internal static partial class NativeInterop
         }
         return ConvertRecordArrayAndFree(array);
     }
+
+    // --- Async calls ---
+
+    // Each async call passes one static completion callback and its task in
+    // user_data, as a GCHandle that the callback frees. So a call allocates
+    // only the task and the handle.
+    private delegate bool ScheduleMuxCall<TState, TCallback>(
+        TState state, TCallback callback, IntPtr userData, ref CResult result)
+        where TCallback : Delegate;
+
+    private static Task<T> ScheduleMuxAsync<T, TState, TCallback>(
+        TState state,
+        TCallback completion,
+        ScheduleMuxCall<TState, TCallback> schedule,
+        string export,
+        string feature)
+        where TCallback : Delegate
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = GCHandle.Alloc(tcs);
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+#if DEBUG
+            BeforeAsyncScheduleForTest?.Invoke();
+#endif
+            scheduled = schedule(state, completion, GCHandle.ToIntPtr(handle), ref result);
+        }
+        catch (Exception e)
+        {
+            ScheduleThrew(handle, export, feature, e);
+            throw;
+        }
+
+        if (!scheduled)
+        {
+            // The FFI rejected the call and will not run the callback.
+            handle.Free();
+            tcs.TrySetException(ToException(ref result)
+                ?? new ZerobusException($"Failed to schedule {feature}", isRetryable: false));
+        }
+        return tcs.Task;
+    }
+
+    // Takes the task from user_data and frees its handle; the FFI runs a callback once.
+    private static TaskCompletionSource<T> TakeCompletion<T>(IntPtr userData)
+    {
+        var handle = GCHandle.FromIntPtr(userData);
+        var tcs = (TaskCompletionSource<T>)handle.Target!;
+        handle.Free();
+        return tcs;
+    }
+
+    private static readonly unsafe CreateMultiplexedStreamAsyncCallback MuxCreateCompletion = (mux, result, userData) =>
+    {
+        var tcs = TakeCompletion<IntPtr>(userData);
+        try { ApplyResult(tcs, (CResult*)result, mux); }
+        catch (Exception ex) { tcs.TrySetException(ex); }
+    };
+
+    private static readonly unsafe OffsetAsyncCallback MuxIdCompletion = (id, result, userData) =>
+    {
+        var tcs = TakeCompletion<long>(userData);
+        try { ApplyResult(tcs, (CResult*)result, id); }
+        catch (Exception ex) { tcs.TrySetException(ex); }
+    };
+
+    private static readonly unsafe OffsetAsyncCallback MuxBatchIdCompletion = (id, result, userData) =>
+    {
+        var tcs = TakeCompletion<long?>(userData);
+        try { ApplyResult(tcs, (CResult*)result, id == -2 ? null : id); }
+        catch (Exception ex) { tcs.TrySetException(ex); }
+    };
+
+    private static readonly unsafe BoolAsyncCallback MuxDoneCompletion = (_, result, userData) =>
+    {
+        var tcs = TakeCompletion<bool>(userData);
+        try { ApplyResult(tcs, (CResult*)result, true); }
+        catch (Exception ex) { tcs.TrySetException(ex); }
+    };
+
+    private static readonly unsafe RecordArrayAsyncCallback MuxRecordsCompletion = (records, result, userData) =>
+    {
+        var tcs = TakeCompletion<ReadOnlyMemory<byte>[]>(userData);
+        try
+        {
+            var nativeResult = (CResult*)result;
+            if (!nativeResult->Success)
+            {
+                NativeMethods.FreeRecordArray(records);
+                tcs.TrySetException(ToException(nativeResult));
+            }
+            else
+            {
+                tcs.TrySetResult(ConvertRecordArrayAndFree(records));
+            }
+        }
+        catch (Exception ex) { tcs.TrySetException(ex); }
+    };
+
+    public static unsafe Task<IntPtr> SdkCreateMultiplexedStreamAsync(
+        IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptor, StreamAuth auth,
+        int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
+    {
+        // A schedule lambda cannot capture the ref and span parameters; copy them once.
+        // A create runs once per stream, so this lambda may capture.
+        var descriptorCopy = descriptor.ToArray();
+        var optionsCopy = options;
+        // A JSON create has no descriptor; a proto create needs one.
+        var feature = descriptorCopy.Length == 0
+            ? "CreateJsonMultiplexedStreamAsync"
+            : "CreateProtoMultiplexedStreamAsync";
+        return ScheduleMuxAsync<IntPtr, object?, CreateMultiplexedStreamAsyncCallback>(
+            null, MuxCreateCompletion,
+            (object? _, CreateMultiplexedStreamAsyncCallback completion, IntPtr userData, ref CResult result) =>
+                CallCreate(sdkPtr, tableName, descriptorCopy, auth, streamCount, ref optionsCopy, callback,
+                    (IntPtr sdk, IntPtr table, byte* desc, nuint length, ref CStreamAuth nativeAuth,
+                        nuint count, ref CStreamConfigurationOptions nativeOptions,
+                        (IntPtr OnAck, IntPtr OnError, IntPtr UserData, IntPtr Free) ack, ref CResult nativeResult) =>
+                        NativeMethods.SdkCreateMultiplexedStreamAsync(sdk, table, desc, length, ref nativeAuth,
+                            count, ref nativeOptions, ack.OnAck, ack.OnError, ack.UserData, ack.Free,
+                            completion, userData, ref nativeResult),
+                    "zerobus_sdk_create_multiplexed_stream_async", feature, ref result),
+            "zerobus_sdk_create_multiplexed_stream_async", feature);
+    }
+
+    public static unsafe Task<long> MultiplexedIngestProtoRecordAsync(IntPtr mux, byte[] data) =>
+        ScheduleMuxAsync<long, (IntPtr Mux, byte[] Data), OffsetAsyncCallback>((mux, data), MuxIdCompletion,
+            static ((IntPtr Mux, byte[] Data) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
+            {
+                fixed (byte* dataPtr = call.Data)
+                    return NativeMethods.MultiplexedStreamIngestProtoRecordAsync(
+                        call.Mux, dataPtr, (nuint)call.Data.Length, completion, userData, ref result);
+            }, "zerobus_multiplexed_stream_ingest_proto_record_async", "async multiplexed ingest");
+
+    public static Task<long> MultiplexedIngestJsonRecordAsync(IntPtr mux, string json) =>
+        ScheduleMuxAsync<long, (IntPtr Mux, string Json), OffsetAsyncCallback>((mux, json), MuxIdCompletion,
+            static ((IntPtr Mux, string Json) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
+                NativeMethods.MultiplexedStreamIngestJsonRecordAsync(
+                    call.Mux, call.Json, completion, userData, ref result),
+            "zerobus_multiplexed_stream_ingest_json_record_async", "async multiplexed ingest");
+
+    public static unsafe Task<long?> MultiplexedIngestProtoRecordsAsync(IntPtr mux, byte[][] records) =>
+        ScheduleMuxAsync<long?, (IntPtr Mux, byte[][] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
+            static ((IntPtr Mux, byte[][] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
+            {
+                using var batch = BatchBuffers.Proto(call.Records);
+                return NativeMethods.MultiplexedStreamIngestProtoRecordsAsync(
+                    call.Mux, (byte**)batch.Pointers, batch.Lengths, batch.Count, completion, userData, ref result);
+            }, "zerobus_multiplexed_stream_ingest_proto_records_async", "async multiplexed batch ingest");
+
+    public static unsafe Task<long?> MultiplexedIngestJsonRecordsAsync(IntPtr mux, string[] records) =>
+        ScheduleMuxAsync<long?, (IntPtr Mux, string[] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
+            static ((IntPtr Mux, string[] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
+            {
+                using var batch = BatchBuffers.Json(call.Records);
+                return NativeMethods.MultiplexedStreamIngestJsonRecordsAsync(
+                    call.Mux, batch.Pointers, batch.Count, completion, userData, ref result);
+            }, "zerobus_multiplexed_stream_ingest_json_records_async", "async multiplexed batch ingest");
+
+    public static Task MultiplexedWaitForMessageIdAsync(IntPtr mux, long messageId) =>
+        ScheduleMuxAsync<bool, (IntPtr Mux, long MessageId), BoolAsyncCallback>((mux, messageId), MuxDoneCompletion,
+            static ((IntPtr Mux, long MessageId) call, BoolAsyncCallback completion, IntPtr userData, ref CResult result) =>
+                NativeMethods.MultiplexedStreamWaitForMessageIdAsync(
+                    call.Mux, call.MessageId, completion, userData, ref result),
+            "zerobus_multiplexed_stream_wait_for_message_id_async", "async multiplexed wait");
+
+    public static Task MultiplexedFlushAsync(IntPtr mux)
+    {
+#if DEBUG
+        if (MultiplexedFlushAsyncForTest is { } test) return test(mux);
+#endif
+        return ScheduleMuxAsync<bool, IntPtr, BoolAsyncCallback>(mux, MuxDoneCompletion,
+            static (IntPtr call, BoolAsyncCallback completion, IntPtr userData, ref CResult result) =>
+                NativeMethods.MultiplexedStreamFlushAsync(call, completion, userData, ref result),
+            "zerobus_multiplexed_stream_flush_async", "async multiplexed flush");
+    }
+
+    public static Task<ReadOnlyMemory<byte>[]> MultiplexedGetUnackedRecordsAsync(IntPtr mux) =>
+        ScheduleMuxAsync<ReadOnlyMemory<byte>[], IntPtr, RecordArrayAsyncCallback>(mux, MuxRecordsCompletion,
+            static (IntPtr call, RecordArrayAsyncCallback completion, IntPtr userData, ref CResult result) =>
+                NativeMethods.MultiplexedStreamGetUnackedRecordsAsync(call, completion, userData, ref result),
+            "zerobus_multiplexed_stream_get_unacked_records_async", "async get unacknowledged multiplexed records");
 }

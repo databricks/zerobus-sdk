@@ -17,6 +17,26 @@ public class MultiplexedAckCallbackTests
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void FreeDelegate(IntPtr data);
 
+    private sealed class TestHeadersProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer test",
+            ["x-databricks-zerobus-table-name"] = "test_table",
+        };
+    }
+
+#if DEBUG
+    private static void ClearMuxTestHooks()
+    {
+        NativeInterop.MultiplexedIsClosedForTest = null;
+        NativeInterop.MultiplexedCloseForTest = null;
+        NativeInterop.MultiplexedFreeForTest = null;
+        NativeInterop.MultiplexedFlushAsyncForTest = null;
+        NativeInterop.MultiplexedWaitForMessageIdForTest = null;
+    }
+#endif
+
     private sealed class Callback : IMultiplexedAckCallback
     {
         public List<long> Acks { get; } = [];
@@ -217,12 +237,59 @@ public class MultiplexedAckCallbackTests
             // Dispose while the hooks still stand: they stand in for the native
             // close and free of the fake handle.
             stream.Dispose();
-            NativeInterop.MultiplexedIsClosedForTest = null;
-            NativeInterop.MultiplexedCloseForTest = null;
-            NativeInterop.MultiplexedFreeForTest = null;
+            ClearMuxTestHooks();
             registration.Release();
         }
     }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_DrainsPendingNativeFlushBeforeCloseAndFree()
+    {
+        var flushCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freeCount = 0;
+        bool? flushDoneAtClose = null;
+        bool? flushDoneAtFree = null;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            flushDoneAtClose = flushCompletion.Task.IsCompleted;
+            return new CResult { Success = true };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ =>
+        {
+            flushDoneAtFree = flushCompletion.Task.IsCompleted;
+            Interlocked.Increment(ref freeCount);
+        };
+        NativeInterop.MultiplexedFlushAsyncForTest = _ => flushCompletion.Task;
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(new IntPtr(1));
+        try
+        {
+            var flush = stream.FlushAsync(CancellationToken.None);
+            var dispose = Task.Run(stream.Dispose);
+            Assert.That(dispose.IsCompleted, Is.False, "dispose must wait for the native flush task");
+            Assert.That(freeCount, Is.Zero, "the handle must stay alive while flush is pending");
+            // The native mux is still open, but the draining dispose admits no new calls.
+            Assert.That(SpinWait.SpinUntil(stream.IsClosed, TimeSpan.FromSeconds(30)), Is.True);
+            Assert.That(freeCount, Is.Zero, "the handle must stay alive while flush is pending");
+
+            flushCompletion.TrySetResult();
+            await flush;
+            await dispose;
+            Assert.That(freeCount, Is.EqualTo(1));
+            Assert.That(flushDoneAtClose, Is.True, "close must run after the native flush ends");
+            Assert.That(flushDoneAtFree, Is.True, "free must run after the native flush ends");
+        }
+        finally
+        {
+            flushCompletion.TrySetResult();
+            stream.Dispose();
+            ClearMuxTestHooks();
+        }
+    }
+
+
 #endif
 
     [Test]
@@ -244,36 +311,145 @@ public class MultiplexedAckCallbackTests
     }
 
     [Test]
-    public void FailedNativeCreate_ReleasesRegistration()
+    public void AsyncMuxArgumentValidation_FaultsReturnedTask()
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var weak = FailedCreate(sdk);
+        var create = sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 0);
+        Assert.That(create.IsFaulted, Is.True);
+        Assert.That(async () => await create, Throws.InstanceOf<ArgumentOutOfRangeException>());
+
+        var stream = new JsonZerobusMultiplexedStream(new ZerobusMultiplexedStream());
+        var ingest = stream.IngestRecordAsync("bad\0record");
+        Assert.That(ingest.IsFaulted, Is.True);
+        Assert.That(async () => await ingest, Throws.InstanceOf<ArgumentException>());
+    }
+
+    // Async mux creates may start inside an ack callback; only the sync creates
+    // are rejected there. The stub SDK's own error may fault the task, but it is
+    // never the callback rejection.
+    [Test]
+    public async Task AsyncCreates_StartFromAckCallbackScope()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        using (MultiplexedCallbackScope.Enter())
+        {
+            Assert.That(MultiplexedCallbackScope.InCallback, Is.True);
+            var json = sdk.CreateJsonMultiplexedStreamAsync(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1);
+            var proto = sdk.CreateProtoMultiplexedStreamAsync(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1);
+            Assert.That(json, Is.Not.Null);
+            Assert.That(proto, Is.Not.Null);
+            foreach (var create in new Task[] { json, proto })
+            {
+                Exception? error = null;
+                try { await create.WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (Exception caught) { error = caught; }
+                Assert.That(error is ZerobusException { ErrorCode: ZerobusErrorCode.BlockingInAckCallback },
+                    Is.False, "an async create must not be rejected from an ack callback");
+            }
+        }
+        Assert.That(MultiplexedCallbackScope.InCallback, Is.False);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedNativeCreate_ReleasesRegistration(bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var weak = FailedCreate(sdk, useAsync);
         Collect();
         Assert.That(weak.IsAlive, Is.False);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference FailedCreate(ZerobusSdk sdk)
+    private static WeakReference FailedCreate(ZerobusSdk sdk, bool useAsync)
     {
         var callback = new Callback();
         var weak = new WeakReference(callback);
         var options = new MultiplexedStreamOptions { AckCallback = callback };
-        var ex = Assert.Throws<ZerobusException>(() => sdk.CreateJsonMultiplexedStream(
-            new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1, options));
+        var ex = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(() => sdk.CreateJsonMultiplexedStreamAsync(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1, options))
+            : Assert.Throws<ZerobusException>(() => sdk.CreateJsonMultiplexedStream(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1, options));
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidPointer));
         return weak;
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedNativeAsyncCreate_ReleasesAuthBridges(bool federated)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var provider = new TestHeadersProvider();
+        Func<string> supplier = () => "idp-token";
+        var auth = federated ? StreamAuth.Federated(supplier) : StreamAuth.Headers(provider);
+        var ex = Assert.ThrowsAsync<ZerobusException>(
+            () => sdk.CreateJsonMultiplexedStreamAsync(new TableProperties("table"), auth, 1));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidPointer));
 #if DEBUG
-    [Test]
+        Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+        Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.Zero);
+#endif
+    }
+
+#if DEBUG
+    [TestCase(false, false, "CreateMultiplexedStream")]
+    [TestCase(true, false, "CreateJsonMultiplexedStreamAsync")]
+    [TestCase(true, true, "CreateProtoMultiplexedStreamAsync")]
     [NonParallelizable]
-    public void BeforeNativeEntry_ReleasesRegistration()
+    public void MissingMuxCreateExport_MapsErrorAndReleasesCallbacks(bool useAsync, bool proto, string feature)
+    {
+        var provider = new TestHeadersProvider();
+        // A missing export fails at binding, after the entry flag is set.
+        NativeInterop.AfterStreamAuthCreateEntryForTest = () => throw new EntryPointNotFoundException("missing");
+        try
+        {
+            var weak = MissingCreateExport(provider, useAsync, proto, feature);
+            Collect();
+            Assert.That(weak.IsAlive, Is.False);
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+        }
+        finally { NativeInterop.AfterStreamAuthCreateEntryForTest = null; }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference MissingCreateExport(
+        TestHeadersProvider provider, bool useAsync, bool proto, string feature)
+    {
+        var callback = new Callback();
+        var weak = new WeakReference(callback);
+        var options = default(CStreamConfigurationOptions);
+        var auth = StreamAuth.Headers(provider);
+        byte[] descriptor = proto ? [1] : [];
+        var ex = Assert.Throws<ZerobusException>(() =>
+        {
+            if (useAsync)
+                _ = NativeInterop.SdkCreateMultiplexedStreamAsync(IntPtr.Zero, "table", descriptor, auth, 1, ref options, callback);
+            else
+                _ = NativeInterop.SdkCreateMultiplexedStream(IntPtr.Zero, "table", descriptor, auth, 1, ref options, callback);
+        });
+        var export = useAsync ? "zerobus_sdk_create_multiplexed_stream_async" : "zerobus_sdk_create_multiplexed_stream";
+        Assert.That(ex!.Message, Does.Contain($"does not export {export}:")
+            .And.Contain($"{feature} needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.IsRetryable, Is.False);
+        Assert.That(ex.InnerException, Is.TypeOf<EntryPointNotFoundException>());
+        return weak;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [NonParallelizable]
+    public void BeforeNativeEntry_ReleasesRegistration(bool useAsync)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         NativeInterop.BeforeStreamAuthCreateCallForTest = () => throw new InvalidOperationException("before entry");
         try
         {
-            var weak = BeforeEntryCreate(sdk);
+            var weak = BeforeEntryCreate(sdk, useAsync);
             Collect();
             Assert.That(weak.IsAlive, Is.False);
         }
@@ -281,13 +457,18 @@ public class MultiplexedAckCallbackTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference BeforeEntryCreate(ZerobusSdk sdk)
+    private static WeakReference BeforeEntryCreate(ZerobusSdk sdk, bool useAsync)
     {
         var callback = new Callback();
         var weak = new WeakReference(callback);
-        Assert.Throws<InvalidOperationException>(() => sdk.CreateJsonMultiplexedStream(
-            new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1,
-            new MultiplexedStreamOptions { AckCallback = callback }));
+        if (useAsync)
+            Assert.ThrowsAsync<InvalidOperationException>(() => sdk.CreateJsonMultiplexedStreamAsync(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1,
+                new MultiplexedStreamOptions { AckCallback = callback }));
+        else
+            Assert.Throws<InvalidOperationException>(() => sdk.CreateJsonMultiplexedStream(
+                new TableProperties("table"), StreamAuth.OAuth("id", "secret"), 1,
+                new MultiplexedStreamOptions { AckCallback = callback }));
         return weak;
     }
 #endif

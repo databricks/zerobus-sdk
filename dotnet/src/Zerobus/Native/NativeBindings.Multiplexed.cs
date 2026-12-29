@@ -21,6 +21,24 @@ internal static partial class NativeMethods
         IntPtr freeAckUserData,
         ref CResult result);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_multiplexed_stream_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool SdkCreateMultiplexedStreamAsync(
+        IntPtr sdk,
+        IntPtr tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        ref CStreamAuth auth,
+        nuint streamCount,
+        ref CStreamConfigurationOptions options,
+        IntPtr ackOnAck,
+        IntPtr ackOnError,
+        IntPtr ackUserData,
+        IntPtr freeAckUserData,
+        CreateMultiplexedStreamAsyncCallback callback,
+        IntPtr callbackUserData,
+        ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_free")]
     public static extern void MultiplexedStreamFree(IntPtr mux);
 
@@ -57,4 +75,43 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_get_unacked_records")]
     public static extern CRecordArray MultiplexedStreamGetUnackedRecords(IntPtr mux, ref CResult result);
+
+    // The mux async calls use the callback typedefs shared with ordinary streams.
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_ingest_proto_record_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool MultiplexedStreamIngestProtoRecordAsync(
+        IntPtr mux, byte* data, nuint dataLen, OffsetAsyncCallback callback, IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_ingest_json_record_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MultiplexedStreamIngestJsonRecordAsync(
+        IntPtr mux, [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData, OffsetAsyncCallback callback,
+        IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_ingest_proto_records_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool MultiplexedStreamIngestProtoRecordsAsync(
+        IntPtr mux, byte** records, nuint* recordLens, nuint numRecords, OffsetAsyncCallback callback,
+        IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_ingest_json_records_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool MultiplexedStreamIngestJsonRecordsAsync(
+        IntPtr mux, IntPtr* jsonRecords, nuint numRecords, OffsetAsyncCallback callback, IntPtr userData,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_wait_for_message_id_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MultiplexedStreamWaitForMessageIdAsync(
+        IntPtr mux, long messageId, BoolAsyncCallback callback, IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_flush_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MultiplexedStreamFlushAsync(
+        IntPtr mux, BoolAsyncCallback callback, IntPtr userData, ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_get_unacked_records_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MultiplexedStreamGetUnackedRecordsAsync(
+        IntPtr mux, RecordArrayAsyncCallback callback, IntPtr userData, ref CResult result);
 }

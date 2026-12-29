@@ -12,9 +12,9 @@ var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")
 var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")
     ?? throw new InvalidOperationException("DATABRICKS_CLIENT_SECRET not set");
 
-using var sdk = ZerobusSdk.CreateBuilder().Endpoint(serverEndpoint).UnityCatalogUrl(workspaceUrl).Build();
+await using var sdk = ZerobusSdk.CreateBuilder().Endpoint(serverEndpoint).UnityCatalogUrl(workspaceUrl).Build();
 var callback = new RecordingCallback();
-using (var stream = sdk.CreateJsonMultiplexedStream(
+using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
@@ -23,7 +23,8 @@ using (var stream = sdk.CreateJsonMultiplexedStream(
         // Change this JSON to match your table.
         stream.IngestRecord("""{"device_name":"sensor-001","temp":20,"humidity":60}""");
     }
-    stream.Flush();
+    await stream.FlushAsync();
+    stream.Close();
 }
 Console.WriteLine($"Acknowledgments received: {callback.Acknowledgments}");
 foreach (var (id, message) in callback.Errors)

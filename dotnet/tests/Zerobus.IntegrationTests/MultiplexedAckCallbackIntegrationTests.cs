@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using Databricks.Zerobus.Native;
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -42,6 +44,81 @@ public class MultiplexedAckCallbackIntegrationTests : IntegrationTestBase
         options = null!;
         stream = null!;
         await AssertCollectedAsync(weakCallback, "Dispose did not release the mux ack callback.");
+    }
+
+    [Test]
+    public async Task AsyncMultiplexedCallFromAckCallbackCompletesAfterCallbackReturns()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        JsonZerobusMultiplexedStream? stream = null;
+        var callbackFlush = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingCall = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callback = new Callback
+        {
+            AckHook = _ =>
+            {
+                try { stream!.Flush(); }
+                catch (Exception ex) { blockingCall.TrySetResult(ex); }
+                callbackFlush.TrySetResult(stream!.FlushAsync());
+            },
+        };
+        stream = await sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), 1,
+            new MultiplexedStreamOptions { AckCallback = callback });
+
+        await stream.IngestRecordAsync("{}").WaitAsync(TimeSpan.FromSeconds(10));
+        await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var asyncFlush = await callbackFlush.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await asyncFlush.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(await blockingCall.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.TypeOf<ZerobusException>());
+        Assert.That(((ZerobusException)await blockingCall.Task).ErrorCode,
+            Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        stream.Dispose();
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AsyncCreatePermissionDenied_ReleasesAuthBridgeAndAckCallback(bool federated)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.PermissionDenied, "stream open rejected")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var provider = new TestHeadersProvider();
+        Func<string> supplier = () => "idp-token";
+        var auth = federated ? StreamAuth.Federated(supplier) : StreamAuth.Headers(provider);
+
+        // The headers create reaches the mock and gets its non-retryable PermissionDenied;
+        // the federated create fails first, with a retryable token-exchange error.
+        var expected = Throws.InstanceOf<ZerobusException>()
+            .With.Property(nameof(ZerobusException.ErrorCode))
+            .EqualTo(federated ? ZerobusErrorCode.TokenFetch : ZerobusErrorCode.CreateStream)
+            .And.Property(nameof(ZerobusException.GrpcCode)).EqualTo(federated ? null : (int?)7)
+            .And.Property(nameof(ZerobusException.IsRetryable)).EqualTo(federated);
+        var weakCallback = await CreateMuxAndFailAsync(sdk, auth, expected);
+#if DEBUG
+        Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+        Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.Zero);
+#endif
+        await AssertCollectedAsync(weakCallback, "The failed mux create retained its ack callback.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> CreateMuxAndFailAsync(
+        ZerobusSdk sdk, StreamAuth auth, NUnit.Framework.Constraints.IResolveConstraint expected)
+    {
+        var callback = new Callback();
+        var weakCallback = new WeakReference(callback);
+        var options = new MultiplexedStreamOptions
+        {
+            AckCallback = callback,
+            Options = CreateDefaultOptions() with { Recovery = false },
+        };
+        var create = sdk.CreateJsonMultiplexedStreamAsync(new TableProperties(TestTableName), auth, 1, options);
+        Assert.That(async () => await create.WaitAsync(TimeSpan.FromSeconds(10)), expected);
+        return weakCallback;
     }
 
     [Test]

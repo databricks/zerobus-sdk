@@ -31,21 +31,23 @@ namespace Databricks.Zerobus;
 /// If all runtime threads are busy, the timer itself can be delayed. A running callback can
 /// outlive close. The free of the native handle, by dispose or the finalizer, waits for a
 /// running callback, so a slow callback can block it; queued callbacks may be dropped.
-/// Another concurrent Dispose can return before that call finishes. The SDK keeps the callback
+/// A concurrent Dispose waits for the first disposal, including that free. The SDK keeps the callback
 /// alive until the native callback owner releases it, even after create fails or disposal
 /// returns. A callback that references its stream keeps the stream alive. Always dispose the
 /// stream.
 /// </para>
 /// <para>
-/// Do not call any SDK method from a callback, including async methods and dispose. A call can
-/// wait for a lock or a callback and deadlock. Hand work to another thread. From a mux headers
-/// provider, a mux ack callback or an <see cref="IAckCallback"/> method, the SDK rejects <c>IngestRecord</c>, <c>IngestRecords</c>,
-/// <c>WaitForMessageId</c>, <c>Flush</c>, <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>,
-/// synchronous stream creates and synchronous <c>RecreateStream</c> with non-retryable
-/// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>, before it takes a lock. A rejected <c>Dispose</c>
-/// leaves the stream open, so dispose the stream later from another thread. <c>IsClosed</c> is
-/// allowed from callbacks: it takes no lock and never waits. Do not wait for a resource held by
-/// a thread that closes or disposes the stream.
+/// From an ack callback, use async multiplexed methods or async stream creates, and do not
+/// wait for their tasks; they may need the callback to return first. From a mux headers
+/// provider, a mux ack callback or an <see cref="IAckCallback"/> method, the SDK rejects
+/// <c>IngestRecord</c>, <c>IngestRecords</c>, <c>WaitForMessageId</c>, <c>Flush</c>,
+/// <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>, synchronous stream creates and
+/// synchronous <c>RecreateStream</c> with non-retryable
+/// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>, before it takes a lock.
+/// A rejected disposal leaves the stream open, so dispose the stream later from another thread.
+/// <c>IsClosed</c> is allowed from callbacks: it never waits for a lock or a close. Other
+/// SDK calls can wait for locks or callbacks, so hand them to another thread. Do not wait
+/// for a resource held by a thread that closes or disposes the stream.
 /// </para>
 /// <para>
 /// The SDK catches callback exceptions and reports them through the configured SDK logger, or

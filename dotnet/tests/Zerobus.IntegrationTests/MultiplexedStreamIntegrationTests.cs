@@ -42,6 +42,194 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task JsonMux_AsyncCreateCallsAndRecovery()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            Enumerable.Range(0, 3).Select(i => MockResponses.RecordAckResponse(i)).ToList());
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), Auth, 1);
+
+        // A null batch element faults its task the same way (see the unit tests too).
+        Assert.That(async () => await stream.IngestRecordsAsync(["{}", null!]),
+            Throws.InstanceOf<ArgumentNullException>());
+
+        var ingests = new[] { stream.IngestRecordAsync("{}"), stream.IngestRecordAsync("{}") };
+        var ids = await Task.WhenAll(ingests).WaitAsync(TimeSpan.FromSeconds(10));
+        var batchId = await stream.IngestRecordsAsync(["{}", "{}"]).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(batchId, Is.Not.Null);
+        Assert.That(await stream.IngestRecordsAsync([]), Is.Null);
+        await AssertAsyncLifecycleAsync(stream, ids[0],
+            async () => await stream.IngestRecordsAsync([]),
+            async () => await stream.GetUnackedRecordsAsync(),
+            async () => await stream.IngestRecordAsync("{}"));
+    }
+
+    [Test]
+    public async Task JsonMux_AsyncRecoveryReturnsUnacknowledgedRecords()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("async-recovery"),
+            MockResponses.ErrorResponse(StatusCode.PermissionDenied, "unused", 200),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), Auth, 1,
+            new MultiplexedStreamOptions { Options = CreateDefaultOptions() });
+        const string record = "{\"id\":7}";
+
+        await stream.IngestRecordAsync(record).WaitAsync(TimeSpan.FromSeconds(10));
+        // The same failure shape as the sync lane-failure test: the mock response
+        // ends the lane's RPC, so the flush reports a retryable closed stream.
+        Assert.That(async () => await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)),
+            Throws.InstanceOf<ZerobusException>()
+                .With.Property(nameof(ZerobusException.ErrorCode)).EqualTo(ZerobusErrorCode.StreamClosed)
+                .And.Property(nameof(ZerobusException.GrpcCode)).EqualTo(13)
+                .And.Property(nameof(ZerobusException.IsRetryable)).True);
+        Assert.That(await stream.GetUnackedRecordsAsync(), Is.EqualTo(new[] { record }));
+        stream.Dispose();
+    }
+
+    [Test]
+    public async Task ProtoMux_AsyncCreateCallsAndRecovery()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            Enumerable.Range(0, 3).Select(i => MockResponses.RecordAckResponse(i)).ToList());
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = await sdk.CreateProtoMultiplexedStreamAsync(
+            new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), Auth, 1);
+
+        byte[][] records = [[0x08, 0x01], [0x08, 0x02]];
+        var ids = await Task.WhenAll(records.Select(r => stream.IngestRecordAsync(r)))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(await stream.IngestRecordsAsync([records[0], []]), Is.Not.Null);
+        await AssertAsyncLifecycleAsync(stream, ids[^1],
+            async () => await stream.IngestRecordsAsync([]),
+            async () => await stream.GetUnackedRecordsAsync());
+    }
+
+    // Shared tail of the async create-and-recovery tests: wait, flush, close, later async
+    // calls report a closed stream, recovery returns no records, Dispose frees.
+    private static async Task AssertAsyncLifecycleAsync(
+        TypedZerobusMultiplexedStream stream, long id,
+        Func<Task> batchAfterClose,
+        Func<Task<System.Collections.IEnumerable>> unacked,
+        Func<Task>? singleAfterClose = null)
+    {
+        await stream.WaitForMessageIdAsync(id).WaitAsync(TimeSpan.FromSeconds(10));
+        await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        stream.Close();
+        if (singleAfterClose is not null)
+            Assert.That(async () => await singleAfterClose(), ThrowsAfterClose());
+        Assert.That(async () => await batchAfterClose(), ThrowsAfterClose());
+        Assert.That(await unacked(), Is.Empty);
+        stream.Dispose();
+        Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
+    }
+
+    // A call after a clean close fails with a non-retryable invalid-state error.
+    private static NUnit.Framework.Constraints.IResolveConstraint ThrowsAfterClose() =>
+        Throws.InstanceOf<ZerobusException>()
+            .With.Property(nameof(ZerobusException.ErrorCode)).EqualTo(ZerobusErrorCode.InvalidState)
+            .And.Property(nameof(ZerobusException.IsRetryable)).False;
+
+    [Test]
+    public async Task AsyncMethods_PreCanceledTokensDoNotReachNativeCalls()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        using var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Task[] calls = [stream.IngestRecordAsync("{}", cts.Token), stream.WaitForMessageIdAsync(1, cts.Token),
+            stream.FlushAsync(cts.Token), stream.GetUnackedRecordsAsync(cts.Token)];
+        foreach (var call in calls)
+            Assert.That(call.IsCanceled, Is.True);
+        Assert.That(stream.IsClosed(), Is.False);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+
+        var create = sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), Auth, 1, cancellationToken: cts.Token);
+        Assert.That(create.IsCanceled, Is.True);
+        Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task CanceledAsyncFlushWait_DoesNotCancelNativeFlush()
+    {
+        var releaseAck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.RecordAckResponse(0, release: releaseAck.Task)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        await stream.IngestRecordAsync("{}").WaitAsync(TimeSpan.FromSeconds(10));
+        using var cts = new CancellationTokenSource();
+        var flush = stream.FlushAsync(cts.Token);
+        Assert.That(flush.IsCompleted, Is.False);
+        cts.Cancel();
+        Assert.That(async () => await flush, Throws.InstanceOf<OperationCanceledException>());
+
+        releaseAck.TrySetResult();
+        await stream.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        stream.Dispose();
+    }
+
+    // While a headers provider gates the async create, an SDK Dispose does not wait for
+    // it, and canceling the create disposes the stream it delivers late.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task GatedAsyncCreate_SdkDisposeDoesNotWaitAndCancelDisposesLateStream(bool cancel)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        var provider = new GatedHeadersProvider();
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+        var create = sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), StreamAuth.Headers(provider), 1,
+            cancellationToken: cts.Token);
+        await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+#if DEBUG
+        Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(1), "the gated create holds the bridge");
+#endif
+        try
+        {
+            if (cancel)
+            {
+                cts.Cancel();
+                Assert.That(async () => await create, Throws.InstanceOf<OperationCanceledException>());
+            }
+            else
+            {
+                await Task.Run(sdk.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.That(create.IsCompleted, Is.False);
+            }
+        }
+        finally { provider.Release(); }
+
+        if (cancel)
+        {
+#if DEBUG
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (HeadersProviderBridge.LiveHandleCount(provider) > 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(20);
+            Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero,
+                "the stream created after cancellation was not freed");
+#endif
+        }
+        else
+        {
+            var stream = await create.WaitAsync(TimeSpan.FromSeconds(10));
+            stream.Dispose();
+        }
+    }
+
+    [Test]
     public async Task JsonMux_ConcurrentIngestsAndFlush()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -396,6 +584,19 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         internal readonly System.Collections.Concurrent.ConcurrentQueue<string> Lines = new();
         public override void Write(string? message) { }
         public override void WriteLine(string? message) => Lines.Enqueue(message ?? "");
+    }
+
+    private sealed class GatedHeadersProvider : IHeadersProvider
+    {
+        private readonly ManualResetEventSlim _release = new();
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IDictionary<string, string> GetHeaders()
+        {
+            Entered.TrySetResult();
+            _release.Wait();
+            return new TestHeadersProvider().GetHeaders();
+        }
+        public void Release() => _release.Set();
     }
 
     private sealed class Ack : IAckCallback
