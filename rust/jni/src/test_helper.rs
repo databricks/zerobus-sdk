@@ -7,7 +7,9 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete, spawn_and_complete_void};
+use crate::async_bridge::{
+    create_completable_future, spawn_and_complete, spawn_and_complete_void, TaskLabel,
+};
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::guard;
@@ -355,22 +357,30 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSp
     _class: JClass<'local>,
     returns_value: jboolean,
 ) -> JObject<'local> {
-    guard(env, |mut env| {
-        let future = match create_completable_future(&mut env) {
-            Ok(future) => future,
-            Err(_) => return JObject::null(),
-        };
-        let future_ref = match env.new_global_ref(&future) {
-            Ok(future_ref) => future_ref,
-            Err(_) => return JObject::null(),
-        };
-        if returns_value != 0 {
-            spawn_and_complete(future_ref, panicking_operation::<i64>(), |value| value);
-        } else {
-            spawn_and_complete_void(future_ref, panicking_operation());
-        }
-        future
-    })
+    guard(env, |env| native_test_spawn_panic(env, returns_value))
+}
+
+fn native_test_spawn_panic<'local>(
+    mut env: JNIEnv<'local>,
+    returns_value: jboolean,
+) -> JObject<'local> {
+    let future = match create_completable_future(&mut env) {
+        Ok(future) => future,
+        Err(_) => return JObject::null(),
+    };
+    let future_ref = match env.new_global_ref(&future) {
+        Ok(future_ref) => future_ref,
+        Err(_) => return JObject::null(),
+    };
+    let label = TaskLabel::operation("testSpawnPanic");
+    if returns_value != 0 {
+        spawn_and_complete(label, future_ref, panicking_operation::<i64>(), |value| {
+            value
+        });
+    } else {
+        spawn_and_complete_void(label, future_ref, panicking_operation());
+    }
+    future
 }
 
 async fn panicking_operation<T>() -> Result<T, ZerobusError> {

@@ -23,17 +23,50 @@ enum Failure {
     Panic(String),
 }
 
-/// Awaits `future`, catching a panic in it.
+/// Names an async operation in the log line of a panic caught in it.
+pub(crate) struct TaskLabel {
+    /// The Java method that started the operation, such as `createStream`.
+    pub(crate) operation: &'static str,
+    /// The table the operation works on, when the caller has it.
+    pub(crate) table: Option<String>,
+    /// The persistent stream the operation resumes, when there is one.
+    pub(crate) stream_id: Option<String>,
+}
+
+impl TaskLabel {
+    /// A label with only the operation; it allocates nothing.
+    pub(crate) fn operation(operation: &'static str) -> Self {
+        Self {
+            operation,
+            table: None,
+            stream_id: None,
+        }
+    }
+}
+
+/// Awaits `future`, catching a panic in it, and logs the panic with `label`.
 ///
 /// A panic would otherwise end the Tokio task before it completes the Java
 /// future, and the caller would wait forever. `AssertUnwindSafe` is sound: on a
-/// panic the operation is abandoned and only the message is used.
+/// panic the operation is abandoned and only the message is used, as when Tokio
+/// itself catches a task panic.
 async fn run_catching_panic<T>(
+    label: TaskLabel,
     future: impl Future<Output = Result<T, ZerobusError>>,
 ) -> Result<T, Failure> {
     match AssertUnwindSafe(future).catch_unwind().await {
         Ok(result) => result.map_err(Failure::Error),
-        Err(payload) => Err(Failure::Panic(panic_message(payload.as_ref()))),
+        Err(payload) => {
+            let message = panic_message(payload.as_ref());
+            tracing::error!(
+                operation = label.operation,
+                table = label.table.as_deref().unwrap_or(""),
+                stream_id = label.stream_id.as_deref().unwrap_or(""),
+                panic = %message,
+                "async task panicked; completing its future with NonRetriableException"
+            );
+            Err(Failure::Panic(message))
+        }
     }
 }
 
@@ -126,14 +159,18 @@ pub fn complete_future_exceptionally<'local>(
 /// * `F` - The future type that produces the result
 /// * `T` - The result type that can be converted to a jlong
 /// * `C` - A closure that converts the result to a jlong
-pub fn spawn_and_complete<F, T, C>(future_ref: GlobalRef, async_fn: F, convert_result: C)
-where
+pub(crate) fn spawn_and_complete<F, T, C>(
+    label: TaskLabel,
+    future_ref: GlobalRef,
+    async_fn: F,
+    convert_result: C,
+) where
     F: Future<Output = Result<T, ZerobusError>> + Send + 'static,
     T: Send + 'static,
     C: FnOnce(T) -> jni::sys::jlong + Send + 'static,
 {
     spawn(async move {
-        let result = run_catching_panic(async_fn).await;
+        let result = run_catching_panic(label, async_fn).await;
 
         // Complete the future on the blocking thread pool to avoid issues when
         // Java callbacks call back into JNI methods that use block_on.
@@ -187,12 +224,12 @@ where
 ///
 /// The future is completed on Tokio's blocking thread pool (via `spawn_blocking`)
 /// to ensure that any Java callbacks can safely call back into JNI methods.
-pub fn spawn_and_complete_void<F>(future_ref: GlobalRef, async_fn: F)
+pub(crate) fn spawn_and_complete_void<F>(label: TaskLabel, future_ref: GlobalRef, async_fn: F)
 where
     F: Future<Output = Result<(), ZerobusError>> + Send + 'static,
 {
     spawn(async move {
-        let result = run_catching_panic(async_fn).await;
+        let result = run_catching_panic(label, async_fn).await;
 
         // Complete the future on the blocking thread pool to avoid issues when
         // Java callbacks call back into JNI methods that use block_on.
