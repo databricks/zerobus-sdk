@@ -49,6 +49,13 @@
   when the token response is larger than 16 KiB, as it can be for a table-scoped
   token. The limit is now 1 MiB, the same as for the OAuth token request.
 
+- A network timeout of a headers provider, such as an `http.Client` `Timeout`
+  or a dial timeout (both match `context.DeadlineExceeded`), is now retryable
+  while the SDK's own context is live, so stream creation, recovery and unary
+  calls retry it. Previously it was permanent. A provider error that implements
+  `IsRetryable() bool` keeps its own answer, and a deadline of your own context
+  stays permanent.
+
 ### Documentation
 
 ### Internal Changes
