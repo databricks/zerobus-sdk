@@ -16,10 +16,10 @@ use zerobus_test_support::stream::{
 
 use crate::proto::zerobus::{
     ephemeral_stream_request::Payload, ephemeral_stream_response::Payload as ResponsePayload,
-    ingest_record_request::Record, zerobus_server::Zerobus, CreateIngestStreamResponse,
-    EphemeralStreamRequest, EphemeralStreamResponse, IngestRecordResponse, InsertRecordsRequest,
-    InsertRecordsResponse, PersistentStreamRequest, PersistentStreamResponse, RecordType,
-    RetireStreamRequest, RetireStreamResponse,
+    ingest_record_batch_request::Batch, ingest_record_request::Record, zerobus_server::Zerobus,
+    CreateIngestStreamResponse, EphemeralStreamRequest, EphemeralStreamResponse,
+    IngestRecordResponse, InsertRecordsRequest, InsertRecordsResponse, PersistentStreamRequest,
+    PersistentStreamResponse, RecordType, RetireStreamRequest, RetireStreamResponse,
 };
 use crate::MockState;
 

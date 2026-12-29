@@ -1,5 +1,8 @@
 use super::*;
-use crate::proto::zerobus::{CreateIngestStreamRequest, IngestRecordRequest};
+use crate::proto::zerobus::{
+    CreateIngestStreamRequest, IngestRecordBatchRequest, IngestRecordRequest, JsonRecordBatch,
+    ProtoEncodedRecordBatch,
+};
 use tokio::sync::mpsc;
 
 fn message(payload: Payload) -> StreamEvent {
@@ -123,4 +126,119 @@ async fn ingest_record_payload_field_must_match_record_type() {
         rx.try_recv().unwrap().unwrap_err().code(),
         tonic::Code::InvalidArgument
     );
+}
+
+#[tokio::test]
+async fn ingest_record_batch_counts_records_and_acks_the_batch_offset() {
+    let state = Arc::new(MockState::new());
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    assert!(
+        policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    // A batch of 3 commits at the one batch offset_id: 3 records captured, acked at offset 0.
+    let batch = message(Payload::IngestRecordBatch(IngestRecordBatchRequest {
+        offset_id: Some(0),
+        batch: Some(Batch::JsonBatch(JsonRecordBatch {
+            records: vec!["{}".into(), "{}".into(), "{}".into()],
+        })),
+    }));
+    assert!(policy.on_event(batch, &tx).await);
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert_eq!(state.captured_record_count(), 3);
+    assert_eq!(state.ack_offset(), 0);
+    // An empty batch is rejected.
+    let empty = message(Payload::IngestRecordBatch(IngestRecordBatchRequest {
+        offset_id: Some(1),
+        batch: Some(Batch::JsonBatch(JsonRecordBatch { records: vec![] })),
+    }));
+    assert!(!policy.on_event(empty, &tx).await);
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+}
+
+#[tokio::test]
+async fn batch_payload_field_must_match_record_type() {
+    let state = Arc::new(MockState::new());
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    // Create a JSON stream; the mock keeps record_type = JSON.
+    assert!(
+        policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest {
+                    record_type: Some(RecordType::Json as i32),
+                    ..Default::default()
+                })),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    // A proto_encoded_batch on the JSON stream is rejected, and nothing is captured.
+    let proto_on_json = message(Payload::IngestRecordBatch(IngestRecordBatchRequest {
+        offset_id: Some(0),
+        batch: Some(Batch::ProtoEncodedBatch(ProtoEncodedRecordBatch {
+            records: vec![vec![1, 2, 3]],
+        })),
+    }));
+    assert!(!policy.on_event(proto_on_json, &tx).await);
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(state.captured_record_count(), 0);
+}
+
+#[tokio::test]
+async fn armed_inject_aborts_a_batch_without_acking() {
+    let state = Arc::new(MockState::new());
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    assert!(
+        policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    // Arm a transient inject on the first record; the batch aborts with UNAVAILABLE and never acks.
+    state.arm_inject(-1, true);
+    let batch = message(Payload::IngestRecordBatch(IngestRecordBatchRequest {
+        offset_id: Some(0),
+        batch: Some(Batch::JsonBatch(JsonRecordBatch {
+            records: vec!["{}".into(), "{}".into()],
+        })),
+    }));
+    assert!(!policy.on_event(batch, &tx).await);
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
+    assert_eq!(state.ack_offset(), -1);
 }

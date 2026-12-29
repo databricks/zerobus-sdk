@@ -5,8 +5,8 @@ java also take pre-encoded bytes. Each scenario checks the SDK forwards the exac
 (byte-golden), plus the record count, the ack watermark and clean completion.
 
 The gate is proto/gRPC, because pre-encoded bytes are proto wire bytes. Every harnessed SDK takes
-pre-encoded proto bytes, so all seven run. Batches are left out: the mock has no gRPC batch-frame
-path yet.
+pre-encoded proto bytes, so all seven run. Each scenario ingests one record at a time; the
+batch_record_bytes suite covers the batch (ingest_many) path.
 """
 
 from zerobus_test_runner import gate, scenario

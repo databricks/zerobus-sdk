@@ -248,8 +248,8 @@ impl MockState {
             .push((offset, bytes));
         self.captured_record_count.fetch_add(1, Ordering::SeqCst);
     }
-    /// Adds `n` captured records at once (the rows in an Arrow Flight batch, which are not
-    /// individually keyed by offset).
+    /// Adds `n` captured records at once, not keyed by offset: the rows in an Arrow Flight batch,
+    /// or the records in a gRPC `IngestRecordBatch` (which commits at one offset).
     pub(crate) fn add_captured_records(&self, n: i64) {
         self.captured_record_count.fetch_add(n, Ordering::SeqCst);
     }

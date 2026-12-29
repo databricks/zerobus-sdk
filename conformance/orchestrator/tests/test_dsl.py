@@ -299,8 +299,8 @@ def test_ingest_many_records_batch_and_validates():
         s.sdk.flush(st)
         s.expect(s.mock.ack_offset(st), equals=r.offset)  # single batch offset
 
-    # Batch ingest only runs over arrow_flight today (the mock rejects it over gRPC).
-    sc = _make(body, applies=gate(transports=["arrow_flight"]))
+    # Ungated: admits gRPC too; the mock wires the IngestRecordBatch frame, so this validates.
+    sc = _make(body)
     steps = sc.steps
     batch = [x for x in steps if isinstance(x, IngestMany)]
     assert len(batch) == 1 and isinstance(batch[0].out, RecordRef)
@@ -308,15 +308,25 @@ def test_ingest_many_records_batch_and_validates():
     assert validate(sc) == []
 
 
-def test_ingest_many_on_grpc_rejected():
-    def body(s):
+def test_per_record_capture_at_a_batch_offset_rejected():
+    def bad(s):
         st = s.sdk.create_stream(schema="simple_record")
-        s.sdk.ingest_many(st, [{"id": 1, "message": "x"}])
+        r = s.sdk.ingest_many(st, [{"id": 1, "message": "x"}])
         s.sdk.flush(st)
-        s.expect(s.mock.captured_record_count(st), equals=1)
+        s.expect(s.mock.captured_record_bytes(st, r.offset), equals=b"\x00")
 
-    # Ungated: admits gRPC, where the SDK batch path hits the mock's UNIMPLEMENTED.
-    assert any("ingest_many is not supported by the mock on gRPC" in p for p in validate(_make(body)))
+    # A batch offset keys no per-record bytes, so the lookup would come back empty at runtime.
+    assert any(
+        "no per-record capture at a batch offset" in p for p in validate(_make(bad, applies=gate(transports=["grpc"])))
+    )
+
+    def ok(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        r = s.sdk.ingest_many(st, [{"id": 1, "message": "x"}])
+        s.sdk.flush(st)
+        s.expect(s.mock.ack_offset(st), equals=r.offset)  # a count/ack assertion is fine
+
+    assert validate(_make(ok, applies=gate(transports=["grpc"]))) == []
 
 
 def test_ingest_many_rejects_empty_and_non_dict():
