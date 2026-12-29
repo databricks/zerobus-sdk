@@ -418,11 +418,13 @@ Tokens minted by the built-in OAuth and federated authentication paths are
 cached per table and reused across stream creations and recoveries until near
 expiry. Tokens are shared only across streams of the same `ZerobusSdk`, so reuse
 the SDK. This is enabled by default; call `TokenCacheEnabled(false)` to mint a
-fresh token for every stream creation and recovery. Personal access token
+fresh token for every stream creation and recovery. Reuse one `StreamAuth` value
+per identity; see [`StreamAuth`](#streamauth). Personal access token
 authentication and `IHeadersProvider` streams are unaffected.
 
-By default a cached token is refreshed 5 minutes before its expiry. Call
-`TokenRefreshBuffer` with a `TimeSpan` to change the lead time. The real lead
+There is no background refresh. A stream creation or recovery in the last 5
+minutes of a cached token's lifetime mints a new token. Call
+`TokenRefreshBuffer` with a `TimeSpan` to change this lead time. The real lead
 time is capped at half the cached token's lifetime; `TimeSpan.Zero` refreshes
 only at expiry.
 

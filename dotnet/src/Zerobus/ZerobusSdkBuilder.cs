@@ -198,9 +198,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// creations and recoveries until near expiry. This is enabled by default.
     /// Pass <see langword="false"/> to mint a fresh token for every stream
     /// creation and recovery. Tokens are shared only across streams of the
-    /// same <see cref="ZerobusSdk"/>, so reuse the SDK. Has no effect on
-    /// personal access token authentication or <see cref="IHeadersProvider"/>
-    /// streams.
+    /// same <see cref="ZerobusSdk"/>, so reuse the SDK. Reuse one
+    /// <see cref="StreamAuth"/> value per identity; see <see cref="StreamAuth"/>.
+    /// Has no effect on personal access token authentication or
+    /// <see cref="IHeadersProvider"/> streams.
     /// </summary>
     /// <param name="enabled">Whether to cache authentication tokens.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -213,8 +214,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets how long before a cached token's expiry it is refreshed. The
-    /// default is 5 minutes. The real lead time is capped at half the cached
+    /// Sets how long before a cached token's expiry a new token is minted. A
+    /// stream creation or recovery in the last <paramref name="buffer"/> of a
+    /// cached token's lifetime mints a new token; there is no background
+    /// refresh. The default is 5 minutes. The real lead time is capped at half the cached
     /// token's lifetime, and only applies when token caching is enabled.
     /// Sub-millisecond parts are truncated. Has no effect on personal access
     /// token authentication or <see cref="IHeadersProvider"/> streams.
@@ -473,8 +476,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
             if (_tokenRefreshBuffer.HasValue)
                 NativeMethods.SdkBuilderTokenRefreshBufferMs(
-                    builderPtr,
-                    (ulong)(_tokenRefreshBuffer.Value.Ticks / TimeSpan.TicksPerMillisecond));
+                    builderPtr, NativeInterop.ToMilliseconds(_tokenRefreshBuffer)!.Value);
             foreach (var step in _tlsSteps)
                 ApplyTlsStep(builderPtr, step);
         }

@@ -32,37 +32,36 @@ public class TokenCacheIntegrationTests : IntegrationTestBase
     }
 
     /// <summary>
-    /// Proves the refresh buffer reaches native in milliseconds. The token lives 6 s, so the
-    /// lead is capped at 3 s. After 4 s, about 2 s remain: a 1 s lead keeps the cached token,
-    /// a 3 s lead fetches a new one. A unit that is too large caps the 1 s lead at 3 s; a unit
-    /// that is too small turns the 3 s lead into 3 ms. Either way one count changes.
+    /// Proves the refresh buffer reaches native in milliseconds. The token lives 12 s, so the
+    /// lead is capped at 6 s. After 7 s, about 5 s remain: a 2 s lead keeps the cached token,
+    /// a 6 s lead fetches a new one. A unit that is too large caps the 2 s lead at 6 s; a unit
+    /// that is too small turns the 6 s lead into 6 ms. Either way one count changes.
     /// </summary>
     [Test]
     public async Task CreateStream_TokenRefreshBuffer_IsAppliedInMilliseconds()
     {
-        await using var shortLead = await TokenTarget.StartAsync(expiresIn: 6);
-        await using var longLead = await TokenTarget.StartAsync(expiresIn: 6);
+        await using var shortLead = await TokenTarget.StartAsync(expiresIn: 12);
+        await using var longLead = await TokenTarget.StartAsync(expiresIn: 12);
 
-        // The extra 9999 ticks are below 1 ms; they must be truncated, not rejected.
         using var shortLeadSdk = shortLead.CreateBuilder()
-            .TokenRefreshBuffer(TimeSpan.FromMilliseconds(1000) + TimeSpan.FromTicks(9999))
+            .TokenRefreshBuffer(TimeSpan.FromMilliseconds(2000))
             .Build();
         using var longLeadSdk = longLead.CreateBuilder()
-            .TokenRefreshBuffer(TimeSpan.FromMilliseconds(3000))
+            .TokenRefreshBuffer(TimeSpan.FromMilliseconds(6000))
             .Build();
 
         using var shortLeadFirst = CreateStream(shortLeadSdk);
         using var longLeadFirst = CreateStream(longLeadSdk);
 
-        await Task.Delay(TimeSpan.FromSeconds(4));
+        await Task.Delay(TimeSpan.FromSeconds(7));
 
         using var shortLeadSecond = CreateStream(shortLeadSdk);
         using var longLeadSecond = CreateStream(longLeadSdk);
 
         Assert.Multiple(() =>
         {
-            Assert.That(shortLead.Endpoint.RequestCount, Is.EqualTo(1), "1 s lead must reuse the cached token");
-            Assert.That(longLead.Endpoint.RequestCount, Is.EqualTo(2), "3 s lead must fetch a new token");
+            Assert.That(shortLead.Endpoint.RequestCount, Is.EqualTo(1), "2 s lead must reuse the cached token");
+            Assert.That(longLead.Endpoint.RequestCount, Is.EqualTo(2), "6 s lead must fetch a new token");
         });
     }
 

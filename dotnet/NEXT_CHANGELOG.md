@@ -562,6 +562,8 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `ZerobusSdkBuilder.TokenCacheEnabled(bool)` and
+  `ZerobusSdkBuilder.TokenRefreshBuffer(TimeSpan)`.
 - Added `ZerobusSdkBuilder.TlsCaCertificatePem(string)`,
   `TlsCaCertificateFile(string)`, `TlsClientIdentityPem(string, string)`,
   `TlsClientIdentityFiles(string, string)`, `TlsDomainName(string)`, and

@@ -164,6 +164,17 @@ public class ZerobusSdkBuilderTests
         Assert.That(sdk, Is.Not.Null);
     }
 
+    // The conversion Build uses for the refresh buffer: sub-millisecond parts are
+    // truncated, and TimeSpan.MaxValue fits in a ulong of milliseconds.
+    [TestCase(9999L, 0UL)]
+    [TestCase(10000L, 1UL)]
+    [TestCase(10001L, 1UL)]
+    [TestCase(long.MaxValue, 922337203685477UL)]
+    public void TokenRefreshBuffer_ToMilliseconds_TruncatesToWholeMilliseconds(long ticks, ulong expected)
+    {
+        Assert.That(NativeInterop.ToMilliseconds(TimeSpan.FromTicks(ticks)), Is.EqualTo(expected));
+    }
+
     // -------------------------------------------------------------------------
     // Negative token refresh buffer is rejected in the setter
     // -------------------------------------------------------------------------
