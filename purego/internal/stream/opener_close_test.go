@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -173,5 +174,19 @@ func TestEphemeralOpenerCloseWaitsForDroppedConn(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close did not return after the dropped connection closed")
+	}
+}
+
+// A redial after a dropped connection is temporary: the network can come back,
+// so recovery keeps trying.
+func TestEphemeralOpenerFailedRedialIsTemporary(t *testing.T) {
+	dialErr := errors.New("dial refused")
+	o := &ephemeralOpener{dial: func() (*transport.Conn, error) { return nil, dialErr }}
+	_, err := o.Open(context.Background(), StreamParams{
+		TableName:  "main.sales.orders",
+		RecordType: zerobuspb.RecordType_JSON,
+	})
+	if !errors.Is(err, dialErr) || !isRetryable(err) {
+		t.Fatalf("Open with a failing redial = %v, want a temporary dial error", err)
 	}
 }

@@ -3121,6 +3121,31 @@ func TestCoreStreamLackOfAckBudgetStartsWithFlight(t *testing.T) {
 	rpc.ack(offset)
 }
 
+// No acknowledgment within the lack-of-ack timeout is temporary: with recovery
+// on, the stream reconnects and replays instead of failing.
+func TestCoreStreamLackOfAckReconnects(t *testing.T) {
+	rpc1 := newFakeRPC()
+	rpc2 := newFakeRPC()
+	cfg := testConfig()
+	cfg.RecoveryRetries = 1
+	cfg.LackOfAckTimeout = 50 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc1, rpc2), nil)
+	t.Cleanup(func() { cs.Close() })
+
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	// rpc1 never acknowledges, so the timer expires and recovery replays.
+	waitCondition(t, func() bool { return len(rpc2.sends) == 1 }, 3*time.Second)
+	rpc2.ack(0)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := cs.WaitForOffset(ctx, offset); err != nil {
+		t.Fatalf("WaitForOffset after recovery: %v (terminal=%v)", err, cs.terminalErr())
+	}
+}
+
 // A cumulative ack legitimately repeats, so a stale one must not refresh the
 // ack-silence budget: otherwise a server re-sending one offset could postpone
 // recovery indefinitely while later offsets stay unacknowledged.
