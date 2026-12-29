@@ -14,11 +14,15 @@
         <!-- Examples -->
         <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="8.0.1" />
 
+        <!-- Only the AvroBatch example references Apache.Avro; the SDK itself has no Avro dependency. -->
+        <PackageVersion Include="Apache.Avro" Version="1.12.2" />
+
         <!-- Testing -->
         <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
         <PackageVersion Include="NUnit" Version="4.4.0" />
         <PackageVersion Include="NUnit3TestAdapter" Version="5.2.0" />
         <PackageVersion Include="NSubstitute" Version="5.3.0" />
+        <PackageVersion Include="Apache.Arrow.Flight.AspNetCore" Version="18.0.0" />
 
         <!-- gRPC and Protobuf -->
         <PackageVersion Include="Grpc.AspNetCore" Version="2.76.0" />

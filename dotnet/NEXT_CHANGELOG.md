@@ -72,6 +72,106 @@
   that use only JSON or protobuf streams. A project that references Apache.Arrow
   directly at a lower version fails restore with NU1605. Migration: raise the
   direct Apache.Arrow reference to 18.0.0 or later.
+- The main package now depends on Microsoft.Extensions.Logging.Abstractions 8.0.3
+  or later, which brings Microsoft.Extensions.DependencyInjection.Abstractions
+  8.0.2 or later. A project that references either package directly at a lower
+  version fails restore with NU1605. Migration: raise the direct
+  Microsoft.Extensions.Logging.Abstractions reference to 8.0.3 or later and the
+  direct Microsoft.Extensions.DependencyInjection.Abstractions reference to 8.0.2
+  or later.
+- Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
+  non-retryable. Stream creation fails after one attempt and a lost stream is
+  not reconnected when the server answers with `FailedPrecondition` ("the system
+  is not in a state required for the operation's execution"), for example when
+  ingestion is blocked for the workspace. The status stops recovery where the
+  SDK classifies it as a stream error; the one unchanged exception is an error
+  trailer answering a gRPC rotation's graceful close, still treated as a clean
+  end. Reconnecting cannot change that state, so retrying only delayed the same
+  failure while records stayed unacknowledged; the rejection now reports
+  `ZerobusException.IsRetryable == false`.
+  Callers who relied on the automatic retries for this status now get the error
+  at once. Migration: correct the failed condition before reopening the stream or
+  calling again.
+- Behavior change (no API change): JSON and protobuf streams now use a dedicated
+  gRPC connection by default, instead of sharing one HTTP/2 connection.
+  Migration: call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share
+  one HTTP/2 connection across streams.
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `RecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
+  `RecoveryBackoff` interval. The wait is never shorter than `RecoveryBackoff`; with
+  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. Migration: to keep the
+  total retry window close to the previous one, lower `RecoveryRetries`.
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `IsRetryable == false`.
+  Migration: check `IsRetryable` on the thrown error and do not retry a terminal cause.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `RecreateStream()` now throws the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
+  Migration: check `IsRetryable` on the thrown error and do not retry a terminal cause.
+  A failed recreate may already have re-sent records, so a retry can send them twice.
+- Ingest after `Close()`/`CloseAsync()` on an open stream (before `Dispose()`) now throws
+  a non-retryable `ZerobusException` instead of a retryable one. Ingest on a stream already failed by a
+  terminal error now throws that error's real cause with the correct `IsRetryable`, the
+  same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
+  retryable "Stream is closed" error. After `Dispose()`, ingest still throws
+  `ObjectDisposedException`.
+  Migration: ingest on a failed stream can now throw a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
+- OAuth token endpoint HTTP 408 and 429 are now retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
+  code that treated a token 408 or 429 as non-retryable.
+- A custom `IHeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
+  retries it while attempts remain: on the first open up to `CreateRetries`, or
+  `RecoveryRetries` with `Recovery` enabled when it is unset; on a reconnect up to
+  `RecoveryRetries` with `Recovery` enabled. Other exceptions stay permanent.
+  Migration: a provider that already throws `ZerobusException(isRetryable: true)`
+  was failing the stream at once; it now retries. Throw a non-retryable
+  `ZerobusException` or another exception type to keep the old behavior. When no
+  retry attempts remain, `RawMessage` is `Token fetch failed: Headers provider
+  error: <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+  This needs the matching native library; with an older one the error stays
+  permanent.
+- A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
+  it on a blocking thread, not on a shared runtime worker. A stream still runs one
+  provider call at a time; a call that starts while an earlier one still runs waits for
+  it. A `GetHeaders` call can still be running after a failed create returns; state it
+  uses must stay valid until it returns. A call from a failed create can still be
+  running when a later create calls the same provider, so calls can overlap.
+  Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
+- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
+  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
+  throwing `ZerobusException("empty data")`
+  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
+  all-default protobuf message encodes to zero bytes, so an empty record is
+  valid. Migration: code
+  that relied on the single-record ingest rejecting an empty payload must
+  validate it itself.
+- A second recreate of a source stream while one is running now fails with a
+  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
+  source's unacknowledged records twice.
+  Migration: run one recreate per source at a time, and use the stream it returns;
+  the source is disposed on success. Try again only if that recreate failed.
+  A failed recreate may already have re-sent records, so a retry can send them twice.
+- `Close()`, `CloseAsync()`, `Dispose()` and `DisposeAsync()` wait for running async
+  native calls before closing. After a canceled flush, close or dispose can take about
+  twice `FlushTimeout`, plus close overhead; `Close()` and `Dispose()` block the calling
+  thread for that time.
+  Migration: allow about twice `FlushTimeout` for close or dispose after a canceled flush.
+- Building from source now requires Rust 1.89 or newer (was 1.88), because the
+  bundled native build enables the FFI's `avro` feature. NuGet consumers are not
+  affected. Migration: update the Rust toolchain before running `make build`.
 
 ### New Features and Improvements
 
@@ -102,11 +202,13 @@
   `ZerobusSdk.SetLoggerFactory` factory, category `Databricks.Zerobus`, on the SDK thread
   that ran the callback. With no factory set, it goes to `Trace`.
 
-- Every async method except `DisposeAsync` now takes an optional trailing
-  `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
-  the deprecated factories) and `RecreateStreamAsync` overloads, and on both
-  stream types `IngestRecordAsync`, `IngestRecordsAsync`,
-  `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
+- Every async method except `DisposeAsync`, `CreateAvroStreamAsync`,
+  `RecreateStreamAsync(AvroZerobusStream)`, and `IngestRecordAsync`,
+  `IngestRecordsAsync` and `GetUnackedRecordsAsync` on `AvroZerobusStream` now
+  takes an optional trailing `CancellationToken` parameter: the `ZerobusSdk` stream
+  factories (including the deprecated factories) and the non-Avro
+  `RecreateStreamAsync` overloads, and on both stream types `IngestRecordAsync`,
+  `IngestRecordsAsync`, `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
   `GetUnackedRecordsAsync`. An already-canceled token starts no native work.
   Except for recreate, cancellation after scheduling stops the wait only. A
   canceled ingest may still become durable; do not retry it or it may be written
@@ -121,21 +223,6 @@
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
   release.
-
-- Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
-  non-retryable. Stream creation fails after one attempt and a lost stream is
-  not reconnected when the server answers with `FailedPrecondition` ("the system
-  is not in a state required for the operation's execution"), for example when
-  ingestion is blocked for the workspace. The status stops recovery where the
-  SDK classifies it as a stream error; the one unchanged exception is an error
-  trailer answering a gRPC rotation's graceful close, still treated as a clean
-  end. Reconnecting cannot change that state, so retrying only delayed the same
-  failure while records stayed unacknowledged; the rejection now reports
-  `ZerobusException.IsRetryable == false`.
-
-  Callers who relied on the automatic retries for this status now get the error
-  at once. Correct the failed condition before reopening the stream or calling
-  again.
 
 - `ZerobusSdkBuilder.Build`, `ZerobusSdk.GetToken` and
   `ZerobusSdk.SetLoggerFactory` check the native library's ABI version before
@@ -173,7 +260,8 @@
   dependency on Microsoft.Extensions.Logging.Abstractions 8.0.3 or later, which
   brings Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2 or later.
   Apps on older versions move up. A project that references either package
-  directly at a lower version must raise it, or restore fails with NU1605.
+  directly at a lower version must raise it, or restore fails with NU1605; see
+  Breaking Changes.
 - Configure up to n first-open retries independently of reconnect retries. Unset
   preserves existing behavior; zero fails fast. `RecreateStream` is also a first
   open and uses the stream's saved retry options. Before this option, turning off
@@ -186,9 +274,6 @@
   minted by the built-in OAuth and federated authentication paths. Caching is
   enabled by default with a 5-minute refresh lead time, capped at half the
   token's lifetime. Personal access token authentication is unaffected.
-- JSON and protobuf streams now use a dedicated gRPC connection by default.
-  Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
-  HTTP/2 connection across streams.
 - `ZerobusSdk.GetToken` returns the table-scoped OAuth token the SDK uses for its
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
@@ -215,25 +300,12 @@
   producer id, and the last call wins. A NUL character throws
   `ArgumentException`.
 
-- Behavior change (no API change): stream creation and recovery retries now wait
-  `RecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
-  `RecoveryBackoff` interval. The wait is never shorter than `RecoveryBackoff`; with
-  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
-  first reconnect (2–4 s by default), so streams the server drops together don't
-  reconnect together. A gRPC stream that ends cleanly from the server reconnects
-  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
-
-  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
-  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
-  window close to the previous one, lower `RecoveryRetries`.
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
-  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods wait synchronously for a `RecreateStream` that has started its native
-  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
-  native work. They are safe to call more than once. After disposal, SDK calls
-  throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. Neither
+  method waits: an admitted create or recreate keeps the native SDK alive, and the
+  handle is released when the last one is done with it. They are safe to call more
+  than once. After disposal, SDK calls throw `ObjectDisposedException`. Use
+  `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
@@ -262,15 +334,29 @@
   recorded. It works after `Close()` until the stream is disposed.
 - Added stream metrics (Beta) through `System.Diagnostics.Metrics` on the meter
   `ZerobusMetrics.MeterName` (`Databricks.Zerobus`). All stream kinds report the
-  `zerobus.client.records.in_flight` observable gauge and the `zerobus.client.errors`
-  counter (`ZerobusException` errors from ingest, flush, wait and close, including the
-  close error from `Dispose()` and `DisposeAsync()`). Both have table and stream kind
-  tags; errors also have an error type tag. The gauge and errors counter also cover
-  streams created before the listener was enabled. Arrow Flight streams also report
-  counters for records and bytes sent, batches acknowledged, and reconnects, tagged with
-  the table name and, for reconnects, the reason. An Arrow stream reports these counters
-  only if a listener for the meter is enabled when the stream is created. See the README
-  "Metrics" section.
+  `zerobus.client.records.in_flight` and `zerobus.client.stream.reconnects` observable
+  gauges and the `zerobus.client.errors` counter (`ZerobusException` errors from ingest,
+  flush, wait and close, including the close error from `Dispose()` and
+  `DisposeAsync()`). All three have table and stream kind tags; errors also have an
+  error type tag. The reconnects gauge is the sum of `StreamStats.Reconnects` over the
+  open streams, so it goes down when a stream closes, fails or is recreated. The gauges
+  and errors counter also cover streams created before the listener was enabled. Arrow
+  Flight streams also report counters for records and bytes sent, batches acknowledged,
+  and reconnects, tagged with the table name and, for reconnects, the reason. For a
+  reconnect count that only goes up, use the Arrow `zerobus.client.reconnects` counter.
+  An Arrow stream reports these counters only if a listener for the meter is enabled
+  when the stream is created. See the README "Metrics" section.
+- Added Avro streams (Beta) with `CreateAvroStream` / `CreateAvroStreamAsync`
+  using `StreamAuth`. Set `TableProperties.AvroSchema` to the JSON writer schema;
+  `AvroZerobusStream` ingests pre-encoded datums. Generic creates reject Avro, and
+  `TableProperties.AvroSchema` on a JSON, protobuf or untyped create throws
+  `ArgumentException`. `CreateAvroStreamAsync`, `RecreateStreamAsync(AvroZerobusStream)`,
+  and `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
+  `AvroZerobusStream` do not take a `CancellationToken` yet.
+  The native build enables `avro` and requires Rust 1.89 or newer. A library
+  without the feature raises a non-retryable `ZerobusException`. Avro streams report
+  the gauges and errors counter with stream kind `avro`. See
+  `examples/AvroBatch`.
 
 ### Deprecations
 
@@ -348,34 +434,32 @@
   ingest that succeeded, even if its task has not completed. Tasks can complete in
   a different order. Calls that overlap have no defined order. Synchronous calls
   are unchanged and are not ordered with async calls.
-- A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
-  it on a blocking thread, not on a shared runtime worker. A stream still runs one
-  provider call at a time; a call that starts while an earlier one still runs waits for
-  it. A `GetHeaders` call can still be running after a failed create returns; state it
-  uses must stay valid until it returns. A call from a failed create can still be
-  running when a later create calls the same provider, so calls can overlap.
-  Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
-  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
+
+- Allow a headers provider to close or dispose the source while synchronous or
+  asynchronous recreation opens a replacement (not for Arrow streams, whose recreate
+  holds the source). Keep the source until the recreate returns if you may need to retry;
+  a retry can write some records twice. Synchronous recreation from a headers provider
+  or token supplier reports `BlockingInAckCallback` instead of waiting, and from an
+  ack callback instead of failing with `Panic`.
+
 - A `null` record in an async batch no longer leaks a native callback handle.
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with
   `ArgumentNullException` naming its index.
-- A second recreate of a source stream while one is running now fails with a
-  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
-  source's unacknowledged records twice.
-- When the source is disposed during a recreate, the recreate now closes and frees the
-  replacement stream instead of leaking it. This close can write the source's
-  unacknowledged records, so sending them again can duplicate them.
-- `CloseAsync` waits for running async native calls before closing. After a
-  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
+- After native recreation is scheduled, the caller receives the replacement even
+  if the source is disposed (not for Arrow streams). Use that replacement to avoid
+  replaying records twice.
+  Keep the source until the recreate returns if you may need to retry; a retry can write
+  some records twice.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
   throw a retryable timeout `ZerobusException` for an offset that the server
   acknowledged just before the timeout, so a retry does not write the record twice.
 - Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
-  above 576,460,752,303,423,487 on a 64-bit process (268,435,455 on a 32-bit process)
-  now makes stream creation throw a non-retryable `ZerobusException`. Before, on a 64-bit
-  process a value up to 1,152,921,504,606,846,975 crashed the process, and a larger one made
-  the async creates never complete and the sync creates throw a generic panic
+  above 576,460,752,303,423,487 on a 64-bit process (from 268,435,456 to
+  4,294,967,295 on a 32-bit process) now makes stream creation throw a
+  non-retryable `ZerobusException`. Before, on a 64-bit process a value up to
+  1,152,921,504,606,846,975 crashed the process, and a larger one made the async
+  creates never complete and the sync creates throw a generic panic
   `ZerobusException`. A value below the maximum whose memory cannot be
   reserved also makes stream creation throw a non-retryable `ZerobusException`; on
   Linux, the OS can still kill the process later if it overcommits memory.
@@ -386,46 +470,15 @@
   `RecoveryTimeout` and stream creation failed after all retries. A connection
   that is still being set up, or that only came up during the attempt, is kept,
   so a slow dial can finish on a later attempt.
-- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
-  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
-  terminal cause has `IsRetryable == false`.
-- Behavior change (no API change): when a replayed record fails during recovery,
-  `RecreateStream()` now throws the replacement stream's real error instead of a generic
-  retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
-- Ingest after `Close()`/`CloseAsync()` on an open stream (before `Dispose()`) now throws
-  a non-retryable `ZerobusException` instead of a retryable one. Ingest on a stream already failed by a
-  terminal error now throws that error's real cause with the correct `IsRetryable`, the
-  same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
-  retryable "Stream is closed" error. After `Dispose()`, ingest still throws
-  `ObjectDisposedException`. Empty batches return `null`.
-  Migration: ingest on a failed stream can now throw a non-retryable cause such as
-  `PermissionDenied`; stop retrying it and recreate the stream instead.
-- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
-  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
-  attempt.
-  Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
-  code that treated a token 408 or 429 as non-retryable.
 - The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
   running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Dispose()` while a task from an async create or recreate is still pending
-  no longer frees memory the create uses.
-  `Dispose()` must still not run concurrently with other `ZerobusSdk` methods.
+  `Dispose()` while an admitted create or recreate is running no longer frees
+  memory the operation uses.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
   close, so queued records could be dropped. The native `bool` result is now
   marshaled as one byte.
-- A custom `IHeadersProvider` can now report a temporary failure. Throw
-  `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
-  retries it when `Recovery` is enabled and retry attempts remain
-  (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
-  that already throws `ZerobusException(isRetryable: true)` was failing the
-  stream at once; it now retries. Throw a non-retryable `ZerobusException` or
-  another exception type to keep the old behavior. When recovery is off or
-  retries are spent, `RawMessage` is `Token fetch failed: Headers provider error:
-  <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
-  This needs the matching native library; with an older one the error stays
-  permanent.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new
@@ -445,14 +498,10 @@
   dictionary that another thread changes while the SDK converts it. The SDK
   now copies the headers once and sizes the native array from that copy. A
   native key is no longer leaked when its value fails to convert.
-- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
-  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
-  throwing `ZerobusException("empty data")`
-  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
-  all-default protobuf message encodes to zero bytes, so an empty record is
-  valid. Migration: code
-  that relied on the single-record ingest rejecting an empty payload must
-  validate it itself.
+- A recreate of a stream that is still open now fails before native recreation
+  starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
+  "The stream must be closed before it can be recreated." A concurrent close can no
+  longer race the replacement's snapshot of unacknowledged records.
 
 ### Documentation
 
@@ -471,9 +520,12 @@
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
 - Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
-  of the SDK's blocking-pool threads while they run, and that a provider must not
-  call the stream it authenticates: a recreate or close of that stream can wait for
-  the call to return (deadlock).
+  of the SDK's blocking-pool threads while they run. A provider may close or dispose
+  the stream it authenticates while a recreate opens its replacement (not for Arrow
+  streams, whose recreate holds the source), but keep it until the recreate returns if
+  you may need to retry; a retry can write some records twice. At other times, do not
+  call that stream: a close can wait for a running `Flush()` that
+  waits for the call to return.
 - Documented the SDK builder options, the HTTP proxy environment variables, the error-code
   retry table, and the features that are not supported yet. Corrected the Arrow and gRPC
   close and dispose order, and the test layout, in the README and CONTRIBUTING.
@@ -500,7 +552,7 @@
   `zerobus_get_default_config`.
 - Made the .NET release workflow build-only. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
-- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
+- The bundled native libraries enable `pat-auth` and `avro` for personal access token authentication and Avro ingestion.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
 ### API Changes
@@ -519,7 +571,8 @@
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
-  (including deprecated factories) and `RecreateStreamAsync` overloads, to
+  (including deprecated factories, but not `CreateAvroStreamAsync`) and the
+  non-Avro `RecreateStreamAsync` overloads, to
   `IngestRecordAsync`, `IngestRecordsAsync` and `GetUnackedRecordsAsync` on
   `ZerobusStream`, `JsonZerobusStream` and `ProtoZerobusStream`, and to
   `WaitForOffsetAsync`, `FlushAsync` and `CloseAsync` on `ZerobusStream` and
@@ -585,3 +638,6 @@
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
 - `ZerobusSdk` now implements `IAsyncDisposable` and adds `DisposeAsync()`.
   `IHeadersProvider` adds a default `GetHeadersAsync(CancellationToken)` member.
+- Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
+  `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
+  `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).

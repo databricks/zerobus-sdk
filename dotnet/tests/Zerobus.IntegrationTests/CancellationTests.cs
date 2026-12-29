@@ -16,6 +16,7 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class CancellationTests : IntegrationTestBase
 {
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
+    private static readonly FieldInfo DisposedField = typeof(StreamLifetime).GetField("_disposed", Private)!;
     private static object Lifetime(ZerobusStream stream) =>
         typeof(ZerobusStream).GetField("_lifetime", Private)!.GetValue(stream)!;
 
@@ -314,25 +315,36 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Recreate_SourceDisposedBeforeHandoff_DisposesReplacement([Values] bool useAsync)
+    public async Task Recreate_SourceDisposedAfterScheduling_ReturnsReplacement([Values] bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.MockServer.InjectResponses(TestTableName,
             [MockResponses.CreateStreamResponse("handoff_source"),
-             MockResponses.CreateStreamResponse("handoff_replacement", delayMs: 1500)]);
+             new MockResponse { Type = MockResponseType.CreateStream, StreamId = "handoff_replacement", WaitForSignal = gate.Task },
+             MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
         var source = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
         await source.CloseAsync();
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "source must close first");
         var recreate = useAsync ? sdk.RecreateStreamAsync(source) : Task.Run(() => sdk.RecreateStream(source));
-        await WaitForActiveStreamsAsync(fixture.MockServer, 1, "replacement must reach the server");
-        // A sync Dispose waits for the native call and then races the handoff, so mark the source disposed.
-        var disposed = typeof(StreamLifetime).GetField("_disposed", Private)!;
-        if (useAsync) await source.DisposeAsync(); else disposed.SetValue(Lifetime(source), 1);
-        Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
-        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "replacement must be disposed after failed handoff");
-        disposed.SetValue(Lifetime(source), 0);
-        await source.DisposeAsync();
+        try
+        {
+            await WaitForActiveStreamsAsync(fixture.MockServer, 1, "replacement must reach the server");
+            await Task.Run(source.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That((int)DisposedField.GetValue(Lifetime(source))!, Is.Not.EqualTo(0),
+                "the source must be disposed before the replacement opens");
+            gate.TrySetResult();
+            await using var replacement = await recreate.WaitAsync(TimeSpan.FromSeconds(10));
+            await replacement.IngestRecordAsync("record"u8.ToArray());
+            await replacement.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL),
+                "the replacement must not replay the closed source's acked records");
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Test]

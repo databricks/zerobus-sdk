@@ -11,6 +11,7 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
 {
     private const string Gauge = "zerobus.client.records.in_flight";
     private const string Errors = "zerobus.client.errors";
+    private const string ReconnectsGauge = "zerobus.client.stream.reconnects";
 
     [TestCase(false, true)]
     [TestCase(true, true)]
@@ -56,6 +57,43 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         listener.Clear();
         listener.Collect();
         Assert.That(listener.Snapshot().Single().Value, Is.Zero);
+        stream.Close();
+        listener.Clear();
+        listener.Collect();
+        Assert.That(listener.Snapshot(), Is.Empty);
+    }
+
+    [Test]
+    public async Task ReconnectsGauge_ReportsReconnectThenRemovesClosedStream()
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        await using var fixture = await MockServerFixture.StartAsync();
+        // The close signal makes the stream reconnect; the replayed record is acked on the new stream.
+        fixture.MockServer.InjectResponses(table,
+        [
+            MockResponses.CreateStreamResponse("first"),
+            MockResponses.CloseStreamSignalResponse(0),
+            MockResponses.CreateStreamResponse("second"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with
+        {
+            Recovery = true,
+            RecoveryBackoff = TimeSpan.FromMilliseconds(10),
+            StreamPausedMaxWaitTime = TimeSpan.Zero,
+        };
+        using var stream = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.Headers(new TestHeadersProvider()), options);
+        using var listener = new MetricListener(table, ReconnectsGauge);
+
+        stream.IngestRecord("{\"id\":0}");
+        stream.Flush();
+
+        Assert.That(stream.GetStats().Reconnects, Is.EqualTo(1));
+        listener.Collect();
+        var reconnects = listener.Snapshot().Single();
+        Assert.That(reconnects.Value, Is.EqualTo(1));
+        Assert.That(reconnects.Tags["zerobus.stream.kind"], Is.EqualTo("json"));
         stream.Close();
         listener.Clear();
         listener.Collect();
@@ -140,5 +178,91 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         var values = listener.Snapshot();
         Assert.That(values, Has.Length.EqualTo(1));
         Assert.That(values[0].Tags["zerobus.stream.kind"], Is.EqualTo("json"));
+    }
+
+    [Test]
+    public async Task AvroStream_ReportsGaugeWithAvroKind([Values] bool createAsync)
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(table,
+        [MockResponses.CreateStreamResponse("metrics_avro"), MockResponses.RecordAckResponse(1, release: ack.Task)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var properties = new TableProperties(table) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        using var stream = createAsync
+            ? await sdk.CreateAvroStreamAsync(properties, auth, CreateDefaultOptions())
+            : sdk.CreateAvroStream(properties, auth, CreateDefaultOptions());
+        using var listener = new MetricListener(table, Gauge);
+        try
+        {
+            for (var i = 0; i < 2; i++)
+                stream.IngestRecord(AvroTestDatum.Encode(i, "metrics"));
+            listener.Collect();
+            var inFlight = listener.Snapshot().Single();
+            Assert.That(inFlight.Value, Is.EqualTo(2));
+            Assert.That(inFlight.Tags["zerobus.stream.kind"], Is.EqualTo("avro"));
+        }
+        finally
+        {
+            ack.TrySetResult();
+        }
+        stream.Flush();
+        stream.Close();
+        listener.Clear();
+        listener.Collect();
+        Assert.That(listener.Snapshot(), Is.Empty);
+    }
+
+    [Test]
+    public async Task AvroCallsOnClosedStream_CountOneErrorEach()
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(table, [MockResponses.CreateStreamResponse("metrics_avro_closed")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        using var stream = sdk.CreateAvroStream(new TableProperties(table) { AvroSchema = AvroIntegrationTests.TestAvroSchema },
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+        stream.Close();
+        using var listener = new MetricListener(table, Errors);
+        var datum = AvroTestDatum.Encode(1, "closed");
+        var calls = new List<Func<Task>>
+        {
+            () => { stream.IngestRecord(datum); return Task.CompletedTask; },
+            () => { stream.IngestRecord(datum.AsSpan()); return Task.CompletedTask; },
+            () => { stream.IngestRecords([datum]); return Task.CompletedTask; },
+            () => stream.IngestRecordAsync(datum),
+            () => stream.IngestRecordsAsync([datum]),
+        };
+        for (var i = 0; i < calls.Count; i++)
+        {
+            Assert.ThrowsAsync<ZerobusException>(async () => await calls[i](), $"call {i}");
+            var errors = listener.Snapshot();
+            Assert.That(errors.Sum(m => m.Value), Is.EqualTo(i + 1), $"call {i}");
+            Assert.That(errors.Select(m => m.Tags["zerobus.stream.kind"]).Distinct(), Is.EqualTo(new[] { "avro" }), $"call {i}");
+        }
+    }
+
+    [Test]
+    public async Task Gauge_RecreatedAvroStreamKeepsKind()
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(table,
+        [MockResponses.CreateStreamResponse("source"), MockResponses.CreateStreamResponse("replacement"), MockResponses.RecordAckResponse(2)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var source = sdk.CreateAvroStream(new TableProperties(table) { AvroSchema = AvroIntegrationTests.TestAvroSchema },
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+        source.Close();
+        using var stream = sdk.RecreateStream(source);
+        using var listener = new MetricListener(table, Gauge);
+        for (var i = 0; i < 3; i++)
+            stream.IngestRecord(AvroTestDatum.Encode(i, "recreated"));
+        stream.Flush();
+        listener.Collect();
+        var values = listener.Snapshot();
+        Assert.That(values, Has.Length.EqualTo(1));
+        Assert.That(values[0].Tags["zerobus.stream.kind"], Is.EqualTo("avro"));
     }
 }

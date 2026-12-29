@@ -15,6 +15,7 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         public ConcurrentQueue<long> Acks { get; } = new();
         public ConcurrentQueue<(long Offset, string Message)> Errors { get; } = new();
         public Action<long>? OnAckHook { get; set; }
+        public Action<long, string>? OnErrorHook { get; set; }
 
         public void OnAck(long offset)
         {
@@ -22,7 +23,11 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
             OnAckHook?.Invoke(offset);
         }
 
-        public void OnError(long offset, string message) => Errors.Enqueue((offset, message));
+        public void OnError(long offset, string message)
+        {
+            Errors.Enqueue((offset, message));
+            OnErrorHook?.Invoke(offset, message);
+        }
     }
 
     // Hang guard only: waits for a condition with a generous deadline, and never asserts elapsed time.
@@ -64,6 +69,33 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         await stream.DisposeAsync();
 
         Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2, 3, 4 }));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OnAck_DeliversOffsetsForAvroStreamAfterFlush(bool useAsyncCreate)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        const int recordCount = 3;
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("ack_avro"),
+            .. Enumerable.Range(0, recordCount).Select(i => MockResponses.RecordAckResponse(i)),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var callback = new RecordingAckCallback();
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+
+        await using var stream = useAsyncCreate
+            ? await sdk.CreateAvroStreamAsync(table, StreamAuth.Headers(new TestHeadersProvider()), options)
+            : sdk.CreateAvroStream(table, StreamAuth.Headers(new TestHeadersProvider()), options);
+        for (var i = 0; i < recordCount; i++)
+            _ = stream.IngestRecord(AvroTestDatum.Encode(i, "test"));
+        await stream.FlushAsync();
+        await stream.DisposeAsync();
+
+        Assert.That(callback.Acks.ToArray(), Is.EqualTo(new long[] { 0, 1, 2 }));
     }
 
     [Test]
@@ -213,6 +245,57 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         await AssertCollectedAsync(weakCallback, "The canceled async create did not release the callback registration.");
     }
 
+    [Test]
+    public async Task FailedAvroCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.Unavailable, "create unavailable")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var (weakCallback, error) = FailAvroCreate(sdk);
+
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        await AssertCollectedAsync(weakCallback, "The failed sync Avro create did not release the callback registration.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Callback, ZerobusException Error) FailAvroCreate(ZerobusSdk sdk)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+
+        var error = Assert.Throws<ZerobusException>(
+            () => sdk.CreateAvroStream(table, StreamAuth.Headers(new TestHeadersProvider()), options));
+        return (weakCallback, error!);
+    }
+
+    [Test]
+    public async Task FailedAsyncAvroCreate_ReleasesCallbackRegistration()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.ErrorResponse(StatusCode.Unavailable, "create unavailable")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var (create, weakCallback) = StartAsyncAvroCreate(sdk);
+
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await create);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        await AssertCollectedAsync(weakCallback, "The failed async Avro create did not release the callback registration.");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (Task<AvroZerobusStream> Create, WeakReference Callback) StartAsyncAvroCreate(ZerobusSdk sdk)
+    {
+        var callback = new RecordingAckCallback();
+        var weakCallback = new WeakReference(callback);
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        var table = new TableProperties(TestTableName) { AvroSchema = AvroIntegrationTests.TestAvroSchema };
+        var create = sdk.CreateAvroStreamAsync(table, StreamAuth.Headers(new TestHeadersProvider()), options);
+        return (create, weakCallback);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (Task<JsonZerobusStream> Create, WeakReference Callback) StartAsyncCreate(
         ZerobusSdk sdk, CancellationToken cancellationToken)
@@ -268,5 +351,72 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         var error = callback.Errors.ToArray().First();
         Assert.That(error.Offset, Is.EqualTo(0L));
         Assert.That(error.Message, Is.Not.Empty.And.Contains(statusText));
+    }
+
+    [Test]
+    public async Task OnError_SynchronousRecreateFailsWithBlockingInAckCallback()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("ack_error_recreate"),
+            MockResponses.ErrorResponse(StatusCode.Internal, "error callback recreate"),
+            MockResponses.CreateStreamResponse("ack_error_recreate_replacement"),
+        ]);
+        var sdk = CreateDefaultSdk(fixture);
+        var callbackResult = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        JsonZerobusStream? source = null;
+        JsonZerobusStream? replacement = null;
+        var callback = new RecordingAckCallback
+        {
+            OnErrorHook = (_, _) =>
+            {
+                try
+                {
+                    replacement = sdk.RecreateStream(source!);
+                    callbackResult.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    callbackResult.TrySetResult(ex);
+                }
+            },
+        };
+        var options = CreateDefaultOptions() with { AckCallback = callback };
+        source = sdk.CreateJsonStream(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), options);
+        var callbackReturned = false;
+        try
+        {
+            _ = source.IngestRecord("{\"id\":0}");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try
+            {
+                await source.FlushAsync(timeout.Token);
+            }
+            catch (ZerobusException)
+            {
+                // The flush failure is expected; OnError exercises the sync recreate guard.
+            }
+
+            var ex = await callbackResult.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            callbackReturned = true;
+            Assert.That(ex, Is.TypeOf<ZerobusException>());
+            Assert.That(((ZerobusException)ex!).ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(((ZerobusException)ex!).RawMessage, Is.EqualTo(
+                "Cannot recreate a stream synchronously from a native callback. Start RecreateStreamAsync on another thread and return from the callback without waiting for it."));
+        }
+        finally
+        {
+            // If the guard regresses on a single-worker runtime, the callback can be stuck
+            // waiting for the recreate it scheduled. Do not block cleanup on that callback.
+            if (callbackReturned)
+            {
+                if (replacement is not null)
+                    await replacement.DisposeAsync();
+                await source.DisposeAsync();
+                sdk.Dispose();
+            }
+        }
     }
 }

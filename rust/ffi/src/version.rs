@@ -25,6 +25,9 @@ pub const ZEROBUS_FEATURE_PAT_AUTH: u64 = 1 << 0;
 /// Feature bit for the persistent stream entry points (the `eos` feature).
 pub const ZEROBUS_FEATURE_EOS: u64 = 1 << 1;
 
+/// Feature bit for the Avro stream entry points (the `avro` feature).
+pub const ZEROBUS_FEATURE_AVRO: u64 = 1 << 2;
+
 /// `CResult`.
 pub const ZEROBUS_STRUCT_RESULT: i32 = 1;
 /// `CStreamConfigurationOptions`.
@@ -87,6 +90,9 @@ pub extern "C" fn zerobus_ffi_features() -> u64 {
     }
     if cfg!(feature = "eos") {
         features |= ZEROBUS_FEATURE_EOS;
+    }
+    if cfg!(feature = "avro") {
+        features |= ZEROBUS_FEATURE_AVRO;
     }
     features
 }
