@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
@@ -113,10 +114,7 @@ class PatAuthNativeTest {
         Throwable cause = causeOf(scenario.recreate.apply(countingSdk, closed));
 
         assertTrue(cause instanceof NonRetriableException, scenario.name + ": " + cause);
-        assertEquals(
-            "the stream was already recreated; recreate the stream that recreate returned instead",
-            cause.getMessage(),
-            scenario.name);
+        assertEquals(RecreateGuard.CONSUMED_MESSAGE, cause.getMessage(), scenario.name);
         assertEquals(0, countingSdk.openCalls, scenario.name);
       }
     }
@@ -125,10 +123,6 @@ class PatAuthNativeTest {
   @Test
   void recreateCancelledBeforeTheOpenAllowsAnotherRecreate() throws Exception {
     for (RecreateCase scenario : recreateCases()) {
-      if (!scenario.usesCountedOpen) {
-        // Arrow recreation calls private createNativeArrowStream, not the overridable test seam.
-        continue;
-      }
       try (CountingSdk countingSdk = new CountingSdk()) {
         Object closed = scenario.newSource.get();
         CompletableFuture<Long> open = new CompletableFuture<>();
@@ -141,6 +135,30 @@ class PatAuthNativeTest {
 
         Throwable cause = causeOf(scenario.recreate.apply(countingSdk, closed));
 
+        assertEquals("stream open refused", cause.getMessage(), scenario.name);
+        assertEquals(2, countingSdk.openCalls, scenario.name);
+      }
+    }
+  }
+
+  @Test
+  void retryFromTheCancelledRecreatesOwnHandlerIsAllowed() throws Exception {
+    for (RecreateCase scenario : recreateCases()) {
+      try (CountingSdk countingSdk = new CountingSdk()) {
+        Object closed = scenario.newSource.get();
+        CompletableFuture<Long> open = new CompletableFuture<>();
+        countingSdk.pendingOpen = open;
+        CompletableFuture<?> first = scenario.recreate.apply(countingSdk, closed);
+        countingSdk.pendingOpen = null;
+        AtomicReference<CompletableFuture<?>> retry = new AtomicReference<>();
+        // Registered after the SDK's own handler, so it runs before the SDK frees the claim.
+        first.whenComplete(
+            (stream, error) -> retry.set(scenario.recreate.apply(countingSdk, closed)));
+
+        assertTrue(first.cancel(false), scenario.name);
+        open.complete(1L);
+
+        Throwable cause = causeOf(retry.get());
         assertEquals("stream open refused", cause.getMessage(), scenario.name);
         assertEquals(2, countingSdk.openCalls, scenario.name);
       }
@@ -172,25 +190,30 @@ class PatAuthNativeTest {
   private void assertFailedOpenReleasesClaim(
       OpenBehavior behavior, Class<? extends Throwable> synchronousFailure, String firstFailureText)
       throws Exception {
-    try (CountingSdk countingSdk = new CountingSdk()) {
-      ZerobusJsonStream closed = closedJsonStream();
-      countingSdk.nextOpenBehavior = behavior;
+    for (RecreateCase scenario : recreateCases()) {
+      try (CountingSdk countingSdk = new CountingSdk()) {
+        Object closed = scenario.newSource.get();
+        countingSdk.nextOpenBehavior = behavior;
 
-      if (synchronousFailure != null) {
-        Throwable cause =
-            assertThrows(synchronousFailure, () -> countingSdk.recreateStream(closed));
-        if (firstFailureText != null) {
-          assertTrue(cause.getMessage().contains(firstFailureText), cause.toString());
+        Throwable cause;
+        if (synchronousFailure != null) {
+          cause =
+              assertThrows(
+                  synchronousFailure,
+                  () -> scenario.recreate.apply(countingSdk, closed),
+                  scenario.name);
+        } else {
+          cause = causeOf(scenario.recreate.apply(countingSdk, closed));
         }
-      } else {
-        Throwable cause = causeOf(countingSdk.recreateStream(closed));
-        assertTrue(cause.getMessage().contains(firstFailureText), cause.toString());
-      }
-      assertEquals(1, countingSdk.openCalls);
+        if (firstFailureText != null) {
+          assertTrue(cause.getMessage().contains(firstFailureText), scenario.name + ": " + cause);
+        }
+        assertEquals(1, countingSdk.openCalls, scenario.name);
 
-      Throwable retryCause = causeOf(countingSdk.recreateStream(closed));
-      assertEquals("stream open refused", retryCause.getMessage());
-      assertEquals(2, countingSdk.openCalls);
+        Throwable retryCause = causeOf(scenario.recreate.apply(countingSdk, closed));
+        assertEquals("stream open refused", retryCause.getMessage(), scenario.name);
+        assertEquals(2, countingSdk.openCalls, scenario.name);
+      }
     }
   }
 
@@ -201,7 +224,9 @@ class PatAuthNativeTest {
     } else {
       claimResult = ((BaseZerobusStream) source).tryClaimRecreation();
     }
-    assertTrue(claimResult.getClaim().consume());
+    RecreateGuard.Claim claim = claimResult.getClaim();
+    assertTrue(claim.startReplay());
+    claim.complete();
   }
 
   private static List<RecreateCase> recreateCases() {
@@ -209,28 +234,23 @@ class PatAuthNativeTest {
         new RecreateCase(
             "JSON",
             PatAuthNativeTest::closedJsonStream,
-            (sdk, source) -> sdk.recreateStream((ZerobusJsonStream) source),
-            true),
+            (sdk, source) -> sdk.recreateStream((ZerobusJsonStream) source)),
         new RecreateCase(
             "proto",
             PatAuthNativeTest::closedProtoStream,
-            (sdk, source) -> sdk.recreateStream((ZerobusProtoStream) source),
-            true),
+            (sdk, source) -> sdk.recreateStream((ZerobusProtoStream) source)),
         new RecreateCase(
             "Avro",
             PatAuthNativeTest::closedAvroStream,
-            (sdk, source) -> sdk.recreateStream((ZerobusAvroStream) source),
-            true),
+            (sdk, source) -> sdk.recreateStream((ZerobusAvroStream) source)),
         new RecreateCase(
             "Arrow",
             PatAuthNativeTest::closedArrowStream,
-            (sdk, source) -> sdk.recreateArrowStream((ZerobusArrowStream) source),
-            false),
+            (sdk, source) -> sdk.recreateArrowStream((ZerobusArrowStream) source)),
         new RecreateCase(
             "legacy proto",
             PatAuthNativeTest::closedLegacyStream,
-            (sdk, source) -> sdk.recreateStream((ZerobusStream<?>) source),
-            true));
+            (sdk, source) -> sdk.recreateStream((ZerobusStream<?>) source)));
   }
 
   private static ZerobusJsonStream closedJsonStream() {
@@ -282,17 +302,14 @@ class PatAuthNativeTest {
     private final String name;
     private final Supplier<Object> newSource;
     private final BiFunction<CountingSdk, Object, CompletableFuture<?>> recreate;
-    private final boolean usesCountedOpen;
 
     private RecreateCase(
         String name,
         Supplier<Object> newSource,
-        BiFunction<CountingSdk, Object, CompletableFuture<?>> recreate,
-        boolean usesCountedOpen) {
+        BiFunction<CountingSdk, Object, CompletableFuture<?>> recreate) {
       this.name = name;
       this.newSource = newSource;
       this.recreate = recreate;
-      this.usesCountedOpen = usesCountedOpen;
     }
   }
 
@@ -369,6 +386,22 @@ class PatAuthNativeTest {
         HeadersProvider headersProvider,
         Object options,
         int formatCode) {
+      return open();
+    }
+
+    @Override
+    CompletableFuture<Long> createNativeArrowStream(
+        long sdkHandle,
+        String tableName,
+        byte[] arrowSchema,
+        String clientId,
+        String clientSecret,
+        HeadersProvider headersProvider,
+        Object options) {
+      return open();
+    }
+
+    private CompletableFuture<Long> open() {
       openCalls++;
       if (pendingOpen != null) {
         return pendingOpen;

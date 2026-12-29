@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 
 class RecreateGuardTest {
@@ -16,7 +17,8 @@ class RecreateGuardTest {
 
     assertNotNull(first.getClaim());
     assertEquals(
-        "the stream is already being recreated; use the stream that recreate returns",
+        "Stream is in invalid state: the stream is already being recreated; use the stream that"
+            + " recreate returns",
         guard.tryClaim().getFailure().getMessage());
   }
 
@@ -31,15 +33,38 @@ class RecreateGuardTest {
   }
 
   @Test
-  void consumedClaimRejectsEveryLaterClaim() {
+  void completedReplayRejectsEveryLaterClaim() {
     RecreateGuard guard = new RecreateGuard();
     RecreateGuard.Claim claim = guard.tryClaim().getClaim();
 
-    claim.consume();
+    assertTrue(claim.startReplay());
+    claim.complete();
 
     assertEquals(
-        "the stream was already recreated; recreate the stream that recreate returned instead",
+        "Stream is in invalid state: the stream was already recreated; recreate the stream that"
+            + " recreate returned instead",
         guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
+  void claimDuringTheReplayFailsAsInProgress() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim claim = guard.tryClaim().getClaim();
+
+    assertTrue(claim.startReplay());
+
+    assertEquals(RecreateGuard.IN_PROGRESS_MESSAGE, guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
+  void releaseAfterAFailedReplayAllowsRetry() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim claim = guard.tryClaim().getClaim();
+
+    assertTrue(claim.startReplay());
+    claim.release();
+
+    assertNotNull(guard.tryClaim().getClaim());
   }
 
   @Test
@@ -49,20 +74,61 @@ class RecreateGuardTest {
 
     claim.abandon();
 
-    assertFalse(claim.consume());
+    assertFalse(claim.startReplay());
     assertNotNull(guard.tryClaim().getClaim());
   }
 
   @Test
-  void abandonAfterTheReplayStartedKeepsTheClaimConsumed() {
+  void abandonAfterTheReplayStartedKeepsTheClaim() {
     RecreateGuard guard = new RecreateGuard();
     RecreateGuard.Claim claim = guard.tryClaim().getClaim();
 
-    assertTrue(claim.consume());
+    assertTrue(claim.startReplay());
     claim.abandon();
 
-    assertEquals(
-        "the stream was already recreated; recreate the stream that recreate returned instead",
-        guard.tryClaim().getFailure().getMessage());
+    assertEquals(RecreateGuard.IN_PROGRESS_MESSAGE, guard.tryClaim().getFailure().getMessage());
+    claim.complete();
+    assertEquals(RecreateGuard.CONSUMED_MESSAGE, guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
+  void completedResultFreesTheClaimBeforeAbandonRuns() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim claim = guard.tryClaim().getClaim();
+    CompletableFuture<Object> result = new CompletableFuture<>();
+    claim.track(result);
+
+    result.cancel(false);
+
+    assertFalse(claim.startReplay());
+    assertNotNull(guard.tryClaim().getClaim());
+  }
+
+  @Test
+  void completedResultDoesNotFreeAStartedReplay() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim claim = guard.tryClaim().getClaim();
+    CompletableFuture<Object> result = new CompletableFuture<>();
+    claim.track(result);
+
+    assertTrue(claim.startReplay());
+    result.cancel(false);
+
+    assertEquals(RecreateGuard.IN_PROGRESS_MESSAGE, guard.tryClaim().getFailure().getMessage());
+  }
+
+  @Test
+  void staleClaimCannotFreeANewerClaim() {
+    RecreateGuard guard = new RecreateGuard();
+    RecreateGuard.Claim stale = guard.tryClaim().getClaim();
+    stale.abandon();
+    RecreateGuard.Claim current = guard.tryClaim().getClaim();
+    assertNotNull(current);
+
+    stale.release();
+    stale.abandon();
+
+    assertFalse(stale.startReplay());
+    assertEquals(RecreateGuard.IN_PROGRESS_MESSAGE, guard.tryClaim().getFailure().getMessage());
   }
 }

@@ -677,9 +677,14 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
+   * <p>Only one successful recreate can replay records from a source stream. The returned future
+   * completes exceptionally with a {@link NonRetriableException} if another recreate is in progress
+   * or the source stream has already been recreated. Recreate the stream returned by the call that
+   * succeeded.
+   *
+   * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
+   * caller completes the returned future (for example with {@code cancel}) before the new stream
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -732,7 +737,7 @@ public class ZerobusSdk implements AutoCloseable {
                 claim.release();
                 throw new RuntimeException("Failed to recreate Avro stream: null handle returned");
               }
-              if (!claim.consume()) {
+              if (!claim.startReplay()) {
                 // The caller completed the result first, which freed the claim: don't replay.
                 throw new CancellationException("The recreate was abandoned");
               }
@@ -752,6 +757,7 @@ public class ZerobusSdk implements AutoCloseable {
                   newStream.ingestRecordsOffset(batch.getRecords());
                 }
                 newStream.flush();
+                claim.complete();
                 replaySucceeded = true;
               } catch (ZerobusException e) {
                 throw new RuntimeException("Failed to re-ingest unacked records", e);
@@ -947,9 +953,14 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
+   * <p>Only one successful recreate can replay records from a source stream. The returned future
+   * completes exceptionally with a {@link NonRetriableException} if another recreate is in progress
+   * or the source stream has already been recreated. Recreate the stream returned by the call that
+   * succeeded.
+   *
+   * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
+   * caller completes the returned future (for example with {@code cancel}) before the new stream
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1005,7 +1016,7 @@ public class ZerobusSdk implements AutoCloseable {
                 claim.release();
                 throw new RuntimeException("Failed to recreate proto stream: null handle returned");
               }
-              if (!claim.consume()) {
+              if (!claim.startReplay()) {
                 // The caller completed the result first, which freed the claim: don't replay.
                 throw new CancellationException("The recreate was abandoned");
               }
@@ -1026,6 +1037,7 @@ public class ZerobusSdk implements AutoCloseable {
                   newStream.ingestRecordsOffset(batch.getRecords());
                 }
                 newStream.flush();
+                claim.complete();
                 replaySucceeded = true;
               } catch (ZerobusException e) {
                 throw new RuntimeException("Failed to re-ingest unacked records", e);
@@ -1049,9 +1061,14 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
+   * <p>Only one successful recreate can replay records from a source stream. The returned future
+   * completes exceptionally with a {@link NonRetriableException} if another recreate is in progress
+   * or the source stream has already been recreated. Recreate the stream returned by the call that
+   * succeeded.
+   *
+   * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
+   * caller completes the returned future (for example with {@code cancel}) before the new stream
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1111,7 +1128,7 @@ public class ZerobusSdk implements AutoCloseable {
                 claim.release();
                 throw new RuntimeException("Failed to recreate JSON stream: null handle returned");
               }
-              if (!claim.consume()) {
+              if (!claim.startReplay()) {
                 // The caller completed the result first, which freed the claim: don't replay.
                 throw new CancellationException("The recreate was abandoned");
               }
@@ -1131,6 +1148,7 @@ public class ZerobusSdk implements AutoCloseable {
                   newStream.ingestRecordOffset(json);
                 }
                 newStream.flush();
+                claim.complete();
                 replaySucceeded = true;
               } catch (ZerobusException e) {
                 throw new RuntimeException("Failed to re-ingest unacked records", e);
@@ -1149,9 +1167,14 @@ public class ZerobusSdk implements AutoCloseable {
   /**
    * Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches.
    *
-   * <p>Only one recreate can replay batches from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
+   * <p>Only one successful recreate can replay batches from a source stream. The returned future
+   * completes exceptionally with a {@link NonRetriableException} if another recreate is in progress
+   * or the source stream has already been recreated. Recreate the stream returned by the call that
+   * succeeded.
+   *
+   * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
+   * caller completes the returned future (for example with {@code cancel}) before the new stream
+   * opens. A failed replay may already have re-sent batches, so a retry can write them twice.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1204,7 +1227,7 @@ public class ZerobusSdk implements AutoCloseable {
                 claim.release();
                 throw new RuntimeException("Failed to recreate Arrow stream: null handle returned");
               }
-              if (!claim.consume()) {
+              if (!claim.startReplay()) {
                 // The caller completed the result first, which freed the claim: don't replay.
                 throw new CancellationException("The recreate was abandoned");
               }
@@ -1224,6 +1247,7 @@ public class ZerobusSdk implements AutoCloseable {
                   newStream.ingestBatchIpc(batchIpc);
                 }
                 newStream.flush();
+                claim.complete();
                 replaySucceeded = true;
               } catch (ZerobusException e) {
                 throw new RuntimeException("Failed to re-ingest unacked Arrow batches", e);
@@ -1247,9 +1271,14 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * <p>The original stream must be closed before calling this method.
    *
-   * <p>Only one recreate can replay records from a source stream. The returned future completes
-   * exceptionally with a {@link NonRetriableException} if another recreate is in progress or the
-   * source stream has already been recreated. Recreate the stream returned by the first call.
+   * <p>Only one successful recreate can replay records from a source stream. The returned future
+   * completes exceptionally with a {@link NonRetriableException} if another recreate is in progress
+   * or the source stream has already been recreated. Recreate the stream returned by the call that
+   * succeeded.
+   *
+   * <p>A recreate can be retried if its new stream fails to open or to take the replay, or if the
+   * caller completes the returned future (for example with {@code cancel}) before the new stream
+   * opens. A failed replay may already have re-sent records, so a retry can write them twice.
    *
    * @param closedStream the closed stream to recreate
    * @param <RecordType> the Protocol Buffer message type
@@ -1312,7 +1341,7 @@ public class ZerobusSdk implements AutoCloseable {
                 claim.release();
                 throw new RuntimeException("Failed to recreate stream: null handle returned");
               }
-              if (!claim.consume()) {
+              if (!claim.startReplay()) {
                 // The caller completed the result first, which freed the claim: don't replay.
                 throw new CancellationException("The recreate was abandoned");
               }
@@ -1331,6 +1360,7 @@ public class ZerobusSdk implements AutoCloseable {
                   newStream.ingestEncoded(record);
                 }
                 newStream.flush();
+                claim.complete();
                 replaySucceeded = true;
               } catch (ZerobusException e) {
                 throw new RuntimeException("Failed to re-ingest unacked records", e);
@@ -1385,6 +1415,7 @@ public class ZerobusSdk implements AutoCloseable {
    */
   private static <T> CompletableFuture<T> releaseIfAbandoned(
       RecreateGuard.Claim claim, CompletableFuture<T> result) {
+    claim.track(result);
     result.whenComplete((stream, error) -> claim.abandon());
     return result;
   }
@@ -1401,6 +1432,7 @@ public class ZerobusSdk implements AutoCloseable {
     }
   }
 
+  // Package-private so that tests can replace the native open.
   CompletableFuture<Long> createNativeStream(
       long sdkHandle,
       String tableName,
@@ -1457,7 +1489,8 @@ public class ZerobusSdk implements AutoCloseable {
         formatCode);
   }
 
-  private CompletableFuture<Long> createNativeArrowStream(
+  // Package-private so that tests can replace the native open.
+  CompletableFuture<Long> createNativeArrowStream(
       long sdkHandle,
       String tableName,
       byte[] arrowSchema,

@@ -1,21 +1,26 @@
 package com.databricks.zerobus;
 
+import java.util.concurrent.CompletableFuture;
+
 /** Prevents more than one replay from the same source stream. */
 final class RecreateGuard {
+
+  static final String IN_PROGRESS_MESSAGE =
+      "Stream is in invalid state: the stream is already being recreated; use the stream that"
+          + " recreate returns";
+  static final String CONSUMED_MESSAGE =
+      "Stream is in invalid state: the stream was already recreated; recreate the stream that"
+          + " recreate returned instead";
 
   private State state = State.AVAILABLE;
   private Claim activeClaim;
 
   synchronized ClaimResult tryClaim() {
-    if (state == State.IN_PROGRESS) {
-      return ClaimResult.failed(
-          new NonRetriableException(
-              "the stream is already being recreated; use the stream that recreate returns"));
+    if (state == State.REPLAYING || (state == State.IN_PROGRESS && !activeClaim.isAbandoned())) {
+      return ClaimResult.failed(new NonRetriableException(IN_PROGRESS_MESSAGE));
     }
     if (state == State.CONSUMED) {
-      return ClaimResult.failed(
-          new NonRetriableException(
-              "the stream was already recreated; recreate the stream that recreate returned instead"));
+      return ClaimResult.failed(new NonRetriableException(CONSUMED_MESSAGE));
     }
 
     activeClaim = new Claim(this);
@@ -23,12 +28,18 @@ final class RecreateGuard {
     return ClaimResult.claimed(activeClaim);
   }
 
-  private synchronized boolean consume(Claim claim) {
-    if (activeClaim == claim && state == State.IN_PROGRESS) {
-      state = State.CONSUMED;
+  private synchronized boolean startReplay(Claim claim) {
+    if (activeClaim == claim && state == State.IN_PROGRESS && !claim.isAbandoned()) {
+      state = State.REPLAYING;
       return true;
     }
     return false;
+  }
+
+  private synchronized void complete(Claim claim) {
+    if (activeClaim == claim && state == State.REPLAYING) {
+      state = State.CONSUMED;
+    }
   }
 
   private synchronized void abandon(Claim claim) {
@@ -39,7 +50,7 @@ final class RecreateGuard {
   }
 
   private synchronized void release(Claim claim) {
-    if (activeClaim == claim) {
+    if (activeClaim == claim && state != State.CONSUMED) {
       state = State.AVAILABLE;
       activeClaim = null;
     }
@@ -48,6 +59,7 @@ final class RecreateGuard {
   private enum State {
     AVAILABLE,
     IN_PROGRESS,
+    REPLAYING,
     CONSUMED
   }
 
@@ -79,14 +91,37 @@ final class RecreateGuard {
 
   static final class Claim {
     private final RecreateGuard guard;
+    private volatile CompletableFuture<?> result;
 
     private Claim(RecreateGuard guard) {
       this.guard = guard;
     }
 
-    /** Returns false if the claim was already freed; the caller must not replay then. */
-    boolean consume() {
-      return guard.consume(this);
+    /**
+     * Sets the future that the recreate returns. Once a caller completes it (cancel, timeout), the
+     * claim counts as abandoned, even before {@link #abandon()} runs: dependents run in about LIFO
+     * order, so a retry in the caller's own handler would otherwise see the claim still held.
+     */
+    void track(CompletableFuture<?> result) {
+      this.result = result;
+    }
+
+    private boolean isAbandoned() {
+      CompletableFuture<?> tracked = result;
+      return tracked != null && tracked.isDone();
+    }
+
+    /**
+     * Returns false if the claim was already freed or abandoned; the caller must not replay then.
+     * After a true result, only {@link #complete()} or {@link #release()} end the claim.
+     */
+    boolean startReplay() {
+      return guard.startReplay(this);
+    }
+
+    /** Marks the source as recreated, after the replay and its flush succeed. */
+    void complete() {
+      guard.complete(this);
     }
 
     /** Frees the claim unless a replay has started. */
@@ -94,6 +129,7 @@ final class RecreateGuard {
       guard.abandon(this);
     }
 
+    /** Frees the claim after a failed open or replay, so a later recreate can retry. */
     void release() {
       guard.release(this);
     }
