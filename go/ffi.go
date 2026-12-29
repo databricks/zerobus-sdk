@@ -1043,7 +1043,10 @@ func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, erro
 // streamIngestJSONRecord ingests a JSON record
 // Returns the offset directly
 func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, error) {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return -1, err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1081,7 +1084,10 @@ func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error 
 // streamIngestJSONRecordNowait ingests a JSON record without waiting (fire-and-forget).
 // Returns immediately; ingestion errors are silently ignored by the background task.
 func streamIngestJSONRecordNowait(streamPtr unsafe.Pointer, jsonData string) error {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1150,6 +1156,10 @@ func streamIngestProtoRecordsNowait(streamPtr unsafe.Pointer, records [][]byte) 
 func streamIngestJSONRecordsNowait(streamPtr unsafe.Pointer, records []string) error {
 	if len(records) == 0 {
 		return nil
+	}
+
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return err
 	}
 
 	ptrSize := C.size_t(unsafe.Sizeof((*C.char)(nil)))
@@ -1247,6 +1257,10 @@ func streamIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (int64
 func streamIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64, error) {
 	if len(records) == 0 {
 		return -1, nil // Return special value for empty batch
+	}
+
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return -1, err
 	}
 
 	// Allocate the pointer array in C memory so it is invisible to the Go GC:
@@ -1406,7 +1420,10 @@ func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, 
 // persistentIngestJSONRecord ingests a JSON record
 // Returns the offset directly
 func persistentIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, error) {
-	cJSON := C.CString(jsonData)
+	cJSON, err := cStringNoNUL(jsonData, "JSON record")
+	if err != nil {
+		return -1, err
+	}
 	defer C.free(unsafe.Pointer(cJSON))
 
 	cres := newCResult()
@@ -1488,6 +1505,10 @@ func persistentIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (i
 func persistentIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64, error) {
 	if len(records) == 0 {
 		return -1, nil // Return special value for empty batch
+	}
+
+	if err := checkJSONRecordsNoNUL(records); err != nil {
+		return -1, err
 	}
 
 	// Allocate the pointer array in C memory so it is invisible to the Go GC:
@@ -1780,4 +1801,15 @@ func cStringNoNUL(s, what string) (*C.char, error) {
 		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
 	}
 	return C.CString(s), nil
+}
+
+// checkJSONRecordsNoNUL is cStringNoNUL for a batch. It checks every record
+// before any is copied, so a rejected batch sends nothing.
+func checkJSONRecordsNoNUL(records []string) error {
+	for i, record := range records {
+		if strings.IndexByte(record, 0) >= 0 {
+			return &ZerobusError{Message: fmt.Sprintf("JSON record %d contains a NUL byte", i), IsRetryable: false}
+		}
+	}
+	return nil
 }

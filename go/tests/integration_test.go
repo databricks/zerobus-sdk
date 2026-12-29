@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -855,6 +856,94 @@ func TestIngestRecordNowaitJSON(t *testing.T) {
 	}
 
 	t.Log("✓ IngestRecordNowait (JSON): record delivered to server")
+}
+
+// requireNULRejected checks that a JSON record with a NUL byte was rejected as
+// non-retryable. C.CString would have cut it at the NUL and sent the prefix.
+func requireNULRejected(t *testing.T, err error, want string) {
+	t.Helper()
+	zerr := asZerobusError(t, err)
+	if zerr.IsRetryable || !strings.Contains(zerr.Message, want) {
+		t.Errorf("got %q (retryable=%v), want a non-retryable error containing %q", zerr.Message, zerr.IsRetryable, want)
+	}
+}
+
+func TestIngestJSONWithNULIsRejected(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_json_nul", 0),
+		RecordAckResponse(0, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            false,
+		RecordType:          zerobus.RecordTypeJson,
+	}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	tests := []struct {
+		name   string
+		ingest func() error
+		want   string
+	}{
+		{"IngestRecordOffset, NUL in the middle", func() error {
+			_, err := stream.IngestRecordOffset("{\"id\":1}\x00{\"id\":2}")
+			return err
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecord, NUL at the start", func() error {
+			_, err := stream.IngestRecord("\x00{\"id\":1}")
+			return err
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecordNowait", func() error {
+			return stream.IngestRecordNowait("{\"id\":1}\x00")
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecordsOffset, NUL in a later record", func() error {
+			_, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, "{\"id\":2}\x00garbage"})
+			return err
+		}, "JSON record 1 contains a NUL byte"},
+		{"IngestRecordsNowait, NUL in the first record", func() error {
+			return stream.IngestRecordsNowait([]interface{}{"\x00", `{"id":2}`})
+		}, "JSON record 0 contains a NUL byte"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireNULRejected(t, tt.ingest(), tt.want)
+		})
+	}
+
+	// The rejected calls queued nothing, so the first valid record gets offset 0.
+	offset, err := stream.IngestRecordOffset(`{"id":1}`)
+	if err != nil || offset != 0 {
+		t.Fatalf("valid record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if writeCount := mockServer.GetWriteCount(); writeCount != 1 {
+		t.Errorf("Expected write count 1, got %d", writeCount)
+	}
 }
 
 // TestIngestRecordNowaitInvalidPayload tests that IngestRecordNowait rejects invalid payload types.
