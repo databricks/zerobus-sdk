@@ -543,6 +543,52 @@ func TestCoreStreamAbortAfterCloseFlushTimeoutWithAckInTeardownIsClean(t *testin
 	}
 }
 
+// An Abort that ends Close's flush wait gives no error when every record is
+// acknowledged before the supervisor stops, also when the stream then fails: a
+// caller that replays on that failure writes durable records twice.
+func TestCoreStreamAbortDuringCloseWithAckThenFailureIsClean(t *testing.T) {
+	rpc := newTerminalRecvRPC()
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	cfg.FlushTimeout = 30 * time.Second // only the Abort ends the wait
+	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	// After the Abort ends the wait, and before Close stops the supervisor, the
+	// ack for every record arrives and then the stream fails.
+	poll := func(what string, fn func() bool) {
+		for deadline := time.Now().Add(time.Second); !fn(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("%s not reached within a second", what)
+				return
+			}
+		}
+	}
+	var once sync.Once
+	cs.flushWaitReturned = func() {
+		once.Do(func() {
+			rpc.ack(offset)
+			poll("ack", func() bool { return cs.wm.current() >= offset })
+			rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+			poll("stream failure", func() bool { return cs.terminalErr() != nil })
+		})
+	}
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- cs.Close() }()
+	waitCondition(t, func() bool {
+		cs.offsetMu.Lock()
+		defer cs.offsetMu.Unlock()
+		return cs.closing
+	}, time.Second)
+	cs.abort(ErrAborted) // what Terminate does first
+	if err := <-closeDone; err != nil {
+		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	}
+}
+
 // A stream failure that wraps context.Canceled is not an Abort: a Close after
 // an Abort must still report it, also when nothing was ingested.
 func TestCoreStreamCloseAfterAbortReportsFailureThatWrapsCancel(t *testing.T) {

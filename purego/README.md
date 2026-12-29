@@ -427,10 +427,10 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
   when the teardown acknowledges every record.
 - `stream.Abort()` tears the stream down without a flush; the teardown takes up
   to about 1 s. A `Close` that is still waiting for its flush stops waiting.
-  `Close` then returns an error that matches `zerobus.ErrAborted`
-  (`errors.Is`), or the stream failure if the stream failed, unless every
-  record is acknowledged by the end of the teardown. `ErrAborted` is not
-  retryable.
+  `Close` then returns nil if every record is acknowledged by the end of the
+  teardown, also when the stream fails after the `Abort`. Otherwise it returns
+  the stream failure, or an error that matches `zerobus.ErrAborted`
+  (`errors.Is`) if the stream did not fail. `ErrAborted` is not retryable.
 - `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
   and returns the errors of all streams joined. It can take up to the longest
   flush timeout plus about 1 s of teardown. A second or concurrent call returns

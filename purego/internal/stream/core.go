@@ -868,10 +868,12 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // and any remaining records are abandoned (retrievable via GetUnacked, or
 // reported through the AckCallback's OnError). If the latest flush timed out
 // for the same target, no acknowledgment arrived since and the stream has not
-// failed, Close returns that error without a second wait. A Terminate during
-// the flush ends the wait at once; Close then returns ErrAborted. A flush
-// timeout or ErrAborted is not an error of Close when the teardown acknowledges
-// every record. A Close after a Terminate that abandoned records returns
+// failed, Close returns that error without a second wait. A flush timeout is
+// not an error of Close when the teardown acknowledges every record. A
+// Terminate during the flush ends the wait at once. Close then returns nil if
+// the teardown acknowledges every record, also when the stream fails after the
+// Terminate. Otherwise it returns the stream failure, or ErrAborted if the
+// stream did not fail. A Close after a Terminate that abandoned records returns
 // ErrAborted too, even where Terminate returned nil. Otherwise every call
 // returns the result of the first.
 // On a clean shutdown the live stream is torn down gracefully (half-close, then
@@ -894,15 +896,20 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		if cs.closeErr = cs.repeatedTimeout(target); cs.closeErr == nil {
 			flushTimedOut, cs.closeErr = cs.flushThrough(cs.abortCtx, target)
 		}
-		// A Terminate during the flush cancels abortCtx and ends the wait.
-		aborted := cs.abortCtx.Err() != nil && errors.Is(cs.closeErr, context.Canceled)
+		// A Terminate during the flush cancels abortCtx and ends the wait. The
+		// wait then returns context.Canceled itself; a stream failure that
+		// wraps it is not an interruption.
+		interrupted := cs.closeErr == context.Canceled && cs.abortCtx.Err() != nil
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		// A stream failure can wrap context.Canceled too: report it, and
-		// ErrAborted only for a stream that did not fail.
-		if aborted {
-			if cs.closeErr = cs.terminalErr(); cs.closeErr == nil {
+		// The teardown can still acknowledge every record, also when the
+		// stream fails after that: nothing was abandoned. Otherwise report the
+		// stream failure, and ErrAborted only for a stream that did not fail.
+		if interrupted {
+			if cs.wm.current() >= target {
+				cs.closeErr = nil
+			} else if cs.closeErr = cs.terminalErr(); cs.closeErr == nil {
 				cs.closeErr = ErrAborted
 			}
 		}
@@ -929,11 +936,13 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 //
 // It is idempotent, safe to call from an AckCallback, blocks until lifecycle
 // teardown completes, and shares its once-guard with Close. A Close still
-// waiting for its flush stops waiting and both report ErrAborted, or the
-// stream failure if the stream failed, unless the teardown acknowledges every
-// record. Otherwise Terminate returns the result of the first Close or
-// Terminate: any terminal stream failure, or nil. A Close after a Terminate
-// that abandoned records returns ErrAborted even where Terminate returned nil.
+// waiting for its flush stops waiting, and both return what that Close
+// returns: nil if the teardown acknowledges every record, also when the stream
+// fails after the Terminate; otherwise the stream failure, or ErrAborted if the
+// stream did not fail. In other cases Terminate returns the result of the
+// first Close or Terminate: any terminal stream failure, or nil. A Close after
+// a Terminate that abandoned records returns ErrAborted even where Terminate
+// returned nil.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.abort(ErrAborted)
 	cs.closeOnce.Do(func() {

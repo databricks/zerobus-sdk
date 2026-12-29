@@ -7,9 +7,10 @@
 - Add `Stream.Abort`, which stops a stream without a flush. After `Abort`,
   `GetUnackedRecords` and `GetUnackedBatches` return the records that were not
   acknowledged, so a caller can replay them after a failed `Flush`. A `Close`
-  that is still waiting for its flush stops waiting and returns an error that
-  matches `ErrAborted`, or the stream failure if the stream failed, unless every
-  record is acknowledged by the end of the teardown.
+  that is still waiting for its flush stops waiting. It returns nil if every
+  record is acknowledged by the end of the teardown, also when the stream fails
+  after the `Abort`. Otherwise it returns the stream failure, or an error that
+  matches `ErrAborted` if the stream did not fail.
 
 ### Bug Fixes
 
