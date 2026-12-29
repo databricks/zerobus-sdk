@@ -147,6 +147,40 @@ func TestGetTokenHTTPErrorRetryability(t *testing.T) {
 	}
 }
 
+// RetryAfter returns the token endpoint's Retry-After wait, capped at 60 s,
+// and 0 without one.
+func TestGetTokenRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		status       int
+		want         time.Duration
+	}{
+		{"throttled", "5", http.StatusTooManyRequests, 5 * time.Second},
+		{"request timeout", "2", http.StatusRequestTimeout, 2 * time.Second},
+		{"capped", "3600", http.StatusTooManyRequests, time.Minute},
+		{"no header", "", http.StatusTooManyRequests, 0},
+		{"server error", "5", http.StatusServiceUnavailable, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(srv.Close)
+			_, err := zerobus.GetToken(context.Background(), srv.URL, "cat.sch.tbl", "id", "secret", "12345")
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) {
+				t.Fatalf("err = %v, want *zerobus.Error", err)
+			}
+			if got := zerr.RetryAfter(); got != tc.want {
+				t.Fatalf("RetryAfter() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGetTokenRejectsInvalidInputWithoutRequest(t *testing.T) {
 	srv, calls := newTokenEndpoint(t, http.StatusOK, 3600)
 

@@ -63,3 +63,8 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `(*Error).RetryAfter() time.Duration` in package `zerobus`. It returns the
+  wait that a token or Unity Catalog endpoint asked for with `Retry-After` on an
+  HTTP 408 or 429 response, capped at 60 seconds, and 0 without one. Use it to
+  wait before you retry `GetToken` or `FetchProtoDescriptorFromUC`.

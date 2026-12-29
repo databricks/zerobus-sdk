@@ -36,7 +36,8 @@ func (t OAuthToken) GoString() string {
 // GetToken makes one attempt and does not wait or retry. The error is an *Error.
 // A dropped connection, an interrupted response body, HTTP 408, 429 and 5xx are
 // retryable; invalid input, caller cancellation, other 4xx, and malformed JSON
-// are not. The caller decides how long to wait before it retries.
+// are not. The caller decides how long to wait before it retries; for a 408
+// or 429, (*Error).RetryAfter returns the wait the server asked for.
 func GetToken(
 	ctx context.Context,
 	workspaceURL, tableName, clientID, clientSecret, workspaceID string,

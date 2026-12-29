@@ -267,7 +267,8 @@ func (s *SDK) CreateStreamWithProvider(
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
 // SDK does not cache the result. A dropped connection, an interrupted response
-// body, HTTP 408, 429 and 5xx are retryable; the call makes one attempt.
+// body, HTTP 408, 429 and 5xx are retryable; the call makes one attempt. For a
+// 408 or 429, (*Error).RetryAfter returns the wait the server asked for.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,

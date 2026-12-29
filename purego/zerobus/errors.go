@@ -2,7 +2,9 @@ package zerobus
 
 import (
 	"errors"
+	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
@@ -16,7 +18,7 @@ import (
 //
 //	if _, err := stream.IngestRecordOffset(rec); err != nil {
 //	    if zerobus.Retryable(err) {
-//	        // transient — a retry or fresh stream may succeed
+//	        // temporary — a retry or fresh stream may succeed
 //	    } else {
 //	        // permanent — fix configuration or input before retrying
 //	    }
@@ -27,7 +29,7 @@ type Error struct {
 	Op string
 	// cause is the underlying error.
 	cause error
-	// retryable records whether the failure is transient.
+	// retryable records whether the failure is temporary.
 	retryable bool
 }
 
@@ -46,6 +48,19 @@ func (e *Error) Unwrap() error { return e.cause }
 // invalid configuration, bad input, or a rejected credential — that a retry
 // cannot fix.
 func (e *Error) Retryable() bool { return e.retryable }
+
+// RetryAfter returns how long the server asked the caller to wait before it
+// retries, taken from the Retry-After header of an HTTP 408 or 429 response.
+// The SDK caps the wait at 60 seconds. It returns 0 when the server gave no
+// such hint. GetToken and FetchProtoDescriptorFromUC make one attempt, so a
+// caller that retries them can wait this long first.
+func (e *Error) RetryAfter() time.Duration {
+	var hinter interface{ RetryAfter() time.Duration }
+	if !errors.As(e.cause, &hinter) {
+		return 0
+	}
+	return min(max(hinter.RetryAfter(), 0), authctx.MaxRetryAfter)
+}
 
 // wrapErr wraps a core/transport error as an *Error tagged with the operation
 // name, deriving retryability from the core's classification. A nil error
