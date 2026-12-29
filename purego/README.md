@@ -202,7 +202,8 @@ returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (the zero `time.Time`
 server reported no lifetime). Use it to authenticate clients of Zerobus' other
 [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
 such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new
-token, so call it from the client's refresh hook.
+token, so call it from the client's refresh hook. It makes one attempt; on a retryable
+error, `(*Error).RetryAfter()` gives the wait the server asked for (0 if none).
 
 For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
 Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
@@ -387,7 +388,9 @@ permanent:
   also matches `context.DeadlineExceeded`. A deadline or cancel of your own
   context does not count: it is permanent.
 - A token endpoint failure with HTTP status 408, 429 or 5xx, or a dropped
-  response.
+  response. `GetToken` and `FetchProtoDescriptorFromUC` make one attempt; on
+  such an error, `(*Error).RetryAfter()` gives the server's Retry-After wait
+  (capped at 60 s, 0 if none). Wait that long before you call again.
 - An error from a headers provider that implements `IsRetryable() bool` and
   returns `true`. To keep a custom error temporary, add that method to it.
 

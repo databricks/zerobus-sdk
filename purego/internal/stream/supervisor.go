@@ -318,9 +318,10 @@ func isRetryable(err error) bool {
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) {
 		return true
 	}
-	// A network timeout or a failed connection is temporary. Any other
-	// net.Error is not: a raw syscall.Errno (ENOENT, EINVAL), a DNS miss or an
-	// address that does not parse is a config error.
+	// A network timeout or a failed connection (*net.OpError, which also wraps
+	// a DNS miss during a dial) is temporary. Any other net.Error is not: a raw
+	// syscall.Errno (ENOENT, EINVAL), a bare DNS lookup error or an address that
+	// does not parse is a config error.
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true

@@ -224,9 +224,9 @@ func WithRecoveryRetries(n int) StreamOption {
 // or, with a server hint, between the larger of the hint and the base and twice
 // that. The hint is a RetryInfo delay or a token endpoint Retry-After capped at
 // 60 s, so a Retry-After wait is at most 120 s when the base is at most 60 s.
-// Each attempt is
-// bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
-// the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
+// Each attempt is bounded by WithRecoveryTimeout. Both apply with recovery
+// disabled too. With the defaults, a retry waits 2 to 4 s and an attempt can
+// run for up to 15 s.
 //
 // With WithWaitForReady, CreateStream returns a terminal first-open error.
 // Otherwise first-open runs asynchronously; after a failure it can surface on
