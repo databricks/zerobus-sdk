@@ -15,7 +15,8 @@ use databricks_zerobus_ingest_sdk::{UnaryClient as RustUnaryClient, UnaryClientB
 
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
-    extract_record_payload, extract_record_payloads, map_error, RecordFormat, RecordType,
+    extract_record_payload, extract_record_payloads, map_error, PayloadLimit, RecordFormat,
+    RecordType,
 };
 
 /// `RecordType.JSON`; unary clients accept no other explicit format.
@@ -238,6 +239,7 @@ fn prepare_unary_client(
 ) -> PyResult<(
     impl Future<Output = PyResult<RustUnaryClient>> + Send + 'static,
     Option<Py<IdpCallbackHolder>>,
+    usize,
 )> {
     let options = options.unwrap_or_default();
     let (retries, backoff_ms, timeout_ms, max_bytes) = options.validated()?;
@@ -310,7 +312,7 @@ fn prepare_unary_client(
             .await
             .map_err(map_error)
     };
-    Ok((future, idp_holder))
+    Ok((future, idp_holder, max_bytes))
 }
 
 /// Build the synchronous client without holding the GIL.
@@ -322,12 +324,14 @@ pub(crate) fn build_unary_client(
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
 ) -> PyResult<UnaryClient> {
-    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    let (future, idp_holder, max_ingest_payload_bytes) =
+        prepare_unary_client(py, sdk, table_name, options, auth)?;
     let client = py.detach(|| runtime.block_on(future))?;
     Ok(UnaryClient {
         inner: Arc::new(client),
         runtime,
         idp_holder,
+        max_ingest_payload_bytes,
     })
 }
 
@@ -339,12 +343,14 @@ pub(crate) fn build_unary_client_async<'py>(
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
+    let (future, idp_holder, max_ingest_payload_bytes) =
+        prepare_unary_client(py, sdk, table_name, options, auth)?;
     future_into_py(py, async move {
         let client = future.await?;
         Ok(AsyncUnaryClient {
             inner: Arc::new(client),
             idp_holder,
+            max_ingest_payload_bytes,
         })
     })
 }
@@ -365,6 +371,7 @@ pub struct UnaryClient {
     /// For a federated client, the strong reference to the IdP callback holder (the
     /// native supplier holds only a weak one), visible to the cyclic GC.
     idp_holder: Option<Py<IdpCallbackHolder>>,
+    max_ingest_payload_bytes: usize,
 }
 
 #[pymethods]
@@ -392,7 +399,11 @@ impl UnaryClient {
         records: &Bound<'_, PyAny>,
     ) -> PyResult<UnaryIngestResult> {
         // Convert under the GIL; the detached call owns its data.
-        let records = extract_record_payloads(records, RecordFormat::Json)?;
+        let records = extract_record_payloads(
+            records,
+            RecordFormat::Json,
+            PayloadLimit::JsonArray(self.max_ingest_payload_bytes),
+        )?;
         let client = self.inner.clone();
         let runtime = self.runtime.clone();
         py.detach(|| {
@@ -423,6 +434,7 @@ impl UnaryClient {
 pub struct AsyncUnaryClient {
     inner: Arc<RustUnaryClient>,
     idp_holder: Option<Py<IdpCallbackHolder>>,
+    max_ingest_payload_bytes: usize,
 }
 
 #[pymethods]
@@ -447,7 +459,11 @@ impl AsyncUnaryClient {
         py: Python<'py>,
         records: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let records = extract_record_payloads(records, RecordFormat::Json)?;
+        let records = extract_record_payloads(
+            records,
+            RecordFormat::Json,
+            PayloadLimit::JsonArray(self.max_ingest_payload_bytes),
+        )?;
         let client = self.inner.clone();
         let holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
         future_into_py(py, async move {

@@ -16,7 +16,8 @@ use crate::arrow::{ArrowStreamConfigurationOptions, ZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
+    map_error, PayloadLimit, RecordFormat, StreamConfigurationOptions, TableProperties,
+    SDK_IDENTIFIER_PREFIX, STREAM_MAX_INGEST_PAYLOAD_BYTES,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
@@ -215,7 +216,11 @@ impl ZerobusStream {
         py: Python,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Option<i64>> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+        )?;
         if record_payloads.is_empty() {
             return Ok(None);
         }
@@ -236,7 +241,11 @@ impl ZerobusStream {
 
     /// Ingest multiple records without waiting for acknowledgments (batch fire-and-forget)
     fn ingest_records_nowait(&self, payloads: &Bound<'_, PyAny>) -> PyResult<()> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+        )?;
         let stream = self.inner.clone();
 
         self.runtime.spawn(async move {
@@ -347,6 +356,7 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    max_ingest_payload_bytes: usize,
 }
 
 #[pymethods]
@@ -398,7 +408,11 @@ impl PersistentStream {
         py: Python,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Option<i64>> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(self.max_ingest_payload_bytes),
+        )?;
         if record_payloads.is_empty() {
             return Ok(None);
         }
@@ -555,6 +569,7 @@ impl ZerobusSdk {
     ) -> PyResult<PersistentStream> {
         let config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let max_ingest_payload_bytes = config.max_ingest_payload_bytes();
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
 
@@ -574,6 +589,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: self.runtime.clone(),
             format,
+            max_ingest_payload_bytes,
         })
     }
 

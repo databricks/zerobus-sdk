@@ -6,6 +6,7 @@ use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 
+use databricks_zerobus_ingest_sdk::stream_options::defaults;
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
 };
@@ -665,16 +666,97 @@ fn is_single_record(payloads: &Bound<'_, PyAny>) -> PyResult<bool> {
     payloads.is_instance(&mapping)
 }
 
+/// The batch limit of a stream. `StreamConfigurationOptions` has no
+/// `max_ingest_payload_bytes`, so streams keep the core's default; a stream that
+/// gets the option must store its own value instead.
+pub(crate) const STREAM_MAX_INGEST_PAYLOAD_BYTES: usize = defaults::MAX_INGEST_PAYLOAD_BYTES;
+
+/// How a batch counts against `max_ingest_payload_bytes`. It counts the same bytes
+/// and gives the same error as the Rust core, which checks only after the whole
+/// input is converted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PayloadLimit {
+    /// A stream batch: the encoded records added up.
+    Records(usize),
+    /// A unary request: the records joined into a JSON array, so the brackets and
+    /// commas count too.
+    JsonArray(usize),
+}
+
+impl PayloadLimit {
+    fn max_bytes(self) -> usize {
+        match self {
+            PayloadLimit::Records(max) | PayloadLimit::JsonArray(max) => max,
+        }
+    }
+
+    /// The size of an empty batch.
+    fn initial_bytes(self) -> usize {
+        match self {
+            PayloadLimit::Records(_) => 0,
+            PayloadLimit::JsonArray(_) => 2,
+        }
+    }
+
+    /// Adds record `index` (`bytes` long) to `total`, or fails if the batch is now
+    /// over the limit.
+    fn add(self, total: &mut usize, index: usize, bytes: usize) -> PyResult<()> {
+        let separator = match self {
+            PayloadLimit::Records(_) => 0,
+            PayloadLimit::JsonArray(_) => usize::from(index > 0),
+        };
+        *total = total.saturating_add(bytes).saturating_add(separator);
+        let max = self.max_bytes();
+        if *total <= max {
+            return Ok(());
+        }
+        let message = match self {
+            PayloadLimit::Records(_) => format!(
+                "Ingest payload too large: {total} bytes after record {index} exceeds the configured limit of {max} bytes"
+            ),
+            PayloadLimit::JsonArray(_) => format!(
+                "Ingest payload too large: {total} bytes (the records joined into a JSON array) after record {index} exceeds the configured limit of {max} bytes"
+            ),
+        };
+        Err(map_error(ZerobusError::InvalidArgument(message)))
+    }
+
+    /// How many records to reserve room for up front, capped as the core caps it,
+    /// so a long list does not reserve memory for records past the limit.
+    fn reserve_for(self, len: usize) -> usize {
+        let cap = (self.max_bytes() / std::mem::size_of::<EncodedRecord>()).clamp(1024, 1 << 20);
+        len.min(cap)
+    }
+}
+
+fn encoded_len(record: &EncodedRecord) -> usize {
+    match record {
+        EncodedRecord::Proto(bytes) | EncodedRecord::Avro(bytes) => bytes.len(),
+        EncodedRecord::Json(json) => json.len(),
+        _ => 0,
+    }
+}
+
+/// Converts a batch of records and stops at the first record that takes it over
+/// `limit`, so an oversized or endless iterable is not read to its end.
 pub(crate) fn extract_record_payloads(
     payloads: &Bound<'_, PyAny>,
     format: RecordFormat,
+    limit: PayloadLimit,
 ) -> PyResult<Vec<EncodedRecord>> {
     let mut out = Vec::new();
+    let mut total = limit.initial_bytes();
+    let mut push = |out: &mut Vec<EncodedRecord>, item: &Bound<'_, PyAny>| -> PyResult<()> {
+        let record = extract_record_payload(item, format)?;
+        limit.add(&mut total, out.len(), encoded_len(&record))?;
+        out.push(record);
+        Ok(())
+    };
 
     if let Ok(list) = payloads.cast::<PyList>() {
-        out.reserve(list.len());
+        out.reserve(limit.reserve_for(list.len()));
         for item in list.iter() {
-            out.push(extract_record_payload(&item, format)?);
+            push(&mut out, &item)?;
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -684,7 +766,7 @@ pub(crate) fn extract_record_payloads(
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
         for item in payloads.try_iter()? {
-            out.push(extract_record_payload(&item?, format)?);
+            push(&mut out, &item?)?;
         }
     }
 
