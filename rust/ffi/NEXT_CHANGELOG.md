@@ -160,10 +160,11 @@
   (single and batch), wait for message ID, flush, unacknowledged-record
   recovery, close, closed-state query, and free functions. Create opens
   multiple sub-streams to one table and routes records round-robin. The
-  multiplexed create accepts the headers-provider, OAuth, and federated auth
-  kinds, with the same fields and ownership as
-  `zerobus_sdk_create_stream_with_auth`. PAT fails with
-  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+  headers-provider, OAuth, federated, and PAT auth kinds use the same fields
+  and ownership as `zerobus_sdk_create_stream_with_auth`. PAT requires the
+  `pat-auth` feature. Blocking mux calls from mux ack callbacks, the mux
+  headers provider callback, or async completion callbacks fail with
+  non-retryable `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
   Mux ack callbacks receive message IDs and can run concurrently across lanes.
   Free closes the callback gate and waits for running ack callbacks. Mux create
   uses the sized stream options, including create retries, payload limit, and
@@ -192,6 +193,13 @@
   `ZEROBUS_FEATURE_AVRO` via `zerobus_ffi_features` to detect availability.
 
 ### Bug Fixes
+
+- Blocking mux calls, and synchronous stream creates or recreates, from mux
+  ack callbacks, the mux headers provider callback, or async completion
+  callbacks now fail with non-retryable
+  `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`. Use an async call or another thread.
+  Ordinary, Arrow, and persistent headers provider callbacks keep their prior
+  behavior.
 
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
@@ -335,6 +343,11 @@
 
 ### Behavior Changes
 
+- A synchronous stream create or recreate from the async completion callback of an
+  ordinary, Arrow, or proto schema call now fails with non-retryable
+  `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` (21). It used to fail with
+  `ZEROBUS_ERROR_PANIC`. Code that matches `ZEROBUS_ERROR_PANIC` there must also
+  check `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
 - Sequential async gRPC calls on one stream are admitted in submission order, as the
   Arrow async calls are. This covers `zerobus_stream_ingest_{json,proto}_record_async`,
   `zerobus_stream_ingest_{json,proto}_records_async` and `zerobus_stream_flush_async`.

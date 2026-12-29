@@ -102,7 +102,8 @@ pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
 /// Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
-/// Reserved for blocking calls in multiplexed ack callbacks; unused.
+/// A synchronous stream create or recreate, or a blocking mux call, ran in a
+/// mux ack callback, the mux headers provider callback, or an async completion callback.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
 /// An error kind with no code in this library.
 pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
@@ -946,7 +947,9 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// running after a failed create returns; state it uses must stay valid until
 /// it returns. A call from a failed create can still be running when a later
 /// create passes the same `user_data`, so calls can overlap; make the callback
-/// safe for concurrent calls.
+/// safe for concurrent calls. Only the mux headers provider callback rejects
+/// synchronous stream creates and recreates, and blocking mux calls, with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`; other blocking calls there still block.
 pub type HeadersProviderCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
@@ -1084,6 +1087,47 @@ pub(crate) unsafe fn read_stream_auth(
     })
 }
 
+thread_local! {
+    static IN_FFI_CALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Restores the previous callback state, including for nested callbacks.
+pub(crate) struct FfiCallbackScope {
+    previous: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl FfiCallbackScope {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: IN_FFI_CALLBACK.with(|flag| flag.replace(true)),
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for FfiCallbackScope {
+    fn drop(&mut self) {
+        IN_FFI_CALLBACK.with(|flag| flag.set(self.previous));
+    }
+}
+
+pub(crate) const BLOCKING_IN_CALLBACK_MESSAGE: &str =
+    "Synchronous stream creates and recreates, and blocking multiplexed stream calls, cannot run inside a mux ack callback, the mux headers provider callback, or an async completion callback";
+
+pub(crate) fn blocking_call_in_ffi_callback(result: *mut CResult) -> bool {
+    let inside = IN_FFI_CALLBACK.with(std::cell::Cell::get);
+    if inside {
+        write_error_code(
+            result,
+            BLOCKING_IN_CALLBACK_MESSAGE,
+            false,
+            ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK,
+        );
+    }
+    inside
+}
+
 /// Runs an async task to completion, catching a panic inside it.
 ///
 /// A panicked task would otherwise die silently and never invoke the caller's
@@ -1124,6 +1168,7 @@ pub(crate) fn invoke_owned_async_callback<T>(
     let callback_result_ptr = &callback_result as *const CResult;
 
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _scope = FfiCallbackScope::enter();
         callback(handle, callback_result_ptr, user_data)
     }))
     .is_err()
@@ -1149,7 +1194,9 @@ pub(crate) fn invoke_owned_async_callback<T>(
 /// the callback if you need to retain it.
 ///
 /// Invoked from a background task, so it must be thread-safe and must not
-/// unwind across the FFI boundary.
+/// unwind across the FFI boundary. Synchronous creates and recreates, and
+/// blocking mux calls from this callback, fail with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
 pub type CreateStreamAsyncCallback = Option<
     extern "C" fn(
         stream: *mut CZerobusStream,
@@ -1168,6 +1215,8 @@ pub type CreateStreamAsyncCallback = Option<
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
+/// Synchronous creates and recreates, and blocking mux calls, fail with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
 pub type OffsetAsyncCallback =
     Option<extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
@@ -1181,6 +1230,8 @@ pub type OffsetAsyncCallback =
 /// any error text during the callback if you need to retain it. Callbacks run on an SDK
 /// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
 /// function is permitted from a completion callback under its documented restrictions.
+/// Synchronous creates and recreates, and blocking mux calls, fail with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
 pub type BoolAsyncCallback =
     Option<extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
@@ -1193,7 +1244,9 @@ pub type BoolAsyncCallback =
 /// On success, ownership of `records` transfers to the callback recipient, who
 /// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
 /// valid only for the duration of the call; copy any error text during the
-/// callback if you need to retain it.
+/// callback if you need to retain it. Synchronous creates and recreates, and
+/// blocking mux calls, fail with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from
+/// this callback.
 pub type RecordArrayAsyncCallback = Option<
     extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void),
 >;
@@ -1220,6 +1273,7 @@ struct CallbackHeadersState {
     callback: HeadersProviderCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
+    mux_callback_scope: bool,
 }
 
 impl CallbackHeadersProvider {
@@ -1228,11 +1282,29 @@ impl CallbackHeadersProvider {
         user_data: *mut std::ffi::c_void,
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
+        Self::with_callback_scope(callback, user_data, free_user_data, false)
+    }
+
+    pub(crate) fn new_for_multiplexed(
+        callback: HeadersProviderCallback,
+        user_data: *mut std::ffi::c_void,
+        free_user_data: Option<HeadersProviderFreeCallback>,
+    ) -> Self {
+        Self::with_callback_scope(callback, user_data, free_user_data, true)
+    }
+
+    fn with_callback_scope(
+        callback: HeadersProviderCallback,
+        user_data: *mut std::ffi::c_void,
+        free_user_data: Option<HeadersProviderFreeCallback>,
+        mux_callback_scope: bool,
+    ) -> Self {
         Self {
             state: Arc::new(CallbackHeadersState {
                 callback,
                 user_data,
                 free_user_data,
+                mux_callback_scope,
             }),
             callback_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -1283,7 +1355,12 @@ impl CallbackHeadersState {
         let buffer_size = std::mem::size_of::<CHeaders>();
         let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
         c_headers.struct_size = buffer_size;
-        (self.callback)(self.user_data, &mut c_headers);
+        if self.mux_callback_scope {
+            let _scope = FfiCallbackScope::enter();
+            (self.callback)(self.user_data, &mut c_headers);
+        } else {
+            (self.callback)(self.user_data, &mut c_headers);
+        }
 
         // Do not use read_sized_struct here: an oversize value must not make
         // us read past the buffer we actually gave to the callback.

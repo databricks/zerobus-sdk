@@ -36,7 +36,9 @@ const EMPTY_BATCH: i64 = -2;
 /// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
 /// schedules no task. `result` is valid only during the call; copy any error
 /// text you need to keep. The callback runs on an SDK runtime thread; hand
-/// blocking FFI work to another thread.
+/// blocking FFI work to another thread. Synchronous stream creates and
+/// recreates, and blocking mux calls, fail with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
 pub type MessageIdAsyncCallback = Option<
     extern "C" fn(message_id: i64, result: *const CResult, user_data: *mut std::ffi::c_void),
 >;
@@ -55,10 +57,17 @@ pub type MessageIdAsyncCallback = Option<
 /// callback can run after free. Free waits for ack callbacks already running;
 /// it does not wait for async completion callbacks.
 ///
-/// Ack and headers callbacks run on internal SDK threads. They must not block
-/// on a thread that is inside a call which waits for callbacks to drain. Ack
-/// callbacks from different sub-streams can run concurrently; each lane keeps
-/// its own callback order.
+/// The blocking-call scope covers mux ack callbacks, the mux headers provider
+/// callback, and every async completion callback. It excludes ordinary ack
+/// callbacks, ordinary/Arrow/persistent headers-provider callbacks, and the C
+/// log callback. IdP, free, and Arrow C Data release callbacks do not set this
+/// scope; if nested in a covered callback, they remain in that callback's scope.
+/// Synchronous stream creates and recreates, and blocking mux operations, fail
+/// with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in a covered callback. Use an
+/// async call or another thread. Blocking non-mux operations other than creates
+/// and recreates are not covered. Callbacks must not block on a thread that
+/// waits for callbacks to drain. Ack callbacks from different sub-streams can
+/// run concurrently; each lane keeps its own callback order.
 #[repr(C)]
 pub struct CZerobusMultiplexedStream {
     _private: [u8; 0],
@@ -330,6 +339,7 @@ unsafe impl Sync for MultiplexedCallbackAckCallback {}
 impl AckCallback<MessageId> for MultiplexedCallbackAckCallback {
     fn on_ack(&self, message_id: MessageId) {
         if let Some(lane) = self.lanes.get(message_id.stream_index()) {
+            let _scope = FfiCallbackScope::enter();
             lane.on_ack(message_id.raw());
         } else {
             tracing::error!(
@@ -341,6 +351,7 @@ impl AckCallback<MessageId> for MultiplexedCallbackAckCallback {
 
     fn on_error(&self, message_id: MessageId, error_message: &str) {
         if let Some(lane) = self.lanes.get(message_id.stream_index()) {
+            let _scope = FfiCallbackScope::enter();
             lane.on_error(message_id.raw(), error_message);
         } else {
             tracing::error!(
@@ -365,17 +376,12 @@ fn reject_options_ack_value(options: Option<&CStreamConfigurationOptions>) -> Ze
 }
 
 fn reject_mux_auth(auth: &CStreamAuth) -> Option<&'static str> {
-    // PAT's public constant is feature-gated, but its wire value is rejected
-    // by the multiplexed create in both builds.
-    #[cfg(feature = "pat-auth")]
-    const PAT: CStreamAuthKind = CStreamAuthKind::PAT;
     #[cfg(not(feature = "pat-auth"))]
-    const PAT: CStreamAuthKind = CStreamAuthKind(3);
-
-    match auth.kind {
-        PAT => Some("CStreamAuthKind_PAT is not supported for multiplexed streams"),
-        _ => None,
+    if auth.kind.0 == 3 {
+        return Some("PAT auth for multiplexed streams requires the pat-auth feature");
     }
+    let _ = auth;
+    None
 }
 
 async fn build_mux_from_parts(
@@ -462,12 +468,11 @@ async fn build_mux_from_parts(
 /// applies to persistent streams.
 ///
 /// `auth` selects the authentication and must not be NULL; it is copied
-/// before this returns. The multiplexed create accepts
-/// `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
-/// `CStreamAuthKind_FEDERATED`, with the same fields and ownership as
-/// `zerobus_sdk_create_stream_with_auth`. See `CStreamAuth` for field and
-/// callback rules. It rejects `CStreamAuthKind_PAT` with
-/// `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL `auth` or required field is
+/// before this returns. It accepts `CStreamAuthKind_HEADERS_PROVIDER`,
+/// `CStreamAuthKind_OAUTH`, `CStreamAuthKind_FEDERATED`, and
+/// `CStreamAuthKind_PAT` when built with `pat-auth`. They use the same fields
+/// and ownership as `zerobus_sdk_create_stream_with_auth`. See `CStreamAuth`
+/// for field and callback rules. A NULL `auth` or required field is
 /// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, unknown fields, unknown kind,
 /// or unsupported kind is `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 ///
@@ -490,8 +495,8 @@ async fn build_mux_from_parts(
 /// `auth`, or a size below the minimum or above 4096, the FFI does not take
 /// `auth->user_data`. A NULL free hook gives the caller no signal that the last
 /// auth callback has returned, so keep that data valid for the life of the
-/// process. An auth error is reported before other errors, such as a NULL SDK
-/// pointer, so it tells whether the FFI took `auth->user_data`.
+/// process. An auth error is reported before other errors, except inside a
+/// covered callback. Ownership rules still apply when the callback check fails.
 ///
 /// `ack_on_ack` and `ack_on_error` (either may be NULL) receive message IDs,
 /// which are opaque: they can be negative and are not ordered, so do not
@@ -520,6 +525,8 @@ async fn build_mux_from_parts(
 ///
 /// Returns NULL on error; see `result` for details. Free the handle with
 /// `zerobus_multiplexed_stream_free`.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
     sdk: *mut CZerobusSdk,
@@ -553,8 +560,11 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
         free_ack_user_data,
     );
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let Some((auth_owner, auth)) =
-            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_mux_auth) })
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_mux_auth, true) })
         else {
             return ptr::null_mut();
         };
@@ -605,7 +615,9 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
 /// `mux` is non-null on success, and the caller then owns it; free it with
 /// `zerobus_multiplexed_stream_free`. It is NULL on failure. `result` is valid
 /// only during the call: copy the error text to keep it, and do not free
-/// `result->error_message`.
+/// `result->error_message`. Synchronous stream creates and recreates, and
+/// blocking mux calls from this callback, fail with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
 ///
 /// The callback runs exactly once on an SDK runtime thread, possibly before
 /// the create call returns, so set up `user_data` before the call. A panic in
@@ -685,7 +697,7 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream_async(
     );
     ffi_guard(result, false, move || {
         let Some((auth_owner, auth)) =
-            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_mux_auth) })
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_mux_auth, true) })
         else {
             return false;
         };
@@ -761,11 +773,12 @@ fn release_ack_gates(gates: &[Arc<AckGate>]) {
 /// call on the handle return. Do not start another call while free runs. Free
 /// closes the ack callback gates and waits for ack callbacks already running.
 /// It does not wait for async completion callbacks. An ack callback that starts
-/// after its gate closes is skipped. Ack callbacks must not call
-/// `zerobus_multiplexed_stream_*` functions except `_free`. A free called from
-/// an ack callback returns before that callback ends. The free hook runs once
-/// after the last ack callback returns. The completion callback of
-/// `zerobus_sdk_create_multiplexed_stream_async` may free the handle it gets.
+/// after its gate closes is skipped. A free called from an ack callback returns
+/// before that callback ends, but it waits for ack callbacks running on other
+/// lanes, so that callback must not hold anything those callbacks need. The
+/// free hook runs once after the last ack callback returns. The completion
+/// callback of `zerobus_sdk_create_multiplexed_stream_async` may free the
+/// handle it gets.
 /// An async call that returned true keeps the mux alive and still calls back.
 /// Free must not race the start of an async call.
 #[no_mangle]
@@ -797,6 +810,8 @@ pub extern "C" fn zerobus_multiplexed_stream_free(mux: *mut CZerobusMultiplexedS
 /// unacknowledged records, on a new stream. Otherwise retry it only when
 /// `result->is_retryable` is set. A terminal lane error describes the stream,
 /// not necessarily this record; inspect the error before deciding what to retry.
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means this record was not queued;
+/// send it with an `_async` ingest or from another thread.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
     mux: *mut CZerobusMultiplexedStream,
@@ -805,6 +820,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if data.is_null() && data_len != 0 {
             write_error_code(
                 result,
@@ -839,6 +857,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
 /// `json_data` must be non-NULL, NUL-terminated, and valid UTF-8.
 ///
 /// Same return contract as `zerobus_multiplexed_stream_ingest_proto_record`.
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means this record was not queued;
+/// send it with an `_async` ingest or from another thread.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
     mux: *mut CZerobusMultiplexedStream,
@@ -846,6 +866,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         let stream = match validate_mux_ptr(mux) {
             Ok(h) => Arc::clone(&h.stream),
             Err(msg) => {
@@ -880,7 +903,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
 /// Valid message IDs can be negative, so check `result->success` rather than
 /// the sign. Errors follow
 /// `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
-/// of the batch.
+/// of the batch. `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means no record was
+/// queued; send it with an `_async` ingest or from another thread.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records(
     mux: *mut CZerobusMultiplexedStream,
@@ -890,6 +914,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if num_records != 0 && (records.is_null() || record_lens.is_null()) {
             write_error_code(
                 result,
@@ -926,7 +953,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records(
 /// Ingest a batch of JSON records into a single sub-stream (Beta).
 ///
 /// A JSON record must not be NULL. Same return contract as
-/// `zerobus_multiplexed_stream_ingest_proto_records`.
+/// `zerobus_multiplexed_stream_ingest_proto_records`. A
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` result means no record was queued;
+/// send the records with an `_async` ingest or from another thread.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_ingest_json_records(
     mux: *mut CZerobusMultiplexedStream,
@@ -935,6 +964,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_records(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if num_records != 0 && json_records.is_null() {
             write_error_code(
                 result,
@@ -1011,7 +1043,8 @@ fn read_now(
 /// unrelated record, including the -1 error and -2 empty-batch sentinels.
 ///
 /// For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
-/// ingest loop over waiting on every message ID.
+/// ingest loop over waiting on every message ID. A call from a covered callback
+/// fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     mux: *mut CZerobusMultiplexedStream,
@@ -1019,6 +1052,9 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let stream = match validate_mux_ptr(mux) {
             Ok(h) => Arc::clone(&h.stream),
             Err(msg) => {
@@ -1077,13 +1113,17 @@ async fn drain_then_flush(
 ///
 /// A terminal sub-stream failure closes the mux for further ingestion; its
 /// unacknowledged records remain available via
-/// `zerobus_multiplexed_stream_get_unacked_records`.
+/// `zerobus_multiplexed_stream_get_unacked_records`. A call from a covered
+/// callback fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_flush(
     mux: *mut CZerobusMultiplexedStream,
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -1118,7 +1158,11 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
 /// start a call while free is running. A free racing any other call is not
 /// supported.
 ///
-/// Returns false with `result` set on failure; the mux is closed either way.
+/// Returns false with `result` set on failure; the mux is closed either way,
+/// except that a close called from a mux ack callback, the mux headers provider
+/// callback, or an async completion callback fails at once with
+/// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` and
+/// leaves the mux open.
 /// All ack callbacks have run when close returns, unless close waited longer
 /// than `callback_max_wait_time_ms` (default 5 s). With
 /// `has_callback_max_wait_time_ms` false there is no limit. After it, queued
@@ -1130,6 +1174,9 @@ pub extern "C" fn zerobus_multiplexed_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let stream = match validate_mux_ptr(mux) {
             Ok(handle) => Arc::clone(&handle.stream),
             Err(msg) => {
@@ -1159,7 +1206,10 @@ pub extern "C" fn zerobus_multiplexed_stream_is_closed(
 /// Close the mux and return every record that was not acknowledged (Beta).
 ///
 /// Errors from the implicit close are ignored so recoverable records are still
-/// returned. Free the array with `zerobus_free_record_array`.
+/// returned. Free the array with `zerobus_free_record_array`. Called from a mux
+/// ack callback, the mux headers provider callback, or an async completion
+/// callback, it fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`, returns no
+/// records, and does not close the mux.
 ///
 /// Each record's `data` holds `data_len` bytes with no NUL terminator. Copy a
 /// JSON record (`is_json`) into a NUL-terminated buffer before passing it to
@@ -1177,6 +1227,9 @@ pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records(
         len: 0,
     };
     ffi_guard(result, empty(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return empty();
+        }
         let stream = match validate_mux_ptr(mux) {
             Ok(h) => Arc::clone(&h.stream),
             Err(msg) => {
@@ -1797,6 +1850,588 @@ mod multiplexed_tests {
                 error_message: ptr::null_mut(),
             });
         }
+    }
+
+    #[derive(Default)]
+    struct CallbackProbe {
+        results: std::sync::Mutex<Vec<(&'static str, (bool, bool, i32, String), (usize, usize))>>,
+        frees: AtomicUsize,
+        ack_frees: AtomicUsize,
+    }
+
+    extern "C" fn probe_free(data: *mut c_void) {
+        let probe = unsafe { &*data.cast::<CallbackProbe>() };
+        probe.frees.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn probe_ack_free(data: *mut c_void) {
+        let probe = unsafe { &*data.cast::<CallbackProbe>() };
+        probe.ack_frees.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn empty_idp(_: *mut c_void, _: *mut crate::CIdpToken) {}
+
+    fn run_probe(data: *mut c_void) {
+        let probe = unsafe { &*data.cast::<CallbackProbe>() };
+        let mut results = Vec::new();
+        macro_rules! check {
+            ($name:literal, $call:expr) => {{
+                let mut result = CResult::zeroed();
+                let before = probe.frees.load(Ordering::SeqCst);
+                let ack_before = probe.ack_frees.load(Ordering::SeqCst);
+                let _ = $call(&mut result);
+                let result = take_full(&mut result);
+                let free_delta = (
+                    probe.frees.load(Ordering::SeqCst) - before,
+                    probe.ack_frees.load(Ordering::SeqCst) - ack_before,
+                );
+                results.push(($name, result, free_delta));
+            }};
+        }
+        check!("zerobus_multiplexed_stream_ingest_proto_record", |r| {
+            zerobus_multiplexed_stream_ingest_proto_record(ptr::null_mut(), ptr::null(), 0, r)
+        });
+        check!("zerobus_multiplexed_stream_ingest_json_record", |r| {
+            zerobus_multiplexed_stream_ingest_json_record(ptr::null_mut(), ptr::null(), r)
+        });
+        check!("zerobus_multiplexed_stream_ingest_proto_records", |r| {
+            zerobus_multiplexed_stream_ingest_proto_records(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                r,
+            )
+        });
+        check!("zerobus_multiplexed_stream_ingest_json_records", |r| {
+            zerobus_multiplexed_stream_ingest_json_records(ptr::null_mut(), ptr::null(), 0, r)
+        });
+        check!("zerobus_multiplexed_stream_wait_for_message_id", |r| {
+            zerobus_multiplexed_stream_wait_for_message_id(ptr::null_mut(), 0, r)
+        });
+        check!("zerobus_multiplexed_stream_flush", |r| {
+            zerobus_multiplexed_stream_flush(ptr::null_mut(), r)
+        });
+        check!("zerobus_multiplexed_stream_close", |r| {
+            zerobus_multiplexed_stream_close(ptr::null_mut(), r)
+        });
+        check!("zerobus_multiplexed_stream_get_unacked_records", |r| {
+            zerobus_multiplexed_stream_get_unacked_records(ptr::null_mut(), r)
+        });
+        check!("zerobus_sdk_create_stream", |r| {
+            crate::zerobus_sdk_create_stream(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        check!("zerobus_sdk_create_arrow_stream", |r| {
+            crate::zerobus_sdk_create_arrow_stream(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        check!("zerobus_sdk_recreate_stream", |r| {
+            crate::zerobus_sdk_recreate_stream(ptr::null_mut(), ptr::null_mut(), r)
+        });
+        check!("zerobus_sdk_recreate_arrow_stream", |r| {
+            crate::zerobus_sdk_recreate_arrow_stream(ptr::null_mut(), ptr::null_mut(), r)
+        });
+        check!("zerobus_sdk_recreate_arrow_stream_with_copy", |r| {
+            crate::zerobus_sdk_recreate_arrow_stream_with_copy(ptr::null_mut(), ptr::null_mut(), r)
+        });
+        #[cfg(feature = "pat-auth")]
+        check!("zerobus_sdk_create_stream_with_pat", |r| {
+            crate::zerobus_sdk_create_stream_with_pat(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        #[cfg(feature = "eos")]
+        check!("zerobus_sdk_create_persistent_stream", |r| {
+            crate::zerobus_sdk_create_persistent_stream(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.user_data = data;
+        auth.free_user_data = Some(probe_free);
+        check!("zerobus_sdk_create_stream_with_auth", |r| {
+            crate::zerobus_sdk_create_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                &auth,
+                ptr::null(),
+                r,
+            )
+        });
+        check!("zerobus_sdk_create_arrow_stream_with_auth", |r| {
+            crate::zerobus_sdk_create_arrow_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                &auth,
+                ptr::null(),
+                r,
+            )
+        });
+        #[cfg(feature = "eos")]
+        check!("zerobus_sdk_create_persistent_stream_with_auth", |r| {
+            crate::zerobus_sdk_create_persistent_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                &auth,
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        #[cfg(feature = "avro")]
+        check!("zerobus_sdk_create_avro_stream_with_auth", |r| {
+            crate::zerobus_sdk_create_avro_stream_with_auth(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                &auth,
+                ptr::null(),
+                r,
+            )
+        });
+        check!("zerobus_sdk_create_multiplexed_stream", |r| {
+            zerobus_sdk_create_multiplexed_stream(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                &auth,
+                1,
+                ptr::null(),
+                None,
+                None,
+                data,
+                Some(probe_ack_free),
+                r,
+            )
+        });
+        check!("zerobus_sdk_create_stream_with_headers_provider", |r| {
+            crate::zerobus_sdk_create_stream_with_headers_provider(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                empty_headers,
+                data,
+                Some(probe_free),
+                ptr::null(),
+                r,
+            )
+        });
+        check!(
+            "zerobus_sdk_create_arrow_stream_with_headers_provider",
+            |r| crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                empty_headers,
+                data,
+                Some(probe_free),
+                ptr::null(),
+                r
+            )
+        );
+        #[cfg(feature = "eos")]
+        check!(
+            "zerobus_sdk_create_persistent_stream_with_headers_provider",
+            |r| crate::zerobus_sdk_create_persistent_stream_with_headers_provider(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                empty_headers,
+                data,
+                Some(probe_free),
+                ptr::null(),
+                ptr::null(),
+                r
+            )
+        );
+        check!("zerobus_sdk_create_stream_with_federated_token", |r| {
+            crate::zerobus_sdk_create_stream_with_federated_token(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                empty_idp,
+                data,
+                Some(probe_free),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                r,
+            )
+        });
+        check!(
+            "zerobus_sdk_create_arrow_stream_with_federated_token",
+            |r| crate::zerobus_sdk_create_arrow_stream_with_federated_token(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                empty_idp,
+                data,
+                Some(probe_free),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                r
+            )
+        );
+        *probe.results.lock().unwrap() = results;
+    }
+
+    fn run_one_probe(data: *mut c_void) {
+        let probe = unsafe { &*data.cast::<CallbackProbe>() };
+        let mut result = CResult::zeroed();
+        let before = probe.frees.load(Ordering::SeqCst);
+        let ack_before = probe.ack_frees.load(Ordering::SeqCst);
+        let _ = zerobus_multiplexed_stream_flush(ptr::null_mut(), &mut result);
+        probe.results.lock().unwrap().push((
+            "zerobus_multiplexed_stream_flush",
+            take_full(&mut result),
+            (
+                probe.frees.load(Ordering::SeqCst) - before,
+                probe.ack_frees.load(Ordering::SeqCst) - ack_before,
+            ),
+        ));
+    }
+
+    extern "C" fn probe_ack(_: i64, data: *mut c_void) {
+        run_probe(data);
+    }
+    extern "C" fn probe_error(_: i64, _: *const c_char, data: *mut c_void) {
+        run_one_probe(data);
+    }
+    extern "C" fn probe_headers(data: *mut c_void, out: *mut CHeaders) {
+        run_one_probe(data);
+        empty_headers(data, out);
+    }
+    extern "C" fn probe_owned(
+        _: *mut CZerobusMultiplexedStream,
+        _: *const CResult,
+        data: *mut c_void,
+    ) {
+        run_one_probe(data);
+    }
+    extern "C" fn probe_offset(_: i64, _: *const CResult, data: *mut c_void) {
+        run_one_probe(data);
+    }
+    extern "C" fn probe_bool(_: bool, _: *const CResult, data: *mut c_void) {
+        run_one_probe(data);
+    }
+    extern "C" fn probe_records(_: CRecordArray, _: *const CResult, data: *mut c_void) {
+        run_one_probe(data);
+    }
+    extern "C" fn probe_batches(_: crate::CArrowBatchArray, _: *const CResult, data: *mut c_void) {
+        run_one_probe(data);
+    }
+
+    extern "C" fn unscoped_free(data: *mut c_void) {
+        let observed = unsafe { &*data.cast::<std::sync::atomic::AtomicI32>() };
+        let mut result = CResult::zeroed();
+        crate::zerobus_sdk_create_stream(
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            &mut result,
+        );
+        observed.store(take_full(&mut result).2, Ordering::SeqCst);
+    }
+
+    extern "C" fn unscoped_idp(data: *mut c_void, out: *mut crate::CIdpToken) {
+        unscoped_free(data);
+        unsafe {
+            (*out).token = crate::zerobus_alloc_cstring(b"token".as_ptr(), 5);
+        }
+    }
+
+    #[test]
+    fn idp_and_free_callbacks_do_not_set_the_scope() {
+        let observed = std::sync::atomic::AtomicI32::new(0);
+        let data = (&observed as *const _ as *mut std::sync::atomic::AtomicI32).cast();
+        let supplier = crate::federated::CallbackIdpTokenSupplier::new(
+            unscoped_idp,
+            data,
+            Some(unscoped_free),
+        );
+        assert_eq!(supplier.get_token().unwrap(), "token");
+        assert_eq!(
+            observed.swap(0, Ordering::SeqCst),
+            ZEROBUS_ERROR_INVALID_POINTER
+        );
+        drop(supplier);
+        assert_eq!(
+            observed.load(Ordering::SeqCst),
+            ZEROBUS_ERROR_INVALID_POINTER
+        );
+    }
+
+    #[test]
+    fn callback_scope_restores_nested_state() {
+        let mut result = CResult::zeroed();
+        {
+            let _outer = FfiCallbackScope::enter();
+            {
+                let _inner = FfiCallbackScope::enter();
+                assert!(blocking_call_in_ffi_callback(&mut result));
+                take_full(&mut result);
+            }
+            assert!(blocking_call_in_ffi_callback(&mut result));
+            assert_eq!(
+                take_full(&mut result),
+                (
+                    false,
+                    false,
+                    ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK,
+                    "Synchronous stream creates and recreates, and blocking multiplexed \
+                     stream calls, cannot run inside a mux ack callback, the mux headers \
+                     provider callback, or an async completion callback"
+                        .to_string()
+                )
+            );
+        }
+        assert!(!blocking_call_in_ffi_callback(&mut result));
+    }
+
+    #[cfg(not(feature = "pat-auth"))]
+    #[test]
+    fn mux_pat_requires_feature() {
+        let probe = CallbackProbe::default();
+        let data = (&probe as *const CallbackProbe).cast_mut().cast();
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = CStreamAuthKind(3);
+        auth.user_data = data;
+        auth.free_user_data = Some(probe_free);
+        let expect_rejected = |result: &mut CResult| {
+            let (success, retryable, code, message) = take_full(result);
+            assert!(!success && !retryable);
+            assert_eq!(code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+            assert_eq!(
+                message,
+                "PAT auth for multiplexed streams requires the pat-auth feature"
+            );
+        };
+        let mut result = CResult::zeroed();
+        let mux = zerobus_sdk_create_multiplexed_stream(
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &auth,
+            1,
+            ptr::null(),
+            None,
+            None,
+            data,
+            Some(probe_ack_free),
+            &mut result,
+        );
+        assert!(mux.is_null());
+        expect_rejected(&mut result);
+        assert_eq!(probe.frees.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.ack_frees.load(Ordering::SeqCst), 1);
+
+        let accepted = zerobus_sdk_create_multiplexed_stream_async(
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &auth,
+            1,
+            ptr::null(),
+            None,
+            None,
+            data,
+            Some(probe_ack_free),
+            Some(probe_owned),
+            data,
+            &mut result,
+        );
+        assert!(!accepted);
+        expect_rejected(&mut result);
+        assert_eq!(probe.frees.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.ack_frees.load(Ordering::SeqCst), 2);
+        assert!(probe.results.lock().unwrap().is_empty());
+    }
+
+    fn assert_one_blocking_call_from_callback(what: &str, invoke: impl FnOnce(*mut c_void)) {
+        let probe = CallbackProbe::default();
+        let data = (&probe as *const CallbackProbe).cast_mut().cast();
+        invoke(data);
+        let results = probe.results.lock().unwrap();
+        assert_eq!(results.len(), 1, "{what}: one blocking call");
+        let (name, (success, retryable, code, message), free_delta) = &results[0];
+        assert_eq!(*name, "zerobus_multiplexed_stream_flush", "{what}");
+        assert!(!success && !retryable, "{what}: {message}");
+        assert_eq!(*code, ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, "{what}");
+        assert_eq!(message, BLOCKING_IN_CALLBACK_MESSAGE, "{what}");
+        assert_eq!(*free_delta, (0, 0), "{what}");
+    }
+
+    #[test]
+    fn covered_callbacks_reject_blocking_calls_and_release_owners() {
+        let probe = CallbackProbe::default();
+        let data = (&probe as *const CallbackProbe).cast_mut().cast();
+        let mut bridge = MultiplexedCallbackAckCallback::new(Some(probe_ack), None, data, None);
+        bridge.init_lanes(1);
+        bridge.on_ack(MessageId::from_raw(0));
+
+        let results = probe.results.lock().unwrap();
+        let mut expected_names = vec![
+            "zerobus_multiplexed_stream_ingest_proto_record",
+            "zerobus_multiplexed_stream_ingest_json_record",
+            "zerobus_multiplexed_stream_ingest_proto_records",
+            "zerobus_multiplexed_stream_ingest_json_records",
+            "zerobus_multiplexed_stream_wait_for_message_id",
+            "zerobus_multiplexed_stream_flush",
+            "zerobus_multiplexed_stream_close",
+            "zerobus_multiplexed_stream_get_unacked_records",
+            "zerobus_sdk_create_stream",
+            "zerobus_sdk_create_arrow_stream",
+            "zerobus_sdk_recreate_stream",
+            "zerobus_sdk_recreate_arrow_stream",
+            "zerobus_sdk_recreate_arrow_stream_with_copy",
+        ];
+        #[cfg(feature = "pat-auth")]
+        expected_names.push("zerobus_sdk_create_stream_with_pat");
+        #[cfg(feature = "eos")]
+        expected_names.push("zerobus_sdk_create_persistent_stream");
+        expected_names.extend([
+            "zerobus_sdk_create_stream_with_auth",
+            "zerobus_sdk_create_arrow_stream_with_auth",
+        ]);
+        #[cfg(feature = "eos")]
+        expected_names.push("zerobus_sdk_create_persistent_stream_with_auth");
+        #[cfg(feature = "avro")]
+        expected_names.push("zerobus_sdk_create_avro_stream_with_auth");
+        expected_names.extend([
+            "zerobus_sdk_create_multiplexed_stream",
+            "zerobus_sdk_create_stream_with_headers_provider",
+            "zerobus_sdk_create_arrow_stream_with_headers_provider",
+        ]);
+        #[cfg(feature = "eos")]
+        expected_names.push("zerobus_sdk_create_persistent_stream_with_headers_provider");
+        expected_names.extend([
+            "zerobus_sdk_create_stream_with_federated_token",
+            "zerobus_sdk_create_arrow_stream_with_federated_token",
+        ]);
+        let names: Vec<_> = results.iter().map(|(name, _, _)| *name).collect();
+        assert_eq!(names, expected_names, "each named entry point runs once");
+        for (name, (success, retryable, code, message), free_delta) in results.iter() {
+            assert!(!success && !retryable, "{name}: {message}");
+            assert_eq!(*code, ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, "{name}");
+            assert_eq!(message, BLOCKING_IN_CALLBACK_MESSAGE, "{name}");
+            let expected_free_delta = match *name {
+                "zerobus_sdk_create_stream_with_auth"
+                | "zerobus_sdk_create_arrow_stream_with_auth"
+                | "zerobus_sdk_create_persistent_stream_with_auth"
+                | "zerobus_sdk_create_avro_stream_with_auth"
+                | "zerobus_sdk_create_stream_with_headers_provider"
+                | "zerobus_sdk_create_arrow_stream_with_headers_provider"
+                | "zerobus_sdk_create_persistent_stream_with_headers_provider"
+                | "zerobus_sdk_create_stream_with_federated_token"
+                | "zerobus_sdk_create_arrow_stream_with_federated_token" => (1, 0),
+                "zerobus_sdk_create_multiplexed_stream" => (1, 1),
+                _ => (0, 0),
+            };
+            assert_eq!(
+                *free_delta, expected_free_delta,
+                "{name}: owners are released"
+            );
+        }
+        assert_eq!(probe.ack_frees.load(Ordering::SeqCst), 1);
+        drop(results);
+
+        assert_one_blocking_call_from_callback("mux on_error", |data| {
+            let mut bridge =
+                MultiplexedCallbackAckCallback::new(Some(probe_ack), Some(probe_error), data, None);
+            bridge.init_lanes(1);
+            bridge.on_error(MessageId::from_raw(0), "test");
+        });
+        assert_one_blocking_call_from_callback("mux headers", |data| {
+            let provider = CallbackHeadersProvider::new_for_multiplexed(probe_headers, data, None);
+            use databricks_zerobus_ingest_sdk::HeadersProvider;
+            assert!(RUNTIME.block_on(provider.get_headers()).is_ok());
+        });
+        assert_one_blocking_call_from_callback("owned async completion", |data| {
+            invoke_owned_async_callback(
+                "test",
+                probe_owned,
+                ptr::null_mut(),
+                CResult::success(),
+                data,
+            );
+        });
+        assert_one_blocking_call_from_callback("offset async completion", |data| {
+            invoke_offset_async_callback(probe_offset, 0, CResult::success(), data);
+        });
+        assert_one_blocking_call_from_callback("bool async completion", |data| {
+            invoke_bool_async_callback(probe_bool, false, CResult::success(), data);
+        });
+        assert_one_blocking_call_from_callback("record array async completion", |data| {
+            invoke_record_array_async_callback(
+                probe_records,
+                CRecordArray {
+                    records: ptr::null_mut(),
+                    len: 0,
+                },
+                CResult::success(),
+                data,
+            );
+        });
+        assert_one_blocking_call_from_callback("Arrow batch async completion", |data| {
+            crate::arrow::invoke_batch_array_async_callback(
+                probe_batches,
+                Vec::new(),
+                CResult::success(),
+                data,
+            );
+        });
     }
 
     /// Close checks its handle first, with a pinned, non-retryable error, and

@@ -44,6 +44,8 @@ async fn build_avro_stream(
 /// Avro datums; the schema is retained across recreation. The stream is always
 /// Avro; `options->record_type` is ignored. See `CStreamAuth` for callback
 /// ownership. The SDK must remain valid throughout this call.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 ///
 /// Exported only when the library is built with the `avro` Cargo feature;
 /// define `ZEROBUS_AVRO` before including the header.
@@ -64,8 +66,11 @@ pub extern "C" fn zerobus_sdk_create_avro_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let (auth_owner, auth) =
-            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None, false) } {
                 Some(auth) => auth,
                 None => return ptr::null_mut(),
             };
@@ -135,7 +140,7 @@ pub extern "C" fn zerobus_sdk_create_avro_stream_with_auth_async(
         };
 
         let (auth_owner, auth) =
-            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None, false) } {
                 Some(auth) => auth,
                 None => return false,
             };

@@ -163,7 +163,10 @@ impl StreamAuthOwner {
         }
     }
 
-    unsafe fn prepare_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
+    unsafe fn prepare_auth(
+        &mut self,
+        mux_headers_callback: bool,
+    ) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
         let string = |ptr: *const c_char, null_message: &str| {
@@ -178,11 +181,16 @@ impl StreamAuthOwner {
                 let callback = auth.headers_callback.ok_or_else(|| null(
                     "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER",
                 ))?;
-                let provider = CallbackHeadersProvider::new(
-                    callback,
-                    auth.user_data,
-                    self.0.free_user_data.take(),
-                );
+                let free_user_data = self.0.free_user_data.take();
+                let provider = if mux_headers_callback {
+                    CallbackHeadersProvider::new_for_multiplexed(
+                        callback,
+                        auth.user_data,
+                        free_user_data,
+                    )
+                } else {
+                    CallbackHeadersProvider::new(callback, auth.user_data, free_user_data)
+                };
                 Ok(StreamCreateAuth::HeadersProvider {
                     headers_provider: Arc::new(provider),
                 })
@@ -248,6 +256,7 @@ pub(crate) unsafe fn begin_stream_auth(
     auth_is_null: bool,
     result: *mut CResult,
     reject: impl FnOnce(&CStreamAuth) -> Option<&'static str>,
+    mux_headers_callback: bool,
 ) -> Option<(StreamAuthOwner, StreamCreateAuth)> {
     let mut owner = match auth {
         Ok(auth) => auth,
@@ -260,7 +269,7 @@ pub(crate) unsafe fn begin_stream_auth(
         write_invalid_argument(result, msg, false);
         return None;
     }
-    match owner.prepare_auth() {
+    match owner.prepare_auth(mux_headers_callback) {
         Ok(auth) => Some((owner, auth)),
         Err(err) => {
             write_result(result, err);
@@ -358,6 +367,7 @@ pub(crate) fn invoke_offset_async_callback(
     let callback_result_ptr = &callback_result as *const CResult;
 
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _scope = FfiCallbackScope::enter();
         callback(offset, callback_result_ptr, user_data)
     }))
     .is_err()
@@ -385,6 +395,7 @@ pub(crate) fn invoke_bool_async_callback(
     let callback_result_ptr = &callback_result as *const CResult;
 
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _scope = FfiCallbackScope::enter();
         callback(value, callback_result_ptr, user_data)
     }))
     .is_err()
@@ -413,6 +424,7 @@ pub(crate) fn invoke_record_array_async_callback(
     let callback_records = ManuallyDrop::new(records);
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        let _scope = FfiCallbackScope::enter();
         callback(
             ptr::read(&*callback_records),
             callback_result_ptr,
@@ -475,6 +487,8 @@ pub(crate) fn encoded_records_to_c_array(
 
 /// Create a stream with OAuth authentication
 /// descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream(
     sdk: *mut CZerobusSdk,
@@ -487,6 +501,9 @@ pub extern "C" fn zerobus_sdk_create_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -670,6 +687,8 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// `options` and pass a null descriptor. See `CStreamAuth` for ownership.
 /// The SDK handle must be valid during this call; free must not race it.
 /// Non-null input pointers must be valid.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     sdk: *mut CZerobusSdk,
@@ -683,8 +702,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let (auth_owner, auth) =
-            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None, false) } {
                 Some(auth) => auth,
                 None => return ptr::null_mut(),
             };
@@ -760,7 +782,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
         };
 
         let (auth_owner, auth) =
-            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None, false) } {
                 Some(auth) => auth,
                 None => return false,
             };
@@ -865,6 +887,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
 /// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
 /// writable `CResult` whose `error_message` is NULL (for example
 /// `CResult r = { .struct_size = sizeof(CResult) };`).
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat(
@@ -877,6 +901,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1090,6 +1117,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -1124,6 +1153,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
             user_data,
             free_user_data,
         ));
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
@@ -1350,6 +1382,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -1375,6 +1409,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
@@ -1435,6 +1472,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
 /// not free the handle while this call is starting.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream(
     sdk: *mut CZerobusSdk,
@@ -1442,6 +1481,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -3042,6 +3084,8 @@ unsafe fn read_arrow_create_inputs(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_arrow_stream_free`.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     sdk: *mut CZerobusSdk,
@@ -3055,8 +3099,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let Some((auth_owner, auth)) =
-            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth) })
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth, false) })
         else {
             return ptr::null_mut();
         };
@@ -3097,9 +3144,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
 /// necessarily durable. On success the caller owns the new stream and frees it with
 /// `zerobus_arrow_stream_free`. `result` and its error message are valid only
 /// during the callback. The callback runs on an SDK runtime thread and must not
-/// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
-/// recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
-/// another thread.
+/// unwind. Synchronous stream creates and recreates, and blocking mux calls,
+/// fail with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in this callback. Other
+/// blocking FFI calls, such as flush, close, and wait, fail with
+/// `ZEROBUS_ERROR_PANIC` on this runtime thread; hand that work to another thread.
 ///
 /// The callback must not be NULL. A NULL callback makes the async call return
 /// false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
@@ -3254,6 +3302,8 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
     sdk: *mut CZerobusSdk,
@@ -3261,6 +3311,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
     result: *mut CResult,
 ) -> *mut CArrowStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -3404,6 +3457,8 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
     sdk: *mut CZerobusSdk,
@@ -3411,6 +3466,9 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(
     result: *mut CResult,
 ) -> *mut CArrowStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -3570,7 +3628,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth_async(
         };
 
         let Some((auth_owner, auth)) =
-            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth) })
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_arrow_auth, false) })
         else {
             return false;
         };
