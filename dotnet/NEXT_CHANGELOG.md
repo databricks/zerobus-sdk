@@ -179,8 +179,13 @@
   several sub-streams to one table. IDs are opaque and may be negative.
   The API uses `TableProperties` and `StreamAuth`. Set
   `MultiplexedStreamOptions.AckCallback` to receive message IDs on ack or error.
-  Async mux calls are not yet available. `Dispose()` logs a close error through
-  `Trace` instead of throwing it; `Close()` still throws.
+  Every mux async method takes an optional `CancellationToken`; canceling stops
+  the wait, and the native call continues if it has started. Mux async creates and
+  ingests fault their returned task for bad arguments; disposed-state errors still
+  throw at the call. A mux stream's `Dispose()` waits for pending async stream calls
+  and logs a close error through `Trace` instead of throwing it; `Close()` still
+  throws. SDK `Dispose()` and `DisposeAsync()` do not wait for a pending async
+  create; the native SDK stays alive until it completes.
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
@@ -591,6 +596,10 @@
 - Added Beta `IAckCallback.OnAck` and `IAckCallback.OnError`, plus
   `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTime`.
+- Added `ZerobusSdk.CreateJsonMultiplexedStreamAsync` and
+  `CreateProtoMultiplexedStreamAsync` (Beta), which take the sync creates'
+  `TableProperties`, `StreamAuth`, stream count and optional options. Added async
+  forms of the multiplexed ingest, wait, flush and recovery methods (Beta).
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories, but not `CreateAvroStreamAsync`) and the
   non-Avro `RecreateStreamAsync` overloads, to

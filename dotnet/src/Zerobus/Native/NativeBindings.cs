@@ -394,6 +394,13 @@ internal delegate void HeadersProviderFreeCallback(IntPtr userData);
 internal delegate void CreateStreamAsyncCallback(IntPtr stream, IntPtr result, IntPtr userData);
 
 /// <summary>
+/// Callback for async multiplexed-stream creation.
+/// Matches: void (*CreateMultiplexedStreamAsyncCallback)(CZerobusMultiplexedStream* mux, const CResult* result, void* user_data)
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void CreateMultiplexedStreamAsyncCallback(IntPtr mux, IntPtr result, IntPtr userData);
+
+/// <summary>
 /// Callback for async offset-returning operations.
 /// Matches: void (*OffsetAsyncCallback)(int64_t offset, const CResult* result, void* user_data)
 /// </summary>

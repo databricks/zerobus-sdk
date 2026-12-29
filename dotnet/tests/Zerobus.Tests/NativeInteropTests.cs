@@ -620,6 +620,37 @@ public class NativeInteropTests
         }
     }
 
+    // The mux async calls pass their task in user_data; a schedule that throws frees that handle.
+    [Test]
+    public void MuxAsyncSchedule_MissingExport_FreesTaskHandle(
+        [Values("ingest_json_record", "ingest_proto_record", "ingest_json_records", "ingest_proto_records",
+            "wait_for_message_id", "flush", "get_unacked_records")] string operation)
+    {
+        var freed = new List<bool>();
+        try
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException();
+            NativeInterop.AfterScheduleThrewForTest = handle => freed.Add(!handle.IsAllocated);
+            var ex = Assert.Throws<ZerobusException>(() => _ = operation switch
+            {
+                "ingest_json_record" => NativeInterop.MultiplexedIngestJsonRecordAsync(IntPtr.Zero, "{}"),
+                "ingest_proto_record" => NativeInterop.MultiplexedIngestProtoRecordAsync(IntPtr.Zero, [1]),
+                "ingest_json_records" => NativeInterop.MultiplexedIngestJsonRecordsAsync(IntPtr.Zero, ["{}"]),
+                "ingest_proto_records" => NativeInterop.MultiplexedIngestProtoRecordsAsync(IntPtr.Zero, [[1]]),
+                "wait_for_message_id" => NativeInterop.MultiplexedWaitForMessageIdAsync(IntPtr.Zero, 0),
+                "flush" => NativeInterop.MultiplexedFlushAsync(IntPtr.Zero),
+                _ => (Task)NativeInterop.MultiplexedGetUnackedRecordsAsync(IntPtr.Zero),
+            });
+            Assert.That(ex!.Message, Does.Contain($"does not export zerobus_multiplexed_stream_{operation}_async:"));
+            Assert.That(freed, Is.EqualTo(new[] { true }));
+        }
+        finally
+        {
+            NativeInterop.BeforeAsyncScheduleForTest = null;
+            NativeInterop.AfterScheduleThrewForTest = null;
+        }
+    }
+
     [Test]
     public void HeadersProviderCreateAsync_MissingExport_FreesProviderHandle()
     {

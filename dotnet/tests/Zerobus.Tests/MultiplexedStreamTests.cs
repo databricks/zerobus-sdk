@@ -214,6 +214,63 @@ public class MultiplexedStreamTests
         }
     }
 
+    // A second Dispose that joins a rejected Dispose does not return while the stream
+    // is open: it disposes again and closes the stream.
+    [Test]
+    public void Dispose_JoinedRejectedDispose_RetriesAndCloses()
+    {
+        using var closeEntered = new ManualResetEventSlim();
+        using var releaseClose = new ManualResetEventSlim();
+        var closes = 0;
+        var freed = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            if (Interlocked.Increment(ref closes) > 1) return new CResult { Success = true };
+            closeEntered.Set();
+            releaseClose.Wait(TimeSpan.FromSeconds(120));
+            return new CResult { Success = false, ErrorCode = (int)ZerobusErrorCode.BlockingInAckCallback };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freed);
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        try
+        {
+            var first = Task.Run(() => Assert.Throws<ZerobusException>(stream.Dispose));
+            Assert.That(closeEntered.Wait(TimeSpan.FromSeconds(120)), Is.True);
+            Exception? secondError = null;
+            var second = new Thread(() =>
+            {
+                try { stream.Dispose(); }
+                catch (Exception e) { secondError = e; }
+            });
+            second.Start();
+            // The second Dispose blocks only in its join on the first one.
+            Assert.That(SpinWait.SpinUntil(
+                () => second.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(120)), Is.True);
+            releaseClose.Set();
+
+            Assert.That(first.Wait(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.That(first.Result!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(second.Join(TimeSpan.FromSeconds(120)), Is.True);
+            Assert.Multiple(() =>
+            {
+                Assert.That(secondError, Is.Null);
+                Assert.That(closes, Is.EqualTo(2));
+                Assert.That(freed, Is.EqualTo(1));
+                Assert.That(() => stream.IsClosed(), Throws.InstanceOf<ObjectDisposedException>());
+            });
+        }
+        finally
+        {
+            releaseClose.Set();
+            NativeInterop.MultiplexedCloseForTest = null;
+            NativeInterop.MultiplexedIsClosedForTest = null;
+            NativeInterop.MultiplexedFreeForTest = null;
+        }
+    }
+
     // A dispose whose native close reports BlockingInAckCallback is undone: the
     // exception escapes, the handle is not freed, and a later dispose closes once.
     [Test]
@@ -247,6 +304,40 @@ public class MultiplexedStreamTests
             NativeInterop.MultiplexedIsClosedForTest = null;
             NativeInterop.MultiplexedFreeForTest = null;
         }
+    }
+
+    // A missing async export faults the returned task, like on the ordinary
+    // streams; it does not throw at the call.
+    [Test]
+    public void MissingAsyncExport_FaultsReturnedTask()
+    {
+        NativeInterop.BeforeAsyncScheduleForTest = () => throw new EntryPointNotFoundException("missing");
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => new CResult { StructSize = CResult.Create().StructSize, Success = true };
+        NativeInterop.MultiplexedFreeForTest = _ => { };
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        try
+        {
+            var flush = stream.FlushAsync(CancellationToken.None);
+            var ex = Assert.ThrowsAsync<ZerobusException>(() => flush.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.That(ex!.Message, Does.Contain("does not export zerobus_multiplexed_stream_flush_async:")
+                .And.Contain($"async multiplexed flush needs zerobus-ffi {NativeMethods.RequiredFfiVersion} or later"));
+            Assert.That(ex.InnerException, Is.TypeOf<EntryPointNotFoundException>());
+        }
+        finally
+        {
+            stream.Dispose();
+            NativeInterop.BeforeAsyncScheduleForTest = null;
+            ClearMuxHooks();
+        }
+    }
+
+    private static void ClearMuxHooks()
+    {
+        NativeInterop.MultiplexedIsClosedForTest = null;
+        NativeInterop.MultiplexedCloseForTest = null;
+        NativeInterop.MultiplexedFreeForTest = null;
     }
 
     private sealed class CountingHeadersProvider : IHeadersProvider
