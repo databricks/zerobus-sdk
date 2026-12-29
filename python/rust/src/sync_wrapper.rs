@@ -22,6 +22,8 @@ use crate::common::{
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
 
+/// A Tokio runtime that is shut down in the background on its last drop, never joined:
+/// a joining drop panics on a runtime worker and can hang waiting for the GIL.
 pub(crate) struct OwnedRuntime(Option<Runtime>);
 
 impl Deref for OwnedRuntime {

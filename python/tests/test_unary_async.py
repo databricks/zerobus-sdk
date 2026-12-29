@@ -324,9 +324,11 @@ async def test_federated_client_owner_cycle_is_collected():
     assert isinstance(owner.client._inner, core.aio.UnaryClient)
     del owner
     # The async runtime may drop its reference to the create result off the GIL,
-    # which defers the decref; poll with a bound until the cycle is collectable.
+    # which defers the decref until a thread next enters PyO3; poll with a bound
+    # until the cycle is collectable.
     for _ in range(500):
         await asyncio.sleep(0.01)
+        core.StreamConfigurationOptions()  # entering PyO3 applies queued decrefs
         gc.collect()
         if ref() is None:
             break
@@ -342,6 +344,7 @@ async def test_headers_provider_client_cycle_is_collected():
     # As above: the decref of the create result can be deferred.
     for _ in range(500):
         await asyncio.sleep(0.01)
+        core.StreamConfigurationOptions()  # entering PyO3 applies queued decrefs
         gc.collect()
         if ref() is None:
             break
