@@ -20,7 +20,17 @@
 
 ### Breaking Changes
 
+- Stream creation now waits for the first open, bounded by the caller context.
+  Without a context deadline, the default retry budget allows five 15-second
+  attempts and four backoffs of less than 4 seconds each, or less than 91
+  seconds excluding scheduling and cleanup. A credential-refresh retry shares
+  this budget. A server `RetryInfo` delay can make the wait longer. Pass
+  `WithAsyncOpen()` to restore the old background-open behavior.
+
 ### Deprecations
+
+- Deprecate `WithWaitForReady`; waiting is now the default. It will be removed
+  in a later major release.
 
 - Deprecate `CreateStream`, `CreateStreamWithProvider` and
   `CreateStreamWithPersonalAccessToken`; use `CreateStreamWithAuth` with
@@ -29,6 +39,8 @@
   `Headers`. They will be removed in a later major release.
 
 ### API Changes
+
+- Add `WithAsyncOpen` to open streams in the background.
 
 - Add `Auth`, created with `OAuth`, `Headers` or `PersonalAccessToken`
   (`zerobus_pat` build tag), and `CreateStreamWithAuth` and

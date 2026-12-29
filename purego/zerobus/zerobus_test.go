@@ -90,8 +90,8 @@ func TestResolveStreamConfigDefaults(t *testing.T) {
 	if recovery != zerobus.RecoveryEnabled {
 		t.Errorf("default recovery = %v, want RecoveryEnabled", recovery)
 	}
-	if waitReady {
-		t.Error("default waitReady = true, want false")
+	if !waitReady {
+		t.Error("default waitReady = false, want true")
 	}
 }
 
@@ -1455,7 +1455,7 @@ func TestCreateStreamTokenCacheOptions(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
-			// Flushing each stream completes the background open and token lookup.
+			// Each stream uses the shared token cache.
 			for i := 0; i < 2; i++ {
 				st, err := sdk.CreateStream(ctx, "main.sales.orders", "client-id", "client-secret", zerobus.WithJSON())
 				if err != nil {
@@ -1609,7 +1609,7 @@ func TestFlushReportsTerminalFailureWithNoRecords(t *testing.T) {
 	// stream terminal after the first attempt instead of retrying.
 	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
 		zerobus.NewStaticHeadersProvider(nil), zerobus.WithJSON(),
-		zerobus.WithRecovery(zerobus.RecoveryDisabled))
+		zerobus.WithRecovery(zerobus.RecoveryDisabled), zerobus.WithAsyncOpen())
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
@@ -1669,7 +1669,7 @@ func TestCreateStreamAsyncPropagatesValuesButDetachesCancellation(t *testing.T) 
 	provider := newContextProbeProvider(key)
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key, "trace-value"))
 	st, err := sdk.CreateStreamWithProvider(
-		ctx, "main.sales.orders", provider, zerobus.WithJSON(),
+		ctx, "main.sales.orders", provider, zerobus.WithJSON(), zerobus.WithAsyncOpen(),
 	)
 	if err != nil {
 		cancel()
@@ -1760,7 +1760,7 @@ func TestCreateStreamWaitForReadyContextCancelsHandshake(t *testing.T) {
 	}
 }
 
-func TestCreateStreamWithProviderWaitForReadySucceeds(t *testing.T) {
+func TestCreateStreamWithProviderDefaultWaitSucceeds(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-ready"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	defer sdk.Close()
@@ -1768,11 +1768,11 @@ func TestCreateStreamWithProviderWaitForReadySucceeds(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st, err := sdk.CreateStreamWithProvider(
-		ctx, "main.sales.orders", provider, zerobus.WithJSON(), zerobus.WithWaitForReady(),
+		ctx, "main.sales.orders", provider, zerobus.WithJSON(),
 	)
 	if err != nil {
 		cancel()
-		t.Fatalf("CreateStreamWithProvider(WithWaitForReady): %v", err)
+		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
 	defer st.Close()
 	if got := st.ServerID(); got == "" {

@@ -156,14 +156,14 @@ non-retryable error (`Retryable(err)` reports `false`). The SDK does not retry
 that failure, not even with the one-shot credential-refresh retry available to
 other streams when their first-open budget permits it, because a PAT cannot be
 refreshed. Only the SDK's own PAT provider skips that retry; a provider you
-implement keeps it, with or without the tag. With `WithWaitForReady()`, the
-rejection at creation is returned by `CreateStreamWithAuth`; otherwise, and
-during recovery, it surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+implement keeps it, with or without the tag. `CreateStreamWithAuth` returns a
+rejection at creation. With `WithAsyncOpen()`, or during recovery, it surfaces
+on `Flush`, `WaitForOffset`, or the ack callbacks.
 
 ```go
 token := os.Getenv("DATABRICKS_TOKEN")
 stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
-    zerobus.PersonalAccessToken(token), zerobus.WithJSON(), zerobus.WithWaitForReady())
+    zerobus.PersonalAccessToken(token), zerobus.WithJSON())
 if err != nil {
     log.Fatal(err)
 }
@@ -188,17 +188,23 @@ See `examples/json/pat/main.go` for a complete example; run it with
 
 ## Stream open
 
-By default, stream open is asynchronous: `CreateStreamWithAuth` returns after
-argument validation while first-open runs in the background, and terminal open
-failures surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the
-creation context propagate to the connection and later reconnects, but
-cancellation and deadlines are detached because first-open outlives the call.
-
-Pass `WithWaitForReady()` to make `CreateStreamWithAuth` block until first-open
-succeeds or fails. In this mode, the creation context directly bounds token
-resolution, handshake, retry backoff, and every attempt before success.
-Cancellation is detached after the first successful open, so it does not
+By default, `CreateStreamWithAuth` waits until the first open succeeds or fails.
+The creation context bounds token resolution, handshake, retry backoff, and
+attempts before success. After the first open, context cancellation does not
 terminate the live stream.
+
+Without a context deadline, the default retry budget permits five 15-second
+attempts and four backoffs of less than 4 seconds each. That is less than 91
+seconds in total, excluding scheduling and cleanup. A credential-refresh retry
+uses the same budget. A server `RetryInfo` delay can make the wait longer. Set a
+context deadline to bound the wait. Custom headers providers must respect their
+context.
+
+Pass `WithAsyncOpen()` to return after argument validation and open the stream
+in the background. Context values propagate to the connection and later
+reconnects, but cancellation and deadlines are detached. Terminal open
+failures can surface on ingest, `Flush`, `WaitForOffset`, or an ack callback
+for queued records.
 
 ## OAuth tokens for other clients
 
@@ -402,7 +408,6 @@ stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
     zerobus.OAuth(clientID, clientSecret),
     zerobus.WithJSON(),
     zerobus.WithCreateRetries(0), // no first-open retries; reconnects unaffected
-    zerobus.WithWaitForReady(),   // return the first-open result from CreateStreamWithAuth
 )
 ```
 
@@ -413,7 +418,7 @@ Both apply even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
 before its one retry.
 
-Without `WithWaitForReady()`, the first open runs asynchronously and its failure
+With `WithAsyncOpen()`, the first open runs asynchronously and its failure
 is not returned by `CreateStreamWithAuth`. Once the stream has failed, it can
 surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
 the ack callback for queued records. A `Flush` with no queued records can

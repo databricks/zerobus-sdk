@@ -236,9 +236,15 @@ func (s *SDK) Close() error {
 }
 
 // CreateStreamWithAuth opens an ingestion stream for tableName. By default it
-// returns quickly and first-open runs in the background. Use WithWaitForReady
-// to block until first-open succeeds or fails. Auth and its credentials must be
-// valid, or this method returns a non-retryable *Error.
+// waits for the first open to succeed or fail, bounded by ctx. After success,
+// cancellation of ctx does not close the stream. Use WithAsyncOpen to return
+// before the first open completes. Invalid auth returns a non-retryable *Error.
+//
+// Without a ctx deadline, the default retry budget permits five 15-second open
+// attempts and four backoffs of less than 4 seconds each: less than 91 seconds
+// in total, excluding scheduling and cleanup. A credential-refresh retry uses
+// the same budget. A server RetryInfo delay can make the wait longer; set a ctx
+// deadline to bound it. Custom headers providers must respect their context.
 func (s *SDK) CreateStreamWithAuth(ctx context.Context, tableName string, auth Auth, opts ...StreamOption) (*Stream, error) {
 	return s.createStreamWithAuth(ctx, "CreateStreamWithAuth", tableName, auth, opts...)
 }

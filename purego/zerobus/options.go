@@ -164,6 +164,7 @@ type streamConfig struct {
 func defaultStreamConfig() streamConfig {
 	return streamConfig{
 		recordType: zerobuspb.RecordType_PROTO,
+		waitReady:  true,
 		cfg:        stream.DefaultConfig(),
 	}
 }
@@ -192,27 +193,29 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
-// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
-// stream open to succeed (or fail terminally) before returning. The creation
-// context directly bounds token resolution, handshake, retry backoff, and every
-// attempt before first-open succeeds. Its cancellation is detached after
-// success, so it does not own the live stream.
+// WithWaitForReady waits for the first stream open. If used with WithAsyncOpen,
+// the last option passed wins.
 //
-// Without this option, stream open remains asynchronous: context values
-// propagate to the stream, but cancellation and deadlines are detached because
-// first-open outlives the CreateStream call. Failures surface on the first
-// Flush, WaitForOffset, or ack callback.
+// Deprecated: waiting is the default; use WithAsyncOpen to opt out.
 func WithWaitForReady() StreamOption {
 	return func(c *streamConfig) { c.waitReady = true }
+}
+
+// WithAsyncOpen opens the stream in the background after argument validation.
+// Context values propagate, but cancellation and deadlines are detached.
+// Terminal open failures can surface on ingest, Flush, WaitForOffset, or an ack
+// callback for queued records. If used with WithWaitForReady, the last option
+// passed wins.
+func WithAsyncOpen() StreamOption {
+	return func(c *streamConfig) { c.waitReady = false }
 }
 
 // WithRecovery sets whether the stream reconnects after a recoverable failure.
 // Recovery is enabled by default. Recovery governs reconnects after a stream
 // was established and, when WithCreateRetries is not set, the retries of the
 // first open: with recovery disabled and no explicit WithCreateRetries, a
-// failed first open is not retried. Use WithWaitForReady to report that failure
-// from CreateStream; otherwise it surfaces asynchronously.
+// failed first open is not retried. That failure is returned by stream creation
+// unless WithAsyncOpen is used.
 func WithRecovery(r RecoverySetting) StreamOption {
 	return func(c *streamConfig) { c.cfg.Recovery = r }
 }
@@ -264,10 +267,9 @@ func WithRecoveryRetries(n int) StreamOption {
 // bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
 // the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
 //
-// With WithWaitForReady, CreateStream returns a terminal first-open error.
-// Otherwise first-open runs asynchronously; after a failure it can surface on
-// an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
-// records.
+// By default, stream creation returns a terminal first-open error. With
+// WithAsyncOpen, it can surface on an ingest call, Flush, or WaitForOffset, or
+// via the ack callback for queued records.
 func WithCreateRetries(n int) StreamOption {
 	return func(c *streamConfig) {
 		if n < 0 {
