@@ -83,7 +83,11 @@ declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusS
  */
 export interface ZerobusSdkError extends Error {
   isRetryable?: boolean
-  /** Set for argument errors, for example `StringExpected` when an argument is not a string. */
+  /**
+   * The status of an error from the native binding, for example `StringExpected` for a
+   * non-string argument or `GenericFailure`. Errors that the JavaScript layer creates may not
+   * set it.
+   */
   code?: string
 }
 

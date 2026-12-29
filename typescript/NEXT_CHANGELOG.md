@@ -66,14 +66,20 @@
   reject with a generic panic error.
 - A non-string `clientId` or `clientSecret` passed to `createStream`, `createArrowStream`, or
   `getToken` now fails with `clientId must be a string` or `clientSecret must be a string` and
-  code `StringExpected`. The error does not echo the invalid value. Unary OAuth credentials now
-  use the same code and message for non-string values, with the `auth.oauth.` field prefix. Before,
-  they returned `GenericFailure` with `<name> must be a non-empty string`; empty strings keep that
-  error. Update any checks for the old non-string error.
-  ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+  code `StringExpected`. The error does not echo the invalid value. Before, these calls rejected
+  with the binding's `Failed to convert JavaScript value ... into rust type String` error, which
+  printed the value. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+- Behavior change (no API change): a non-string `auth.oauth.clientId` or `auth.oauth.clientSecret`
+  passed to `createUnaryClient` now fails with code `StringExpected` and
+  `auth.oauth.clientId must be a string` or `auth.oauth.clientSecret must be a string`. Before, it
+  failed with `GenericFailure` and `<name> must be a non-empty string`. An empty string keeps
+  that error. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+
+  Migration: check for code `StringExpected` instead of the old `GenericFailure` text.
+
 - Stream ingest calls now ingest JSON records with a non-function `constructor` field or a null
-  prototype as JSON. Before, the ingest calls rejected such a record with `Expect value to be Function`.
-  ([#1393](https://github.com/databricks/zerobus-sdk/issues/1393))
+  prototype as JSON. Before, the ingest calls rejected such a record with
+  `Expect value to be Function`. ([#1393](https://github.com/databricks/zerobus-sdk/issues/1393))
 
 ### Documentation
 
