@@ -3,8 +3,11 @@ package transport_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
@@ -33,10 +37,12 @@ type observed struct {
 	authCount      int
 	// userMD is an unrelated caller-set metadata value, used to assert stream
 	// setup preserves metadata it does not own.
-	userMD string
+	userMD   string
+	binaryMD []string
 }
 
 const mdUserKey = "x-user-key"
+const mdBinaryKey = "x-test-bin"
 
 // fakeServer is an in-memory ZerobusServer that completes the create-stream
 // handshake with a fixed stream ID, then echoes each ingest record back as a
@@ -82,6 +88,7 @@ func (f *fakeServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		tableNameCount: len(md.Get("x-databricks-zerobus-table-name")),
 		authCount:      len(md.Get("authorization")),
 		userMD:         firstMD(md, mdUserKey),
+		binaryMD:       md.Get(mdBinaryKey),
 	}
 
 	if f.hangHandshake {
@@ -142,6 +149,12 @@ func (f *fakeServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 			return err
 		}
 	}
+}
+
+func (f *fakeServer) InsertRecords(ctx context.Context, _ *zerobuspb.InsertRecordsRequest) (*zerobuspb.InsertRecordsResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	f.seen <- observed{binaryMD: md.Get(mdBinaryKey)}
+	return &zerobuspb.InsertRecordsResponse{}, nil
 }
 
 type stubHeadersProvider struct {
@@ -300,6 +313,81 @@ func TestOpenSendsAuthValueVerbatim(t *testing.T) {
 	}
 }
 
+func TestBinaryProviderHeadersReachServer(t *testing.T) {
+	cases := []struct {
+		name, encoded, want string
+	}{
+		{"standard", "AQID", "\x01\x02\x03"},
+		{"padded", "AQI=", "\x01\x02"},
+		{"unpadded", "AQI", "\x01\x02"},
+		{"empty", "", ""},
+		{"binary whitespace", " IAo= ", " \n"},
+		{"non-ASCII bytes", "/wA=", "\xff\x00"},
+	}
+	for _, tc := range cases {
+		for _, method := range []string{"stream", "unary"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				srv := &fakeServer{streamID: "s", seen: make(chan observed, 1)}
+				conn := dialFake(t, srv)
+				provider := &stubHeadersProvider{headers: map[string]string{" X-Test-Bin ": tc.encoded}}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if method == "stream" {
+					s, err := conn.Open(ctx, transport.StreamParams{TableName: "c.s.t", RecordType: zerobuspb.RecordType_JSON, HeadersProvider: provider})
+					if err != nil {
+						t.Fatalf("Open: %v", err)
+					}
+					defer s.Close()
+				} else if err := conn.InsertRecords(ctx, "c.s.t", provider, []byte("[{}]"), time.Second); err != nil {
+					t.Fatalf("InsertRecords: %v", err)
+				}
+				if got := (<-srv.seen).binaryMD; !reflect.DeepEqual(got, []string{tc.want}) {
+					t.Fatalf("server metadata = %q, want %q", got, []string{tc.want})
+				}
+				if got := provider.headers[" X-Test-Bin "]; got != tc.encoded {
+					t.Fatal("provider headers were changed")
+				}
+			})
+		}
+	}
+}
+
+func TestBinaryProviderHeadersRejectInvalidBase64(t *testing.T) {
+	for _, value := range []string{"secret!", "AQ=", "AQ\nID", "_w==", "AB==", "é"} {
+		for _, method := range []string{"stream", "unary"} {
+			t.Run(fmt.Sprintf("%q/%s", value, method), func(t *testing.T) {
+				srv := &fakeServer{streamID: "s", seen: make(chan observed, 1)}
+				conn := dialFake(t, srv)
+				provider := &stubHeadersProvider{headers: map[string]string{mdBinaryKey: value}}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				started := false
+				var err error
+				if method == "stream" {
+					_, err = conn.Open(ctx, transport.StreamParams{TableName: "c.s.t", RecordType: zerobuspb.RecordType_JSON, HeadersProvider: provider, OnRPCStart: func() { started = true }})
+				} else {
+					err = conn.InsertRecords(ctx, "c.s.t", provider, []byte("[{}]"), time.Second)
+				}
+				const want = `transport: open "c.s.t": header "x-test-bin" is not valid base64`
+				if err == nil || err.Error() != want || strings.Contains(err.Error(), value) {
+					t.Fatalf("error = %v, want %q without the value", err, want)
+				}
+				if stream.IsRetryable(err) {
+					t.Fatal("invalid base64 error is retryable")
+				}
+				if started {
+					t.Fatal("stream RPC started for invalid headers")
+				}
+				select {
+				case <-srv.seen:
+					t.Fatal("server received a call with invalid headers")
+				default:
+				}
+			})
+		}
+	}
+}
+
 func TestOpenRejectsInvalidHeaders(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -324,6 +412,10 @@ func TestOpenRejectsInvalidHeaders(t *testing.T) {
 		{
 			name:    "authorization with non-ASCII value",
 			headers: map[string]string{"authorization": "Bearer tøken"},
+		},
+		{
+			name:    "custom header with non-ASCII value",
+			headers: map[string]string{mdUserKey: "tøken"},
 		},
 		{
 			name:    "custom header key with space",
@@ -361,6 +453,9 @@ func TestOpenRejectsInvalidHeaders(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatal("Open with invalid provider header: got nil error, want rejection")
+			}
+			if tc.name == "custom header with non-ASCII value" && err.Error() != `transport: open "c.s.t": header "x-user-key" contains invalid value characters` {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

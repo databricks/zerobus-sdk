@@ -107,6 +107,9 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
+For keys ending in `-bin`, provide standard base64 values, padded or unpadded.
+The SDK trims and decodes them before sending. Invalid base64 fails the call
+without retry.
 
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
