@@ -11,11 +11,14 @@ because caching bugs show up only in counts, never as errors.
 
 import asyncio
 import base64
+import gc
 import json
 import socket
+import sys
 import threading
 import time
 import urllib.parse
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -181,6 +184,50 @@ def test_exchange_request(sdk, endpoint, client_id):
     assert supplier.calls == 1
     assert len(endpoint.requests) == 1
     assert_exchange(endpoint.requests[0], idp_jwt("wire"), client_id)
+
+
+def test_gc_drops_sync_sdk_during_supplier_without_runtime_panic(sdk, endpoint):
+    class Sentinel:
+        pass
+
+    def make_cycle():
+        other_sdk = ZerobusSdk(host=refused_url(), unity_catalog_url=endpoint.url)
+        sentinel = Sentinel()
+        cycle = [other_sdk, sentinel]
+        cycle.append(cycle)
+        return weakref.ref(other_sdk), weakref.ref(sentinel)
+
+    calls = []
+    unraisable = []
+    gc_was_enabled = gc.isenabled()
+    original_hook = sys.unraisablehook
+    gc.disable()
+    try:
+        sdk_ref, sentinel_ref = make_cycle()
+        assert sdk_ref() is not None and sentinel_ref() is not None
+
+        def record_unraisable(event):
+            unraisable.append((event.exc_type.__name__, str(event.exc_value)))
+
+        def supplier():
+            calls.append(None)
+            gc.collect()
+            return idp_jwt("gc")
+
+        sys.unraisablehook = record_unraisable
+        create(sdk, FederatedToken(idp_token_supplier=supplier))
+    finally:
+        sys.unraisablehook = original_hook
+        if gc_was_enabled:
+            gc.enable()
+
+    assert calls == [None]
+    assert sdk_ref() is None and sentinel_ref() is None
+    assert not [
+        event for event in unraisable if event[0] == "PanicException" or "Cannot drop a runtime" in event[1]
+    ], unraisable
+    assert len(endpoint.requests) == 1
+    assert_exchange(endpoint.requests[0], idp_jwt("gc"), None)
 
 
 def test_one_token_shares_one_exchange(sdk, endpoint):

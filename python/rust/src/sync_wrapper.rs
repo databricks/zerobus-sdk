@@ -34,7 +34,8 @@ impl Deref for OwnedRuntime {
 
 impl Drop for OwnedRuntime {
     fn drop(&mut self) {
-        // A worker may be waiting for the GIL held by the thread dropping the runtime.
+        // A joining drop panics on a runtime worker (e.g. GC during a supplier call).
+        // It can also hang if a worker is waiting for the GIL held by this thread.
         if let Some(runtime) = self.0.take() {
             runtime.shutdown_background();
         }

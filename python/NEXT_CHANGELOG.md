@@ -17,9 +17,11 @@
 - A `StreamConfigurationOptions` object and its acknowledgment callback are now
   freed by the garbage collector when the callback keeps a reference to the options
   ([#1543](https://github.com/databricks/zerobus-sdk/issues/1543)).
-- Dropping the last reference to a sync stream or SDK no longer waits for the SDK's
-  background threads, so it can't hang when a background reconnect waits for the
-  Python GIL ([#1534](https://github.com/databricks/zerobus-sdk/issues/1534)).
+- Dropping the last reference to a sync stream or SDK no longer waits for background
+  threads, so it cannot hang when a reconnect waits for the Python GIL. Collecting a sync
+  SDK during a supplier or headers-provider call also no longer panics with
+  `Cannot drop a runtime in a context where blocking is not allowed`
+  ([#1534](https://github.com/databricks/zerobus-sdk/issues/1534)).
 
 ### Documentation
 
