@@ -1872,6 +1872,41 @@ func TestSDKCloseTerminatesOpenStreams(t *testing.T) {
 	}
 }
 
+// SDK.Close terminates its streams without a flush. A Flush still waiting then
+// fails, and its error must be temporary: the records are not lost,
+// GetUnackedBatches returns them and OnError reports them as temporary.
+func TestSDKCloseFailsWaitingFlushAsRetryable(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close-flush", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+	// The flush timeout is 5 minutes, so only SDK.Close can end this Flush.
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- st.Flush() }()
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("SDK.Close: %v", err)
+	}
+	select {
+	case err := <-flushDone:
+		if err == nil || !zerobus.Retryable(err) {
+			t.Fatalf("Flush = %v, want a retryable error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Flush still waiting after SDK.Close")
+	}
+	batches, err := st.GetUnackedBatches()
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("GetUnackedBatches = (%d batches, %v), want 1 batch", len(batches), err)
+	}
+}
+
 func TestStreamCloseDeregistersFromSDK(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-deregister"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")

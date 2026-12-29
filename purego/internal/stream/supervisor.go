@@ -230,10 +230,12 @@ superviseLoop:
 		failedAttempts++
 	}
 
-	// Terminal failure path.
+	// Terminal failure path. Publish the error before waking the waiters: a
+	// waiter whose flush timeout runs out once woken must find the stream
+	// failure, not report a retryable timeout for a failed stream.
+	cs.setTerminalErr(err)
 	cs.signalReady(err)
 	cs.wm.fail(err)
-	cs.setTerminalErr(err)
 
 	if cs.dispatcher != nil {
 		// Retain records and queue one callback range.
@@ -270,8 +272,9 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 //  2. an error that reports IsRetryable() decides by its result. The SDK's own
 //     temporary errors report true: an open that ran out of its time budget, a
 //     flush or WaitForOffset timeout, no acknowledgment within the lack-of-ack
-//     timeout, a clean close by the server, a server-requested pause and a
-//     failed redial. So do a token endpoint failure that is 408, 429 or 5xx and
+//     timeout, a clean close by the server, a server-requested pause, a failed
+//     redial and a wait that a stream close ended before the offset was
+//     acknowledged. So do a token endpoint failure that is 408, 429 or 5xx and
 //     a headers provider error that says so.
 //  3. a cancel or deadline of the caller's context is permanent. This runs
 //     before the next checks because a context error satisfies net.Error, and
@@ -288,8 +291,8 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 // Everything else is permanent. This covers an invalid header from the headers
 // provider, ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type,
 // an unusable or over-large acknowledgment from the server, a closed stream
-// (errClosed, errWatermarkClosed, ErrStreamStillActive) and any error that
-// carries no classification.
+// (errClosed, ErrStreamStillActive) and any error that carries no
+// classification.
 func isRetryable(err error) bool {
 	if err == nil {
 		return false

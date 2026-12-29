@@ -387,6 +387,9 @@ permanent:
   `WaitForOffset` or `Close` that ran out of the flush timeout. A flush timeout
   also matches `context.DeadlineExceeded`. A deadline or cancel of your own
   context does not count: it is permanent.
+- A `Flush` or `WaitForOffset` that `Close` or `SDK.Close` ended before its
+  records were acknowledged. The records are not lost: `GetUnackedBatches`
+  returns them.
 - A token endpoint failure with HTTP status 408, 429 or 5xx, or a dropped
   response. `GetToken` and `FetchProtoDescriptorFromUC` make one attempt; on
   such an error, `(*Error).RetryAfter()` gives the server's Retry-After wait

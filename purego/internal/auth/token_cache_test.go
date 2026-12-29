@@ -1199,13 +1199,19 @@ func dur(secs int) *time.Duration {
 // the "due for proactive refresh yet safe to fall back to" state; seeding it
 // explicitly avoids depending on TTL/buffer arithmetic that clamping changes.
 func seedRefreshable(c *tokenCache, clientID, secret, table, audience, value string) {
+	seedRefreshableFor(c, clientID, secret, table, audience, value, time.Hour)
+}
+
+// seedRefreshableFor is seedRefreshable with a token that expires after
+// lifetime.
+func seedRefreshableFor(c *tokenCache, clientID, secret, table, audience, value string, lifetime time.Duration) {
 	key := newTokenKey(clientID, secret, table, audience)
 	entry := c.slot(key)
 	now := time.Now()
 	entry.mu.Lock()
 	entry.cached = &cachedToken{
 		value:     value,
-		expiresAt: now.Add(time.Hour), // still valid
+		expiresAt: now.Add(lifetime), // still valid
 		refreshAt: now.Add(-time.Second),
 	}
 	entry.mu.Unlock()
@@ -1218,15 +1224,20 @@ func TestTokenCacheFailedRefreshDefersTheNextRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		err      error
+		lifetime time.Duration
+		// wantWait is the wait from the failed refresh; 0 means refreshAt is
+		// the token's expiry.
 		wantWait time.Duration
 	}{
 		// 5-minute buffer: half of the hour left, clamped to buffer/60.
-		{"server error", &TokenError{msg: "HTTP 503", retryable: true}, defaultRefreshBuffer / 60},
-		{"throttled with Retry-After", &TokenError{msg: "HTTP 429", retryable: true, retryAfter: 30 * time.Second}, 30 * time.Second},
+		{"server error", &TokenError{msg: "HTTP 503", retryable: true}, time.Hour, defaultRefreshBuffer / 60},
+		{"throttled with Retry-After", &TokenError{msg: "HTTP 429", retryable: true, retryAfter: 30 * time.Second}, time.Hour, 30 * time.Second},
+		// A hint longer than the token's validity waits only until expiry.
+		{"Retry-After past expiry", &TokenError{msg: "HTTP 429", retryable: true, retryAfter: 30 * time.Second}, 5 * time.Second, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newTokenCache()
-			seedRefreshable(c, "id", "secret", "c.s.t", "", "valid")
+			seedRefreshableFor(c, "id", "secret", "c.s.t", "", "valid", tc.lifetime)
 			var mints atomic.Int64
 			mint := func(_ context.Context, _ mintReason) (fetchedToken, error) {
 				mints.Add(1)
@@ -1243,8 +1254,14 @@ func TestTokenCacheFailedRefreshDefersTheNextRefresh(t *testing.T) {
 			}
 			entry := c.slot(newTokenKey("id", "secret", "c.s.t", ""))
 			entry.mu.Lock()
-			refreshAt := entry.cached.refreshAt
+			refreshAt, expiresAt := entry.cached.refreshAt, entry.cached.expiresAt
 			entry.mu.Unlock()
+			if tc.wantWait == 0 {
+				if !refreshAt.Equal(expiresAt) {
+					t.Fatalf("refreshAt = %v, want the expiry %v", refreshAt, expiresAt)
+				}
+				return
+			}
 			if lo, hi := before.Add(tc.wantWait), time.Now().Add(tc.wantWait); refreshAt.Before(lo) || refreshAt.After(hi) {
 				t.Fatalf("refreshAt = %v, want in [%v, %v]", refreshAt, lo, hi)
 			}

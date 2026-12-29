@@ -1246,6 +1246,14 @@ func TestCoreStreamLateAckAfterFailedSendKeepsTheSubmittedPrefix(t *testing.T) {
 	cfg.DrainTimeout = 2 * time.Second
 	cs := newCoreForTest(testParams(), cfg, opener, nil)
 	t.Cleanup(func() { cs.Terminate() })
+	// Set before the first Ingest, so the receiver's read of it happens after.
+	failedSendTaken := make(chan struct{})
+	var once sync.Once
+	cs.sendCompleted = func(err error) {
+		if err != nil {
+			once.Do(func() { close(failedSendTaken) })
+		}
+	}
 
 	if _, err := cs.Ingest(context.Background(), []byte(`{"sent":true}`)); err != nil {
 		t.Fatalf("first Ingest: %v", err)
@@ -1259,10 +1267,10 @@ func TestCoreStreamLateAckAfterFailedSendKeepsTheSubmittedPrefix(t *testing.T) {
 	waitCondition(t, func() bool { return len(first.sends) == 1 }, time.Second)
 	// gRPC reports a server abort to Send as io.EOF.
 	first.result <- io.EOF
-	// Let the receiver consume the failed completion before the ack arrives.
-	// The receiver is idle, so it takes the completion at once; the drain
-	// window above keeps the connection open for the ack.
-	time.Sleep(100 * time.Millisecond)
+	// The ack must arrive after the receiver took the failed completion, so it
+	// reaches the branch for an ack after a failed Send. The drain window above
+	// keeps the connection open for the ack.
+	<-failedSendTaken
 	first.ack(1)
 	first.close()
 
@@ -1540,7 +1548,8 @@ func TestIsRetryable(t *testing.T) {
 		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", ErrPayloadTooLarge), want: false},
 		{name: "offset exhausted", err: ErrOffsetExhausted, want: false},
 		{name: "unsupported record type", err: errUnsupportedRecordType(zerobuspb.RecordType_RECORD_TYPE_UNSPECIFIED), want: false},
-		{name: "closed before offset acknowledged", err: errWatermarkClosed, want: false},
+		// The error that closeForClean gives a waiter: the records are not lost.
+		{name: "closed before offset acknowledged", err: &temporaryError{cause: errWatermarkClosed}, want: true},
 		{name: "stream still active", err: ErrStreamStillActive, want: false},
 		{name: "SDK temporary error", err: errTransient("no ack from server"), want: true},
 		{name: "flush timeout", err: &flushTimeoutError{timeout: time.Second}, want: true},
@@ -2327,8 +2336,8 @@ func TestCoreStreamCloseWakesOffsetWaiters(t *testing.T) {
 
 	select {
 	case err := <-waitDone:
-		if !errors.Is(err, errWatermarkClosed) {
-			t.Fatalf("WaitForOffset = %v, want errWatermarkClosed", err)
+		if !errors.Is(err, errWatermarkClosed) || !isRetryable(err) {
+			t.Fatalf("WaitForOffset = %v, want a temporary errWatermarkClosed", err)
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("WaitForOffset remained blocked after Close")

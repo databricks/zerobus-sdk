@@ -245,8 +245,11 @@ func (w *watermark) current() int64 {
 	return w.offset
 }
 
+// closeForClean wakes the waiters of a stream that closed with records still
+// unacknowledged. The error is temporary, as the OnError report of those
+// records: they are not lost, GetUnackedBatches returns them.
 func (w *watermark) closeForClean() {
-	w.fail(errWatermarkClosed)
+	w.fail(&temporaryError{cause: errWatermarkClosed})
 }
 
 // waitFor blocks until the watermark reaches target or the watermark becomes
@@ -345,6 +348,10 @@ type CoreStream[Req, Resp any] struct {
 	closeErr  error
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
+
+	// sendCompleted is a test hook, nil in production. The receiver calls it
+	// with the result of each Send once it has taken that Send's completion.
+	sendCompleted func(err error)
 }
 
 // newClientStreamID mints the client-side stream identifier sent at handshake.
@@ -1620,6 +1627,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		}
 		if event.err != nil {
 			sendFailed = true
+		}
+		if cs.sendCompleted != nil {
+			cs.sendCompleted(event.err)
 		}
 		// rejectSubmission releases the sender and clears the active-send state
 		// before reporting a protocol violation. The completion event has
