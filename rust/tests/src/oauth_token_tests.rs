@@ -170,6 +170,57 @@ mod token_minting_and_caching_tests {
     }
 
     #[tokio::test]
+    async fn redirect_is_not_followed() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        let (target, target_url) = start_mock_oauth_server().await;
+        let location = format!("{target_url}/oidc/v1/token");
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(307, "").with_header("Location", &location)
+            ])
+            .await;
+        let provider = oauth_provider(uc_url);
+
+        let err = provider
+            .get_headers()
+            .await
+            .expect_err("a redirect must fail the mint");
+        assert!(
+            matches!(err, ZerobusError::InvalidUCTokenError(ref msg)
+                if msg.contains("redirected (307)") && msg.contains(&location)),
+            "got {err:?}"
+        );
+        assert!(!err.is_retryable(), "a redirect is not retryable");
+        assert_eq!(oauth.mint_count(), 1);
+        assert_eq!(
+            target.mint_count(),
+            0,
+            "the credentials must not reach the redirect target"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hung_mint_times_out_as_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth.set_responses(vec![MockTokenResponse::Hang]).await;
+        let provider = oauth_provider(uc_url);
+
+        let started = tokio::time::Instant::now();
+        let err = tokio::time::timeout(Duration::from_secs(60), provider.get_headers())
+            .await
+            .expect("the token request must time out on its own")
+            .expect_err("a hung token endpoint must fail the mint");
+        assert_eq!(started.elapsed().as_secs(), 30, "token request timeout");
+        assert!(
+            matches!(err, ZerobusError::TokenFetchError(ref msg) if msg.contains("timed out")),
+            "got {err:?}"
+        );
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
     async fn invalidate_forces_a_remint() {
         setup_tracing();
         let (oauth, uc_url) = start_mock_oauth_server().await;

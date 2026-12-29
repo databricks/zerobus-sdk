@@ -11,6 +11,15 @@
 - `ZerobusStream::close()` called again after an earlier `close()` was cancelled
   while teardown ran now resumes that teardown and returns its flush result. It used
   to flush again or return `Ok(())` at once, even with records still unacknowledged.
+- The OAuth token request of a stream, of `FederatedTokenProvider` and of
+  `DefaultTokenFactory::get_token` no longer follows redirects, so the client secret
+  or subject token is never re-sent to another URL. A redirect fails with a
+  non-retryable `InvalidUCTokenError` that names the `Location` target. Each request
+  now times out after 30 seconds with a retryable `TokenFetchError`; before, a token
+  endpoint that never answered held stream creation or recovery until its own
+  timeout. The SDK also no longer panics when the HTTP client for that request can't
+  be built; it returns a non-retryable `InvalidUCTokenError`
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
 
 ### Documentation
 

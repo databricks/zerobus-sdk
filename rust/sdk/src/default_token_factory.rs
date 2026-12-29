@@ -48,6 +48,11 @@ impl MintReason {
 /// Bounds `get_token`; stream creation is bounded by its recovery timeout.
 const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Bounds one token request of a stream's OAuth or federated provider, so a
+/// token endpoint that never answers fails the mint with a retryable error
+/// instead of holding it until the caller's own timeout, if it has one.
+const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
 /// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
 /// dropped, so a server asking for hours still limits one retry to at most
@@ -86,6 +91,9 @@ pub struct DefaultTokenFactory {}
 impl DefaultTokenFactory {
     /// Obtains an OAuth 2.0 access token for Zerobus API access.
     ///
+    /// The request doesn't follow redirects, so the client secret is never
+    /// re-sent to another URL.
+    ///
     /// # Arguments
     ///
     /// * `uc_endpoint` - Unity Catalog endpoint URL
@@ -101,7 +109,8 @@ impl DefaultTokenFactory {
     /// # Errors
     ///
     /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
-    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `InvalidUCTokenError` - If the token request is rejected, redirected, or
+    ///   returns invalid data
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -144,7 +153,8 @@ impl DefaultTokenFactory {
     ///
     /// Unlike [`get_token`](Self::get_token), `workspace_url` must use `https`
     /// (`http` is accepted only for a loopback IP address, for local testing),
-    /// the request doesn't follow redirects, and `options.timeout` bounds it.
+    /// and `options.timeout` bounds the request. Like `get_token`, the request
+    /// doesn't follow redirects.
     ///
     /// # Arguments
     ///
@@ -548,13 +558,26 @@ impl DefaultTokenFactory {
     /// Posts a token request to the UC OIDC endpoint and parses the response.
     /// Shared by every grant: `basic_auth` carries the client-credentials
     /// Basic header when present, and is `None` for the token-exchange grant.
+    ///
+    /// The request doesn't follow redirects, so the client secret or subject
+    /// token is never re-sent to another URL, and [`TOKEN_REQUEST_TIMEOUT`]
+    /// bounds it.
     async fn post_token_request(
         uc_endpoint: &str,
         params: &[(&str, String)],
         basic_auth: Option<(&str, &str)>,
     ) -> ZerobusResult<FetchedToken> {
         let token_endpoint = format!("{}/oidc/v1/token", uc_endpoint);
-        Self::send_token_request(&reqwest::Client::new(), &token_endpoint, params, basic_auth).await
+        // `Client::new()` panics when the TLS backend fails to start; building
+        // the client turns that into an error.
+        let client = reqwest::Client::builder()
+            .timeout(TOKEN_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| {
+                ZerobusError::InvalidUCTokenError(format!("Failed to build HTTP client: {}", e))
+            })?;
+        Self::send_token_request(&client, &token_endpoint, params, basic_auth).await
     }
 
     /// Posts `params` to the full `token_endpoint` URL with `client` and parses
@@ -591,6 +614,19 @@ impl DefaultTokenFactory {
                     status: status_code,
                     retry_after,
                 });
+            }
+            // The client doesn't follow redirects, so name the target: a
+            // redirect usually means a wrong workspace URL.
+            if resp.status().is_redirection() {
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("no Location header");
+                return Err(ZerobusError::InvalidUCTokenError(format!(
+                    "Token endpoint redirected ({}) to {}; the SDK doesn't follow redirects, so check the workspace URL",
+                    status_code, location
+                )));
             }
             let error_body = resp
                 .text()
