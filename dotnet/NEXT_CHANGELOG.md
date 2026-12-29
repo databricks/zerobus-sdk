@@ -141,6 +141,22 @@
   <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
   This needs the matching native library; with an older one the error stays
   permanent.
+- A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
+  it on a blocking thread, not on a shared runtime worker. A stream still runs one
+  provider call at a time; a call that starts while an earlier one still runs waits for
+  it. A `GetHeaders` call can still be running after a failed create returns; state it
+  uses must stay valid until it returns. A call from a failed create can still be
+  running when a later create calls the same provider, so calls can overlap.
+  Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
+  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
+- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
+  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
+  throwing `ZerobusException("empty data")`
+  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
+  all-default protobuf message encodes to zero bytes, so an empty record is
+  valid. Migration: code
+  that relied on the single-record ingest rejecting an empty payload must
+  validate it itself.
 
 ### New Features and Improvements
 
@@ -375,14 +391,6 @@
   ingest that succeeded, even if its task has not completed. Tasks can complete in
   a different order. Calls that overlap have no defined order. Synchronous calls
   are unchanged and are not ordered with async calls.
-- A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
-  it on a blocking thread, not on a shared runtime worker. A stream still runs one
-  provider call at a time; a call that starts while an earlier one still runs waits for
-  it. A `GetHeaders` call can still be running after a failed create returns; state it
-  uses must stay valid until it returns. A call from a failed create can still be
-  running when a later create calls the same provider, so calls can overlap.
-  Migration: make `GetHeaders` and `GetHeadersAsync` safe for concurrent calls
-  ([#1494](https://github.com/databricks/zerobus-sdk/issues/1494)).
 - A `null` record in an async batch no longer leaks a native callback handle.
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with
@@ -434,14 +442,6 @@
   dictionary that another thread changes while the SDK converts it. The SDK
   now copies the headers once and sizes the native array from that copy. A
   native key is no longer leaked when its value fails to convert.
-- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
-  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
-  throwing `ZerobusException("empty data")`
-  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
-  all-default protobuf message encodes to zero bytes, so an empty record is
-  valid. Migration: code
-  that relied on the single-record ingest rejecting an empty payload must
-  validate it itself.
 
 ### Documentation
 
