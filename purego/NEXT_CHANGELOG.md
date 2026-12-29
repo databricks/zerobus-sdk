@@ -4,6 +4,11 @@
 
 ### New Features and Improvements
 
+- Add federated authentication: `Federated`, with the `WithClientID` option of
+  type `FederatedOption`. The SDK exchanges an identity provider token for a
+  Databricks token (RFC 8693), for streams and unary clients. It supports
+  account-level and workload identity federation.
+
 ### Bug Fixes
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
