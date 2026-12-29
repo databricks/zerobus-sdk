@@ -135,11 +135,11 @@ impl ZerobusStream {
     ) -> PyResult<Bound<'py, PyAny>> {
         let record_payload = extract_record_payload(payload, self.format)?;
         let stream_clone = self.inner.clone();
-        // For a federated stream, carry a strong reference to the callback holder
-        // through both the enqueue and the returned ack future. Like the native
+        // Carry a strong reference to the callback holder (IdP callback or headers
+        // provider) through both the enqueue and the returned ack future. Like the native
         // stream Arc, the returned awaitable outlives this call, and a recovery
         // driven by `wait_for_offset` may need to mint a fresh token; keeping the
-        // holder alive means the IdP callback stays reachable even if the caller
+        // holder alive means the callback stays reachable even if the caller
         // has released the Python stream before awaiting.
         let auth_holder = self.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
@@ -156,7 +156,7 @@ impl ZerobusStream {
             let stream_for_ack = stream_clone.clone();
             let wait_future = async move {
                 // Held for the whole ack wait so a recovery-driven mint can still
-                // resolve the (weakly-held) IdP callback; dropped when the ack
+                // resolve the native side's weak reference; dropped when the ack
                 // future completes.
                 let _auth_holder = auth_holder;
                 let stream_guard = stream_for_ack.read().await;
@@ -758,7 +758,7 @@ impl ZerobusSdk {
         let old_stream_inner = old_stream.inner.clone();
         let format = old_stream.format;
         // Carry the strong holder reference across recovery, or the native
-        // supplier's weak reference would resolve to None on the new stream.
+        // side's weak reference would resolve to None on the new stream.
         let auth_holder = old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
         future_into_py(py, async move {

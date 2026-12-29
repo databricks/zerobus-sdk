@@ -128,7 +128,8 @@ impl HeadersProviderHolder {
 /// `idp_callback_dropped_error`.
 fn headers_provider_dropped_error() -> RustError {
     RustError::TokenFetchError(
-        "Python HeadersProvider was released before the call (stream released)".to_string(),
+        "Python HeadersProvider was released before the call (its stream or client was released)"
+            .to_string(),
     )
 }
 

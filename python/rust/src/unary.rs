@@ -254,8 +254,8 @@ fn prepare_unary_client(
         ));
     }
 
-    // Take the strong reference to the IdP callback holder before detaching; the
-    // native supplier holds only a weak one.
+    // Take the strong reference to the callback holder (IdP callback or headers
+    // provider) before detaching; the native side holds only a weak one.
     let mut auth_holder = None;
     let mut supplier = None;
     if let Some(handle) = &auth.idp_supplier {

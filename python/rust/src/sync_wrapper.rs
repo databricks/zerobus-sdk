@@ -173,8 +173,8 @@ impl ZerobusStream {
             runtime: self.runtime.clone(),
             offset,
             done: false,
-            // Carry the callback holder so the acknowledgment keeps the IdP callback
-            // reachable for as long as it owns the native stream: `wait_for_ack` may
+            // Carry the callback holder (IdP callback or headers provider) so the
+            // acknowledgment keeps it reachable for as long as it owns the native stream: `wait_for_ack` may
             // drive a recovery whose token mint needs a fresh IdP token, even after
             // the caller has released the Python stream.
             auth_holder: self.auth_holder.as_ref().map(|h| h.clone_ref(py)),
@@ -930,7 +930,7 @@ impl ZerobusSdk {
             runtime: runtime_for_stream,
             format: old_stream.format,
             // Carry the strong holder reference across recovery, or the native
-            // supplier's weak reference would resolve to None on the new stream.
+            // side's weak reference would resolve to None on the new stream.
             auth_holder: old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py)),
         })
     }

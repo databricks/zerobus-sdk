@@ -377,6 +377,14 @@ class TestNativeValidation:
         gc.collect()
         assert ref() is None
 
+    def test_settings_ack_callback_cycle_is_collected(self):
+        callback = _Ack()
+        ref = weakref.ref(callback)
+        callback.settings = core.PersistentStreamSettings(client_id="id", client_secret="secret", ack_callback=callback)
+        del callback
+        gc.collect()
+        assert ref() is None
+
 
 class TestPublicSurface:
     def test_exports(self, mode):
