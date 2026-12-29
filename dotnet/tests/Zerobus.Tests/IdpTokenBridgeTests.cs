@@ -281,9 +281,13 @@ public class IdpTokenBridgeTests
             "permanent" => new ZerobusException("idp down", false),
             _ => new InvalidOperationException("idp down"),
         };
-        Func<CancellationToken, Task<string>> supplier = how == "faulted"
-            ? async _ => { await Task.Yield(); throw exception; }
-            : _ => throw exception;
+        Func<CancellationToken, Task<string>> faulted = async _ =>
+        {
+            await Task.Yield();
+            throw exception;
+        };
+        Func<CancellationToken, Task<string>> thrown = _ => throw exception;
+        var supplier = how == "faulted" ? faulted : thrown;
         var result = InvokeCallback(AsyncSupplier(supplier));
         try
         {
