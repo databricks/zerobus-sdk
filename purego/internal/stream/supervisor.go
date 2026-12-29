@@ -280,9 +280,9 @@ func IsRetryable(err error) bool { return isRetryable(err) }
 //     or a connection reset, abort, broken pipe or refusal. gRPC reports a
 //     broken stream to Send as io.EOF.
 //
-// Everything else is permanent. This covers an invalid header from the headers provider,
-// ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type, an
-// unusable or over-large acknowledgment from the server, a closed stream
+// Everything else is permanent. This covers an invalid header from the headers
+// provider, ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type,
+// an unusable or over-large acknowledgment from the server, a closed stream
 // (errClosed, errWatermarkClosed, ErrStreamStillActive) and any error that
 // carries no classification.
 func isRetryable(err error) bool {

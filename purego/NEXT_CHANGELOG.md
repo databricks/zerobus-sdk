@@ -33,9 +33,9 @@
   token endpoint. The SDK honors a `Retry-After` header on such a response, as
   seconds or an HTTP date, capped at 60 seconds: stream creation, reconnects and
   unary retries wait between that delay and twice it, so at most 120 seconds.
-  `GetToken` and `FetchProtoDescriptorFromUC` make one attempt and
-  return the retryable error without waiting. A cached token that is still valid is
-  used while the endpoint is throttled.
+  `GetToken` and `FetchProtoDescriptorFromUC` make one attempt and return the
+  retryable error without waiting. A cached token that is still valid is used
+  while the endpoint is throttled.
 
 - `FetchProtoDescriptorFromUC` no longer fails with "response exceeds 16384 bytes"
   when the token response is larger than 16 KiB, as it can be for a table-scoped
