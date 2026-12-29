@@ -409,6 +409,31 @@ func TestCoreStreamCloseAfterFlushTimeoutDoesNotWaitAgain(t *testing.T) {
 	}
 }
 
+// The last ack can land after a Flush ran out of its timeout but before the
+// timeout is recorded, so the record already holds the target. Close must see
+// that the records are durable and return nil: a caller that replays on the
+// old timeout writes the records twice.
+func TestCoreStreamCloseAfterLateAckIgnoresTheStaleTimeout(t *testing.T) {
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), nil)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	if err := cs.WaitForOffset(context.Background(), offset); err != nil {
+		t.Fatalf("WaitForOffset: %v", err)
+	}
+	// The timeout a Flush records when the ack landed in that window.
+	cs.lastTimeoutMu.Lock()
+	cs.lastTimeout = &flushTimeout{target: offset, watermark: cs.wm.current(), err: context.DeadlineExceeded}
+	cs.lastTimeoutMu.Unlock()
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	}
+}
+
 // A Terminate that races a Close whose records are all acknowledged must not
 // turn the clean result into ErrAborted: a caller would replay durable records.
 func TestCoreStreamCloseAfterAbortWithEveryRecordAckedIsClean(t *testing.T) {

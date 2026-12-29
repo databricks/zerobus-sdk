@@ -733,9 +733,13 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 	defer cancel()
 	err := cs.wm.waitFor(boundedCtx, offset)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		cs.lastTimeoutMu.Lock()
-		cs.lastTimeout = &flushTimeout{target: offset, watermark: cs.wm.current(), err: err}
-		cs.lastTimeoutMu.Unlock()
+		// An ack can land after the deadline: record only a timeout that still
+		// misses the target.
+		if wm := cs.wm.current(); wm < offset {
+			cs.lastTimeoutMu.Lock()
+			cs.lastTimeout = &flushTimeout{target: offset, watermark: wm, err: err}
+			cs.lastTimeoutMu.Unlock()
+		}
 	}
 	return err
 }
@@ -749,11 +753,13 @@ type flushTimeout struct {
 
 // repeatedTimeout returns the error of the latest flush timeout for target
 // when no acknowledgment arrived since, so waiting again would only repeat it.
+// It returns nil once target is durable.
 func (cs *CoreStream[Req, Resp]) repeatedTimeout(target int64) error {
 	cs.lastTimeoutMu.Lock()
 	last := cs.lastTimeout
 	cs.lastTimeoutMu.Unlock()
-	if last == nil || last.target != target || cs.wm.current() != last.watermark {
+	current := cs.wm.current()
+	if last == nil || last.target != target || current >= target || current != last.watermark {
 		return nil
 	}
 	return last.err
