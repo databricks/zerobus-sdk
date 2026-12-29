@@ -104,6 +104,8 @@ internal static class NativeArrowInterop
     internal static Action? BeforeAsyncScheduleForTest;
     internal unsafe delegate long CDataIngestForTest(IntPtr stream, CArrowArray* array, CArrowSchema* schema, ref CResult result);
     internal static CDataIngestForTest? IngestCDataForTest;
+    // Runs on the async C Data path before BeforeAsyncScheduleForTest, with the export to schedule.
+    internal static Action<ArrowCDataExport>? BeforeCDataAsyncScheduleForTest;
 #endif
 
     // feature is the .NET method that needs the export, so the caller sees the method it called.
@@ -386,6 +388,7 @@ internal static class NativeArrowInterop
             try
             {
 #if DEBUG
+                BeforeCDataAsyncScheduleForTest?.Invoke(export);
                 BeforeAsyncScheduleForTest?.Invoke();
 #endif
                 scheduled = NativeMethods.ArrowStreamIngestCDataAsync(

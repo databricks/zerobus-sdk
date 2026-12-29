@@ -143,8 +143,9 @@ public class ArrowFlightMockIntegrationTests
         }
     }
 
-    [Test]
-    public async Task IngestCDataBatch_SchemaMismatch_ThrowsInvalidArgument()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_SchemaMismatch_ThrowsInvalidArgument(bool useAsync)
     {
         await using var flight = await FlightFixture.StartAsync();
         using var sdk = flight.CreateSdk();
@@ -154,7 +155,9 @@ public class ArrowFlightMockIntegrationTests
         var values = new Int64Array.Builder().Append(1).Build();
         var batch = new RecordBatch(schema, [values], 1);
 
-        var error = Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+        var error = useAsync
+            ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+            : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
 
         Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(error.IsRetryable, Is.False);

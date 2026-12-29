@@ -126,6 +126,35 @@ public sealed class ArrowCDataBatchTests
             DisposeFakeStream(stream);
         }
     }
+
+    [Test]
+    public void IngestCDataBatchAsync_ScheduleThrows_ReleasesCStructsOnce()
+    {
+        var batch = MakeNativeBatch();
+        var manager = GetManager(batch);
+        var stream = FakeStream();
+        ReleaseTracker.Reset();
+        NativeArrowInterop.BeforeCDataAsyncScheduleForTest = ReleaseTracker.Attach;
+        NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new InvalidOperationException("schedule failed");
+
+        try
+        {
+            var error = Assert.ThrowsAsync<InvalidOperationException>(
+                async () => await stream.IngestCDataBatchAsync(batch).WaitAsync(TimeSpan.FromSeconds(10)));
+
+            Assert.That(error!.Message, Is.EqualTo("schedule failed"));
+            Assert.That(GetManagerPointer(manager), Is.EqualTo(IntPtr.Zero));
+            Assert.That(ReleaseTracker.ArrayCount, Is.EqualTo(1));
+            Assert.That(ReleaseTracker.SchemaCount, Is.EqualTo(1));
+            Assert.DoesNotThrow(batch.Dispose);
+        }
+        finally
+        {
+            NativeArrowInterop.BeforeCDataAsyncScheduleForTest = null;
+            NativeArrowInterop.BeforeAsyncScheduleForTest = null;
+            DisposeFakeStream(stream);
+        }
+    }
 #endif
 
     [Test]
@@ -238,6 +267,34 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task IngestCDataBatch_ManagedValidityBuffer_RejectedBeforeExport(bool useAsync)
+    {
+        // The values are native and the null bitmap is managed.
+        var schema = new Schema.Builder().Field(new Field("id", Int64Type.Default, nullable: true)).Build();
+        var values = new Int64Array.Builder().Append(17).Build();
+        var validity = new ArrowBuffer((ReadOnlyMemory<byte>)new byte[] { 0x01 });
+        var data = new ArrayData(Int64Type.Default, 1, 0, 0, [validity, values.Data.Buffers[1]], []);
+        using var batch = new RecordBatch(schema, [new Int64Array(data)], 1);
+        var owner = ManagerOf(batch.Column(0).Data.Buffers[1]);
+        var pointer = GetManagerPointer(owner);
+        var stream = FakeStream();
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("column 0 buffer 0"));
+            Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
+            Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task IngestCDataBatch_SharedDictionaryBuffer_RejectedBeforeExport(bool useAsync)
     {
         // Column 0 claims the buffer first; column 1's dictionary then reuses it.
@@ -291,7 +348,7 @@ public sealed class ArrowCDataBatchTests
     }
 
     [Test]
-    public void ArrowCDataExport_ReleaseCallbacksRunOnAnotherThread()
+    public void ArrowCDataExport_ReleaseFromAnotherThread_FreesBuffers()
     {
         var batch = MakeNativeBatch();
         var manager = GetManager(batch);

@@ -249,6 +249,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// then call <see cref="Flush()"/>.
     /// </para>
     /// <para>
+    /// The limits in <see cref="IngestIpcBatchAsync"/> apply: each pending call keeps its imported
+    /// buffers while it waits for capacity, and <see cref="ArrowStreamConfigurationOptions.MaxInflightBatches"/>
+    /// does not bound pending calls. Await each group of N ingest tasks, then flush.
+    /// </para>
+    /// <para>
     /// After export starts, the batch is consumed on success and on error. After an
     /// <see cref="OperationCanceledException"/>, treat the batch as consumed unless the token was
     /// already canceled when you called. Keep the source data to rebuild it.
