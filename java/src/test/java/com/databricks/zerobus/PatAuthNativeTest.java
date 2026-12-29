@@ -99,6 +99,29 @@ class PatAuthNativeTest {
   }
 
   @Test
+  void consumedSourceFailsBeforeOpeningAnotherStream() throws Exception {
+    try (CountingSdk countingSdk = new CountingSdk()) {
+      ZerobusJsonStream closed =
+          new ZerobusJsonStream(
+              0,
+              TABLE,
+              StreamConfigurationOptions.builder().setRecovery(false).build(),
+              "",
+              "",
+              null);
+      closed.tryClaimRecreation().getClaim().consume();
+
+      Throwable cause = causeOf(countingSdk.recreateStream(closed));
+
+      assertTrue(cause instanceof NonRetriableException, "unexpected error: " + cause);
+      assertEquals(
+          "the stream was already recreated; recreate the stream that recreate returned instead",
+          cause.getMessage());
+      assertEquals(0, countingSdk.openCalls);
+    }
+  }
+
+  @Test
   void emptyTokenReachingTheNativeLayerIsNonRetriable() {
     // The builder rejects an empty token, so bypass it to check the native layer's own guard.
     Throwable cause =
@@ -141,6 +164,31 @@ class PatAuthNativeTest {
     assertTrue(
         ex.getCause() instanceof NonRetriableException,
         "expected non-retryable, got: " + ex.getCause());
+  }
+
+  private static final class CountingSdk extends ZerobusSdk {
+    private int openCalls;
+
+    private CountingSdk() throws ZerobusException {
+      super("http://127.0.0.1:1", "http://127.0.0.1:1");
+    }
+
+    @Override
+    CompletableFuture<Long> createNativeStream(
+        long sdkHandle,
+        String tableName,
+        byte[] descriptorProto,
+        String avroSchemaJson,
+        String clientId,
+        String clientSecret,
+        HeadersProvider headersProvider,
+        Object options,
+        int formatCode) {
+      openCalls++;
+      CompletableFuture<Long> failed = new CompletableFuture<>();
+      failed.completeExceptionally(new AssertionError("unexpected stream open"));
+      return failed;
+    }
   }
 
   private void assertConnectionFailure(Throwable cause) {

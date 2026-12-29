@@ -87,6 +87,8 @@ public class ZerobusArrowStream implements AutoCloseable {
   // Cached unacked batches (populated on close for use in recreateArrowStream).
   private volatile List<byte[]> cachedUnackedBatches;
 
+  private final RecreateGuard recreateGuard = new RecreateGuard();
+
   /** Package-private constructor. Use {@link ZerobusSdk#streamBuilder()} to create instances. */
   ZerobusArrowStream(
       long nativeHandle,
@@ -296,6 +298,10 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   HeadersProvider getHeadersProvider() {
     return headersProvider;
+  }
+
+  RecreateGuard.ClaimResult tryClaimRecreation() {
+    return recreateGuard.tryClaim();
   }
 
   /** Ensures recovery batches are owned by Java and releases any retained native source stream. */
