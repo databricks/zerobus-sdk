@@ -14,10 +14,11 @@
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
 
-- A stream whose `NewStaticHeadersProvider` has no headers now fails at once
-  with the error "auth: static headers are empty", and `Retryable` reports
-  `false` for it. Previously the SDK retried the open, so stream creation
-  returned a deadline error or the stream failed after all retries.
+- A stream or unary call whose `NewStaticHeadersProvider` has no headers now
+  fails at once with the error "auth: static headers are empty", and
+  `Retryable` reports `false` for it. Previously the SDK retried the open or
+  the call, so stream creation returned a deadline error, and the stream or the
+  unary call failed after all retries.
 
 ### Documentation
 

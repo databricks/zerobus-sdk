@@ -37,6 +37,37 @@ func ExampleStream_ingestThenFlush() {
 	}
 }
 
+// Open the stream in the background with WithAsyncOpen. CreateStreamWithAuth
+// returns after argument validation; an open failure surfaces on a later call,
+// such as Flush.
+func ExampleSDK_CreateStreamWithAuth_asyncOpen() {
+	sdk, err := zerobus.New(
+		serverEndpoint(),
+		workspaceURL(),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer sdk.Close()
+
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithJSON(), zerobus.WithAsyncOpen())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stream.Close()
+
+	records := [][]byte{[]byte(`{"id":1}`), []byte(`{"id":2}`), []byte(`{"id":3}`)}
+	for _, rec := range records {
+		if _, err := stream.IngestRecordOffset(rec); err != nil { // queue only — do NOT wait here
+			log.Fatal(err)
+		}
+	}
+	if err := stream.Flush(); err != nil { // wait once for all pending acks
+		log.Fatal(err)
+	}
+}
+
 // For a continuous stream, register an ack callback instead of blocking on
 // Flush, and flush periodically to bound in-flight memory.
 func ExampleStream_ackCallback() {

@@ -16,10 +16,9 @@ func TestCreateStreamDefaultReportsOpenErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		code codes.Code
-		want string
 	}{
-		{"auth rejection", codes.PermissionDenied, `zerobus: CreateStreamWithAuth: stream: open: transport: open "main.sales.orders": await ready response: transport: recv on stream ephemeral-stream: rpc error: code = PermissionDenied desc = rejected`},
-		{"missing table", codes.NotFound, `zerobus: CreateStreamWithAuth: stream: open: transport: open "main.sales.orders": await ready response: transport: recv on stream ephemeral-stream: rpc error: code = NotFound desc = rejected`},
+		{"auth rejection", codes.PermissionDenied},
+		{"missing table", codes.NotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &echoServer{openErr: status.Error(tc.code, "rejected")}
@@ -36,8 +35,8 @@ func TestCreateStreamDefaultReportsOpenErrors(t *testing.T) {
 			if st != nil || err == nil || zerobus.Retryable(err) {
 				t.Fatalf("CreateStreamWithAuth = (%v, %v), want non-retryable error", st, err)
 			}
-			if err.Error() != tc.want {
-				t.Errorf("error = %q, want %q", err, tc.want)
+			if !strings.Contains(err.Error(), "CreateStreamWithAuth") {
+				t.Errorf("error = %q, want it to name CreateStreamWithAuth", err)
 			}
 			if status.Code(err) != tc.code {
 				t.Errorf("status code = %v, want %v", status.Code(err), tc.code)

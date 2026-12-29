@@ -96,7 +96,15 @@ a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``, makes
 `HeadersProvider` is not sent. Pass `WithSDKIdentifier` to replace the default
 `zerobus-sdk-go-purego/<version>` prefix. The identifier is trimmed; an empty
 or blank identifier keeps the default.
-The identifier must contain printable ASCII characters.
+The identifier must contain printable ASCII characters:
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithSDKIdentifier("my-sdk-go/2.0"))
+if err != nil {
+    log.Fatal(err)
+}
+```
 
 ## Authentication
 
@@ -116,7 +124,17 @@ and unary clients from one SDK. Caching is enabled by default, with a 5-minute
 refresh buffer, capped at half of the token lifetime. Use
 `WithTokenCacheEnabled` to turn caching off, or `WithTokenRefreshBuffer` to
 change the buffer; zero refreshes only at expiry. These options do not affect
-custom headers or PAT authentication, which manage their own tokens.
+custom headers or PAT authentication, which manage their own tokens:
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithTokenCacheEnabled(true),
+    zerobus.WithTokenRefreshBuffer(10*time.Minute))
+if err != nil {
+    log.Fatal(err)
+}
+```
+
 A negative refresh buffer makes SDK construction fail with a non-retryable
 error.
 
