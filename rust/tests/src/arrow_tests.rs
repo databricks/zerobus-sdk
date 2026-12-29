@@ -8861,8 +8861,14 @@ mod arrow_flight_tests {
                     }],
                 )
                 .await;
+            let batches_before_retry = mock_server.get_batch_count().await;
             let mut recreated = sdk.recreate_arrow_stream(&stream).await?;
             recreated.flush().await?;
+            assert_eq!(
+                mock_server.get_batch_count().await,
+                batches_before_retry + 2,
+                "the retry must replay both batches"
+            );
             recreated.close().await?;
 
             Ok(())
