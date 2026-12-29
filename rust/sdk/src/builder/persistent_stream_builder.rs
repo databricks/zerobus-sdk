@@ -184,6 +184,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     }
 
     /// Set the timeout in milliseconds for server acknowledgement.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn server_lack_of_ack_timeout_ms(mut self, ms: u64) -> Self {
         self.inner = self.inner.server_lack_of_ack_timeout_ms(ms);
         self
@@ -197,9 +199,9 @@ impl<'a> PersistentStreamBuilder<'a> {
 
     /// Set the maximum number of in-flight requests.
     ///
-    /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
-    /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built, and so does a value below the maximum whose memory
+    /// The minimum is 1. The maximum is 576,460,752,303,423,487 on 64-bit
+    /// targets and lower on 32-bit targets. A value of 0 or above the maximum
+    /// fails with a non-retryable error when the stream is built, and so does a value below the maximum whose memory
     /// cannot be reserved. On Linux, the OS can still kill the process later
     /// if it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
@@ -208,6 +210,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     }
 
     /// Set the maximum total encoded record byte size allowed per ingest call.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn max_ingest_payload_bytes(mut self, bytes: usize) -> Self {
         self.inner = self.inner.max_ingest_payload_bytes(bytes);
         self

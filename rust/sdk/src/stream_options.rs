@@ -46,14 +46,28 @@ pub mod defaults {
     };
 }
 
-/// Rejects a `max_inflight_requests` above the core crash bound, on every path
-/// that builds a landing zone (builder, multiplexed lanes, persistent
-/// streams, recreate) and in the native options readers.
+/// Rejects a zero `value` for the option `name`, which no stream or client
+/// can use: a zero timeout fails every attempt, a zero payload limit fails
+/// every non-empty call, and a zero in-flight bound makes the first ingest
+/// wait forever.
+pub(crate) fn check_greater_than_zero(name: &str, value: u64) -> ZerobusResult<()> {
+    if value == 0 {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "{name} must be greater than 0"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects a `max_inflight_requests` of 0 or above the core crash bound, on
+/// every path that builds a landing zone (builder, multiplexed lanes,
+/// persistent streams, recreate) and in the native options readers.
 ///
 /// Takes a `u64` so a native binding can check its value before narrowing it
 /// to `usize`. The cast is always safe after the check: on 32-bit targets the
 /// bound is below `u32::MAX`, and on 64-bit targets `usize` holds every `u64`.
 pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
+    check_greater_than_zero("max_inflight_requests", value)?;
     let limit = defaults::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
     if value > limit {
         return Err(ZerobusError::InvalidArgument(format!(
@@ -92,6 +106,18 @@ pub(crate) fn check_max_inflight_batches(value: u64) -> ZerobusResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wrappers surface this text, so it is pinned.
+    #[test]
+    fn max_inflight_requests_rejects_zero() {
+        match check_max_inflight_requests(0) {
+            Err(ZerobusError::InvalidArgument(msg)) => {
+                assert_eq!(msg, "max_inflight_requests must be greater than 0");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+        assert!(check_max_inflight_requests(1).is_ok());
+    }
 
     /// Pins the crash bound on 64-bit targets so a tokio change to the permit
     /// limit or the permit size is noticed. The bound accepts itself and

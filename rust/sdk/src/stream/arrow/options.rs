@@ -161,7 +161,7 @@ pub struct ArrowStreamConfigurationOptions {
     /// after the full replay has completed and ACK processing can resume on the recovered
     /// connection. Expiry fails the stream and triggers recovery when recovery is enabled.
     /// Values whose absolute deadline cannot be represented by the platform's
-    /// monotonic clock are rejected when the stream is built.
+    /// monotonic clock are rejected when the stream is built, and so is 0.
     ///
     /// Default: 60,000 (60 seconds)
     pub server_lack_of_ack_timeout_ms: u64,

@@ -768,6 +768,59 @@ fn validate_rejects_grpc_inflight_requests_above_maximum() {
     }
 }
 
+#[tokio::test]
+async fn grpc_stream_rejects_zero_limits() {
+    let sdk = test_sdk();
+    let builder = || sdk.stream_builder().table("t").oauth("a", "b").json();
+    for (builder, name) in [
+        (builder().max_inflight_requests(0), "max_inflight_requests"),
+        (
+            builder().server_lack_of_ack_timeout_ms(0),
+            "server_lack_of_ack_timeout_ms",
+        ),
+        (
+            builder().max_ingest_payload_bytes(0),
+            "max_ingest_payload_bytes",
+        ),
+    ] {
+        let expected = format!("{name} must be greater than 0");
+        assert!(
+            matches!(builder.validate(), Err(ZerobusError::InvalidArgument(msg)) if msg == expected),
+            "{name}"
+        );
+        let error = builder.build().await.err().expect(name);
+        assert!(!error.is_retryable(), "{name}");
+        assert!(
+            matches!(error, ZerobusError::InvalidArgument(msg) if msg == expected),
+            "{name}"
+        );
+    }
+}
+
+/// Arrow streams have no payload limit and no `max_inflight_requests`, so a
+/// zero there is ignored; a zero ack timeout is still rejected.
+#[cfg(feature = "arrow-flight")]
+#[tokio::test]
+async fn arrow_stream_rejects_zero_ack_timeout_only() {
+    let sdk = test_sdk();
+    assert!(arrow_test_builder(&sdk)
+        .max_ingest_payload_bytes(0)
+        .max_inflight_requests(0)
+        .validate()
+        .is_ok());
+    let builder = arrow_test_builder(&sdk).server_lack_of_ack_timeout_ms(0);
+    assert!(matches!(
+        builder.validate(),
+        Err(ZerobusError::InvalidArgument(msg))
+            if msg == "server_lack_of_ack_timeout_ms must be greater than 0"
+    ));
+    assert!(matches!(
+        builder.build_arrow().await,
+        Err(ZerobusError::InvalidArgument(msg))
+            if msg == "server_lack_of_ack_timeout_ms must be greater than 0"
+    ));
+}
+
 #[cfg(feature = "arrow-flight")]
 #[test]
 fn validate_ignores_inflight_requests_for_arrow_stream() {
