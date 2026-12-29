@@ -1323,9 +1323,9 @@ exclusive ownership from that allocator. Do not use managed buffers (for example
 over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
 another array. Before export, the SDK checks that the batch has rows and that its schema equals the
 stream schema (names, types, nullability, metadata), then the column types and every buffer. A batch
-that fails a check throws, and it stays usable. The ownership check reads Apache.Arrow internals tested with
-18.x; if a version does not expose them, the call throws `NotSupportedException` without moving any
-buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
+that fails a check throws, and it stays usable. The ownership check reads Apache.Arrow internals
+tested with 18.x; if a version does not expose them, the call throws `NotSupportedException` without
+moving any buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
 
 When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
 finalization, or stream disposal. Do not read or reuse the batch after the call starts. You may
