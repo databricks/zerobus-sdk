@@ -26,6 +26,7 @@
     <protobuf.version>4.33.0</protobuf.version>
     <grpc.version>1.66.0</grpc.version>
     <arrow.version>17.0.0</arrow.version>
+    <avro.version>1.12.2</avro.version>
   </properties>
 
   <dependencies>
@@ -45,6 +46,12 @@
       <groupId>org.apache.arrow</groupId>
       <artifactId>arrow-memory-netty</artifactId>
       <version>${arrow.version}</version>
+    </dependency>
+    <!-- SDK's Avro dependency is provided-scope, so the harness must supply it for Avro ingestion. -->
+    <dependency>
+      <groupId>org.apache.avro</groupId>
+      <artifactId>avro</artifactId>
+      <version>${avro.version}</version>
     </dependency>
     <!-- Strict-enough JSON parse tree for record_json on the Arrow path (mirrors serde_json). -->
     <dependency>

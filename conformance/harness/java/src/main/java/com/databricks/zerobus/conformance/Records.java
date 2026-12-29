@@ -30,6 +30,10 @@ import org.apache.arrow.vector.ipc.ArrowStreamReader;
 import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.avro.generic.GenericDatumReader;
+import org.apache.avro.generic.GenericRecord;
+import org.apache.avro.io.Decoder;
+import org.apache.avro.io.DecoderFactory;
 
 /**
  * Logical record -> SDK-native record conversion: the only place this harness understands record
@@ -191,6 +195,22 @@ final class Records {
     }
     throw new IllegalArgumentException(
         "field '" + field.getName() + "': expected string, got " + json);
+  }
+
+  /**
+   * Builds a GenericRecord from a canonical JSON record against the Avro writer schema. The SDK's
+   * AvroEncoder encodes the returned record. Avro's JSON decoder reads the same text for a schema of
+   * non-union scalars, as the fixtures use; a union field would need Avro-JSON tagging, not plain JSON.
+   */
+  static GenericRecord toAvroRecord(org.apache.avro.Schema schema, String recordJson) {
+    try {
+      GenericDatumReader<GenericRecord> reader = new GenericDatumReader<>(schema);
+      Decoder decoder = DecoderFactory.get().jsonDecoder(schema, recordJson);
+      return reader.read(null, decoder);
+    } catch (IOException e) {
+      throw new IllegalArgumentException(
+          "record_json does not match the Avro schema: " + e.getMessage(), e);
+    }
   }
 
   private static JsonObject parseObject(String recordJson) {
