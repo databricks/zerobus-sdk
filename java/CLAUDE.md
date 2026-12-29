@@ -63,7 +63,7 @@ Run from `java/`:
     toolchain** (enforced by `maven-enforcer`); the artifact still targets Java 8.
   - The JNI crate's `avro` cargo feature forwards to the SDK's; `make build-jni` passes it. Never
     enable it in a plain `--workspace` build, or unification turns Avro on for the FFI crate too.
-- **Persistent streams (in development)** — `ZerobusPersistentJsonStream` /
+- **Persistent streams (Beta)** — `ZerobusPersistentJsonStream` /
   `ZerobusPersistentProtoStream`, via `persistentStreamBuilder()`, then `build()` or
   `resume(streamId)`. The JNI crate always enables the SDK's `eos` feature
   (`rust/jni/Cargo.toml`), so no build path needs a flag.
