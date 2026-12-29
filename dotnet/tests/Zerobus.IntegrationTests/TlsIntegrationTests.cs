@@ -125,6 +125,53 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task TlsCaCertificateFile_TrustedCa_IngestsAndFlushes()
+    {
+        using var ca = TestPki.CreateCa("trusted-ca-file");
+        await using var fixture = await StartTlsServerAsync(ca);
+        InjectIngestResponses(fixture, "tls_trusted_ca_file");
+        var caFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(caFile, ca.Pem);
+            using var sdk = TlsBuilder(fixture)
+                .TlsWithoutNativeRoots()
+                .TlsCaCertificateFile(caFile)
+                .Build();
+
+            await using var stream = sdk.CreateProtoStream(CreateTableProperties(), Auth(), CreateDefaultOptions());
+            stream.IngestRecord("tls record"u8.ToArray());
+            await stream.FlushAsync();
+
+            Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+        }
+        finally
+        {
+            File.Delete(caFile);
+        }
+    }
+
+    [Test]
+    public async Task TlsCaCertificatePem_HttpEndpoint_StaysPlaintext()
+    {
+        // An http:// endpoint is always plaintext; valid TLS settings do not change that.
+        using var ca = TestPki.CreateCa("http-endpoint-ca");
+        await using var fixture = await MockServerFixture.StartAsync();
+        InjectIngestResponses(fixture, "tls_http_endpoint");
+        Assert.That(fixture.ServerUrl, Does.StartWith("http://"));
+        using var sdk = TlsBuilder(fixture)
+            .TlsWithoutNativeRoots()
+            .TlsCaCertificatePem(ca.Pem)
+            .Build();
+
+        await using var stream = sdk.CreateProtoStream(CreateTableProperties(), Auth(), CreateDefaultOptions());
+        stream.IngestRecord("plaintext record"u8.ToArray());
+        await stream.FlushAsync();
+
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task TlsCaCertificatePem_UntrustedCa_CreateFails()
     {
         using var serverCa = TestPki.CreateCa("server-ca");
