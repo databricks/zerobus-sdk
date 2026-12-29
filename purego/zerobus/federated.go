@@ -48,6 +48,10 @@ var federatedIdentities atomic.Uint64
 // refreshes it before it expires. A federation policy must already exist in
 // Databricks.
 //
+// The token that supplier returns must be a JWT from the identity provider, such
+// as an OIDC ID token or a JWT access token. The SDK sends it as a subject token
+// of type jwt. The cached Databricks token never outlives the subject's exp claim.
+//
 // Without options this is account-level federation: the token's subject
 // resolves to an identity in the Databricks account. WithClientID selects
 // workload identity federation.

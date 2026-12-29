@@ -19,6 +19,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -32,10 +33,17 @@ func main() {
 	cfg := config.LoadFederated()
 
 	// The SDK calls this only when it must exchange a token. Reading the file
-	// each time picks up a rotated token.
-	idpToken := func(context.Context) (string, error) {
+	// each time picks up a rotated token. A missing or unreadable file is a
+	// permanent failure, so the SDK does not retry it.
+	idpToken := func(ctx context.Context) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		b, err := os.ReadFile(cfg.TokenFile)
-		return strings.TrimSpace(string(b)), err
+		if err != nil {
+			return "", permanentError{fmt.Errorf("read IDP_TOKEN_FILE: %w", err)}
+		}
+		return strings.TrimSpace(string(b)), nil
 	}
 	var opts []zerobus.FederatedOption
 	if cfg.ClientID != "" {
@@ -80,3 +88,11 @@ func main() {
 	}
 	log.Println("All records acknowledged. Stream closed successfully.")
 }
+
+// permanentError is a failure that retrying cannot fix. The SDK reads
+// IsRetryable to decide whether to call the supplier again.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string   { return e.err.Error() }
+func (e permanentError) Unwrap() error   { return e.err }
+func (permanentError) IsRetryable() bool { return false }

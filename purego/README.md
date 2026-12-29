@@ -151,6 +151,10 @@ supply a function that returns the current token. The SDK exchanges it for a
 Databricks token (RFC 8693 token exchange), caches the result, and refreshes it
 before it expires. A federation policy must already exist in Databricks.
 
+The token must be a JWT from the identity provider, such as an OIDC ID token or
+a JWT access token. The SDK sends it as a subject token of type `jwt`. The
+cached Databricks token never outlives the subject's `exp` claim.
+
 - **Account-level federation** (no options): the token's subject resolves to an
   identity in the Databricks account.
 - **Workload identity federation** (`WithClientID`): the SDK authenticates as a
@@ -188,6 +192,8 @@ if err := stream.Flush(); err != nil {
 - A returned error is retried like a failed token request. For a permanent
   failure, return an error that implements `IsRetryable() bool` and returns
   `false`. An empty token or a panic is a permanent failure.
+- `FetchProtoDescriptorFromUC` and `GetToken` need OAuth client credentials (a
+  client ID and secret). Federated authentication does not cover them.
 
 See `examples/json/federated/main.go` for a complete example.
 
