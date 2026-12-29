@@ -315,12 +315,15 @@ describe('ZerobusSdk', () => {
             ['arrow', 'createArrowStream'],
             ['pat', 'createStreamWithPersonalAccessToken'],
         ] as const) {
-            for (const testCase of cases) {
+            // The package entry forwards to the json create, so one retrying case and one
+            // invalid case are enough to check that its callback runs once per create.
+            const wrapped = kind === 'wrapped';
+            for (const testCase of wrapped ? cases.filter((c) => c.attempts > 1).slice(0, 1) : cases) {
                 it(`${method} ${testCase.name}`, { timeout: 30_000 }, async () => {
                     assert.strictEqual(await firstOpenAttempts(kind, testCase.options), testCase.attempts);
                 });
             }
-            for (const testCase of invalidValues) {
+            for (const testCase of wrapped ? invalidValues.slice(0, 1) : invalidValues) {
                 it(`${method} rejects ${testCase.name} createRetries before any requests`, { timeout: 30_000 }, async () => {
                     assert.strictEqual(await firstOpenAttempts(kind, {
                         recovery: true, recoveryRetries: 2, createRetries: testCase.value,
