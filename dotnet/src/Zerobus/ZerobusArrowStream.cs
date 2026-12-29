@@ -204,10 +204,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>
     /// A batch that fails the pre-export checks stays usable: no rows, a schema that differs from the
     /// stream schema (names, types, nullability, metadata), a column type, or the buffer ownership.
-    /// After export starts, the batch is consumed on success and on error, including a native ingest
-    /// error such as a closed or failed stream, or an <see cref="ZerobusErrorCode.InvalidArgument"/>
-    /// from the native import. Keep the source data to rebuild the batch: a failed
-    /// call does not leave it for replay.
+    /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
+    /// rejects a mismatch after export, which consumes the batch. After export starts, the batch is
+    /// consumed on success and on error, including a native ingest error such as a closed or failed
+    /// stream, or an <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import. Keep the
+    /// source data to rebuild the batch: a failed call does not leave it for replay.
     /// </para>
     /// </remarks>
     /// <param name="batch">A record batch with the stream schema and exclusively owned native buffers.</param>
@@ -250,8 +251,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// including when the task fails or is canceled. The stream owns the buffers until acknowledgment,
     /// recovery finalization, or stream disposal. A batch rejected by a pre-export check (no rows, a
     /// schema that differs from the stream schema, a column type, or the buffer ownership) stays usable.
-    /// The batch must use this stream's schema. Build it with Apache.Arrow's default
-    /// native allocator and do not share or reuse its buffers.
+    /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
+    /// rejects a mismatch after export, which consumes the batch. The batch must use this stream's
+    /// schema. Build it with Apache.Arrow's default native allocator and do not share or reuse its
+    /// buffers.
     /// </para>
     /// <para>
     /// Cancellation before export starts does not move the batch. After export starts, cancellation

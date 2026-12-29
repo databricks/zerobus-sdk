@@ -84,6 +84,8 @@
   `RecordBatch` buffers through the Arrow C Data Interface. The batch must use Apache.Arrow's
   default native allocator and is consumed after export starts, including on errors. An empty batch
   or a batch whose schema differs from the stream schema is rejected before export and stays usable.
+  If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
+  rejects a mismatch after export, which consumes the batch.
   Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
   `RecreateStream` is not supported for C Data batches yet.
 

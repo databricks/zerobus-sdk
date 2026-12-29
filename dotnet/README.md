@@ -1323,7 +1323,9 @@ exclusive ownership from that allocator. Do not use managed buffers (for example
 over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
 another array. Before export, the SDK checks that the batch has rows and that its schema equals the
 stream schema (names, types, nullability, metadata), then the column types and every buffer. A batch
-that fails a check throws, and it stays usable. The ownership check reads Apache.Arrow internals
+that fails a check throws, and it stays usable. If the SDK cannot read the stream schema, it skips
+the schema check; the native ingest then rejects a mismatch after export, which consumes the batch.
+The ownership check reads Apache.Arrow internals
 tested with 18.x; if a version does not expose them, the call throws `NotSupportedException` without
 moving any buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
 
@@ -1341,7 +1343,8 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   canceled when you called. A cancel before export leaves the batch usable.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
   stream schema, a column type or buffer check (all `InvalidArgument`), or a recreate claim
-  (`InvalidState`).
+  (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
+  native ingest rejects a mismatch after export.
 - Any error after export starts consumes the batch, including an `InvalidArgument` from the native
   import.
 
