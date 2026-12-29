@@ -312,6 +312,23 @@ fn validate_create_retries(value: Option<f64>) -> Result<Option<u32>> {
 }
 
 #[cfg(test)]
+mod header_name_tests {
+    use super::intern_header_name;
+
+    #[test]
+    fn interns_each_header_name_once() {
+        let first = intern_header_name("x-test-intern-header".to_string());
+        let second = intern_header_name("x-test-intern-header".to_string());
+        assert_eq!(first, "x-test-intern-header");
+        assert!(std::ptr::eq(first, second));
+
+        let other = intern_header_name("x-test-intern-other".to_string());
+        assert_eq!(other, "x-test-intern-other");
+        assert!(!std::ptr::eq(first, other));
+    }
+}
+
+#[cfg(test)]
 mod create_retries_tests {
     use super::validate_create_retries;
 
@@ -1229,14 +1246,30 @@ struct StaticHeadersProvider {
     headers: HashMap<&'static str, String>,
 }
 
+/// Returns a `&'static str` for a header name, which the core's
+/// `HeadersProvider` needs. Each distinct name is leaked once for the life of
+/// the process, so creating streams again does not grow memory.
+fn intern_header_name(name: String) -> &'static str {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
+        std::sync::OnceLock::new();
+    // A poisoned lock still holds valid names, so keep using it.
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&existing) = names.get(name.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
 impl StaticHeadersProvider {
     fn new(headers: Vec<(String, String)>) -> RustZerobusResult<Self> {
-        // Convert Vec<(String, String)> to HashMap<&'static str, String>
-        // We need to leak strings to get 'static lifetime for keys
         let mut map = HashMap::new();
         for (k, v) in headers {
-            let static_key: &'static str = Box::leak(k.into_boxed_str());
-            map.insert(static_key, v);
+            map.insert(intern_header_name(k), v);
         }
 
         if !map.contains_key("authorization") {

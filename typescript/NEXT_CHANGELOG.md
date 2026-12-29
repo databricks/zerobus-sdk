@@ -47,6 +47,10 @@
 
 ### Bug Fixes
 
+- Creating a stream or a unary client with a custom `headersProvider` no longer
+  leaks memory for its header names on every create. Each distinct header name is
+  now stored once for the life of the process
+  ([#1392](https://github.com/databricks/zerobus-sdk/issues/1392)).
 - `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
