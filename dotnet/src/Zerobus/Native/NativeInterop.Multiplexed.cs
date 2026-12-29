@@ -137,11 +137,10 @@ internal static partial class NativeInterop
     }
 
     // --- Create ---
-    // No ack callback is set yet, so the four ack parameters are zero.
 
     public static unsafe IntPtr SdkCreateMultiplexedStream(
         IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptor, StreamAuth auth,
-        int streamCount, ref CStreamConfigurationOptions options)
+        int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
     {
         CheckStreamAuthSize();
         CheckPatSupport(auth);
@@ -149,11 +148,14 @@ internal static partial class NativeInterop
         var nativeAuth = default(CStreamAuth);
         var tablePtr = IntPtr.Zero;
         var entered = false;
+        MultiplexedAckCallbackRegistration? registration = null;
         IntPtr mux;
         try
         {
             nativeAuth = ToNativeStreamAuth(auth, mux: true);
             tablePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            registration = MultiplexedAckCallbackRegistration.Create(callback);
+            var ack = registration?.NativeParameters ?? default;
             fixed (byte* descPtr = descriptor)
             {
 #if DEBUG
@@ -165,7 +167,7 @@ internal static partial class NativeInterop
 #endif
                 mux = NativeMethods.SdkCreateMultiplexedStream(
                     sdkPtr, tablePtr, descPtr, (nuint)descriptor.Length, ref nativeAuth,
-                    (nuint)streamCount, ref options, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, ref result);
+                    (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData, ack.Free, ref result);
             }
         }
         // The missing-export catch comes first: NotEntered is also true for a
@@ -174,12 +176,14 @@ internal static partial class NativeInterop
         {
             // A missing export fails at binding, so the FFI never took user_data.
             FreeUserDataBeforeEntry(in nativeAuth);
+            registration?.Release();
             throw NativeMethods.RequiresNewerFfi(
                 "zerobus_sdk_create_multiplexed_stream", "CreateMultiplexedStream", e);
         }
         catch (Exception e) when (NotEntered(entered, e))
         {
             FreeUserDataBeforeEntry(in nativeAuth);
+            registration?.Release();
             throw;
         }
         finally

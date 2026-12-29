@@ -1,7 +1,7 @@
 namespace Databricks.Zerobus;
 
 // Tracks that the current thread runs inside a multiplexed-stream SDK callback
-// (today the mux headers provider; later mux callbacks reuse this). A blocking
+// (the mux headers provider and the mux ack callbacks). A blocking
 // multiplexed call from such a callback would wait for the callback's own
 // stream operation and deadlock, so every blocking mux method rejects it before
 // it takes any managed lock. Ordinary streams keep their behavior and never
