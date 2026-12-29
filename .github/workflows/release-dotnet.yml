@@ -66,8 +66,8 @@ jobs:
         working-directory: rust
 
     env:
-      # The SDK P/Invokes the PAT entry points, which the FFI exports only with `pat-auth`.
-      FFI_FEATURES: pat-auth
+      # Keep the native features in sync with dotnet/build_native.sh.
+      FFI_FEATURES: pat-auth,avro
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -195,7 +195,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify PAT exports in every native runtime
+      - name: Verify PAT and Avro exports in every native runtime
         run: |
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
@@ -211,13 +211,14 @@ jobs:
               *.a|*.lib) continue ;;
               *) echo "Cannot verify native exports in $lib"; exit 1 ;;
             esac
-            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async; do
+            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async \
+                zerobus_sdk_create_avro_stream_with_auth zerobus_sdk_create_avro_stream_with_auth_async; do
               if ! grep -Fwq "$symbol" <<< "$exports"; then
                 echo "Missing $symbol in $lib"
                 exit 1
               fi
             done
-            echo "Verified PAT exports in $lib"
+            echo "Verified PAT and Avro exports in $lib"
           done
 
       - name: Package NuGet
