@@ -87,7 +87,7 @@ public class ArrowFlightMockIntegrationTests
         var offsets = new List<long>();
         for (int rows = 1; rows <= 4; rows++)
         {
-            var batch = MakeBatch(rows);
+            using var batch = MakeBatch(rows, rows);
             offsets.Add(useAsync
                 ? await stream.IngestCDataBatchAsync(batch)
                 : stream.IngestCDataBatch(batch));
@@ -95,9 +95,15 @@ public class ArrowFlightMockIntegrationTests
         if (useAsync) await stream.FlushAsync(); else stream.Flush();
 
         Assert.That(offsets, Is.EqualTo(new long[] { 0, 1, 2, 3 }));
-        Assert.That(flight.Server.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
-        Assert.That(flight.Server.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3, 4 }));
-        Assert.That(flight.Server.Tables, Is.EqualTo(new[] { Table }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[]
+        {
+            new long[] { 100 },
+            new long[] { 200, 201 },
+            new long[] { 300, 301, 302 },
+            new long[] { 400, 401, 402, 403 },
+        }));
+        Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table }));
     }
 
     [TestCase(false)]
@@ -111,7 +117,7 @@ public class ArrowFlightMockIntegrationTests
         var stream = CreateStream(sdk);
         try
         {
-            var batch = MakeBatch(1);
+            using var batch = MakeBatch(1, 1);
             if (useAsync) await stream.IngestCDataBatchAsync(batch); else stream.IngestCDataBatch(batch);
             var error = useAsync
                 ? Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync())
@@ -119,7 +125,8 @@ public class ArrowFlightMockIntegrationTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
             Assert.That(error.IsRetryable, Is.False);
-            Assert.That(flight.Server.Batches, Is.EqualTo(new[] { new ReceivedBatch(0, 1) }));
+            Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
+            Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[] { new long[] { 100 } }));
         }
         finally
         {
