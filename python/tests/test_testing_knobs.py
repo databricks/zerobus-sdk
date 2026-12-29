@@ -190,4 +190,3 @@ class TestBatchPayloadLimit:
         with pytest.raises(NonRetriableException, match="12 bytes after record 2 "):
             core._extract_record_payloads(encoded, "avro", 10)
         assert len(pulled) == 3
-
