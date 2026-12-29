@@ -54,24 +54,24 @@ public class ArrowFlightMockIntegrationTests
         using var sdk = flight.CreateSdk();
         using var stream = CreateStream(sdk);
         var offsets = new List<long>();
-        for (int rows = 1; rows <= 4; rows++)
+        // The scripted ack for offset 2 (6 records) is the only ack, so the flush depends on it.
+        for (int rows = 1; rows <= 3; rows++)
         {
             using var batch = MakeBatch(rows, rows);
             offsets.Add(useAsync ? await stream.IngestBatchAsync(batch) : stream.IngestBatch(batch));
         }
         if (useAsync) await stream.FlushAsync(); else stream.Flush();
 
-        Assert.That(offsets, Is.EqualTo(new long[] { 0, 1, 2, 3 }));
+        Assert.That(offsets, Is.EqualTo(new long[] { 0, 1, 2 }));
         Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(offsets));
-        Assert.That(flight.MockServer.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3, 4 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Rows), Is.EqualTo(new[] { 1, 2, 3 }));
         Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[]
         {
             new long[] { 100 },
             new long[] { 200, 201 },
             new long[] { 300, 301, 302 },
-            new long[] { 400, 401, 402, 403 },
         }));
-        Assert.That(stream.GetStats().LastAckedOffset, Is.EqualTo(3L));
+        Assert.That(stream.GetStats().LastAckedOffset, Is.EqualTo(2L));
         Assert.That(flight.MockServer.Tables, Is.EqualTo(new[] { Table }));
     }
 
@@ -197,6 +197,12 @@ public class ArrowFlightMockIntegrationTests
         // replays unacked batch 0, then batch 1. The mock records only batches it reads, so the
         // order is exact: a lost replay or a duplicate of batch 1 would change it.
         Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0, 1 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[]
+        {
+            new long[] { 100 },
+            new long[] { 100 },
+            new long[] { 200, 201 },
+        }));
     }
 
     [Test]
@@ -215,5 +221,6 @@ public class ArrowFlightMockIntegrationTests
         Assert.That(stream.GetStats().LastError, Is.Null);
         Assert.That(flight.MockServer.Tables, Has.Length.EqualTo(2));
         Assert.That(flight.MockServer.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0 }));
+        Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[] { new long[] { 100 }, new long[] { 100 } }));
     }
 }

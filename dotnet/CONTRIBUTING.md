@@ -88,9 +88,10 @@ This runs:
   dotnet test tests/Zerobus.IntegrationTests
   ```
 
-Most integration tests start a mock gRPC server (`MockServerFixture`). The Arrow tests start a mock
-Arrow Flight server (`FlightFixture`, `MockFlightServer`). A few tests start no server. They
-exercise the SDK through the native FFI layer.
+Most integration tests start a mock gRPC server (`MockServerFixture`). The Arrow tests in
+`ArrowFlightMockIntegrationTests` start a mock Arrow Flight server (`FlightFixture`,
+`MockFlightServer`). A few tests start no server. They exercise the SDK through the native FFI
+layer.
 
 ### Proxy settings for local runs
 

@@ -89,11 +89,18 @@ public sealed class MockFlightServer : FlightServer
 
         await SendAck(responseStream, -1, 0);
         ulong records = 0;
+        // Offsets must be strictly sequential within one DoPut, as on the Rust mock (scripted.rs).
+        // The first batch sets the start, so a replay after a partial ack can begin above 0.
+        long? expectedOffset = null;
         while (await requestStream.MoveNext(context.CancellationToken))
         {
             using var batch = requestStream.Current;
             using var metadata = JsonDocument.Parse(requestStream.ApplicationMetadata.Last().ToStringUtf8());
             long offset = metadata.RootElement.GetProperty("offset_id").GetInt64();
+            if (expectedOffset is { } expected && offset != expected)
+                throw new RpcException(new Status(StatusCode.InvalidArgument,
+                    $"Non-incremental offset: expected {expected}, actual {offset}"));
+            expectedOffset = offset + 1;
             records += (ulong)batch.Length;
             var column = (Int64Array)batch.Column(0);
             lock (_lock) _batches.Add(new ReceivedBatch(offset, column.Values.ToArray()));
