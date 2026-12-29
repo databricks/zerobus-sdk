@@ -11,11 +11,10 @@ use databricks_zerobus_ingest_sdk::{
 use std::ffi::{c_void, CStr, CString};
 use std::mem::{offset_of, size_of, MaybeUninit};
 use std::os::raw::c_char;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
 
-use crate::common::c_str_to_string;
+use crate::common::{c_str_to_string, release_user_data};
 
 /// The result of an IdP token callback.
 ///
@@ -182,15 +181,7 @@ impl CallbackIdpTokenSupplier {
 
 impl Drop for CallbackIdpTokenSupplier {
     fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            let user_data = self.user_data;
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!(
-                    "IdP token supplier free callback panicked; contained at FFI boundary"
-                );
-            }
-        }
+        release_user_data(self.user_data, self.free_user_data, "IdP token supplier");
     }
 }
 

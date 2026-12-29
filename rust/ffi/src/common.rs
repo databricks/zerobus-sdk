@@ -1238,15 +1238,7 @@ impl CallbackHeadersProvider {
 
 impl Drop for CallbackHeadersState {
     fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            let user_data = self.user_data;
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!(
-                    "headers provider free callback panicked; contained at FFI boundary"
-                );
-            }
-        }
+        release_user_data(self.user_data, self.free_user_data, "headers provider");
     }
 }
 
@@ -1912,14 +1904,17 @@ pub(crate) fn write_null_callback(result: *mut CResult) {
     );
 }
 
-/// Calls a caller's `free_user_data` hook. A panic in it is caught and logged,
-/// because unwinding across the FFI boundary is undefined behavior. `owner`
-/// names the caller in the log line.
+/// Calls a caller's `free_user_data` hook, if it set one. A panic in it is
+/// caught and logged, because unwinding across the FFI boundary is undefined
+/// behavior. `owner` names the caller in the log line.
 pub(crate) fn release_user_data(
     user_data: *mut std::ffi::c_void,
-    free: HeadersProviderFreeCallback,
+    free: Option<HeadersProviderFreeCallback>,
     owner: &str,
 ) {
+    let Some(free) = free else {
+        return;
+    };
     if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
         tracing::error!("{owner} free callback panicked; contained at FFI boundary");
     }
@@ -1936,9 +1931,7 @@ pub(crate) fn require_callback<F>(
     result: *mut CResult,
 ) -> Option<F> {
     if callback.is_none() {
-        if let Some(free) = free_user_data {
-            release_user_data(user_data, free, "create");
-        }
+        release_user_data(user_data, free_user_data, "create");
         write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
     }
     callback

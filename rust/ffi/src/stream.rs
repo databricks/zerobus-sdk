@@ -124,9 +124,11 @@ pub(crate) struct StreamAuthOwner(CStreamAuth);
 
 impl Drop for StreamAuthOwner {
     fn drop(&mut self) {
-        if let Some(free) = self.0.free_user_data.take() {
-            release_user_data(self.0.user_data, free, "stream auth");
-        }
+        release_user_data(
+            self.0.user_data,
+            self.0.free_user_data.take(),
+            "stream auth",
+        );
     }
 }
 
@@ -147,9 +149,7 @@ impl StreamAuthOwner {
                             .add(std::mem::offset_of!(CStreamAuth, free_user_data))
                             .cast::<Option<HeadersProviderFreeCallback>>()
                             .read_unaligned();
-                        if let Some(free) = free {
-                            release_user_data(user_data, free, "stream auth");
-                        }
+                        release_user_data(user_data, free, "stream auth");
                     }
                 }
                 Err(error)
