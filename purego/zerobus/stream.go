@@ -27,6 +27,11 @@ type Stream struct {
 	// sdk is the SDK that created this stream. Close deregisters from it so a
 	// long-lived SDK does not retain streams the caller has already closed.
 	sdk *SDK
+	// tableName, provider and config are what the stream was created with, so
+	// RecreateStream can open a new stream the same way.
+	tableName string
+	provider  HeadersProvider
+	config    streamConfig
 }
 
 // IngestRecordOffset queues one record and returns its logical offset.

@@ -376,6 +376,26 @@ For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
 
+`sdk.RecreateStream(ctx, stream)` does this for you: it opens a new stream with
+the table, headers provider and options of a closed or failed stream, and
+queues its unacknowledged batches in order. Flush the new stream to wait for
+them. If queuing fails, the new stream is stopped and the old stream keeps its
+records, so you can try again. A replay is at-least-once: a record that was
+not acknowledged may already be durable.
+
+```go
+if err := stream.Close(); err != nil {
+    newStream, err := sdk.RecreateStream(ctx, stream)
+    if err != nil {
+        log.Fatalf("recreate stream: %v", err)
+    }
+    defer newStream.Close()
+    if err := newStream.Flush(); err != nil {
+        log.Fatalf("flush replayed records: %v", err)
+    }
+}
+```
+
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up
 to `WithRecoveryRetries` times when recovery is enabled, and is not retried

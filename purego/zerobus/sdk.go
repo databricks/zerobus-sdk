@@ -264,6 +264,47 @@ func (s *SDK) CreateStreamWithProvider(
 	return s.createStream(ctx, "CreateStreamWithProvider", tableName, provider, opts...)
 }
 
+// RecreateStream opens a new stream with the table, headers provider and
+// options of old, and queues the records that old did not get acknowledged, in
+// their original batches and order. Use it after old failed, or after its
+// Close returned an error, to continue without losing records. The new stream
+// assigns offsets from 0 again. old must be closed or failed: for an open
+// stream RecreateStream returns an error and opens nothing.
+//
+// ctx bounds the creation as for CreateStream, and the wait for stream
+// capacity while the records are queued. RecreateStream does not flush: call
+// Flush on the new stream to wait for the replayed records.
+//
+// If queuing a record fails, RecreateStream stops the new stream without a
+// flush and returns the error. old still returns the same records from
+// GetUnackedBatches, so a later RecreateStream can try again. Records that the
+// new stream sent before the failure may already be durable, so a replay can
+// write them twice.
+func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) {
+	const op = "RecreateStream"
+	if old == nil || old.core == nil {
+		return nil, &Error{Op: op, cause: fmt.Errorf("stream is required"), retryable: false}
+	}
+	batches, err := old.core.GetUnackedBatches()
+	if err != nil {
+		// old is still open, or its records cannot be read back: retrying
+		// does not change either.
+		return nil, &Error{Op: op, cause: err, retryable: false}
+	}
+	st, err := s.createStreamConfigured(ctx, op, old.tableName, old.provider, old.config)
+	if err != nil {
+		return nil, err
+	}
+	for _, batch := range batches {
+		if _, err := st.core.IngestBatch(ctx, batch); err != nil {
+			_ = st.terminate()
+			s.forget(st)
+			return nil, wrapErr(op, err)
+		}
+	}
+	return st, nil
+}
+
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
 // SDK does not cache the result. A dropped connection or interrupted response
@@ -365,6 +406,9 @@ func (s *SDK) createStreamConfigured(
 	st := &Stream{
 		core:                    core,
 		sdk:                     s,
+		tableName:               tableName,
+		provider:                provider,
+		config:                  sc,
 		recordType:              sc.recordType,
 		maxBatchRecords:         positiveOrDefault(sc.cfg.MaxBatchRecords, stream.DefaultMaxBatchRecords),
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),

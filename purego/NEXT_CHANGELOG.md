@@ -23,3 +23,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `SDK.RecreateStream`, which opens a new stream with the table, headers
+  provider and options of a closed or failed stream and queues its
+  unacknowledged records, as the Rust SDK's `recreate_stream` does.
