@@ -68,6 +68,14 @@ func (p *OAuthTokenProvider) exchangeToken(ctx context.Context, tableName string
 	if err != nil {
 		return fetchedToken{}, err
 	}
+	// Never send a subject that has already expired; the server would only
+	// reject it. A retry asks the supplier again.
+	if remaining, ok := subjectRemainingLife(subjectToken, p.clock()); ok && remaining <= 0 {
+		return fetchedToken{}, &TokenError{
+			msg:       "IdP token supplier returned an expired token",
+			retryable: true,
+		}
+	}
 	form.Set("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
 	form.Set("subject_token", subjectToken)
 	form.Set("subject_token_type", "urn:ietf:params:oauth:token-type:jwt")

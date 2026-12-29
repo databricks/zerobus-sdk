@@ -256,8 +256,8 @@ func TestFederatedTokenCappedToSubjectExpiry(t *testing.T) {
 	}
 }
 
-// A subject that has already expired gives no usable token. The SDK exchanges
-// again with the next subject the supplier returns.
+// A subject that has already expired is never sent. The SDK asks the supplier
+// again and exchanges the next subject.
 func TestFederatedExpiredSubjectExchangesAgain(t *testing.T) {
 	var supplied atomic.Int64
 	supplier := func(context.Context) (string, error) {
@@ -272,8 +272,8 @@ func TestFederatedExpiredSubjectExchangesAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := srv.recordedCalls()
-	if supplied.Load() != 2 || len(exchange.requests()) != 2 || len(calls) != 1 || calls[0].auth != "Bearer db-token-2" {
-		t.Fatalf("supplier calls = %d, token requests = %d, calls = %+v, want a second exchange",
+	if supplied.Load() != 2 || len(exchange.requests()) != 1 || len(calls) != 1 || calls[0].auth != "Bearer db-token-1" {
+		t.Fatalf("supplier calls = %d, token requests = %d, calls = %+v, want one exchange of the second subject",
 			supplied.Load(), len(exchange.requests()), calls)
 	}
 }
@@ -400,6 +400,12 @@ func TestFederatedSupplierErrors(t *testing.T) {
 				return "", fmt.Errorf("idp: %w", status.Error(codes.Unauthenticated, "expired"))
 			},
 			want:      "auth: oauth: IdP token supplier error: idp: rpc error: code = Unauthenticated desc = expired",
+			retryable: true,
+		},
+		{
+			name:      "expired token",
+			supplier:  idpToken(jwtWithExp(time.Now().Add(-time.Minute))),
+			want:      "auth: oauth: IdP token supplier returned an expired token",
 			retryable: true,
 		},
 		{

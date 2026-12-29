@@ -153,7 +153,9 @@ before it expires. A federation policy must already exist in Databricks.
 
 The token must be a JWT from the identity provider, such as an OIDC ID token or
 a JWT access token. The SDK sends it as a subject token of type `jwt`. The
-cached Databricks token never outlives the subject's `exp` claim.
+cached Databricks token never outlives the subject's `exp` claim. A token
+whose `exp` claim has passed is not sent: the call fails with a retryable
+error, and a retry asks the supplier again.
 
 - **Account-level federation** (no options): the token's subject resolves to an
   identity in the Databricks account.
