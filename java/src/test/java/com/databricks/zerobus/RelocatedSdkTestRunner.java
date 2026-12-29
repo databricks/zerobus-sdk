@@ -298,6 +298,18 @@ public final class RelocatedSdkTestRunner {
             packageName + " native error used the wrong exception class", cause);
       }
     }
+    // This child runs under -Xcheck:jni, which reports a JNI call made while an
+    // exception is pending; runFork fails on that warning.
+    try {
+      helperClass.getMethod("nativeTestThrowWithPendingException").invoke(null);
+      throw new AssertionError("Expected the pending exception to reach the caller");
+    } catch (java.lang.reflect.InvocationTargetException error) {
+      Throwable cause = error.getCause();
+      if (!(cause instanceof IllegalStateException)
+          || !"pending exception".equals(cause.getMessage())) {
+        throw new AssertionError(packageName + " lost the pending exception", cause);
+      }
+    }
   }
 
   private static void runIndependentLoaders(
