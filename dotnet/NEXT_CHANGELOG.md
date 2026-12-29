@@ -183,9 +183,11 @@
   or a batch whose schema differs from the stream schema is rejected before export and stays usable.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
-  `RecreateStream` and `RecreateStreamAsync` replay a stream that ingested C Data batches:
-  they first copy every unacknowledged batch into SDK-owned buffers, IPC batches included,
-  and a copy failure fails with `InvalidArgument` and sends nothing.
+  `RecreateStream` and `RecreateStreamAsync` replay a stream that imported C Data batches,
+  even one whose ingest then failed: they first copy every unacknowledged batch into SDK-owned
+  buffers, IPC batches included, and a copy failure fails with `InvalidArgument` and sends
+  nothing. The copy needs memory for the unacknowledged data and temporary IPC buffers, and
+  more when batches share a dictionary.
 
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
