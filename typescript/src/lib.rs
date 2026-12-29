@@ -1667,6 +1667,8 @@ impl ZerobusSdk {
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
+                    // For a direct native caller, a thrown value stays referenced by the
+                    // native layer. The package entry (wrapper.js) catches it first.
                     let headers = call_headers_tsfn(tsfn).await.map_err(|e| {
                         napi::Error::from_reason(format!("Headers callback failed: {}", e.reason))
                     })?;
@@ -1818,6 +1820,8 @@ impl ZerobusSdk {
                         client_secret,
                     } => sdk.unary_client_builder().oauth(client_id, client_secret),
                     UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        // For a direct native caller, a thrown value stays referenced by
+                        // the native layer. The package entry (wrapper.js) catches it first.
                         let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
                             Error::from_reason(format!("Headers callback failed: {}", e.reason))
                         })?;

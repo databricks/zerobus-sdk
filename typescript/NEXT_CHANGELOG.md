@@ -56,10 +56,6 @@
   and the thrown value as `cause` if the callback throws or rejects, and with an error
   that names `headersProvider.getHeadersCallback` if it returns a wrong value or is not
   a function.
-- Behavior change (no API change): `createStream()` now rejects when a
-  `getHeadersCallback` pair is not exactly two strings. Before, extra elements were
-  ignored and shorter pairs were dropped. Migration: return exactly two-element
-  `[name, value]` string pairs; drop extra or empty elements.
 - `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.

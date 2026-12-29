@@ -464,7 +464,8 @@ describe('createStream headers callback', () => {
 
     for (const [name, callback] of [
         ['returns a number', () => 42],
-        ['returns a pair with three strings', () => [['authorization', 'Bearer x', 'extra']]],
+        ['returns a pair that is not an array', () => ['authorization']],
+        ['returns a pair with a number after its two strings', () => [['authorization', 'Bearer x', 1]]],
         ['returns a Promise of pairs of numbers', async () => [[1, 2]]],
     ] as const) {
         it(`package entry: rejects when the callback ${name}`, async () => {
@@ -474,10 +475,26 @@ describe('createStream headers callback', () => {
         });
     }
 
+    // A short pair is skipped and extra elements are ignored, as before.
+    const loosePairs = () => [
+        ['authorization', 'Bearer callback-token', 'extra'],
+        ['x-databricks-zerobus-table-name', TABLE],
+        ['short'],
+    ];
+    // The callback is read once, at the call: a later change of the property
+    // (for example, per table) does not reach this stream.
+    const swappedAfterTheCall = (provider: { getHeadersCallback: () => unknown }) => {
+        provider.getHeadersCallback = () => [
+            ['authorization', 'Bearer swapped-token'],
+            ['x-databricks-zerobus-table-name', TABLE],
+        ];
+    };
     for (const [layer, Sdk] of [['native', ZerobusSdk], ['package entry', WrappedZerobusSdk]] as const)
-    for (const [name, callback] of [
-        ['a sync', headers],
-        ['an async', async () => headers()],
+    for (const [name, callback, afterCall] of [
+        ['a sync', headers, undefined],
+        ['an async', async () => headers(), undefined],
+        ['a loose-pairs', loosePairs, undefined],
+        ['a later-swapped', headers, swappedAfterTheCall],
     ] as const) {
         it(`${layer}: sends the headers of ${name} callback`, { timeout: 30_000 }, async () => {
             const authorizations: Array<string | undefined> = [];
@@ -505,14 +522,14 @@ describe('createStream headers callback', () => {
             });
             try {
                 const sdk = new Sdk(endpoint, 'http://127.0.0.1:1');
-                await assert.rejects(
-                    sdk.createStream(
-                        { tableName: TABLE }, '', '',
-                        { recordType: RecordType.Json, recovery: false },
-                        { getHeadersCallback: callback },
-                    ),
-                    /fixture unavailable/,
+                const provider = { getHeadersCallback: callback as () => Array<[string, string]> };
+                const created = sdk.createStream(
+                    { tableName: TABLE }, '', '',
+                    { recordType: RecordType.Json, recovery: false },
+                    provider,
                 );
+                afterCall?.(provider);
+                await assert.rejects(created, /fixture unavailable/);
                 assert.deepStrictEqual(authorizations, ['Bearer callback-token']);
             } finally {
                 for (const session of sessions) session.destroy();

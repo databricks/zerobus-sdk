@@ -84,12 +84,15 @@ class UnaryClient {
   async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
 }
 
-// Calls a headers callback once and checks its result. Its errors keep the thrown
-// value as `cause` and name the TS property (`property`).
-async function resolveHeaders(provider, property) {
+// Calls a headers callback once and checks its result. `getHeaders` is the
+// provider's callback, read once by the caller. Its errors keep the thrown value as
+// `cause` and name the TS property (`property`). With `strictPairs`, each pair must
+// be exactly two strings. Without it, the rule that createStream has always had
+// applies: a pair shorter than two is skipped and extra elements are ignored.
+async function resolveHeaders(getHeaders, provider, property, strictPairs) {
   let headers;
   try {
-    headers = await provider.getHeadersCallback();
+    headers = await getHeaders.call(provider);
   } catch (err) {
     // String() itself can throw (a null-prototype object, a throwing getter);
     // keep the prefix and the cause even then.
@@ -112,15 +115,21 @@ async function resolveHeaders(provider, property) {
   const copy = [];
   for (let i = 0; i < headers.length; i++) {
     const pair = headers[i];
-    if (!Array.isArray(pair) || pair.length !== 2) {
+    if (!Array.isArray(pair) || (strictPairs && pair.length !== 2)) {
       throw invalid();
     }
-    const name = pair[0];
-    const value = pair[1];
-    if (typeof name !== 'string' || typeof value !== 'string') {
-      throw invalid();
+    // Every element must be a string, as the native layer has always required.
+    const values = [];
+    for (let j = 0; j < pair.length; j++) {
+      const element = pair[j];
+      if (typeof element !== 'string') {
+        throw invalid();
+      }
+      values.push(element);
     }
-    copy.push([name, value]);
+    if (values.length >= 2) {
+      copy.push([values[0], values[1]]);
+    }
   }
   return copy;
 }
@@ -138,14 +147,17 @@ class ZerobusSdk {
     let callbackError;
     let nativeProvider = headersProvider;
     if (headersProvider != null) {
-      if (typeof headersProvider.getHeadersCallback !== 'function') {
+      // Read once: the native layer calls the callback later, and a caller may
+      // change the property in the meantime (for example, per table).
+      const getHeaders = headersProvider.getHeadersCallback;
+      if (typeof getHeaders !== 'function') {
         throw new Error('headersProvider.getHeadersCallback must be a function');
       }
       nativeProvider = {
         // Resolve to null instead of rethrowing: the native layer then rejects with
         // its own error, while an error thrown from JS would stay referenced by the
         // native layer.
-        getHeadersCallback: () => resolveHeaders(headersProvider, 'headersProvider').catch((err) => {
+        getHeadersCallback: () => resolveHeaders(getHeaders, headersProvider, 'headersProvider', false).catch((err) => {
           callbackError = err;
           return null;
         }),
@@ -190,10 +202,11 @@ class ZerobusSdk {
       // static getHeadersCallback is a function, and it must reach the guard too.
       if (provider != null && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
         // The error names the TS property.
-        if (typeof provider.getHeadersCallback !== 'function') {
+        const getHeaders = provider.getHeadersCallback;
+        if (typeof getHeaders !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');
         }
-        const headers = await resolveHeaders(provider, 'auth.headersProvider');
+        const headers = await resolveHeaders(getHeaders, provider, 'auth.headersProvider', true);
         nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
       }
     }
