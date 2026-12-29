@@ -395,21 +395,10 @@ impl ZerobusArrowStream {
     /// Check if the stream has been closed.
     #[getter]
     fn is_closed(&self, py: Python) -> bool {
-        if crate::runtime::in_callback() {
-            // A callback must not wait. Only `close()` holds the write lock, so a
-            // held lock means the stream is closing.
-            return self
-                .inner
-                .try_read()
-                .map_or(true, |guard| guard.is_closed());
-        }
-        let stream = self.inner.clone();
-        let runtime = self.runtime.clone();
-        py.detach(|| {
-            runtime.block_on(async move {
-                let guard = stream.read().await;
-                guard.is_closed()
-            })
+        // Only `close()` holds the write lock, so a held lock means the stream is
+        // closing.
+        crate::runtime::read_state(py, &self.runtime, &self.inner, true, |stream| {
+            stream.is_closed()
         })
     }
 

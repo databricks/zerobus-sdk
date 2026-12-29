@@ -3,6 +3,7 @@ use std::future::Future;
 
 use pyo3::prelude::*;
 use tokio::runtime::Runtime;
+use tokio::sync::RwLock;
 
 use crate::common::NonRetriableException;
 
@@ -46,6 +47,22 @@ pub(crate) fn check_not_in_callback() -> PyResult<()> {
     }
 }
 
+/// Reads stream state that a callback may ask for, such as `is_closed`. A
+/// callback must not wait, so there it reads only a free lock and returns
+/// `held` while a writer has it.
+pub(crate) fn read_state<S: Send + Sync, T: Send>(
+    py: Python<'_>,
+    runtime: &Runtime,
+    lock: &RwLock<S>,
+    held: T,
+    read: impl FnOnce(&S) -> T + Send,
+) -> T {
+    if in_callback() {
+        return lock.try_read().map_or(held, |guard| read(&guard));
+    }
+    py.detach(|| runtime.block_on(async { read(&*lock.read().await) }))
+}
+
 /// Do not enter Tokio from a callback running on its worker thread.
 pub(crate) fn block_on<F, T>(runtime: &Runtime, future: F) -> PyResult<T>
 where
@@ -73,6 +90,8 @@ mod tests {
     struct BlockingMethods {
         runtime: Arc<Runtime>,
         polled: Arc<AtomicBool>,
+        open: Arc<RwLock<bool>>,
+        closing: Arc<RwLock<bool>>,
     }
 
     #[pymethods]
@@ -90,6 +109,16 @@ mod tests {
         fn wait_for_offset(&self, py: Python<'_>, _offset: i64) -> PyResult<()> {
             self.flush(py)
         }
+
+        // Stand-ins for a stream's `is_closed`, one with a free lock and one whose
+        // lock a closing writer holds.
+        fn is_closed(&self, py: Python<'_>) -> bool {
+            read_state(py, &self.runtime, &self.open, true, |closed| *closed)
+        }
+
+        fn closing_is_closed(&self, py: Python<'_>) -> bool {
+            read_state(py, &self.runtime, &self.closing, true, |closed| *closed)
+        }
     }
 
     #[test]
@@ -102,6 +131,8 @@ mod tests {
                 .unwrap(),
         );
         let polled = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(RwLock::new(false));
+        let _closing_writer = closing.clone().try_write_owned().unwrap();
         Python::attach(|py| {
             let locals = PyDict::new(py);
             locals
@@ -124,6 +155,8 @@ mod tests {
                         BlockingMethods {
                             runtime: runtime.clone(),
                             polled: polled.clone(),
+                            open: Arc::new(RwLock::new(false)),
+                            closing: closing.clone(),
                         },
                     )
                     .unwrap(),
@@ -133,6 +166,7 @@ mod tests {
                 c_str!(
                     r#"
 errors = []
+states = []
 sdk = Sdk("http://localhost", "http://localhost")
 props = TableProperties("catalog.schema.table")
 class Callback(AckCallback):
@@ -144,6 +178,7 @@ class Callback(AckCallback):
                 call()
             except BaseException as error:
                 errors.append((type(error).__name__, str(error)))
+        states.append((methods.is_closed(), methods.closing_is_closed()))
     def on_ack(self, offset):
         self._check()
     def on_error(self, offset, message):
@@ -191,6 +226,13 @@ callback = Callback()
                     8
                 ]
             );
+            let states: Vec<(bool, bool)> = locals
+                .get_item("states")
+                .unwrap()
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert_eq!(states, vec![(false, true); 2]);
         });
         assert!(!polled.load(Ordering::SeqCst));
     }
