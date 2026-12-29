@@ -293,7 +293,9 @@ mod tests {
         ] {
             let expected = format!("{name} must be greater than 0");
             assert_eq!(invalid_argument(builder.validate()), expected);
-            let error = builder.build().await.err().expect(name);
+            let Err(error) = builder.build().await else {
+                panic!("{name}: expected an error");
+            };
             assert!(!error.is_retryable(), "{name}");
             assert_eq!(invalid_argument(Err(error)), expected);
         }

@@ -514,6 +514,17 @@ mod tests {
         }
     }
 
+    struct NoHeaders;
+
+    #[async_trait::async_trait]
+    impl crate::HeadersProvider for NoHeaders {
+        async fn get_headers(
+            &self,
+        ) -> ZerobusResult<std::collections::HashMap<&'static str, String>> {
+            Ok(std::collections::HashMap::new())
+        }
+    }
+
     fn invalid_argument<T>(result: ZerobusResult<T>) -> String {
         match result {
             Err(crate::ZerobusError::InvalidArgument(message)) => message,
@@ -553,7 +564,7 @@ mod tests {
             let result = ZerobusStream::new_stream(
                 sdk.stream_channel_source(),
                 table_properties,
-                Arc::new(crate::NoAuthHeadersProvider),
+                Arc::new(NoHeaders),
                 options,
             )
             .await;
@@ -579,7 +590,7 @@ mod tests {
                 table_name: "catalog.schema.table".to_string(),
                 schema: Arc::new(crate::ArrowSchema::empty()),
             },
-            Arc::new(crate::NoAuthHeadersProvider),
+            Arc::new(NoHeaders),
             options,
             Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
             None,
