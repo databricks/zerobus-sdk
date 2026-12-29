@@ -2,6 +2,16 @@
   "version": 2,
   "dependencies": {
     "net10.0": {
+      "Apache.Arrow.Flight.AspNetCore": {
+        "type": "Direct",
+        "requested": "[18.0.0, )",
+        "resolved": "18.0.0",
+        "contentHash": "dShb9iKhxVkAggbqmcDU6QAD518slPePMLDkXrJsoXWwZPJPQ6x669qAUTxR21mX17yHD1xrddXXXbIKmt7hFQ==",
+        "dependencies": {
+          "Apache.Arrow.Flight": "18.0.0",
+          "Grpc.AspNetCore.Server": "2.66.0"
+        }
+      },
       "Google.Protobuf": {
         "type": "Direct",
         "requested": "[3.33.5, )",
@@ -49,6 +59,16 @@
         "dependencies": {
           "Microsoft.Testing.Extensions.VSTestBridge": "1.9.0",
           "Microsoft.Testing.Platform.MSBuild": "1.9.0"
+        }
+      },
+      "Apache.Arrow.Flight": {
+        "type": "Transitive",
+        "resolved": "18.0.0",
+        "contentHash": "fTXfiK0sOg+4+8GryEkvJSOULDpt9zDlSqUBlnT1ze8zJ57+NMjiAft+cWcABHQj1nk0pv7bAQn2WcYaXvsRyw==",
+        "dependencies": {
+          "Apache.Arrow": "18.0.0",
+          "Google.Protobuf": "3.28.2",
+          "Grpc.Net.Client": "2.65.0"
         }
       },
       "Grpc.AspNetCore.Server": {
@@ -305,6 +325,16 @@
       }
     },
     "net8.0": {
+      "Apache.Arrow.Flight.AspNetCore": {
+        "type": "Direct",
+        "requested": "[18.0.0, )",
+        "resolved": "18.0.0",
+        "contentHash": "dShb9iKhxVkAggbqmcDU6QAD518slPePMLDkXrJsoXWwZPJPQ6x669qAUTxR21mX17yHD1xrddXXXbIKmt7hFQ==",
+        "dependencies": {
+          "Apache.Arrow.Flight": "18.0.0",
+          "Grpc.AspNetCore.Server": "2.66.0"
+        }
+      },
       "Google.Protobuf": {
         "type": "Direct",
         "requested": "[3.33.5, )",
@@ -352,6 +382,16 @@
         "dependencies": {
           "Microsoft.Testing.Extensions.VSTestBridge": "1.9.0",
           "Microsoft.Testing.Platform.MSBuild": "1.9.0"
+        }
+      },
+      "Apache.Arrow.Flight": {
+        "type": "Transitive",
+        "resolved": "18.0.0",
+        "contentHash": "fTXfiK0sOg+4+8GryEkvJSOULDpt9zDlSqUBlnT1ze8zJ57+NMjiAft+cWcABHQj1nk0pv7bAQn2WcYaXvsRyw==",
+        "dependencies": {
+          "Apache.Arrow": "18.0.0",
+          "Google.Protobuf": "3.28.2",
+          "Grpc.Net.Client": "2.65.0"
         }
       },
       "Grpc.AspNetCore.Server": {
