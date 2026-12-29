@@ -2280,11 +2280,12 @@ thread must not call the stream concurrently with others: queue the work for the
 that owns the stream, or guard every call with your own lock. A callback must not call
 stream or SDK methods that block on native work: `ingestRecordOffset`,
 `ingestRecordsOffset`, the deprecated `ZerobusStream.ingestRecord`, `ingestBatch` (Arrow),
-`waitForOffset`, `flush`, `close`, `isClosed`, `getUnackedRecords`, `getUnackedBatches`,
+`waitForOffset`, `flush`, `close`, `getUnackedRecords`, `getUnackedBatches`,
 `ZerobusSdk.recreateStream`, and `recreateArrowStream`. Called from a callback, these
 throw `IllegalStateException`. A callback should not throw; if it does, the exception is
 normally logged at ERROR level through SLF4J (if logging itself fails, it is dropped) and
-later callbacks are still delivered.
+later callbacks are still delivered. You may call `isClosed()` from a callback; it returns
+without waiting and returns `true` while the stream is closing.
 
 ## Best Practices
 
@@ -2301,7 +2302,7 @@ later callbacks are still delivered.
     - `ingestRecordOffset()` + final `flush()` / `waitForOffset(lastOffset)` → High throughput (recommended)
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
-11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance.
+11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance. `isClosed()` is safe to call concurrently with another stream operation.
 12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing

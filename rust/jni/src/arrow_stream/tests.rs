@@ -54,7 +54,7 @@ async fn close_keeps_unacked_batches_available_for_java_recovery(
     let handle = NativeArrowStreamHandle::new(stream, String::new(), String::new());
     assert!(close_native_stream(&handle).await.is_err());
 
-    let guard = handle.stream.lock().await;
+    let guard = handle.stream.read().await;
     let closed_stream = guard
         .as_ref()
         .expect("native close must retain the Rust stream until Java retrieves unacked data");
@@ -131,5 +131,42 @@ async fn terminal_cause_reports_a_transient_failure_as_retryable(
 #[tokio::test]
 async fn terminal_cause_is_none_for_an_open_stream() -> Result<(), Box<dyn std::error::Error>> {
     assert!(terminal_cause_for(None).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn is_closed_does_not_wait_for_stream_locks() -> Result<(), Box<dyn std::error::Error>> {
+    const TABLE: &str = "test_catalog.test_schema.test_table";
+    let (_server, endpoint) = start_mock_flight_server().await?;
+    let sdk = ZerobusSdk::builder()
+        .endpoint(endpoint)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()?;
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let stream = sdk
+        .stream_builder()
+        .table(TABLE)
+        .no_auth()
+        .arrow(schema)
+        .build_arrow()
+        .await?;
+    let handle = NativeArrowStreamHandle::new(stream, String::new(), String::new());
+    assert!(!handle.is_closed());
+    {
+        let _read = handle.stream.read().await;
+        assert!(!handle.is_closed());
+    }
+    {
+        let _write = handle.stream.write().await;
+        assert!(handle.is_closed());
+    }
+    close_native_stream(&handle).await?;
+    assert!(handle.is_closed());
+    *handle.stream.write().await = None;
+    {
+        let _read = handle.stream.read().await;
+        assert!(handle.is_closed());
+    }
     Ok(())
 }

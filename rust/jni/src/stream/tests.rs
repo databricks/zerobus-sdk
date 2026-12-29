@@ -70,7 +70,7 @@ async fn close_keeps_unacked_proto_records_available_for_java_recovery(
     );
     assert!(close_native_stream(&handle).await.is_err());
 
-    let guard = handle.stream.lock().await;
+    let guard = handle.stream.read().await;
     let closed_stream = guard
         .as_ref()
         .expect("native close must retain the Rust stream until Java retrieves unacked data");
@@ -189,4 +189,49 @@ fn encoded_record_from_maps_record_types() {
         encoded_record_from(RecordType::Avro, vec![9]),
         Ok(EncodedRecord::Avro(b)) if b == vec![9]
     ));
+}
+
+#[tokio::test]
+async fn is_closed_does_not_wait_for_stream_locks() -> Result<(), Box<dyn std::error::Error>> {
+    const TABLE: &str = "test_catalog.test_schema.test_table";
+    let (server, endpoint) = start_mock_server().await?;
+    server
+        .inject_responses(
+            TABLE,
+            vec![MockResponse::CreateStream {
+                stream_id: "s".into(),
+                delay_ms: 0,
+            }],
+        )
+        .await;
+    let sdk = ZerobusSdk::builder()
+        .endpoint(endpoint)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()?;
+    let stream = sdk
+        .stream_builder()
+        .table(TABLE)
+        .no_auth()
+        .json()
+        .build()
+        .await?;
+    let handle = NativeStreamHandle::new(stream, RecordType::Json, String::new(), String::new());
+    assert!(!handle.is_closed());
+    {
+        let _read = handle.stream.read().await;
+        assert!(!handle.is_closed());
+    }
+    {
+        let _write = handle.stream.write().await;
+        assert!(handle.is_closed());
+    }
+    close_native_stream(&handle).await?;
+    assert!(handle.is_closed());
+    *handle.stream.write().await = None;
+    {
+        let _read = handle.stream.read().await;
+        assert!(handle.is_closed());
+    }
+    Ok(())
 }
