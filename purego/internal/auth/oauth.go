@@ -405,10 +405,11 @@ func (c *clientCredentials) requestToken(ctx context.Context, form url.Values, b
 	}
 
 	// Don't follow redirects: a same-host https→http redirect would re-send the
-	// client credentials or the subject token in the clear, since Go re-attaches them without checking
-	// the scheme. A token endpoint has no reason to redirect, so one surfaces as a
-	// non-success response and fails through classifyHTTPError. Copy the client so
-	// a caller-supplied one (WithHTTPClient) is not mutated.
+	// client credentials or the subject token in the clear, since Go re-attaches
+	// them without checking the scheme. A token endpoint has no reason to
+	// redirect, so one surfaces as a non-success response and fails through
+	// classifyHTTPError. Copy the client so a caller-supplied one
+	// (WithHTTPClient) is not mutated.
 	client := *c.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
