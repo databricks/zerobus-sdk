@@ -9,9 +9,9 @@
 ### Bug Fixes
 
 - When a JNI call fails with a Java exception pending (for example an `OutOfMemoryError`
-  while `ZerobusSdk` reads its endpoint strings), the native code no longer throws a second
-  exception over it, which the JNI specification does not allow. The pending exception now
-  reaches the caller.
+  while `ZerobusSdk` reads its endpoint strings), the native code no longer makes further
+  JNI calls while that exception is pending. The JNI specification does not allow them, and
+  `-Xcheck:jni` reports them. The caller still gets the original exception.
 
 ### Documentation
 
