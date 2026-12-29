@@ -1175,8 +1175,8 @@ typedef void (*CLogCallback)(const struct CLogRecord*, void*);
 
 /**
  * Opaque handle for a multiplexed stream (Beta). Created by
- * `zerobus_sdk_create_multiplexed_stream` and released by
- * `zerobus_multiplexed_stream_free`.
+ * `zerobus_sdk_create_multiplexed_stream` or its `_async` variant, and
+ * released by `zerobus_multiplexed_stream_free`.
  *
  * Calls on one handle are safe from any thread, except `_free`.
  * Overlapping ingests have no defined order; flush covers every ingest that
@@ -1194,6 +1194,27 @@ typedef void (*CLogCallback)(const struct CLogRecord*, void*);
 typedef struct CZerobusMultiplexedStream {
   uint8_t _private[0];
 } CZerobusMultiplexedStream;
+
+/**
+ * Completion callback for `zerobus_sdk_create_multiplexed_stream_async`
+ * (Beta).
+ *
+ * `mux` is non-null on success, and the caller then owns it; free it with
+ * `zerobus_multiplexed_stream_free`. It is NULL on failure. `result` is valid
+ * only during the call: copy the error text to keep it, and do not free
+ * `result->error_message`.
+ *
+ * The callback runs exactly once on an SDK runtime thread, possibly before
+ * the create call returns, so set up `user_data` before the call. A panic in
+ * the create task reaches it as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+ * The callback must be thread-safe and must not unwind. It may call
+ * `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`
+ * and the async create, but no blocking function; hand slow work to your own
+ * thread.
+ */
+typedef void (*CreateMultiplexedStreamAsyncCallback)(struct CZerobusMultiplexedStream *mux,
+                                                     const struct CResult *result,
+                                                     void *user_data);
 
 #ifdef __cplusplus
 extern "C" {
@@ -3508,6 +3529,55 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
                                                                         struct CResult *result);
 
 /**
+ * Create a multiplexed stream on a runtime task (Beta).
+ *
+ * Takes the arguments of `zerobus_sdk_create_multiplexed_stream`, with the
+ * same ownership of `auth->user_data` and `ack_user_data`. Auth errors take
+ * precedence over other errors. With a NULL `auth`, or an `auth->struct_size`
+ * below the minimum or above 4096, the FFI does not take `auth->user_data`;
+ * otherwise it takes it, also when `callback` is NULL or another check fails.
+ *
+ * Before it returns, the function checks `auth`, `callback`, `sdk`, and
+ * `table_name`, decodes `descriptor_proto_bytes`, reads `options`, and rejects
+ * `options->ack_on_ack` or `options->ack_on_error`. A failed check returns
+ * false, sets `result`, and does not call `callback`. These immediate errors
+ * include auth errors, a NULL SDK, a NULL or non-UTF-8 table name, malformed
+ * descriptor bytes, and an invalid options struct. A NULL callback is a
+ * non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error.
+ *
+ * If the function returns true, `callback` reports later errors. These include
+ * an empty or invalid table name, an invalid `record_type`, a missing Proto
+ * descriptor, `has_offset_id_seed`, an invalid `stream_count` or inflight
+ * budget, and a failed connect. A failure passes a NULL `mux`.
+ *
+ * The SDK handle must be valid during this call; free must not race its
+ * start. Free does not cancel pending creates, which may still return a
+ * stream. Non-null input pointers must be valid until this call returns;
+ * `callback_user_data` must stay valid until `callback` runs.
+ * `auth->free_user_data` and `free_ack_user_data` follow the free-hook rule of
+ * the sync create and can run before or after `callback`, so do not share
+ * `callback_user_data` with `auth->user_data` or `ack_user_data`. See
+ * `CreateMultiplexedStreamAsyncCallback` for the callback rules.
+ */
+bool zerobus_sdk_create_multiplexed_stream_async(struct CZerobusSdk *sdk,
+                                                 const char *table_name,
+                                                 const uint8_t *descriptor_proto_bytes,
+                                                 uintptr_t descriptor_proto_len,
+                                                 const struct CStreamAuth *auth,
+                                                 uintptr_t stream_count,
+                                                 const struct CStreamConfigurationOptions *options,
+                                                 void (*ack_on_ack)(int64_t message_id,
+                                                                    void *user_data),
+                                                 void (*ack_on_error)(int64_t message_id,
+                                                                      const char *error_message,
+                                                                      void *user_data),
+                                                 void *ack_user_data,
+                                                 void (*free_ack_user_data)(void *user_data),
+                                                 CreateMultiplexedStreamAsyncCallback callback,
+                                                 void *callback_user_data,
+                                                 struct CResult *result);
+
+/**
  * Free a multiplexed stream handle (Beta).
  *
  * Call `zerobus_multiplexed_stream_close` first to flush pending records;
@@ -3520,6 +3590,8 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
  * once after the last ack callback returns. Free does not wait for a
  * headers-provider or IdP token callback: one can still be running when free
  * returns, and `free_user_data` runs after it returns.
+ * The completion callback of `zerobus_sdk_create_multiplexed_stream_async` may
+ * free the handle it gets.
  */
 void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
 

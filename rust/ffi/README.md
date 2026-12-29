@@ -486,8 +486,8 @@ when fields are appended.
 and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
-`zerobus_sdk_create_multiplexed_stream` accepts headers provider, OAuth, and
-federated auth; PAT is not supported.
+`zerobus_sdk_create_multiplexed_stream` and its `_async` variant accept headers
+provider, OAuth, and federated auth; PAT is not supported.
 
 For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
 streams with one record batch each. The schema must match the target table.
@@ -722,10 +722,11 @@ stream and delays `free_user_data`; put a timeout inside the callback.
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
-`zerobus_sdk_create_arrow_stream_with_auth`, its `_async` variant, or
-`zerobus_sdk_create_multiplexed_stream`. A federation policy must already be
-configured in Databricks. The IdP token callback fills a zeroed `CIdpToken`
-output buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+`zerobus_sdk_create_arrow_stream_with_auth`, its `_async` variant,
+`zerobus_sdk_create_multiplexed_stream`, or its `_async` variant. A federation
+policy must already be configured in Databricks. The IdP token callback fills a
+zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the buffer size.
+Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
 end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
@@ -1224,6 +1225,48 @@ zerobus_multiplexed_stream_free(mux);
   stops token refresh for the whole mux. With many sub-streams, a slow callback
   can make late sub-streams time out and fail the whole create, so keep it
   fast. Auth callbacks must not call `zerobus_multiplexed_stream_*` functions.
+- `zerobus_sdk_create_multiplexed_stream_async` takes the sync create inputs,
+  plus a `CreateMultiplexedStreamAsyncCallback` and `callback_user_data`. Keep
+  `callback_user_data` valid until the callback runs. Auth errors take
+  precedence over all other errors. With a NULL auth, or an
+  `auth->struct_size` below the minimum or above 4096, the FFI does not take
+  `auth->user_data`; otherwise it takes it, also when `callback` is NULL or
+  another check fails.
+  The call returns false without a callback for auth errors, a NULL callback or
+  SDK, a NULL or non-UTF-8 table name, malformed descriptor bytes, an invalid
+  options struct, or `options->ack_on_ack` / `options->ack_on_error`. These
+  errors are set in `result`. If the call returns true, the callback reports
+  later errors. Examples include an empty or invalid table name, an invalid
+  `record_type`, a missing Proto descriptor, `has_offset_id_seed`, an invalid
+  `stream_count` or inflight budget, and a failed connect. On success, the
+  callback receives the new handle. On failure, it receives a NULL handle.
+  The callback runs on a runtime thread and can run before the call returns.
+  It must not make blocking calls; it may free the handle it gets. Its `result`
+  is valid only during the callback: copy `error_message` to keep it, and do
+  not free it. The free hooks follow the same rule as for the sync create.
+
+  ```c
+  /* Runs once on a runtime thread, possibly before the create returns. */
+  static void on_mux_created(CZerobusMultiplexedStream *mux,
+                             const CResult *result, void *user_data) {
+      struct app *app = user_data;
+      if (mux == NULL) {
+          app_report_error(app, result->error_message); /* copies; no free */
+      } else {
+          app_take_mux(app, mux); /* the app now owns mux and frees it */
+      }
+  }
+
+  CResult r = { .struct_size = sizeof(CResult) };
+  /* app must stay valid until on_mux_created runs. */
+  if (!zerobus_sdk_create_multiplexed_stream_async(
+          sdk, "catalog.schema.table", descriptor, descriptor_len, &auth,
+          /* stream_count */ 4, &opts, NULL, NULL, NULL, NULL,
+          on_mux_created, app, &r)) {
+      /* Rejected at once; on_mux_created does not run. */
+      zerobus_free_error_message(r.error_message);
+  }
+  ```
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
