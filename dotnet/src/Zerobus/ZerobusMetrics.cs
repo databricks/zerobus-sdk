@@ -12,9 +12,11 @@ namespace Databricks.Zerobus;
 /// Only Arrow Flight streams report the five event counters. They report them only if a
 /// listener for <see cref="MeterName"/> is enabled when the stream is created. A recreated
 /// stream reports those counters only if its source did. All stream kinds report the errors
-/// counter and records-in-flight gauge. The gauge reads streams only when a listener collects.
-/// It reports one value per table and stream kind, and skips a stream that is closing, closed,
-/// failed, being recreated or disposed. See the README "Metrics" section.
+/// counter, the records-in-flight gauge and the stream reconnects gauge. The gauges read streams
+/// only when a listener collects. Each reports one value per table and stream kind, and skips a
+/// stream that is closing, closed, failed, being recreated or disposed. So the reconnects gauge
+/// can go down; for a monotonic count on Arrow streams, use the reconnects event counter. See the
+/// README "Metrics" section.
 /// </para>
 /// <para>
 /// An Arrow event counter listener's measurement callback runs inline on an SDK IO thread. Return

@@ -11,6 +11,7 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
 {
     private const string Gauge = "zerobus.client.records.in_flight";
     private const string Errors = "zerobus.client.errors";
+    private const string ReconnectsGauge = "zerobus.client.stream.reconnects";
 
     [TestCase(false, true)]
     [TestCase(true, true)]
@@ -56,6 +57,43 @@ public class StreamMetricsIntegrationTests : IntegrationTestBase
         listener.Clear();
         listener.Collect();
         Assert.That(listener.Snapshot().Single().Value, Is.Zero);
+        stream.Close();
+        listener.Clear();
+        listener.Collect();
+        Assert.That(listener.Snapshot(), Is.Empty);
+    }
+
+    [Test]
+    public async Task ReconnectsGauge_ReportsReconnectThenRemovesClosedStream()
+    {
+        var table = $"catalog.schema.metrics_{Guid.NewGuid():N}";
+        await using var fixture = await MockServerFixture.StartAsync();
+        // The close signal makes the stream reconnect; the replayed record is acked on the new stream.
+        fixture.MockServer.InjectResponses(table,
+        [
+            MockResponses.CreateStreamResponse("first"),
+            MockResponses.CloseStreamSignalResponse(0),
+            MockResponses.CreateStreamResponse("second"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with
+        {
+            Recovery = true,
+            RecoveryBackoff = TimeSpan.FromMilliseconds(10),
+            StreamPausedMaxWaitTime = TimeSpan.Zero,
+        };
+        using var stream = sdk.CreateJsonStream(new TableProperties(table), StreamAuth.Headers(new TestHeadersProvider()), options);
+        using var listener = new MetricListener(table, ReconnectsGauge);
+
+        stream.IngestRecord("{\"id\":0}");
+        stream.Flush();
+
+        Assert.That(stream.GetStats().Reconnects, Is.EqualTo(1));
+        listener.Collect();
+        var reconnects = listener.Snapshot().Single();
+        Assert.That(reconnects.Value, Is.EqualTo(1));
+        Assert.That(reconnects.Tags["zerobus.stream.kind"], Is.EqualTo("json"));
         stream.Close();
         listener.Clear();
         listener.Collect();
