@@ -114,7 +114,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         }
     }
 
-    private static void ValidateArray(ArrayData data, string path, HashSet<object> owners, OwnershipFields fields)
+    private static void ValidateArray(
+        ArrayData data, string path, HashSet<object> owners, OwnershipFields fields, bool inDictionary = false)
     {
         for (var i = 0; i < data.Buffers.Length; i++)
         {
@@ -134,21 +135,22 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             }
         }
 
-        ValidateLayout(data, path);
+        ValidateLayout(data, path, inDictionary);
 
         if (data.Children is { } children)
         {
             for (var i = 0; i < children.Length; i++)
-                ValidateArray(children[i], $"{path} child {i}", owners, fields);
+                ValidateArray(children[i], $"{path} child {i}", owners, fields, inDictionary);
         }
 
         if (data.Dictionary is not null)
-            ValidateArray(data.Dictionary, $"{path} dictionary", owners, fields);
+            ValidateArray(data.Dictionary, $"{path} dictionary", owners, fields, inDictionary: true);
     }
 
     // C Data carries no buffer sizes. Check each layout before the native importer derives sizes
-    // from length and offset. Read only the first and last offsets, never scan rows on the ingest path.
-    private static void ValidateLayout(ArrayData data, string path)
+    // from length and offset. Outside a dictionary, read only the first and last offsets, never scan
+    // rows on the ingest path. Dictionary values are read by key at any row, so check every offset there.
+    private static void ValidateLayout(ArrayData data, string path, bool inDictionary)
     {
         if (data.Length < 0 || data.Offset < 0 || data.NullCount < -1 || data.NullCount > data.Length)
             throw InvalidLayout(path, "length, offset or null count is invalid");
@@ -201,6 +203,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                         // The IPC encoder slices values from the first to the last offset.
                         if (first < 0 || first > last)
                             throw InvalidLayout($"{path} buffer 1", "first offset must be non-negative and not greater than the last offset");
+                        if (inDictionary)
+                            RequireNonDecreasingOffsets(offsets, data.Offset, end, offsetSize, path);
                         if (data.DataType.TypeId is ArrowTypeId.List or ArrowTypeId.LargeList or ArrowTypeId.Map)
                             RequireChildLength(data, 0, last, path);
                         else
@@ -221,6 +225,20 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         return offsetSize == 4
             ? BinaryPrimitives.ReadInt32LittleEndian(bytes)
             : BinaryPrimitives.ReadInt64LittleEndian(bytes);
+    }
+
+    // With the first and last offset checks, non-decreasing offsets keep every row inside the values.
+    private static void RequireNonDecreasingOffsets(
+        ReadOnlySpan<byte> offsets, long start, long end, int offsetSize, string path)
+    {
+        var previous = ReadOffset(offsets, start, offsetSize);
+        for (var i = start + 1; i <= end; i++)
+        {
+            var current = ReadOffset(offsets, i, offsetSize);
+            if (current < previous)
+                throw InvalidLayout($"{path} buffer 1", $"dictionary offsets must not decrease; offset {i} is less than offset {i - 1}");
+            previous = current;
+        }
     }
 
     private static void RequireBuffer(ArrayData data, int index, long bytes, string path, string kind)

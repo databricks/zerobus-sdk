@@ -490,6 +490,24 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public void IngestCDataBatch_DecreasingDictionaryOffset_RejectedBeforeExport(bool useAsync)
+    {
+        // The first and last offsets (0 and 3) are valid; key 1 would read values from 3 to 1.
+        var text = new StringArray.Builder().Append("abc").Build();
+        var offsets = new Int32Array.Builder().Append(0).Append(3).Append(1).Append(3).Build();
+        var values = new ArrayData(StringType.Default, 3, 0, 0,
+            [ArrowBuffer.Empty, offsets.Data.Buffers[1], text.Data.Buffers[2]], []);
+        var dictionaryType = new DictionaryType(Int32Type.Default, StringType.Default, false);
+        var indices = new Int32Array.Builder().Append(1).Build();
+        var encoded = new ArrayData(dictionaryType, 1, 0, 0, indices.Data.Buffers, [], dictionary: values);
+        using var batch = new RecordBatch(SchemaOf(new Field("code", dictionaryType, true)), [new DictionaryArray(encoded)], 1);
+
+        AssertSizeRejected(batch, "column 0 dictionary buffer 1", useAsync);
+        Assert.That(text.Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public void IngestCDataBatch_ListChildShorterThanLastOffset_RejectedBeforeExport(bool useAsync)
     {
         var listType = new ListType(Int64Type.Default);
