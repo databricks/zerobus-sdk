@@ -717,9 +717,14 @@ func (cs *CoreStream[Req, Resp]) flushThrough(ctx context.Context, target int64)
 // caller context expires, FlushTimeout expires, or the stream fails. Prefer
 // Flush, which waits for exactly the records ingested so far.
 func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64) error {
-	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
+	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
-	return cs.wm.waitFor(boundedCtx, offset)
+	err := cs.wm.waitFor(boundedCtx, offset)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) &&
+		ctx.Err() == nil && errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
+		return &flushTimeoutError{timeout: cs.cfg.FlushTimeout}
+	}
+	return err
 }
 
 // GetUnackedBatches returns records that were ingested but never acknowledged,
@@ -1486,7 +1491,7 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		}
 		discarded, progressed, err := cs.buf.acknowledge(resolution)
 		if err != nil {
-			return err
+			return &invalidAcknowledgment{cause: err}
 		}
 		if progressed {
 			cs.durableProgress.Add(1)
@@ -1534,7 +1539,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		state := ackState(true)
 		resolution, err := resolveAck(resp, legacyOffset, state)
 		if err != nil {
-			return err
+			// An acknowledgment the submitted ranges can't support will not
+			// resolve after a reconnect either: fail the stream.
+			return &invalidAcknowledgment{cause: err}
 		}
 		if sending != nil && resolution.AcknowledgedUnits > submittedUnits {
 			if !pendingAck || resolution.AcknowledgedUnits > pendingAckUnits {
@@ -1549,7 +1556,7 @@ func (cs *CoreStream[Req, Resp]) receiver(
 				submittedUnits, ackState(false),
 			)
 			if err != nil {
-				return err
+				return &invalidAcknowledgment{cause: err}
 			}
 			return applyResolution(completed)
 		}
@@ -1739,9 +1746,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 			if cs.buf.inFlight() == 0 {
 				continue
 			}
-			handleTerminal(fmt.Errorf(
+			handleTerminal(&temporaryError{cause: fmt.Errorf(
 				"stream: no ack from server for %s", cs.cfg.LackOfAckTimeout,
-			))
+			)})
 			return
 		case <-pauseC:
 			pauseTimer = nil

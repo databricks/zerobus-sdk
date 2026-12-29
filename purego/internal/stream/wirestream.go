@@ -102,7 +102,8 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 		conn, err := o.dial()
 		if err != nil {
 			o.mu.Unlock()
-			return nil, err
+			// A redial after a dropped connection can fail again later.
+			return nil, &temporaryError{cause: err}
 		}
 		o.conn = conn
 	}

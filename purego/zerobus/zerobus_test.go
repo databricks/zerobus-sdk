@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
@@ -438,13 +441,82 @@ func TestNewRejectsInvalidProducerID(t *testing.T) {
 	}
 }
 
+// customRetryableError classifies itself, like a headers provider's error.
+type customRetryableError struct{ retryable bool }
+
+func (customRetryableError) Error() string       { return "custom provider error" }
+func (e customRetryableError) IsRetryable() bool { return e.retryable }
+
 func TestErrorRetryable(t *testing.T) {
-	// A non-retryable underlying error stays non-retryable through the helper.
-	if zerobus.Retryable(context.Canceled) {
-		t.Error("context.Canceled classified retryable")
+	// Only known temporary errors are retryable; everything else is permanent.
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "caller cancel", err: context.Canceled, want: false},
+		{name: "caller deadline", err: fmt.Errorf("wait: %w", context.DeadlineExceeded), want: false},
+		{name: "unrecognized plain error", err: errors.New("something broke"), want: false},
+		{name: "provider says retryable", err: fmt.Errorf("provider: %w", customRetryableError{retryable: true}), want: true},
+		{name: "provider says permanent", err: customRetryableError{retryable: false}, want: false},
+		{name: "stream end", err: io.EOF, want: true},
+		{name: "unexpected stream end", err: fmt.Errorf("recv: %w", io.ErrUnexpectedEOF), want: true},
+		{name: "network error", err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, want: true},
+		{name: "connection reset", err: fmt.Errorf("write: %w", syscall.ECONNRESET), want: true},
+		{name: "status unavailable", err: status.Error(codes.Unavailable, "down"), want: true},
+		{name: "status resource exhausted", err: status.Error(codes.ResourceExhausted, "slow down"), want: true},
+		{name: "status unknown", err: status.Error(codes.Unknown, "server"), want: true},
+		{name: "status canceled by server", err: status.Error(codes.Canceled, "server"), want: true},
+		{name: "status invalid argument", err: status.Error(codes.InvalidArgument, "bad"), want: false},
+		{name: "status unauthenticated", err: status.Error(codes.Unauthenticated, "auth"), want: false},
+		{name: "status permission denied", err: status.Error(codes.PermissionDenied, "denied"), want: false},
+		{name: "status not found", err: status.Error(codes.NotFound, "gone"), want: false},
+		{name: "status failed precondition", err: status.Error(codes.FailedPrecondition, "schema"), want: false},
+		{name: "status out of range", err: status.Error(codes.OutOfRange, "range"), want: false},
+		{name: "status unimplemented", err: status.Error(codes.Unimplemented, "nope"), want: false},
+		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", stream.ErrPayloadTooLarge), want: false},
+		{name: "offset exhausted", err: stream.ErrOffsetExhausted, want: false},
+		{name: "stream still active", err: stream.ErrStreamStillActive, want: false},
 	}
-	if zerobus.Retryable(nil) {
-		t.Error("nil classified retryable")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := zerobus.Retryable(tc.err); got != tc.want {
+				t.Fatalf("Retryable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFlushTimeoutRetryability(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-flush-timeout", noAcks: true})
+	sdk := zerobus.NewWithConn(
+		conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	t.Cleanup(func() { _ = sdk.Close() })
+	provider := zerobus.NewStaticHeadersProvider(
+		map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithFlushTimeout(25*time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestJSONOffset: %v", err)
+	}
+
+	// The SDK's own flush timeout is temporary and still matches DeadlineExceeded.
+	err = st.Flush()
+	if !errors.Is(err, context.DeadlineExceeded) || !zerobus.Retryable(err) {
+		t.Fatalf("Flush error = %v (retryable=%v), want a retryable DeadlineExceeded", err, zerobus.Retryable(err))
+	}
+	// A caller's own deadline is not.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+	err = st.FlushContext(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
+		t.Fatalf("FlushContext error = %v (retryable=%v), want a permanent DeadlineExceeded", err, zerobus.Retryable(err))
 	}
 }
 

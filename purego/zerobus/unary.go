@@ -271,8 +271,8 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //     Retryable reports the classification.
 //   - errors from the headers provider, such as a failed token mint. An
 //     error that implements IsRetryable() bool is retried if it returns true.
-//     Other errors are retried unless they carry a terminal gRPC status or
-//     wrap a context error; an attempt timeout is retried.
+//     Other errors are retried only if Retryable reports them temporary, for
+//     example a connection error; an attempt timeout is retried.
 //   - ctx is done: wraps ctx.Err() and the last attempt's error. Not retryable.
 //   - the SDK is closed, also while a call is in flight (an empty batch still
 //     succeeds). Not retryable.

@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
+	"syscall"
 	"time"
+
+	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -174,7 +179,7 @@ superviseLoop:
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
 			// after a clean end of stream, this waits the retry delay first.
-			runErr = fmt.Errorf("stream: server closed the stream")
+			runErr = &temporaryError{cause: errors.New("stream: server closed the stream")}
 		}
 
 		var openErr *openFailure
@@ -253,7 +258,30 @@ type retryableError interface {
 // zerobus package to derive the retryability of the errors it surfaces.
 func IsRetryable(err error) bool { return isRetryable(err) }
 
-// isRetryable reports whether reconnecting may succeed.
+// isRetryable reports whether err is temporary: a retry, a reconnect or a fresh
+// stream may succeed. It is an allowlist, so an error that is not listed is
+// permanent. In this order, an error is temporary if it is:
+//
+//  1. a gRPC status from the server other than the seven terminal ones
+//     (InvalidArgument, Unauthenticated, PermissionDenied, OutOfRange,
+//     Unimplemented, NotFound, FailedPrecondition). A server Canceled or Unknown
+//     status is temporary.
+//  2. an error that reports IsRetryable() == true. These are the SDK's own
+//     temporary errors (an open that ran out of its time budget, a flush or
+//     WaitForOffset timeout, no acknowledgment within the lack-of-ack timeout, a
+//     clean close by the server, a server-requested pause, a failed redial), a
+//     token endpoint failure that is 408, 429 or 5xx, and a headers provider
+//     error that says so.
+//  3. a lost connection: io.EOF, io.ErrUnexpectedEOF, a net.Error or a
+//     connection-level syscall error. gRPC reports a broken stream to Send as
+//     io.EOF.
+//
+// Everything else is permanent. This covers a caller's context cancel or
+// deadline, a validation failure, an invalid header from the headers provider,
+// ErrPayloadTooLarge, ErrOffsetExhausted, an unsupported record type, an
+// unusable or over-large acknowledgment from the server, a closed stream
+// (errClosed, errWatermarkClosed, ErrStreamStillActive) and any error that
+// carries no classification.
 func isRetryable(err error) bool {
 	if err == nil {
 		return false
@@ -263,24 +291,27 @@ func isRetryable(err error) bool {
 	if errors.As(err, &ve) {
 		return false
 	}
-	if errors.Is(err, errClosed) {
-		return false
-	}
 	// Honor self-classifying wrapped errors.
 	var re retryableError
 	if errors.As(err, &re) {
 		return re.IsRetryable()
 	}
+	// A context error satisfies net.Error, so it is excluded first.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	// Permanent gRPC status codes (bad request, auth, unimplemented, ...) can't
 	// be fixed by reconnecting; retrying only burns the budget and resends data.
-	if transport.IsTerminalStatus(err) {
-		return false
+	if _, ok := status.FromError(err); ok {
+		return !transport.IsTerminalStatus(err)
 	}
-	// Treat remaining failures as transient.
-	return true
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 // deniesRetry reports whether err already classifies itself as permanently

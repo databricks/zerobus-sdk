@@ -41,7 +41,7 @@ func (e *Error) Error() string {
 // Unwrap exposes the underlying cause for errors.Is / errors.As.
 func (e *Error) Unwrap() error { return e.cause }
 
-// Retryable reports whether the failure is transient and a retry (or a fresh
+// Retryable reports whether the failure is temporary and a retry (or a fresh
 // stream) may succeed. A non-retryable error indicates a permanent condition —
 // invalid configuration, bad input, or a rejected credential — that a retry
 // cannot fix.
@@ -66,9 +66,18 @@ func wrapErr(op string, err error) error {
 	return &Error{Op: op, cause: err, retryable: stream.IsRetryable(err)}
 }
 
-// Retryable reports whether err (or any error it wraps) is transient. It is the
+// Retryable reports whether err (or any error it wraps) is temporary. It is the
 // package-level counterpart to (*Error).Retryable and also classifies raw
 // core/transport errors that were not wrapped as an *Error.
+//
+// Only known temporary errors are retryable; any other error is permanent. The
+// temporary errors are: a gRPC status from the server other than a terminal one
+// (InvalidArgument, Unauthenticated, PermissionDenied, OutOfRange,
+// Unimplemented, NotFound, FailedPrecondition); a lost connection (io.EOF,
+// io.ErrUnexpectedEOF, a net.Error, a connection reset, abort or refusal); an
+// open, acknowledgment or flush timeout of the SDK; a token endpoint failure
+// that is retryable; and any error that implements IsRetryable() bool and
+// returns true. A cancel or deadline of the caller's own context is permanent.
 func Retryable(err error) bool {
 	if err == nil {
 		return false

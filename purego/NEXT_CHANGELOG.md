@@ -14,11 +14,35 @@
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
 
+- `Retryable` now reports `false` for an out-of-range acknowledgment from the
+  server, which fails the stream, and for an unusable server response, where it
+  previously reported `true` and the stream reconnected and replayed into the same
+  disagreement. It also reports `false` for `ErrPayloadTooLarge`,
+  `ErrOffsetExhausted`, an unsupported record type and an invalid header from the
+  headers provider, which a retry can never fix.
+- `Flush` and `WaitForOffset` now report `Retryable` as `true` when the flush
+  timeout runs out, because a later call can succeed once the server acknowledges.
+  The error still matches `context.DeadlineExceeded`. A deadline of your own
+  context stays not retryable.
+
 ### Documentation
 
 ### Internal Changes
 
 ### Breaking Changes
+
+- `Retryable` is now an allowlist: only a known temporary error is retryable, and
+  an error the SDK does not recognize is permanent. Previously every error that was
+  not a terminal gRPC status, a validation error or a context error was retryable,
+  so a stream reconnected after any unclassified failure and a unary call retried it.
+  The temporary errors are non-terminal gRPC statuses, a lost connection
+  (`io.EOF`, `net.Error` and connection-level errors), the SDK's own timeouts, a
+  retryable token endpoint failure and an error that implements
+  `IsRetryable() bool` returning `true`; the README lists them under Error handling.
+  Migration: if a custom `HeadersProvider` returns an error that a stream or unary
+  call should retry and that is not one of these, such as a plain `errors.New`
+  value, add `IsRetryable() bool { return true }` to its error type. The SDK
+  then reconnects or retries as before.
 
 ### Deprecations
 

@@ -80,7 +80,7 @@ func TestCreateRetriesWithoutRecoveryRetriesFirstOpen(t *testing.T) {
 	cfg.Recovery = RecoveryDisabled
 	cfg.CreateRetries = ptrInt(2)
 	cfg.RecoveryBackoff = time.Millisecond
-	opener := &fakeOpener{openErr: errors.New("connection refused")}
+	opener := &fakeOpener{openErr: errTransient("connection refused")}
 	cs := newCoreForTest(testParams(), cfg, opener, nil)
 	t.Cleanup(func() { cs.Close() })
 
@@ -119,7 +119,7 @@ func TestCreateRetriesUnsetWithoutRecoveryOpensOnce(t *testing.T) {
 	if cfg.CreateRetries != nil {
 		t.Fatalf("CreateRetries = %v, want unset by default", *cfg.CreateRetries)
 	}
-	opener := &fakeOpener{openErr: errors.New("connection refused")}
+	opener := &fakeOpener{openErr: errTransient("connection refused")}
 	cs := newCoreForTest(testParams(), cfg, opener, nil)
 	t.Cleanup(func() { cs.Close() })
 
@@ -253,7 +253,7 @@ func TestCreateRetriesLostStreamStillGetsRetriesPlusOne(t *testing.T) {
 // when the newly established stream is paused before any durable progress.
 func TestCreateRetriesPauseAfterFirstOpenPreservesReconnectBudget(t *testing.T) {
 	rpc := newFakeRPC()
-	reconnectErr := errors.New("reconnect refused")
+	reconnectErr := errTransient("reconnect refused")
 	opener := &scriptedOpenOpener{
 		steps: []openStep{
 			{err: status.Error(codes.Unavailable, "try again")},
@@ -311,7 +311,7 @@ func TestCreateRetriesPauseAfterFirstOpenPreservesReconnectBudget(t *testing.T) 
 // PreservesReconnectBudget pins the different unset-vs-set outcome.
 func TestCreateRetriesUnsetPauseCountsFirstOpensAgainstReconnects(t *testing.T) {
 	rpc := newFakeRPC()
-	reconnectErr := errors.New("reconnect refused")
+	reconnectErr := errTransient("reconnect refused")
 	opener := &scriptedOpenOpener{steps: []openStep{
 		{err: status.Error(codes.Unavailable, "try again")},
 		{err: status.Error(codes.Unavailable, "try again")},
@@ -354,7 +354,7 @@ func TestCreateRetriesLaterPauseKeepsReconnectFailures(t *testing.T) {
 	first.close()
 	paused := newFakeRPC()
 	paused.closeSignal()
-	reconnectErr := errors.New("reconnect refused")
+	reconnectErr := errTransient("reconnect refused")
 	opener := &scriptedOpenOpener{steps: []openStep{
 		{rpc: first},
 		{err: reconnectErr},
@@ -461,7 +461,7 @@ func TestCreateRetriesFirstOpenExhaustionError(t *testing.T) {
 		{"unset without recovery", RecoveryDisabled, nil, "stream: recovery exhausted after 1 attempt(s): stream: open: refused", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cause := errors.New("refused")
+			cause := errTransient("refused")
 			opener := &fakeOpener{openErr: cause}
 			cfg := testConfig()
 			cfg.Recovery = tc.recovery

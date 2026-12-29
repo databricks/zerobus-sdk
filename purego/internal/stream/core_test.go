@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
+	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
 // ---- tests -----------------------------------------------------------------
@@ -1213,7 +1216,7 @@ func TestCoreStreamRecoversAfterAckDuringFailedSend(t *testing.T) {
 	}
 	<-blocked.started
 	blocked.ack(offset)
-	blocked.result <- errors.New("send failed")
+	blocked.result <- io.ErrUnexpectedEOF
 
 	// The record was never confirmed submitted, so it must be replayed rather
 	// than the stream dying with a non-retryable protocol error.
@@ -1247,37 +1250,30 @@ func (o *mixedOpener) Open(
 	return stream, nil
 }
 
-// TestCoreStreamMalformedAckTearsDownAndRecovers verifies that an
-// uninterpretable server response (an ack missing its offset) tears the stream
-// down instead of being silently ignored, and the supervisor reconnects.
-func TestCoreStreamMalformedAckTearsDownAndRecovers(t *testing.T) {
+// TestCoreStreamMalformedAckFailsStream verifies that an uninterpretable
+// server response (an ack missing its offset) fails the stream without a
+// reconnect, instead of being silently ignored.
+func TestCoreStreamMalformedAckFailsStream(t *testing.T) {
 	rpc1 := newFakeRPC()
-	rpc2 := newFakeRPC()
-	fo := newFakeOpener(rpc1, rpc2)
+	fo := newFakeOpener(rpc1, newFakeRPC())
 
 	cfg := testConfig()
 	cfg.RecoveryRetries = 1
 	cs := newCoreForTest(testParams(), cfg, fo, nil)
 	t.Cleanup(func() { cs.Close() })
 
-	off, err := cs.Ingest(context.Background(), []byte(`{}`))
-	if err != nil {
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-
-	// Wait for the send to land on rpc1, then feed a malformed ack. The receiver
-	// must fail the stream, so the supervisor recovers to rpc2 and re-sends.
 	waitCondition(t, func() bool { return len(rpc1.sends) > 0 }, time.Second)
 	rpc1.malformedAck()
 
-	waitCondition(t, func() bool { return len(rpc2.sends) > 0 }, 2*time.Second)
-	<-rpc2.sends
-	rpc2.ack(off)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := cs.WaitForOffset(ctx, off); err != nil {
-		t.Fatalf("WaitForOffset after recovery: %v", err)
+	waitCondition(t, cs.IsClosed, 2*time.Second)
+	if err := cs.terminalErr(); err == nil || isRetryable(err) {
+		t.Fatalf("terminal error = %v, want a permanent error", err)
+	}
+	if got := fo.openCount(); got != 1 {
+		t.Fatalf("opens = %d, want 1: a malformed response must not reconnect", got)
 	}
 }
 
@@ -1465,7 +1461,22 @@ func TestIsRetryable(t *testing.T) {
 		},
 		{name: "open budget", err: &openBudgetExceeded{cause: context.DeadlineExceeded}, want: true},
 		{name: "context deadline", err: context.DeadlineExceeded, want: false},
-		{name: "ordinary transport", err: errors.New("connection reset"), want: true},
+		// Only listed errors are temporary: an unrecognized plain error is permanent.
+		{name: "unrecognized plain error", err: errors.New("something broke"), want: false},
+		{name: "stream end", err: fmt.Errorf("transport: send on stream s: %w", io.EOF), want: true},
+		{name: "unexpected stream end", err: fmt.Errorf("recv: %w", io.ErrUnexpectedEOF), want: true},
+		{name: "network error", err: &net.OpError{Op: "read", Err: syscall.ECONNRESET}, want: true},
+		{name: "connection reset", err: fmt.Errorf("write: %w", syscall.ECONNRESET), want: true},
+		{name: "status unknown", err: status.Error(codes.Unknown, "server"), want: true},
+		{name: "payload too large", err: fmt.Errorf("%w: 9 bytes", ErrPayloadTooLarge), want: false},
+		{name: "offset exhausted", err: ErrOffsetExhausted, want: false},
+		{name: "unsupported record type", err: errUnsupportedRecordType(zerobuspb.RecordType_RECORD_TYPE_UNSPECIFIED), want: false},
+		{name: "closed before offset acknowledged", err: errWatermarkClosed, want: false},
+		{name: "stream still active", err: ErrStreamStillActive, want: false},
+		{name: "SDK temporary error", err: errTransient("no ack from server"), want: true},
+		{name: "flush timeout", err: &flushTimeoutError{timeout: time.Second}, want: true},
+		{name: "server pause", err: pauseSignal{}, want: true},
+		{name: "unusable server response", err: errors.New("stream: unusable server response (failure 2)"), want: false},
 		{name: "status invalid argument", err: status.Error(codes.InvalidArgument, "bad"), want: false},
 		{name: "status unauthenticated", err: status.Error(codes.Unauthenticated, "auth"), want: false},
 		{name: "status permission denied", err: status.Error(codes.PermissionDenied, "denied"), want: false},
@@ -1499,6 +1510,63 @@ func TestIsRetryable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCoreStreamOverAckFailsWithoutReconnect(t *testing.T) {
+	first, second := newFakeRPC(), newFakeRPC()
+	opener := newFakeOpener(first, second)
+	cs := newCoreForTest(testParams(), testConfig(), opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	waitCondition(t, func() bool { return len(first.sends) == 1 }, time.Second)
+	first.ack(offset + 5)
+
+	err = cs.Flush(context.Background())
+	if err == nil || isRetryable(err) {
+		t.Fatalf("Flush error = %v (retryable=%v), want a permanent error", err, isRetryable(err))
+	}
+	var invalid *invalidAcknowledgment
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Flush error = %v, want an invalid acknowledgment", err)
+	}
+	if got := opener.openCount(); got != 1 {
+		t.Fatalf("opens = %d, want 1: an over-ack must not reconnect", got)
+	}
+}
+
+func TestCoreStreamFlushTimeoutRetryability(t *testing.T) {
+	t.Run("SDK flush timeout", func(t *testing.T) {
+		cfg := testConfig()
+		cfg.FlushTimeout = 25 * time.Millisecond
+		cs := newCoreForTest(testParams(), cfg, newFakeOpener(newFakeRPC()), nil)
+		t.Cleanup(func() { cs.Close() })
+
+		err := cs.WaitForOffset(context.Background(), 42)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want DeadlineExceeded", err)
+		}
+		if !isRetryable(err) {
+			t.Fatalf("SDK flush timeout %v is not retryable", err)
+		}
+	})
+	t.Run("caller deadline", func(t *testing.T) {
+		cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(newFakeRPC()), nil)
+		t.Cleanup(func() { cs.Close() })
+
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+		err := cs.WaitForOffset(ctx, 42)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("error = %v, want DeadlineExceeded", err)
+		}
+		if isRetryable(err) {
+			t.Fatalf("caller deadline %v is retryable", err)
+		}
+	})
 }
 
 func TestCoreStreamRetriesOpenTimeout(t *testing.T) {
@@ -1793,7 +1861,7 @@ func TestCoreStreamInitialAuthRefreshAfterTransientOpenFailure(t *testing.T) {
 	params.HeadersProvider = provider
 	opener := &scriptedOpenOpener{
 		steps: []openStep{
-			{err: errors.New("temporary connection failure")},
+			{err: status.Error(codes.Unavailable, "temporary connection failure")},
 			{err: status.Error(codes.Unauthenticated, "stale credentials")},
 			{rpc: newFakeRPC()},
 		},
@@ -1820,8 +1888,8 @@ func TestCoreStreamInitialAuthRefreshConsumesRetryBudget(t *testing.T) {
 	opener := &scriptedOpenOpener{
 		steps: []openStep{
 			{err: status.Error(codes.Unauthenticated, "stale credentials")},
-			{err: errors.New("first transient failure")},
-			{err: errors.New("second transient failure")},
+			{err: status.Error(codes.Unavailable, "first transient failure")},
+			{err: status.Error(codes.Unavailable, "second transient failure")},
 			{rpc: newFakeRPC()},
 		},
 	}
@@ -2225,38 +2293,6 @@ func TestCoreStreamErrorCallbackCanClose(t *testing.T) {
 	case <-callbackDone:
 	case <-time.After(time.Second):
 		t.Fatal("OnError calling Close deadlocked")
-	}
-}
-
-func TestCoreStreamRejectsAckBeyondInFlight(t *testing.T) {
-	rpc1 := newFakeRPC()
-	rpc2 := newFakeRPC()
-	cfg := testConfig()
-	cfg.RecoveryRetries = 1
-	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc1, rpc2), nil)
-	t.Cleanup(func() { cs.Close() })
-
-	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
-	if err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	waitCondition(t, func() bool { return len(rpc1.sends) == 1 }, time.Second)
-	<-rpc1.sends
-	rpc1.ack(offset + 100)
-
-	waitCondition(t, func() bool { return len(rpc2.sends) == 1 }, time.Second)
-	<-rpc2.sends
-	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := cs.WaitForOffset(shortCtx, offset); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("future ack falsely advanced durability watermark: %v", err)
-	}
-
-	rpc2.ack(offset)
-	ctx, cancelWait := context.WithTimeout(context.Background(), time.Second)
-	defer cancelWait()
-	if err := cs.WaitForOffset(ctx, offset); err != nil {
-		t.Fatalf("WaitForOffset after valid ack: %v", err)
 	}
 }
 
@@ -3192,7 +3228,7 @@ func (f *failFirstOpen) Open(ctx context.Context, p transport.StreamParams) (wir
 		f.fakeOpener.mu.Lock()
 		f.fakeOpener.attempts++
 		f.fakeOpener.mu.Unlock()
-		return nil, errors.New("open failed")
+		return nil, errTransient("open failed")
 	}
 	return f.fakeOpener.Open(ctx, p)
 }

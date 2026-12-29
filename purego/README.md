@@ -360,12 +360,35 @@ Operations return `*Error`. Use `Retryable(err)` to check retryability:
 ```go
 if _, err := stream.IngestRecordOffset(rec); err != nil {
     if zerobus.Retryable(err) {
-        // retryable
+        // temporary
     } else {
-        // non-retryable
+        // permanent
     }
 }
 ```
+
+`Retryable` reports `true` only for these temporary errors. Every other error is
+permanent:
+
+- A gRPC status from the server other than `InvalidArgument`, `Unauthenticated`,
+  `PermissionDenied`, `OutOfRange`, `Unimplemented`, `NotFound` and
+  `FailedPrecondition`.
+- A lost connection: `io.EOF`, `io.ErrUnexpectedEOF`, a `net.Error`, or a
+  connection reset, abort, refusal or broken pipe.
+- A stream open that ran out of its time budget, no acknowledgment within the
+  lack-of-ack timeout, a clean close by the server, and a `Flush` or
+  `WaitForOffset` that ran out of the flush timeout. A flush timeout also matches
+  `context.DeadlineExceeded`. A deadline or cancel of your own context does not
+  count: it is permanent.
+- A token endpoint failure with HTTP status 5xx, or a dropped response.
+- An error from a headers provider that implements `IsRetryable() bool` and
+  returns `true`. To keep a custom error temporary, add that method to it.
+
+Permanent errors include invalid input, a record or batch that is too large,
+an exhausted offset space, an unsupported record type, an invalid header from
+the headers provider, an acknowledgment from the server that the stream cannot
+match, a response the SDK cannot interpret, and an error with no classification.
+A stream that fails with one of these does not reconnect.
 
 ## Recovery
 
@@ -487,8 +510,8 @@ How a call behaves:
   whether the last failure was retryable. Validation errors are not retryable,
   and the typed `*ValidationError` cause guarantees nothing was sent.
   A headers provider error that implements `IsRetryable() bool` is retried if
-  it returns true. Other provider errors are retried unless they carry a
-  terminal gRPC status or wrap a context error; an attempt timeout is retried.
+  it returns true. Other provider errors are retried only if they are a
+  temporary error listed under Error handling; an attempt timeout is retried.
   When `ctx` is done, the error wraps `ctx.Err()` and is not retryable. After
   `SDK.Close`, calls with a non-empty batch fail with a non-retryable error,
   also a call in flight. An error from a call that was sent does not prove

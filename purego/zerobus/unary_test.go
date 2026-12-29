@@ -400,7 +400,7 @@ func (p *countingProvider) err() error {
 	if p.failure != nil {
 		return p.failure
 	}
-	return errors.New("token mint failed")
+	return retryableErr{errors.New("token mint failed")}
 }
 
 func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
@@ -442,6 +442,12 @@ func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string
 }
 
 func (p *countingProvider) Invalidate(context.Context, string) { p.invalidates.Add(1) }
+
+// retryableErr classifies itself as retryable, like a temporary token failure.
+type retryableErr struct{ error }
+
+func (e retryableErr) Unwrap() error   { return e.error }
+func (retryableErr) IsRetryable() bool { return true }
 
 // nonRetryableErr classifies itself as not retryable.
 type nonRetryableErr struct{ error }
@@ -1276,7 +1282,7 @@ func TestUnaryClientRetryBudgetsResetForEachCall(t *testing.T) {
 }
 
 func TestUnaryClientRetriesProviderErrors(t *testing.T) {
-	failure := errors.New("provider failed")
+	failure := retryableErr{errors.New("provider failed")}
 	for _, tc := range []struct {
 		name        string
 		always      bool
