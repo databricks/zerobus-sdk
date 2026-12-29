@@ -422,14 +422,15 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
   (`WithFlushTimeout`, default 5 minutes), then tears the stream down, which
   takes up to about 1 s more. If the flush fails, `Close` still tears the
   stream down and returns the flush error. If the latest `Flush` timed out and
-  no acknowledgment arrived or records were ingested since, `Close` returns
+  no acknowledgment arrived and no record was ingested since, `Close` returns
   that error without waiting again. A flush timeout is not an error of `Close`
   when the teardown acknowledges every record.
 - `stream.Abort()` tears the stream down without a flush; the teardown takes up
   to about 1 s. A `Close` that is still waiting for its flush stops waiting.
   `Close` then returns an error that matches `zerobus.ErrAborted`
-  (`errors.Is`), unless every record is acknowledged by the end of the
-  teardown. `ErrAborted` is not retryable.
+  (`errors.Is`), or the stream failure if the stream failed, unless every
+  record is acknowledged by the end of the teardown. `ErrAborted` is not
+  retryable.
 - `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
   and returns the errors of all streams joined. It can take up to the longest
   flush timeout plus about 1 s of teardown. A second or concurrent call returns

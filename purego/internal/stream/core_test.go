@@ -523,6 +523,40 @@ func TestCoreStreamTerminateDuringCloseWithAckInTeardownIsClean(t *testing.T) {
 	}
 }
 
+// An Abort that lands after Close's flush ran out of FlushTimeout, but before
+// the wait result is classified, must not turn the timeout into another error:
+// the teardown then acknowledges every record, so Close is clean.
+func TestCoreStreamAbortAfterCloseFlushTimeoutWithAckInTeardownIsClean(t *testing.T) {
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs, rpc := newAckOnCloseSendCore(cfg)
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	rpc.offset = offset
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	var once sync.Once
+	cs.flushWaitReturned = func() { once.Do(func() { cs.abort(ErrAborted) }) }
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	}
+}
+
+// A stream failure that wraps context.Canceled is not an Abort: a Close after
+// an Abort must still report it, also when nothing was ingested.
+func TestCoreStreamCloseAfterAbortReportsFailureThatWrapsCancel(t *testing.T) {
+	cfg := testConfig()
+	cfg.Recovery = RecoveryDisabled
+	openErr := fmt.Errorf("headers provider: %w", context.Canceled)
+	cs := newCoreForTest(testParams(), cfg, &fakeOpener{openErr: openErr}, nil)
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	cs.abort(ErrAborted) // what Terminate does first
+	if err := cs.Close(); !errors.Is(err, openErr) {
+		t.Fatalf("Close = %v, want the stream failure %v", err, openErr)
+	}
+}
+
 // A background open that fails with an error that wraps a deadline is a
 // stream failure, not a flush timeout: Close must report it.
 func TestCoreStreamCloseReportsOpenFailureThatWrapsADeadline(t *testing.T) {

@@ -361,7 +361,13 @@ type CoreStream[Req, Resp any] struct {
 	lastTimeout   *flushTimeout
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
+	// flushWaitReturned, if set, runs after a bounded wait returns and before
+	// its result is classified. It is a test hook; it is nil in production.
+	flushWaitReturned func()
 }
+
+// errFlushTimeout is the cause of a bounded wait that ran out of FlushTimeout.
+var errFlushTimeout = errors.New("stream: flush timeout")
 
 // newClientStreamID mints the client-side stream identifier sent at handshake.
 // crypto/rand.Read never returns an error: it fills the buffer completely or
@@ -745,15 +751,20 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 }
 
 // waitForOffset is WaitForOffset that also reports whether the wait ran out of
-// FlushTimeout. The watermark returns the context error only when the context
-// is done, and a terminal stream error otherwise, so a terminal error that
-// wraps a deadline is not a timeout.
+// FlushTimeout. The cause of the bounded context decides: a cancel or deadline
+// of ctx that comes after FlushTimeout ran out, such as an Abort, does not
+// change it. The watermark returns the context error only when the context is
+// done, and a terminal stream error otherwise, so a terminal error that wraps a
+// deadline is not a timeout.
 func (cs *CoreStream[Req, Resp]) waitForOffset(ctx context.Context, offset int64) (timedOut bool, err error) {
-	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
+	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
 	err = cs.wm.waitFor(boundedCtx, offset)
-	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil ||
-		!errors.Is(boundedCtx.Err(), context.DeadlineExceeded) {
+	if cs.flushWaitReturned != nil {
+		cs.flushWaitReturned()
+	}
+	// err is the context error itself only when the watermark returned it.
+	if err == nil || err != boundedCtx.Err() || !errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
 		return false, err
 	}
 	// An ack can land after the deadline: record only a timeout that still
@@ -884,12 +895,17 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 			flushTimedOut, cs.closeErr = cs.flushThrough(cs.abortCtx, target)
 		}
 		// A Terminate during the flush cancels abortCtx and ends the wait.
-		if cs.abortCtx.Err() != nil && errors.Is(cs.closeErr, context.Canceled) {
-			cs.closeErr = ErrAborted
-		}
+		aborted := cs.abortCtx.Err() != nil && errors.Is(cs.closeErr, context.Canceled)
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		// A stream failure can wrap context.Canceled too: report it, and
+		// ErrAborted only for a stream that did not fail.
+		if aborted {
+			if cs.closeErr = cs.terminalErr(); cs.closeErr == nil {
+				cs.closeErr = ErrAborted
+			}
+		}
 		// The teardown drains late acks. A flush that timed out or was aborted
 		// is a clean Close when its records became durable meanwhile: a caller
 		// that replays on the error would write them twice.
@@ -913,10 +929,10 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 //
 // It is idempotent, safe to call from an AckCallback, blocks until lifecycle
 // teardown completes, and shares its once-guard with Close. A Close still
-// waiting for its flush stops waiting and both report ErrAborted, unless the
-// teardown acknowledges every record. Otherwise
-// Terminate returns the result of the first Close or Terminate: any terminal
-// stream failure, or nil. A Close after a Terminate that abandoned records
+// waiting for its flush stops waiting and both report ErrAborted, or the
+// stream failure if the stream failed, unless the teardown acknowledges every
+// record. Otherwise Terminate returns the result of the first Close or
+// Terminate: any terminal stream failure, or nil. A Close after a Terminate that abandoned records
 // returns ErrAborted even where Terminate returned nil.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
 	cs.abort(ErrAborted)

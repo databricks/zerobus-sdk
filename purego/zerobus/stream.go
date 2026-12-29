@@ -106,10 +106,11 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 // error, and the records that were not acknowledged stay available from
 // GetUnackedRecords. A flush timeout is not an error of Close when the
 // teardown acknowledges every record. If the latest Flush timed out and no
-// acknowledgment arrived or records were ingested since, Close returns that
-// error without waiting again. If Abort stopped the stream before every record was acknowledged,
-// Close returns an error that matches ErrAborted (errors.Is). It is
-// idempotent: otherwise every call returns the result of the first.
+// acknowledgment arrived and no record was ingested since, Close returns that
+// error without waiting again. If Abort stopped the stream before every record
+// was acknowledged, Close returns an error that matches ErrAborted
+// (errors.Is), or the stream failure if the stream failed. It is idempotent:
+// otherwise every call returns the result of the first.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
 	s.deregister()
@@ -123,9 +124,10 @@ func (s *Stream) Close() error {
 // a failed Flush to get the records for a replay, or to stop fast at shutdown.
 //
 // If a Close is still waiting for its flush, that Close stops waiting, and
-// both calls return an error that matches ErrAborted (errors.Is), unless every
-// record is acknowledged by the end of the teardown. Otherwise Abort returns the result of the
-// first Close or Abort: a terminal stream failure, a flush error of an earlier
+// both calls return an error that matches ErrAborted (errors.Is), or the
+// stream failure if the stream failed, unless every record is acknowledged by
+// the end of the teardown. Otherwise Abort returns the result of the first
+// Close or Abort: a terminal stream failure, a flush error of an earlier
 // Close, or nil. It is idempotent and safe to call concurrently with Close and
 // from an AckCallback.
 func (s *Stream) Abort() error {
