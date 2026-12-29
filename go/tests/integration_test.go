@@ -1036,6 +1036,10 @@ func TestCreateWithNULIsRejected(t *testing.T) {
 			_, err := sdk.ResumePersistentStreamWithHeadersProvider(nulTable, "stream-id", &TestHeadersProvider{}, options)
 			return err
 		}, "table name must not contain a NUL byte"},
+		{"ResumePersistentStreamWithHeadersProvider, stream ID", func() error {
+			_, err := sdk.ResumePersistentStreamWithHeadersProvider(table, "stream\x00id", &TestHeadersProvider{}, options)
+			return err
+		}, "resume stream ID must not contain a NUL byte"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
