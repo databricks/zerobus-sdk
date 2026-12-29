@@ -36,6 +36,11 @@ func ParseRetryAfter(value string, now time.Time) time.Duration {
 		if delay <= 0 {
 			return 0
 		}
+		// Cap before rounding: a date far ahead saturates delay at the largest
+		// Duration, and rounding it up would overflow to a negative wait.
+		if delay >= MaxRetryAfter {
+			return MaxRetryAfter
+		}
 		if rem := delay % time.Second; rem != 0 {
 			delay += time.Second - rem
 		}

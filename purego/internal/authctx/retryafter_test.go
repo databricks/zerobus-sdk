@@ -21,6 +21,7 @@ func TestParseRetryAfter(t *testing.T) {
 		{"too large to parse", "18446744073709551616", MaxRetryAfter},
 		{"future date", date(30 * time.Second), 30 * time.Second},
 		{"date over the cap", date(time.Hour), MaxRetryAfter},
+		{"date too far ahead to measure", "Fri, 31 Dec 9999 23:59:59 GMT", MaxRetryAfter},
 		{"zero", "0", 0},
 		{"past date", date(-time.Minute), 0},
 		{"date at now", date(0), 0},
