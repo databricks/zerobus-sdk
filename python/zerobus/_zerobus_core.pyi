@@ -777,11 +777,18 @@ class sync:
             """
             Recreate a closed stream with the same configuration.
 
+            Each stream can be recreated once, so its records are not replayed
+            twice: recreate the returned stream, not this one again.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 
@@ -1140,11 +1147,18 @@ class aio:
             """
             Recreate a closed stream with the same configuration.
 
+            Each stream can be recreated once, so its records are not replayed
+            twice: recreate the returned stream, not this one again.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 

@@ -727,7 +727,9 @@ failures surface as `ZerobusException` or `NonRetriableException`. `get_unacked_
 and `recreate_stream()` succeed only after the stream has already closed, which a terminal
 failure does. An enqueue failure leaves the stream active, so those calls fail; raise
 the original error and keep the stream. `recreate_stream()` re-queues records that were
-already accepted; it does not retry a payload that failed to enqueue.
+already accepted; it does not retry a payload that failed to enqueue. Each stream can be
+recreated once, so its records are not replayed twice: a second `recreate_stream()` of the
+same stream raises `NonRetriableException`, so recreate the stream it returned instead.
 
 ```python
 from zerobus.sdk.shared import ZerobusException

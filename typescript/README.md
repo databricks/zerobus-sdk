@@ -1135,6 +1135,11 @@ This method is the **recommended approach** for recovering from stream failures.
 
 **Returns:** Promise resolving to a new `ZerobusStream` with all unacknowledged batches re-ingested
 
+Each stream can be recreated once, so its records are not replayed twice. A second
+recreate of the same stream, or one that starts while another runs, rejects with
+`isRetryable: false`; recreate the returned stream instead. A recreate whose new stream
+fails to open or to take the replay can be retried.
+
 **Example:**
 ```typescript
 try {

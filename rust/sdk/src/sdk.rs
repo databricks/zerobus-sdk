@@ -269,9 +269,16 @@ impl ZerobusSdk {
     ///
     /// A new `ZerobusStream` with unacknowledged records already submitted.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same records twice. If the new stream fails to open or to take
+    /// the replay, the source stays recreatable, so the call can be retried.
+    ///
     /// # Errors
     ///
-    /// Returns any errors from stream creation or re-ingestion.
+    /// * `InvalidStateError` - If the source was already recreated, or another
+    ///   recreate of it is running. This error is not retryable.
+    /// * Any error from stream creation or re-ingestion.
     ///
     /// # Examples
     ///
@@ -319,6 +326,7 @@ impl ZerobusSdk {
                             tokio::spawn(ack);
                         }
                         Err(enqueue_error) => {
+                            claim.release();
                             // A replay enqueue can race the replacement's own failure: the enqueue
                             // then fails with its own error rather than the stream's terminal cause.
                             // Prefer the published cause as a guard, so the caller sees the true
@@ -360,9 +368,16 @@ impl ZerobusSdk {
     /// A new `ZerobusArrowStream` with the same configuration, with unacked batches
     /// already queued for ingestion.
     ///
+    /// Each stream can be recreated once. Recreate the stream that this method
+    /// returns, not the source again: a second recreate of the source would
+    /// replay the same batches twice. If the new stream fails to open or to take
+    /// the replay, the source stays recreatable, so the call can be retried.
+    ///
     /// # Errors
     ///
-    /// * `InvalidStateError` - If the source stream is still active
+    /// * `InvalidStateError` - If the source stream is still active, was already
+    ///   recreated, or another recreate of it is running. This error is not
+    ///   retryable.
     /// * `CreateStreamError` - If stream creation fails
     ///
     /// # Examples
@@ -431,6 +446,7 @@ impl ZerobusSdk {
                 claim.consume();
                 for batch in batches {
                     if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
+                        claim.release();
                         // Same guard as the gRPC path: a replay that races the replacement's
                         // failure fails with its own enqueue error, so terminal_error()
                         // surfaces the real (possibly terminal) cause instead.

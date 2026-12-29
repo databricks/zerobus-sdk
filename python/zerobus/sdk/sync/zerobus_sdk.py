@@ -393,8 +393,15 @@ class ZerobusSdk:
         Args:
             old_stream: The closed Arrow stream to recreate.
 
+        Each stream can be recreated once, so its records are not replayed twice:
+        recreate the returned stream, not this one again.
+
         Returns:
             A new ZerobusArrowStream.
+
+        Raises:
+            NonRetriableException: The stream was already recreated, or another
+                recreate of it is running.
         """
         rust_stream = self._inner.recreate_arrow_stream(old_stream._inner)
         return ZerobusArrowStream(rust_stream)
@@ -547,7 +554,15 @@ class ZerobusSdk:
         return PersistentStreamBuilder(self._inner)
 
     def recreate_stream(self, old_stream: ZerobusStream):
-        """Recreate a stream from an old stream, preserving the Avro encoder if set."""
+        """Recreate a stream from an old stream, preserving the Avro encoder if set.
+
+        Each stream can be recreated once, so its records are not replayed twice:
+        recreate the returned stream, not this one again.
+
+        Raises:
+            NonRetriableException: The stream was already recreated, or another
+                recreate of it is running.
+        """
         rust_stream = self._inner.recreate_stream(old_stream._inner)
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 

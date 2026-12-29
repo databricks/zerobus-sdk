@@ -67,6 +67,14 @@ impl RecreateClaim {
         self.state.0.store(CONSUMED, Ordering::Release);
         self.consumed = true;
     }
+
+    /// Makes the source recreatable again after a replay that failed. The new
+    /// stream is dropped with the error, so a retry replays the same records
+    /// at least once, as stream recovery does; without it they would be stuck.
+    pub(crate) fn release(&mut self) {
+        self.state.0.store(IN_PROGRESS, Ordering::Release);
+        self.consumed = false;
+    }
 }
 
 impl Drop for RecreateClaim {
@@ -118,6 +126,21 @@ mod tests {
             message(state.claim()),
             format!("Stream is in invalid state: {RECREATE_CONSUMED_MESSAGE}")
         );
+    }
+
+    #[test]
+    fn released_claim_makes_the_stream_recreatable_after_its_drop() {
+        let state = RecreateState::default();
+        let mut claim = state.claim().unwrap();
+        claim.consume();
+        claim.release();
+        // Still held until the failed recreate returns.
+        assert_eq!(
+            message(state.claim()),
+            format!("Stream is in invalid state: {RECREATE_IN_PROGRESS_MESSAGE}")
+        );
+        drop(claim);
+        assert!(state.claim().is_ok());
     }
 
     #[test]

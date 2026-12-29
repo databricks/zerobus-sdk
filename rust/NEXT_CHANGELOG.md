@@ -11,6 +11,17 @@
 - `ZerobusStream::close()` called again after an earlier `close()` was cancelled
   while teardown ran now resumes that teardown and returns its flush result. It used
   to flush again or return `Ok(())` at once, even with records still unacknowledged.
+- Behavior change (no API change): `ZerobusSdk::recreate_stream` and
+  `ZerobusSdk::recreate_arrow_stream` now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second
+  recreate of the same source, or one that starts while another runs, fails with a
+  non-retryable `ZerobusError::InvalidStateError`. Before, each recreate replayed the
+  same unacknowledged records again, so they were written twice. A recreate whose new
+  stream fails to open or to take the replay leaves the source recreatable, so it can
+  be retried.
+
+  Migration: recreate the stream that `recreate_stream` or `recreate_arrow_stream`
+  returned instead of the source again.
 
 ### Documentation
 
