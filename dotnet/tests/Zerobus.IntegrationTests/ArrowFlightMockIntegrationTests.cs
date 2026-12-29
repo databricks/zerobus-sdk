@@ -127,6 +127,14 @@ public class ArrowFlightMockIntegrationTests
             Assert.That(error.IsRetryable, Is.False);
             Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
             Assert.That(flight.MockServer.Batches.Select(b => b.Values), Is.EqualTo(new[] { new long[] { 100 } }));
+
+            var unacked = useAsync ? await stream.GetUnackedIpcBatchesAsync() : stream.GetUnackedIpcBatches();
+            Assert.That(unacked, Has.Length.EqualTo(1));
+            using var reader = new ArrowStreamReader(unacked[0].AsMemory());
+            using var recovered = reader.ReadNextRecordBatch();
+            Assert.That(recovered, Is.Not.Null);
+            var values = (Int64Array)recovered!.Column(0);
+            Assert.That(Enumerable.Range(0, values.Length).Select(values.GetValue), Is.EqualTo(new long?[] { 100 }));
         }
         finally
         {

@@ -201,6 +201,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <returns>The logical offset of the queued batch. The batch is not yet durable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ArgumentException">A non-empty batch buffer is not exclusively owned by a live Apache.Arrow native allocator.</exception>
+    /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable.</exception>
     /// <exception cref="ZerobusException">The stream is closed or failed, the batch schema does not match, or the native ingest failed.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed.</exception>
     public long IngestCDataBatch(RecordBatch batch)
@@ -241,7 +242,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with the logical offset of the queued batch.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">A non-empty batch buffer is not exclusively owned by a live Apache.Arrow native allocator.</exception>
+    /// <exception cref="ArgumentException">A non-empty batch buffer is not exclusively owned by a live Apache.Arrow native allocator; thrown at the call, or by the task after a close wait.</exception>
+    /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call, or by the task after a close wait.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled. The native operation may still queue the batch.</exception>

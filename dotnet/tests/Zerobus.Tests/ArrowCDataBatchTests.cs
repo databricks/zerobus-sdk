@@ -141,6 +141,38 @@ public sealed class ArrowCDataBatchTests
         finally { DisposeFakeStream(stream); }
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_SharedNativeBufferRejectedBeforeExport_BatchRemainsUsable(bool useAsync)
+    {
+        var schema = new Schema.Builder()
+            .Field(new Field("first", Int64Type.Default, nullable: false))
+            .Field(new Field("second", Int64Type.Default, nullable: false))
+            .Build();
+        var first = new Int64Array.Builder().Append(17).Build();
+        var second = new Int64Array(new ArrayData(Int64Type.Default, 1, 0, 0, first.Data.Buffers, []));
+        using var batch = new RecordBatch(schema, [first, second], 1);
+        var stream = FakeStream();
+        var owner = GetManager(batch);
+        var pointer = GetManagerPointer(owner);
+        try
+        {
+            Assert.That(pointer, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(typeof(ArrowBuffer).GetField("_memoryOwner", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(batch.Column(1).Data.Buffers[1]), Is.SameAs(owner));
+            var error = Assert.Throws<ArgumentException>(() =>
+            {
+                if (useAsync) _ = stream.IngestCDataBatchAsync(batch); else stream.IngestCDataBatch(batch);
+            });
+
+            Assert.That(error!.Message, Does.Contain("column 1 buffer 1"));
+            Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
+            Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+            Assert.That(((Int64Array)batch.Column(1)).GetValue(0), Is.EqualTo(17));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
     [Test]
     public void IngestCDataBatchAsync_AlreadyCanceled_LeavesBatchUsable()
     {

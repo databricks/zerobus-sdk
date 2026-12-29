@@ -1255,7 +1255,9 @@ If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync`
 `IngestCDataBatch` and `IngestCDataBatchAsync` pass a `RecordBatch` through Apache.Arrow's C Data
 exporter. Every non-empty buffer must have exclusive ownership from Apache.Arrow's default native
 allocator. Do not share its buffers. The SDK checks all buffers before export. A rejected batch
-remains usable.
+remains usable. The check reads Apache.Arrow internals tested with 18.x; if a version does not
+expose them, the call throws `NotSupportedException` without moving any buffers (or the async task
+reports it after a close wait), so use `IngestBatch` instead.
 
 After export starts, the batch is consumed on success and on error. Do not read or reuse it. You may
 dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
