@@ -20,9 +20,14 @@ import (
 )
 
 const (
-	defaultHTTPTimeout     = 30 * time.Second
-	defaultRequestTimeout  = 10 * time.Second
-	maxTokenResponseBytes  = 16 * 1024
+	defaultHTTPTimeout    = 30 * time.Second
+	defaultRequestTimeout = 10 * time.Second
+	// maxTokenResponseBytes bounds how much of a token response is decoded. A
+	// table-scoped token can be several KiB, so the bound sits far above any
+	// legitimate response.
+	maxTokenResponseBytes = 1 << 20
+	// maxErrorResponseBytes bounds the drain of an unread token response tail.
+	maxErrorResponseBytes  = 4096
 	maxSchemaResponseBytes = 2 * 1024 * 1024
 )
 
@@ -216,7 +221,7 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 	}
 	defer func() {
 		if !isRetryAfterStatus(resp.StatusCode) {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTokenResponseBytes))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
 		}
 		_ = resp.Body.Close()
 	}()

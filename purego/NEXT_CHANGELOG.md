@@ -35,6 +35,10 @@
   return the retryable error without waiting. A cached token that is still valid is
   used while the endpoint is throttled.
 
+- `FetchProtoDescriptorFromUC` no longer fails with "response exceeds 16384 bytes"
+  when the token response is larger than 16 KiB, as it can be for a table-scoped
+  token. The limit is now 1 MiB, the same as for the OAuth token request.
+
 ### Documentation
 
 ### Internal Changes

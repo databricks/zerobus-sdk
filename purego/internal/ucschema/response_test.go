@@ -109,3 +109,27 @@ func TestResponseReadErrorsRemainDistinctFromJSONErrors(t *testing.T) {
 		t.Fatalf("parse error = %v, want permanent JSON error", err)
 	}
 }
+
+// A table-scoped token can be larger than 16 KiB; the fetch must still succeed.
+func TestFetchTableSchemaLargeTokenResponse(t *testing.T) {
+	token := strings.Repeat("a", 64*1024)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oidc/v1/token" {
+			_, _ = io.WriteString(w, `{"access_token":"`+token+`"}`)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
+			http.Error(w, "wrong token", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{"name":"orders","catalog_name":"main","schema_name":"sales","columns":[{"name":"id","type_name":"LONG","position":0}]}`)
+	}))
+	defer srv.Close()
+	fetcher, err := New(Config{WorkspaceEndpoint: srv.URL, ClientID: "id", ClientSecret: "secret", HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetcher.FetchTableSchema(context.Background(), "main.sales.orders"); err != nil {
+		t.Fatalf("FetchTableSchema with a %d-byte token: %v", len(token), err)
+	}
+}
