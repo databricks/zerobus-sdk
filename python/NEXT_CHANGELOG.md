@@ -19,6 +19,7 @@
 
   Migration: recreate the stream that `recreate_stream()` or `recreate_arrow_stream()`
   returned instead of the original stream again.
+
 ### Documentation
 
 ### Internal Changes

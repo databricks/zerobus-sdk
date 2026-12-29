@@ -10375,6 +10375,10 @@ mod create_retries_tests {
             Ok(_) => panic!("the concurrent recreate must fail"),
             Err(error) => error,
         };
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(_)),
+            "got: {error:?}"
+        );
         assert!(!error.is_retryable());
         assert_eq!(
             error.to_string(),

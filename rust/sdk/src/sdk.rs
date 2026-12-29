@@ -301,7 +301,7 @@ impl ZerobusSdk {
     #[instrument(level = "debug", skip_all)]
     pub async fn recreate_stream(&self, stream: &ZerobusStream) -> ZerobusResult<ZerobusStream> {
         // Claim before the snapshot, so two recreates cannot both replay it.
-        let mut claim = stream.recreate_state.claim()?;
+        let claim = stream.recreate_state.claim()?;
         let batches = stream.get_unacked_batches().await?;
         let channel = self.stream_channel_source();
         let new_stream = ZerobusStream::new_stream(
@@ -425,7 +425,7 @@ impl ZerobusSdk {
         source: ArrowRecreateSource,
         batches: Vec<crate::RecordBatch>,
     ) -> ZerobusResult<ZerobusArrowStream> {
-        let mut claim = source.claim;
+        let claim = source.claim;
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
             Arc::clone(&self.tls_config),

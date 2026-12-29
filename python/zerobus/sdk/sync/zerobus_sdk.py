@@ -390,11 +390,11 @@ class ZerobusSdk:
         Recreate a closed Arrow stream with the same configuration,
         re-ingesting unacknowledged batches.
 
-        Args:
-            old_stream: The closed Arrow stream to recreate.
-
         Each stream can be recreated once, so its records are not replayed twice:
         recreate the returned stream, not this one again.
+
+        Args:
+            old_stream: The closed Arrow stream to recreate.
 
         Returns:
             A new ZerobusArrowStream.

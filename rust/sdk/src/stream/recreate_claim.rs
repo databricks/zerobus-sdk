@@ -37,7 +37,6 @@ impl RecreateState {
         {
             Ok(_) => Ok(RecreateClaim {
                 state: self.clone(),
-                completed: false,
             }),
             Err(IN_PROGRESS) => Err(ZerobusError::InvalidStateError(
                 RECREATE_IN_PROGRESS_MESSAGE.to_string(),
@@ -60,23 +59,25 @@ impl RecreateState {
 #[derive(Debug)]
 pub(crate) struct RecreateClaim {
     state: RecreateState,
-    completed: bool,
 }
 
 impl RecreateClaim {
     /// Marks the source as recreated for good. Call it once every replayed
     /// record is queued on the new stream, just before the recreate returns it.
-    pub(crate) fn complete(&mut self) {
+    pub(crate) fn complete(self) {
         self.state.0.store(CONSUMED, Ordering::Release);
-        self.completed = true;
     }
 }
 
 impl Drop for RecreateClaim {
     fn drop(&mut self) {
-        if !self.completed {
-            self.state.0.store(AVAILABLE, Ordering::Release);
-        }
+        // Fails once `complete` stored CONSUMED, which leaves the state as it is.
+        let _ = self.state.0.compare_exchange(
+            IN_PROGRESS,
+            AVAILABLE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 }
 
@@ -114,9 +115,7 @@ mod tests {
     #[test]
     fn completed_claim_rejects_every_later_claim() {
         let state = RecreateState::default();
-        let mut claim = state.claim().unwrap();
-        claim.complete();
-        drop(claim);
+        state.claim().unwrap().complete();
         assert_eq!(
             message(state.claim()),
             format!("Stream is in invalid state: {RECREATE_CONSUMED_MESSAGE}")
@@ -128,7 +127,7 @@ mod tests {
         let state = RecreateState::default();
         let winners: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| state.claim().map(|mut claim| claim.complete()).is_ok()))
+                .map(|_| scope.spawn(|| state.claim().map(RecreateClaim::complete).is_ok()))
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });

@@ -759,13 +759,14 @@ use these retry fields:
 | `has_create_retries`, `create_retries` | false, 0 | When present, `create_retries` allows up to this many first-open retries independently of recovery. When absent, use `recovery_retries` with recovery on, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
 
 For gRPC streams, `zerobus_sdk_recreate_stream` is also a first open and uses the
-stream's saved retry options. Each gRPC or Arrow stream can be recreated once; a
-second recreate of the same source fails with a non-retryable
-`ZEROBUS_ERROR_INVALID_STATE` error, so its records are not replayed twice. For persistent streams, the limit applies to both
+stream's saved retry options. For persistent streams, the limit applies to both
 create and resume. A retried create is not idempotent: the request carries no
 client-supplied ID, so a lost response can leave an orphaned stream. Set
 `has_create_retries = true` and `create_retries = 0` to keep create to one
-attempt; a resume retry reuses its stream ID and is safe.
+attempt; a resume retry reuses its stream ID and is safe. Each gRPC or Arrow stream
+can be recreated once; a second recreate of the same source fails with a
+non-retryable `ZEROBUS_ERROR_INVALID_STATE` error, so its records are not replayed
+twice.
 
 The `has_create_retries` and `create_retries` fields are appended to the
 configuration structs. A caller built against an older header continues to work
