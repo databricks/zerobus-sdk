@@ -523,23 +523,28 @@ func TestCoreStreamTerminateDuringCloseWithAckInTeardownIsClean(t *testing.T) {
 	}
 }
 
-// An Abort that lands after Close's flush ran out of FlushTimeout, but before
-// the wait result is classified, must not turn the timeout into another error:
-// the teardown then acknowledges every record, so Close is clean.
-func TestCoreStreamAbortAfterCloseFlushTimeoutWithAckInTeardownIsClean(t *testing.T) {
-	cfg := testConfig()
-	cfg.FlushTimeout = 25 * time.Millisecond
-	cs, rpc := newAckOnCloseSendCore(cfg)
+// An Abort that lands after a wait ran out of FlushTimeout, but before the
+// wait result is classified, must not turn the timeout into another error: a
+// Close for that target then reuses the timeout, and its teardown can still
+// make it clean.
+func TestCoreStreamAbortAfterFlushTimeoutKeepsTheTimeout(t *testing.T) {
+	cs := newCoreForTest(testParams(), testConfig(), &fakeOpener{rpcs: []*fakeRPC{newFakeRPC()}}, nil)
+	defer cs.Terminate()
 	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
 	if err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
-	rpc.offset = offset
-	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
-	var once sync.Once
-	cs.flushWaitReturned = func() { once.Do(func() { cs.abort(ErrAborted) }) }
-	if err := cs.Close(); err != nil {
-		t.Fatalf("Close = %v, want nil: the teardown acknowledged every record", err)
+	abortCtx, abort := context.WithCancel(context.Background())
+	boundedCtx, cancel := context.WithTimeoutCause(abortCtx, time.Millisecond, errFlushTimeout)
+	defer cancel()
+	<-boundedCtx.Done()
+	abort() // the Abort lands after the timeout
+	timedOut, err := cs.classifyWait(boundedCtx, offset, boundedCtx.Err())
+	if !timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("classifyWait = (%v, %v), want (true, DeadlineExceeded)", timedOut, err)
+	}
+	if err := cs.repeatedTimeout(offset); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("repeatedTimeout = %v, want the recorded timeout", err)
 	}
 }
 
@@ -550,42 +555,23 @@ func TestCoreStreamAbortDuringCloseWithAckThenFailureIsClean(t *testing.T) {
 	rpc := newTerminalRecvRPC()
 	cfg := testConfig()
 	cfg.Recovery = RecoveryDisabled
-	cfg.FlushTimeout = 30 * time.Second // only the Abort ends the wait
 	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	defer cs.Terminate()
 	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
 	if err != nil {
 		t.Fatalf("Ingest: %v", err)
 	}
 	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
-	// After the Abort ends the wait, and before Close stops the supervisor, the
-	// ack for every record arrives and then the stream fails.
-	poll := func(what string, fn func() bool) {
-		for deadline := time.Now().Add(time.Second); !fn(); time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Errorf("%s not reached within a second", what)
-				return
-			}
-		}
+	// The ack for every record arrives, then the stream fails.
+	rpc.ack(offset)
+	waitCondition(t, func() bool { return cs.wm.current() >= offset }, time.Second)
+	rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
+	waitCondition(t, func() bool { return cs.terminalErr() != nil }, time.Second)
+	if err := cs.closeResult(context.Canceled, offset, false, true); err != nil {
+		t.Fatalf("closeResult = %v, want nil: every record was acknowledged", err)
 	}
-	var once sync.Once
-	cs.flushWaitReturned = func() {
-		once.Do(func() {
-			rpc.ack(offset)
-			poll("ack", func() bool { return cs.wm.current() >= offset })
-			rpc.recvErr <- status.Error(codes.PermissionDenied, "denied")
-			poll("stream failure", func() bool { return cs.terminalErr() != nil })
-		})
-	}
-	closeDone := make(chan error, 1)
-	go func() { closeDone <- cs.Close() }()
-	waitCondition(t, func() bool {
-		cs.offsetMu.Lock()
-		defer cs.offsetMu.Unlock()
-		return cs.closing
-	}, time.Second)
-	cs.abort(ErrAborted) // what Terminate does first
-	if err := <-closeDone; err != nil {
-		t.Fatalf("Close = %v, want nil: every record was acknowledged", err)
+	if err := cs.closeResult(context.Canceled, offset+1, false, true); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("closeResult for an unacknowledged record = %v, want the stream failure", err)
 	}
 }
 

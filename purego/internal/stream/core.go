@@ -361,9 +361,6 @@ type CoreStream[Req, Resp any] struct {
 	lastTimeout   *flushTimeout
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
-	// flushWaitReturned, if set, runs after a bounded wait returns and before
-	// its result is classified. It is a test hook; it is nil in production.
-	flushWaitReturned func()
 }
 
 // errFlushTimeout is the cause of a bounded wait that ran out of FlushTimeout.
@@ -759,10 +756,16 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 func (cs *CoreStream[Req, Resp]) waitForOffset(ctx context.Context, offset int64) (timedOut bool, err error) {
 	boundedCtx, cancel := context.WithTimeoutCause(ctx, cs.cfg.FlushTimeout, errFlushTimeout)
 	defer cancel()
-	err = cs.wm.waitFor(boundedCtx, offset)
-	if cs.flushWaitReturned != nil {
-		cs.flushWaitReturned()
-	}
+	return cs.classifyWait(boundedCtx, offset, cs.wm.waitFor(boundedCtx, offset))
+}
+
+// classifyWait reports whether a wait for offset bounded by boundedCtx, which
+// returned err, ran out of FlushTimeout, and records that timeout for Close.
+func (cs *CoreStream[Req, Resp]) classifyWait(
+	boundedCtx context.Context,
+	offset int64,
+	err error,
+) (timedOut bool, _ error) {
 	// err is the context error itself only when the watermark returned it.
 	if err == nil || err != boundedCtx.Err() || !errors.Is(context.Cause(boundedCtx), errFlushTimeout) {
 		return false, err
@@ -904,22 +907,7 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		// The teardown can still acknowledge every record, also when the
-		// stream fails after that: nothing was abandoned. Otherwise report the
-		// stream failure, and ErrAborted only for a stream that did not fail.
-		if interrupted {
-			if cs.wm.current() >= target {
-				cs.closeErr = nil
-			} else if cs.closeErr = cs.terminalErr(); cs.closeErr == nil {
-				cs.closeErr = ErrAborted
-			}
-		}
-		// The teardown drains late acks. A flush that timed out or was aborted
-		// is a clean Close when its records became durable meanwhile: a caller
-		// that replays on the error would write them twice.
-		if (flushTimedOut || errors.Is(cs.closeErr, ErrAborted)) && cs.wm.current() >= target {
-			cs.closeErr = nil
-		}
+		cs.closeErr = cs.closeResult(cs.closeErr, target, flushTimedOut, interrupted)
 	})
 	// When Terminate ran first, its nil result does not mean the records are
 	// durable: tell a Close caller they were abandoned.
@@ -927,6 +915,31 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		return ErrAborted
 	}
 	return cs.closeErr
+}
+
+// closeResult returns the result of a Close whose flush for target returned
+// err, once the supervisor has exited.
+func (cs *CoreStream[Req, Resp]) closeResult(err error, target int64, flushTimedOut, interrupted bool) error {
+	durable := cs.wm.current() >= target
+	// The teardown can still acknowledge every record, also when the stream
+	// fails after that: nothing was abandoned. Otherwise report the stream
+	// failure, and ErrAborted only for a stream that did not fail.
+	if interrupted {
+		if durable {
+			return nil
+		}
+		if err = cs.terminalErr(); err == nil {
+			return ErrAborted
+		}
+		return err
+	}
+	// The teardown drains late acks. A flush that timed out or was aborted is
+	// a clean Close when its records became durable meanwhile: a caller that
+	// replays on the error would write them twice.
+	if (flushTimedOut || errors.Is(err, ErrAborted)) && durable {
+		return nil
+	}
+	return err
 }
 
 // Terminate stops admission and tears the stream down immediately, without the
