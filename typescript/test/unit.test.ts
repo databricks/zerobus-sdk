@@ -407,16 +407,53 @@ describe('createStream headers callback', () => {
         ['returns a Promise of a number', async () => 42, invalidHeaders],
     ];
     for (const [name, callback, message] of cases) {
-        it(`rejects when the callback ${name}`, async () => {
+        it(`native: rejects when the callback ${name}`, async () => {
             await assert.rejects(createWith(callback), { message });
         });
     }
 
+    // The package entry checks the callback itself, so its errors keep the
+    // thrown value as `cause`.
+    function createWrappedWith(getHeadersCallback: () => unknown): Promise<unknown> {
+        const sdk = new WrappedZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+        return sdk.createStream(
+            { tableName: TABLE }, '', '',
+            { recordType: RecordType.Json, recovery: false },
+            { getHeadersCallback: getHeadersCallback as () => Array<[string, string]> },
+        );
+    }
+
+    for (const [name, makeError] of [
+        ['throws', (err: Error) => () => { throw err; }],
+        ['returns a rejected Promise', (err: Error) => async () => { throw err; }],
+    ] as const) {
+        it(`package entry: rejects with the cause when the callback ${name}`, async () => {
+            const thrown = new Error('boom');
+            await assert.rejects(createWrappedWith(makeError(thrown)), (err: Error) => {
+                assert.strictEqual(err.message, 'Headers callback failed: boom');
+                assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+                return true;
+            });
+        });
+    }
+
+    for (const [name, callback] of [
+        ['returns a number', () => 42],
+        ['returns a Promise of pairs of numbers', async () => [[1, 2]]],
+    ] as const) {
+        it(`package entry: rejects when the callback ${name}`, async () => {
+            await assert.rejects(createWrappedWith(callback), {
+                message: 'headersProvider.getHeadersCallback must return an array of [name, value] string pairs',
+            });
+        });
+    }
+
+    for (const [layer, Sdk] of [['native', ZerobusSdk], ['package entry', WrappedZerobusSdk]] as const)
     for (const [name, callback] of [
         ['a sync', headers],
         ['an async', async () => headers()],
     ] as const) {
-        it(`sends the headers of ${name} callback`, { timeout: 30_000 }, async () => {
+        it(`${layer}: sends the headers of ${name} callback`, { timeout: 30_000 }, async () => {
             const authorizations: Array<string | undefined> = [];
             const sessions = new Set<http2.ServerHttp2Session>();
             const zerobus = http2.createServer();
@@ -441,7 +478,7 @@ describe('createStream headers callback', () => {
                 });
             });
             try {
-                const sdk = new ZerobusSdk(endpoint, 'http://127.0.0.1:1');
+                const sdk = new Sdk(endpoint, 'http://127.0.0.1:1');
                 await assert.rejects(
                     sdk.createStream(
                         { tableName: TABLE }, '', '',

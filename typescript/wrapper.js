@@ -84,10 +84,9 @@ class UnaryClient {
   async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
 }
 
-// Calls a unary headers callback once and checks its result, so its errors name
-// the TS property and the native side only gets a callback that returns these
-// headers.
-async function resolveUnaryHeaders(provider) {
+// Calls a headers callback once and checks its result. Its errors keep the thrown
+// value as `cause` and name the TS property (`property`).
+async function resolveHeaders(provider, property) {
   let headers;
   try {
     headers = await provider.getHeadersCallback();
@@ -103,7 +102,7 @@ async function resolveUnaryHeaders(provider) {
     throw new Error(`Headers callback failed: ${message}`, { cause: err });
   }
   const invalid = () => new Error(
-    'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
+    `${property}.getHeadersCallback must return an array of [name, value] string pairs`
   );
   if (!Array.isArray(headers)) {
     throw invalid();
@@ -134,13 +133,25 @@ class ZerobusSdk {
   // forwards it to the server); makeEncoder returns null for non-Avro streams.
   async createStream(tableProperties, clientId, clientSecret, options, headersProvider) {
     const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
+    // The native layer calls the callback after it checks the options. Its own
+    // error would lose the thrown value, so the wrapper's error is kept.
+    let callbackError;
+    let nativeProvider = headersProvider;
+    if (headersProvider != null && typeof headersProvider.getHeadersCallback === 'function') {
+      nativeProvider = {
+        getHeadersCallback: () => resolveHeaders(headersProvider, 'headersProvider').catch((err) => {
+          callbackError = err;
+          throw err;
+        }),
+      };
+    }
     try {
       const nativeStream = await this._native.createStream(
-        tableProperties, clientId, clientSecret, options, headersProvider
+        tableProperties, clientId, clientSecret, options, nativeProvider
       );
       return new ZerobusStream(nativeStream, encoder);
     } catch (err) {
-      throw normalizeSdkError(err);
+      throw callbackError || normalizeSdkError(err);
     }
   }
   async recreateStream(stream) {
@@ -176,7 +187,7 @@ class ZerobusSdk {
         if (typeof provider.getHeadersCallback !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');
         }
-        const headers = await resolveUnaryHeaders(provider);
+        const headers = await resolveHeaders(provider, 'auth.headersProvider');
         nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
       }
     }
