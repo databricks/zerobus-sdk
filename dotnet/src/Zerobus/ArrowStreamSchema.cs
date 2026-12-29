@@ -110,22 +110,12 @@ internal sealed class ArrowStreamSchema
     {
         if (ReferenceEquals(left, right)) return true;
         if (left.TypeId != right.TypeId) return false;
+        if (ArrowIpc.TryCompareScalarTypeParameters(left, right, out var equal)) return equal;
         return (left, right) switch
         {
-            (Decimal32Type a, Decimal32Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal64Type a, Decimal64Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal128Type a, Decimal128Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal256Type a, Decimal256Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
             // A null and an empty time zone are the same, so this check never rejects what the core accepts.
             (TimestampType a, TimestampType b) => a.Unit == b.Unit &&
                 string.Equals(a.Timezone ?? "", b.Timezone ?? "", StringComparison.Ordinal),
-            (Time32Type a, Time32Type b) => a.Unit == b.Unit,
-            (Time64Type a, Time64Type b) => a.Unit == b.Unit,
-            (DurationType a, DurationType b) => a.Unit == b.Unit,
-            (Date32Type a, Date32Type b) => a.Unit == b.Unit,
-            (Date64Type a, Date64Type b) => a.Unit == b.Unit,
-            (IntervalType a, IntervalType b) => a.Unit == b.Unit,
-            (FixedSizeBinaryType a, FixedSizeBinaryType b) => a.ByteWidth == b.ByteWidth,
             (FixedSizeListType a, FixedSizeListType b) => a.ListSize == b.ListSize && FieldsEqual(a.ValueField, b.ValueField),
             (ListType a, ListType b) => FieldsEqual(a.ValueField, b.ValueField),
             (LargeListType a, LargeListType b) => FieldsEqual(a.ValueField, b.ValueField),
