@@ -60,8 +60,9 @@ WIRED = frozenset(
     # json wired for rust/python/java/cpp (the harness opens a JSON stream and forwards the record
     # string; the SDK validates and encodes it)
     | {(sdk, "grpc", "json") for sdk in ("rust", "python", "java", "cpp")}
-    # avro wired only where supported (rust, python)
-    | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
+    # avro wired for rust, python, typescript and java (each SDK's avro ingest encodes a record
+    # object; the harness hands it the object and the SDK encodes against the writer schema)
+    | {(sdk, "grpc", "avro") for sdk in ("rust", "python", "typescript", "java")}
     # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)
     | {(sdk, "arrow_flight", "arrow") for sdk in ("rust", "python", "java", "typescript")}
     # json wired for typescript (the harness hands record_json to the SDK unchanged)

@@ -4,6 +4,7 @@ import com.databricks.zerobus.ConformanceTestingAccess;
 import com.databricks.zerobus.HeadersProvider;
 import com.databricks.zerobus.NonRetriableException;
 import com.databricks.zerobus.ZerobusArrowStream;
+import com.databricks.zerobus.ZerobusAvroStream;
 import com.databricks.zerobus.ZerobusException;
 import com.databricks.zerobus.ZerobusJsonStream;
 import com.databricks.zerobus.ZerobusProtoStream;
@@ -31,6 +32,7 @@ import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.avro.generic.GenericRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import zerobus.conformance.harness.TestHarnessGrpc;
@@ -54,9 +56,9 @@ import zerobus.conformance.harness.TestHarnessOuterClass.SdkError;
 /**
  * {@code TestHarness} service: maps each contract RPC onto the Java SDK.
  *
- * <p>Supported: {@code PROTOCOL_GRPC} with {@code RECORD_FORMAT_PROTO}, and {@code
- * PROTOCOL_ARROW_FLIGHT} with {@code RECORD_FORMAT_ARROW}. Every other combination is rejected
- * (see {@link #checkSliceSupported}).
+ * <p>Supported: {@code PROTOCOL_GRPC} with {@code RECORD_FORMAT_PROTO}, {@code RECORD_FORMAT_JSON}
+ * or {@code RECORD_FORMAT_AVRO}, and {@code PROTOCOL_ARROW_FLIGHT} with {@code RECORD_FORMAT_ARROW}.
+ * Every other combination is rejected (see {@link #checkSliceSupported}).
  *
  * <p>Pass-through: each RPC makes the SDK call the contract names. Anything the SDK throws ({@link
  * ZerobusException} or a plain runtime exception such as {@code IllegalArgumentException}) is
@@ -255,6 +257,59 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
   }
 
   /**
+   * {@code PROTOCOL_GRPC} + {@code RECORD_FORMAT_AVRO}: the harness builds a {@link GenericRecord}
+   * from the record JSON against the writer schema, and the SDK's AvroEncoder encodes it.
+   */
+  static final class AvroStreamEntry extends StreamEntry {
+    final ZerobusAvroStream stream;
+    final org.apache.avro.Schema avroSchema;
+
+    AvroStreamEntry(ZerobusSdk sdk, ZerobusAvroStream stream, org.apache.avro.Schema avroSchema) {
+      super(sdk);
+      this.stream = stream;
+      this.avroSchema = avroSchema;
+    }
+
+    @Override
+    long ingest(String recordJson) throws ZerobusException {
+      // Queue only. The SDK encodes the GenericRecord against the writer schema.
+      return stream.ingestRecordOffset(toRecord(recordJson));
+    }
+
+    @Override
+    Optional<Long> ingestBatch(List<String> recordJsons) throws ZerobusException {
+      List<GenericRecord> records = new ArrayList<>(recordJsons.size());
+      for (String recordJson : recordJsons) {
+        records.add(toRecord(recordJson));
+      }
+      return stream.ingestRecordsOffset(records);
+    }
+
+    private GenericRecord toRecord(String recordJson) {
+      try {
+        return Records.toAvroRecord(avroSchema, recordJson);
+      } catch (RuntimeException e) {
+        throw new HarnessFault(e);
+      }
+    }
+
+    @Override
+    void waitForOffset(long offset) throws ZerobusException {
+      stream.waitForOffset(offset);
+    }
+
+    @Override
+    void flush() throws ZerobusException {
+      stream.flush();
+    }
+
+    @Override
+    void closeStream() throws ZerobusException {
+      stream.close();
+    }
+  }
+
+  /**
    * {@code PROTOCOL_ARROW_FLIGHT} + {@code RECORD_FORMAT_ARROW}: each batch is a {@link
    * VectorSchemaRoot} with one row per record. The SDK serializes the batch to IPC synchronously
    * inside {@code ingestBatch}, so the root is closed as soon as ingest returns.
@@ -399,6 +454,8 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
         opener = arrowOpener(req);
       } else if (req.getFormat() == RecordFormat.RECORD_FORMAT_JSON) {
         opener = jsonOpener(req);
+      } else if (req.getFormat() == RecordFormat.RECORD_FORMAT_AVRO) {
+        opener = avroOpener(req);
       } else {
         opener = protoOpener(req);
       }
@@ -479,6 +536,22 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
                     .headersProvider(NO_AUTH_HEADERS)
                     .json()
                     .build()));
+  }
+
+  /** Parses the Avro writer schema; the returned opener opens the gRPC Avro stream. */
+  private static StreamOpener avroOpener(CreateStreamRequest req) {
+    org.apache.avro.Schema avroSchema =
+        new org.apache.avro.Schema.Parser().parse(req.getAvroSchemaJson());
+    return sdk ->
+        new AvroStreamEntry(
+            sdk,
+            awaitStream(
+                sdk.streamBuilder()
+                    .table(req.getTablePath())
+                    .headersProvider(NO_AUTH_HEADERS)
+                    .avro(req.getAvroSchemaJson())
+                    .build()),
+            avroSchema);
   }
 
   /** Decodes the Arrow schema from IPC; the returned opener opens the Arrow Flight stream. */
@@ -700,8 +773,8 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
   }
 
   /**
-   * Rejects every protocol/format combination this harness does not support. A valid pairing the
-   * harness does not wire yet is UNIMPLEMENTED. An invalid pairing is INVALID_ARGUMENT.
+   * Rejects every protocol/format combination this harness does not support. An invalid pairing is
+   * INVALID_ARGUMENT.
    */
   static void checkSliceSupported(Protocol protocol, RecordFormat format) {
     if (protocol == Protocol.PROTOCOL_GRPC && format == RecordFormat.RECORD_FORMAT_PROTO) {
@@ -714,10 +787,7 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
       return;
     }
     if (protocol == Protocol.PROTOCOL_GRPC && format == RecordFormat.RECORD_FORMAT_AVRO) {
-      // Valid pairing. The SDK has ZerobusAvroStream; this harness has no Avro stream path yet.
-      throw Status.UNIMPLEMENTED
-          .withDescription("GRPC + AVRO is not implemented in the Java harness yet")
-          .asRuntimeException();
+      return;
     }
     if (protocol == Protocol.PROTOCOL_GRPC && format == RecordFormat.RECORD_FORMAT_ARROW) {
       throw Status.INVALID_ARGUMENT

@@ -55,13 +55,10 @@ def test_capability_table_matches_shipped_sdks():
 
 
 def test_supported_but_unwired_reports_not_wired_not_unsupported():
-    # typescript ships avro, but the harness does not wire it yet: NOT_WIRED, not the false
+    # cpp ships Arrow Flight, but the harness does not wire it yet: NOT_WIRED, not the false
     # UNSUPPORTED ("does not support").
-    c = classify("typescript", "grpc", "avro", None, frozenset({"avro"}))
+    c = classify("cpp", "arrow_flight", "arrow", None, frozenset({"arrow"}))
     assert c.state is State.NOT_WIRED and "no conformance harness" in c.reason
-    # cpp ships Arrow Flight but the harness does not wire it yet.
-    c2 = classify("cpp", "arrow_flight", "arrow", None, frozenset({"arrow"}))
-    assert c2.state is State.NOT_WIRED and "no conformance harness" in c2.reason
 
 
 def test_bytes_only_proto_sdks_run_and_are_probed_for_object_mode():
