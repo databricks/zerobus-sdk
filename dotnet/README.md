@@ -966,8 +966,8 @@ create or recovery, which may retry it. An exception is retryable unless it is a
 `ZerobusException` with `IsRetryable` false.
 
 The supplier can also return a `Task<string>`. The SDK starts the task with no
-synchronization context and blocks a native thread until it ends. It passes
-`CancellationToken.None`: it cannot cancel the task, so set a timeout on the IdP request.
+synchronization context and blocks a native thread until it ends. It currently passes
+`CancellationToken.None`, so set a timeout on the IdP request.
 A faulted or canceled task follows the same rules as an exception, and a null task is a
 non-retryable error.
 

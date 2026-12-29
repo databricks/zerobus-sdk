@@ -164,8 +164,8 @@
 - Added `StreamAuth.Federated(Func<CancellationToken, Task<string>>)` and
   `StreamAuth.Federated(Func<CancellationToken, Task<string>>, clientId)` for an
   asynchronous identity-provider token supplier. The SDK starts the task with no
-  synchronization context and blocks a native thread until it ends. It passes
-  `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
+  synchronization context and blocks a native thread until it ends. It currently
+  passes `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
   the sync supplier's rules; a null task is a non-retryable error.
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is

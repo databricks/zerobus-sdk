@@ -150,9 +150,8 @@ public abstract class StreamAuth
     /// <param name="idpTokenSupplier">
     /// Returns a task with an identity-provider token. It must be thread-safe.
     /// The SDK calls it on native threads with no synchronization context, and
-    /// blocks that thread until the task ends. The SDK passes
-    /// <see cref="CancellationToken.None"/>: it cannot cancel the call, so set an
-    /// IdP request timeout. The same rules as for
+    /// blocks that thread until the task ends. The SDK currently passes
+    /// <see cref="CancellationToken.None"/>, so set a timeout on the IdP request. The same rules as for
     /// <see cref="Federated(Func{string})"/> apply. An exception, or a faulted or
     /// canceled task, is retryable unless it is a <see cref="ZerobusException"/> with
     /// <see cref="ZerobusException.IsRetryable"/> false. A null task, a null or
