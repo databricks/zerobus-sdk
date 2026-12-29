@@ -238,7 +238,8 @@ func (st *ZerobusPersistentStream) ResumeWatermark() (int64, bool) {
 // confirm durability.
 //
 // The payload is a []byte for a Protocol Buffer record, or a string for a JSON
-// record. A record that the server already committed is written again.
+// record. A JSON string that contains a NUL byte fails with a non-retryable
+// *ZerobusError. A record that the server already committed is written again.
 //
 // Example:
 //
@@ -280,8 +281,9 @@ func (st *ZerobusPersistentStream) IngestRecordOffset(payload interface{}) (int6
 
 // IngestRecordsOffset ingests a batch of records and returns the batch's logical
 // offset. The server assigns one offset to the whole batch. All records must
-// have the same type: all []byte, or all string. An empty batch returns -1 and no
-// error.
+// have the same type: all []byte, or all string. If a JSON string contains a NUL
+// byte, the whole batch fails with a non-retryable *ZerobusError and nothing is
+// queued. An empty batch returns -1 and no error.
 func (st *ZerobusPersistentStream) IngestRecordsOffset(records []interface{}) (int64, error) {
 	if st.ptr == nil {
 		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}

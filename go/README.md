@@ -1135,6 +1135,7 @@ Require manual intervention. Correct the condition before reopening or retrying:
 - Schema mismatch
 - Authentication failure
 - Permission denied
+- A JSON record that contains a NUL byte
 - `FailedPrecondition` - The server is not in the state the operation requires, for example ingestion blocked for the workspace. Reconnecting cannot change that state
 
 **Check if an error is retryable:**
@@ -1571,7 +1572,7 @@ Sends a record to the Zerobus server for ingestion. This method queues the recor
 4. Use `WaitForOffset()` when you need to confirm the server has durably stored the record
 
 Accepts either:
-- `string` for JSON-encoded records
+- `string` for JSON-encoded records. A string that contains a NUL byte fails with a non-retryable error; escape a NUL in a JSON string as `\u0000`.
 - `[]byte` for Protocol Buffer-encoded records
 
 **Example:**
@@ -1603,7 +1604,7 @@ Sends multiple records to the server in a single batch operation. This is more e
 4. Use `WaitForOffset()` with that offset to confirm the entire batch is durable
 
 Accepts a slice where each element is either:
-- `string` for JSON-encoded records
+- `string` for JSON-encoded records. If one contains a NUL byte, the whole batch fails with a non-retryable error and nothing is queued.
 - `[]byte` for Protocol Buffer-encoded records
 
 All records in the batch must be of the same type. Returns one offset for the batch, or `-1` if the batch is empty.

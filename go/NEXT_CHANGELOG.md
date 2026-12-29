@@ -14,8 +14,8 @@
   payloads on `ZerobusStream` (`IngestRecordOffset`, `IngestRecordNowait`,
   `IngestRecordsOffset`, `IngestRecordsNowait` and the deprecated `IngestRecord`) and
   on `ZerobusPersistentStream` (`IngestRecordOffset`, `IngestRecordsOffset`). A batch
-  is checked before any record is queued, and the error names the index of the
-  first bad record.
+  is checked before any record is queued, and the error names the 0-based index of
+  the first bad record. Escape a NUL in a JSON string as `\u0000`.
 
 ### Documentation
 

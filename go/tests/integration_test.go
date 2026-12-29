@@ -923,6 +923,10 @@ func TestIngestJSONWithNULIsRejected(t *testing.T) {
 			_, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, "{\"id\":2}\x00garbage"})
 			return err
 		}, "JSON record 1 contains a NUL byte"},
+		{"IngestRecordsOffset, two bad records", func() error {
+			_, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, "\x00", "\x00"})
+			return err
+		}, "JSON record 1 contains a NUL byte"},
 		{"IngestRecordsNowait, NUL in the first record", func() error {
 			return stream.IngestRecordsNowait([]interface{}{"\x00", `{"id":2}`})
 		}, "JSON record 0 contains a NUL byte"},
@@ -933,16 +937,17 @@ func TestIngestJSONWithNULIsRejected(t *testing.T) {
 		})
 	}
 
-	// The rejected calls queued nothing, so the first valid record gets offset 0.
-	offset, err := stream.IngestRecordOffset(`{"id":1}`)
+	// The rejected calls queued nothing, so the first valid batch gets offset 0.
+	// An escaped NUL (\u0000 in the JSON text) is valid and must pass.
+	offset, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, `{"m":"\u0000"}`})
 	if err != nil || offset != 0 {
-		t.Fatalf("valid record: offset=%d err=%v; want 0, nil", offset, err)
+		t.Fatalf("valid batch: offset=%d err=%v; want 0, nil", offset, err)
 	}
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush failed: %v", err)
 	}
-	if writeCount := mockServer.GetWriteCount(); writeCount != 1 {
-		t.Errorf("Expected write count 1, got %d", writeCount)
+	if writeCount := mockServer.GetWriteCount(); writeCount != 2 {
+		t.Errorf("Expected write count 2, got %d", writeCount)
 	}
 }
 
