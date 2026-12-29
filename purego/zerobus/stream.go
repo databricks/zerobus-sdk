@@ -101,25 +101,32 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 }
 
 // Close flushes queued records, tears down the stream, and releases resources.
-// The flush waits at most the flush timeout (WithFlushTimeout). If it fails,
-// Close still tears the stream down, returns the flush error, and the records
-// that were not acknowledged stay available from GetUnackedRecords.
-// It is idempotent: every call returns the result of the first.
+// The flush waits at most the flush timeout (WithFlushTimeout, default 5
+// minutes). If it fails, Close still tears the stream down, returns the flush
+// error, and the records that were not acknowledged stay available from
+// GetUnackedRecords. If the latest Flush timed out and no acknowledgment
+// arrived since, Close returns that error without waiting again. If Abort
+// stopped the stream before every record was acknowledged, Close returns an
+// error that matches ErrAborted (errors.Is). It is idempotent: every call
+// returns the result of the first.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
 	s.deregister()
 	return wrapErr("Close", err)
 }
 
-// Abort stops the stream at once, without a flush, and releases its resources.
+// Abort stops the stream without a flush and releases its resources. It does
+// not wait for acknowledgments, but the teardown can take up to about 1 s.
 // Records that were not acknowledged stay available from GetUnackedRecords and
-// GetUnackedBatches, and are reported to the AckCallback's OnError. Use it after a
-// failed Flush to get the records for a replay, or to stop fast at shutdown.
+// GetUnackedBatches, and are reported to the AckCallback's OnError. Use it after
+// a failed Flush to get the records for a replay, or to stop fast at shutdown.
 //
-// Abort returns a terminal stream failure, or nil. It is idempotent and safe to
-// call concurrently with Close and from an AckCallback. A Close that is still
-// waiting for its flush stops waiting, and both calls return an error with the
-// same cause.
+// If a Close is still waiting for its flush, that Close stops waiting, and
+// both calls return an error that matches ErrAborted (errors.Is), unless every
+// record was already acknowledged. Otherwise Abort returns the result of the
+// first Close or Abort: a terminal stream failure, a flush error of an earlier
+// Close, or nil. It is idempotent and safe to call concurrently with Close and
+// from an AckCallback.
 func (s *Stream) Abort() error {
 	err := errors.Join(s.core.Terminate(), s.closeStreamConn())
 	s.deregister()

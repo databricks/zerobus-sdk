@@ -419,11 +419,16 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 ## Shutdown
 
 - `stream.Close()` flushes queued records, waiting at most the flush timeout
-  (`WithFlushTimeout`), then tears the stream down, which takes up to about
-  1 s more. If the flush fails, `Close` still tears the stream down and returns
-  the flush error.
-- `stream.Abort()` tears the stream down at once, without a flush. A `Close`
-  that is still waiting for its flush stops waiting.
+  (`WithFlushTimeout`, default 5 minutes), then tears the stream down, which
+  takes up to about 1 s more. If the flush fails, `Close` still tears the
+  stream down and returns the flush error. If the latest `Flush` timed out and
+  no acknowledgment arrived since, `Close` returns that error without waiting
+  again.
+- `stream.Abort()` tears the stream down without a flush; the teardown takes up
+  to about 1 s. A `Close` that is still waiting for its flush stops waiting.
+  `Close` then returns an error that matches `zerobus.ErrAborted`
+  (`errors.Is`), unless every record was already acknowledged. `ErrAborted` is
+  not retryable.
 - `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
   and returns the errors of all streams joined. It can take up to the longest
   flush timeout plus about 1 s of teardown. A second or concurrent call returns
@@ -433,14 +438,17 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
   acknowledged can still be durable, so a replay is at-least-once.
 
 After a failed `Flush`, the stream is still active and `GetUnackedRecords`
-returns an error. Call `Abort` first, then get the records and replay them on a
-new stream:
+returns an error. Call `Abort` before `Close` or `sdk.Close()`, then get the
+records and replay them on a new stream:
 
 ```go
 if err := stream.Flush(); err != nil {
     _ = stream.Abort()
-    unacked, err := stream.GetUnackedRecords()
-    // ... replay unacked on a new stream
+    unacked, uerr := stream.GetUnackedRecords()
+    if uerr != nil {
+        return uerr
+    }
+    return replay(unacked) // ingest them on a new stream, then Flush
 }
 ```
 
