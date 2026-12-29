@@ -129,4 +129,72 @@ public class ArrowFlightMockIntegrationTests
             stream.Dispose();
         }
     }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateStream_ServerRejectsSetup_ThrowsNonRetryableException(bool useAsync)
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new FailSetup(StatusCode.InvalidArgument));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        var table = new ArrowTableProperties(Table, Schema);
+        var auth = StreamAuth.Headers(new TestHeadersProvider());
+        ZerobusException? error;
+        if (useAsync)
+            error = Assert.ThrowsAsync<ZerobusException>(async () => { _ = await sdk.CreateArrowStreamAsync(table, auth, Options); });
+        else
+            error = Assert.Throws<ZerobusException>(() => sdk.CreateArrowStream(table, auth, Options));
+
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
+        Assert.That(error.GrpcCode, Is.EqualTo((int)StatusCode.InvalidArgument));
+        Assert.That(error.IsRetryable, Is.False);
+        Assert.That(flight.Server.Tables, Is.EqualTo(new[] { Table }));
+    }
+
+    private static ZerobusArrowStream CreateRecoveringStream(ZerobusSdk sdk) => sdk.CreateArrowStream(
+        new ArrowTableProperties(Table, Schema), StreamAuth.Headers(new TestHeadersProvider()), new ArrowStreamConfigurationOptions
+        {
+            Recovery = true,
+            RecoveryBackoff = TimeSpan.Zero,
+            RecoveryRetries = 3,
+            IpcCompression = ArrowIpcCompression.None,
+            FlushTimeout = TimeSpan.FromSeconds(5),
+        });
+
+    [Test]
+    public async Task IngestBatch_ServerDropsStream_ReconnectsAndFlushDeliversRows()
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new CloseStream());
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        using var stream = CreateRecoveringStream(sdk);
+        for (int rows = 1; rows <= 2; rows++)
+        {
+            using var batch = MakeBatch(rows);
+            stream.IngestBatch(batch);
+        }
+        stream.Flush();
+
+        Assert.That(stream.GetStats().Reconnects, Is.EqualTo(1));
+        Assert.That(flight.Server.Tables, Has.Length.EqualTo(2));
+        Assert.That(flight.Server.Batches.Select(b => b.Offset).Distinct(), Is.EqualTo(new long[] { 0, 1 }));
+    }
+
+    [Test]
+    public async Task IngestBatch_GracefulCloseSignal_RotatesConnectionAndFlushDeliversRows()
+    {
+        var server = new MockFlightServer();
+        server.Enqueue(new GracefulClose(DurationMs: 0));
+        await using var flight = await FlightFixture.StartAsync(server);
+        using var sdk = flight.CreateSdk();
+        using var stream = CreateRecoveringStream(sdk);
+        using var batch = MakeBatch(1);
+        stream.IngestBatch(batch);
+        stream.Flush();
+
+        Assert.That(flight.Server.Tables, Has.Length.EqualTo(2));
+        Assert.That(flight.Server.Batches.Select(b => b.Offset), Is.EqualTo(new long[] { 0, 0 }));
+    }
 }
