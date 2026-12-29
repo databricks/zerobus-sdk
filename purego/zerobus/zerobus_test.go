@@ -478,6 +478,10 @@ type echoServer struct {
 	rejectCode codes.Code
 	// createCount counts create-stream requests received, including rejected ones.
 	createCount atomic.Int64
+	// ackGate, when set, holds every acknowledgment until the channel is closed.
+	ackGate chan struct{}
+	// noAckTable, when set, never acknowledges the streams of this table.
+	noAckTable string
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -496,6 +500,7 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	if req.GetCreateStream() == nil {
 		return io.ErrUnexpectedEOF
 	}
+	noAcks := s.noAcks || (s.noAckTable != "" && req.GetCreateStream().GetTableName() == s.noAckTable)
 	createNumber := s.createCount.Add(1)
 	if s.authorizations != nil {
 		md, _ := metadata.FromIncomingContext(stream.Context())
@@ -534,7 +539,7 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		if err != nil {
 			return err
 		}
-		if s.noAcks {
+		if noAcks {
 			continue
 		}
 		// Ack single records and batches alike by echoing the wire offset the
@@ -549,6 +554,13 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		}
 		if s.ingests != nil {
 			s.ingests <- proto.Clone(req).(*zerobuspb.EphemeralStreamRequest)
+		}
+		if s.ackGate != nil {
+			select {
+			case <-s.ackGate:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
 		}
 		if err := stream.Send(&zerobuspb.EphemeralStreamResponse{
 			Payload: &zerobuspb.EphemeralStreamResponse_IngestRecordResponse{
@@ -1083,10 +1095,14 @@ func TestConnectionPerStreamModes(t *testing.T) {
 		name            string
 		opts            []zerobus.Option
 		wantConnections int
+		// abort ends the first stream with Abort instead of Close.
+		abort bool
 	}{
 		{name: "default dedicated", wantConnections: 4},
 		{name: "explicit dedicated", opts: []zerobus.Option{zerobus.WithConnectionPerStream(true)}, wantConnections: 4},
+		{name: "dedicated abort", opts: []zerobus.Option{zerobus.WithConnectionPerStream(true)}, wantConnections: 4, abort: true},
 		{name: "shared", opts: []zerobus.Option{zerobus.WithConnectionPerStream(false)}, wantConnections: 1},
+		{name: "shared abort", opts: []zerobus.Option{zerobus.WithConnectionPerStream(false)}, wantConnections: 1, abort: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1108,9 +1124,13 @@ func TestConnectionPerStreamModes(t *testing.T) {
 				<-done
 			})
 
+			clientConns := make(chan *trackedTCPConn, 16)
 			dial := func() (*transport.Conn, error) {
-				return transport.Dial(lis.Addr().String(),
-					transport.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+				return transport.Dial("passthrough:///connection-mode-test",
+					transport.WithGRPCDialOptions(
+						grpc.WithContextDialer(trackedTCPDialer(lis.Addr().String(), clientConns)),
+						grpc.WithTransportCredentials(insecure.NewCredentials()),
+					))
 			}
 			sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc", tc.opts...)
 			if err != nil {
@@ -1143,8 +1163,32 @@ func TestConnectionPerStreamModes(t *testing.T) {
 			if len(seen) != tc.wantConnections {
 				t.Errorf("used %d TCP connections, want %d", len(seen), tc.wantConnections)
 			}
-			if err := streams[0].Close(); err != nil {
-				t.Fatalf("close first stream: %v", err)
+			byAddr := make(map[string]*trackedTCPConn)
+			for len(clientConns) > 0 {
+				c := <-clientConns
+				byAddr[c.LocalAddr().String()] = c
+			}
+			first := byAddr[peers[0]]
+			if first == nil {
+				t.Fatalf("no tracked TCP connection for peer %q", peers[0])
+			}
+			end := streams[0].Close
+			if tc.abort {
+				end = streams[0].Abort
+			}
+			if err := end(); err != nil {
+				t.Fatalf("end first stream: %v", err)
+			}
+			// A dedicated connection closes with its stream; a shared one stays
+			// up for the others.
+			if tc.wantConnections > 1 {
+				waitForTrackedTCPConnClose(t, first)
+			} else {
+				select {
+				case <-first.closed:
+					t.Fatal("shared connection closed with the first stream")
+				default:
+				}
 			}
 			if _, err := streams[1].IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
 				t.Fatalf("ingest on surviving stream: %v", err)
@@ -1771,8 +1815,25 @@ func TestCreateStreamWithProviderWaitForReadyFailsFastOnOpenError(t *testing.T) 
 	}
 }
 
+// waitAdmissionStopped ingests probe records until st refuses one, which shows
+// that a Close stopped admission. It returns how many probes st accepted first.
+func waitAdmissionStopped(t *testing.T, st *zerobus.Stream, record []byte) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for accepted := 0; ; accepted++ {
+		if _, err := st.IngestRecordOffset(record); err != nil {
+			return accepted
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stream still admits records 5s after SDK.Close started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestSDKCloseFlushesAndClosesOpenStreams(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close"})
+	gate := make(chan struct{})
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close", ackGate: gate})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
@@ -1781,12 +1842,29 @@ func TestSDKCloseFlushesAndClosesOpenStreams(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
-	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	record := []byte(`{"id":1}`)
+	if _, err := st.IngestRecordOffset(record); err != nil {
 		t.Fatalf("IngestRecordOffset: %v", err)
 	}
 
-	if err := sdk.Close(); err != nil {
-		t.Fatalf("SDK.Close: %v", err)
+	closed := make(chan error, 1)
+	go func() { closed <- sdk.Close() }()
+	waitAdmissionStopped(t, st, record)
+	// The server holds the acknowledgment, so SDK.Close must still wait for it.
+	select {
+	case err := <-closed:
+		close(gate)
+		t.Fatalf("SDK.Close returned %v before the acknowledgment", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gate)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("SDK.Close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SDK.Close did not return after the acknowledgment")
 	}
 	if !st.IsClosed() {
 		t.Error("stream still open after SDK.Close")
@@ -1827,7 +1905,12 @@ func TestStreamCloseDeregistersFromSDK(t *testing.T) {
 }
 
 func TestSDKCloseFlushesStreamsAndKeepsUnackedRecords(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close-flush", noAcks: true})
+	gate := make(chan struct{})
+	conn := dialEcho(t, &echoServer{
+		streamID:   "stream-sdk-close-flush",
+		ackGate:    gate,
+		noAckTable: "main.sales.lost",
+	})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
@@ -1836,35 +1919,71 @@ func TestSDKCloseFlushesStreamsAndKeepsUnackedRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider(idle): %v", err)
 	}
+	acked, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider(acked): %v", err)
+	}
+	// The flush timeout leaves time to see that both flushes run at once.
 	busy, err := sdk.CreateStreamWithProvider(
-		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
-		zerobus.WithFlushTimeout(50*time.Millisecond))
+		context.Background(), "main.sales.lost", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(time.Second))
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider(busy): %v", err)
 	}
 	record := []byte(`{"id":1}`)
-	if _, err := busy.IngestRecordOffset(record); err != nil {
-		t.Fatalf("IngestRecordOffset: %v", err)
+	for _, st := range []*zerobus.Stream{acked, busy} {
+		if _, err := st.IngestRecordOffset(record); err != nil {
+			t.Fatalf("IngestRecordOffset: %v", err)
+		}
 	}
 
-	// The server never acknowledges, so the busy stream's flush times out. The
-	// idle stream has nothing to flush and closes cleanly.
-	if err := sdk.Close(); !errors.Is(err, context.DeadlineExceeded) {
+	closed := make(chan error, 1)
+	go func() { closed <- sdk.Close() }()
+	// The server holds every acknowledgment, so neither flush can end yet. A
+	// SDK.Close that flushed one stream after the other would leave the second
+	// stream open for records.
+	waitAdmissionStopped(t, idle, record)
+	waitAdmissionStopped(t, acked, record)
+	busyProbes := waitAdmissionStopped(t, busy, record)
+	if acked.IsClosed() || busy.IsClosed() {
+		close(gate)
+		t.Fatalf("IsClosed before any acknowledgment: acked=%v busy=%v, want both false",
+			acked.IsClosed(), busy.IsClosed())
+	}
+	close(gate)
+
+	// The busy stream is never acknowledged, so its flush times out. The other
+	// streams close cleanly.
+	select {
+	case err = <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SDK.Close did not return")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("SDK.Close error = %v, want the busy stream's flush timeout", err)
 	}
-	if !idle.IsClosed() || !busy.IsClosed() {
-		t.Fatalf("IsClosed after SDK.Close: idle=%v busy=%v, want both true",
-			idle.IsClosed(), busy.IsClosed())
+	for name, st := range map[string]*zerobus.Stream{"idle": idle, "acked": acked, "busy": busy} {
+		if !st.IsClosed() {
+			t.Errorf("%s stream still open after SDK.Close", name)
+		}
 	}
-	if got, err := idle.GetUnackedRecords(); err != nil || len(got) != 0 {
-		t.Errorf("idle GetUnackedRecords = %q, %v; want none", got, err)
+	for name, st := range map[string]*zerobus.Stream{"idle": idle, "acked": acked} {
+		if got, err := st.GetUnackedRecords(); err != nil || len(got) != 0 {
+			t.Errorf("%s GetUnackedRecords = %q, %v; want none", name, got, err)
+		}
 	}
 	got, err := busy.GetUnackedRecords()
 	if err != nil {
 		t.Fatalf("busy GetUnackedRecords: %v", err)
 	}
-	if len(got) != 1 || string(got[0]) != string(record) {
-		t.Fatalf("busy GetUnackedRecords = %q, want [%s]", got, record)
+	if len(got) != 1+busyProbes {
+		t.Fatalf("busy GetUnackedRecords has %d records, want %d", len(got), 1+busyProbes)
+	}
+	for _, r := range got {
+		if string(r) != string(record) {
+			t.Fatalf("busy GetUnackedRecords = %q, want only %s", got, record)
+		}
 	}
 }
 
