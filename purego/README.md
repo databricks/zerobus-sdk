@@ -371,7 +371,8 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 
 Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
-After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay.
+After `Close`, `Abort` or a terminal failure, use `GetUnackedRecords` /
+`GetUnackedBatches` to replay.
 For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
@@ -414,6 +415,32 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 `WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
 `WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
 `WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
+
+## Shutdown
+
+- `stream.Close()` flushes queued records, waiting at most the flush timeout
+  (`WithFlushTimeout`), then tears the stream down. If the flush fails, `Close`
+  still tears the stream down and returns the flush error.
+- `stream.Abort()` tears the stream down at once, without a flush. A `Close`
+  that is still waiting for its flush stops waiting.
+- `sdk.Close()` closes every open stream as `stream.Close()` does, in parallel,
+  and returns the errors of all streams joined. It can take up to the longest
+  flush timeout. A second or concurrent call returns the same result.
+- After `Close` or `Abort`, records that were not acknowledged are available
+  from `GetUnackedRecords` / `GetUnackedBatches`. A record that was not
+  acknowledged can still be durable, so a replay is at-least-once.
+
+After a failed `Flush`, the stream is still active and `GetUnackedRecords`
+returns an error. Call `Abort` first, then get the records and replay them on a
+new stream:
+
+```go
+if err := stream.Flush(); err != nil {
+    _ = stream.Abort()
+    unacked, err := stream.GetUnackedRecords()
+    // ... replay unacked on a new stream
+}
+```
 
 ## Unary ingestion (sparse traffic)
 

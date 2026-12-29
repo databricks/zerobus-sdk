@@ -318,6 +318,10 @@ type CoreStream[Req, Resp any] struct {
 	// closing prevents new items from being admitted once Close snapshots its
 	// durability target. It is protected by offsetMu.
 	closing bool
+	// abortCtx is canceled by Terminate, so a Close still waiting for its flush
+	// stops waiting and tears the stream down at once.
+	abortCtx context.Context
+	abort    context.CancelCauseFunc
 	// offsetExhausted is set after assigning math.MaxInt64.
 	offsetExhausted atomic.Bool
 	// lastEnqueued is the highest queued offset.
@@ -386,6 +390,7 @@ func NewCoreStream[Req, Resp any](
 		params.DescriptorProto = bytes.Clone(params.DescriptorProto)
 	}
 	lifecycleCtx, cancel := context.WithCancel(context.WithoutCancel(openingCtx))
+	abortCtx, abort := context.WithCancelCause(context.Background())
 	cs := &CoreStream[Req, Resp]{
 		params:           params,
 		cfg:              cfg,
@@ -400,6 +405,8 @@ func NewCoreStream[Req, Resp any](
 		done:             make(chan struct{}),
 		readyCh:          make(chan struct{}),
 		cancelSupervisor: cancel,
+		abortCtx:         abortCtx,
+		abort:            abort,
 	}
 	cs.lastEnqueued.Store(-1)
 	go cs.supervise(lifecycleCtx, openingCtx)
@@ -786,7 +793,8 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown and
 // any remaining records are abandoned (retrievable via GetUnacked, or reported
-// through the AckCallback's OnError). On a clean shutdown the live stream is
+// through the AckCallback's OnError). A Terminate during the flush ends the wait
+// at once; Close then returns ErrAborted. On a clean shutdown the live stream is
 // torn down gracefully (half-close, then drain any straggling acks to EOF,
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
@@ -800,7 +808,10 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		target := cs.lastEnqueued.Load()
 		cs.offsetMu.Unlock()
 
-		cs.closeErr = cs.flushThrough(context.Background(), target)
+		cs.closeErr = cs.flushThrough(cs.abortCtx, target)
+		if errors.Is(cs.closeErr, context.Canceled) && errors.Is(context.Cause(cs.abortCtx), ErrAborted) {
+			cs.closeErr = ErrAborted
+		}
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
@@ -814,10 +825,13 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 // reported through the AckCallback's OnError). Use it when the underlying
 // connection is going away and waiting for acknowledgements cannot succeed.
 //
-// It is idempotent, blocks until lifecycle teardown completes, and shares its
-// once-guard with Close, so whichever call runs first decides the result both
-// report. It returns any terminal stream failure, nil otherwise.
+// It is idempotent, safe to call from an AckCallback, blocks until lifecycle
+// teardown completes, and shares its once-guard with Close, so whichever call
+// runs first decides the result both report. A Close still waiting for its
+// flush stops waiting and both report ErrAborted. Otherwise Terminate returns
+// any terminal stream failure, nil otherwise.
 func (cs *CoreStream[Req, Resp]) Terminate() error {
+	cs.abort(ErrAborted)
 	cs.closeOnce.Do(func() {
 		cs.offsetMu.Lock()
 		cs.closing = true

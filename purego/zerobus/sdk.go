@@ -90,6 +90,9 @@ type SDK struct {
 	signalClose context.CancelFunc
 	// Open streams owned by this SDK.
 	streams map[*Stream]struct{}
+	// closeOnce runs Close once; closeErr is its result for every caller.
+	closeOnce sync.Once
+	closeErr  error
 }
 
 const defaultDynamicSchemaFetchTimeout = 10 * time.Second
@@ -179,18 +182,26 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	return sdk, nil
 }
 
-// Close terminates open streams and releases their connections, including the
-// one shared by unary clients.
-// It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
+// Close closes every open stream as Stream.Close does, then releases the
+// connections, including the one shared by unary clients. The streams close in
+// parallel: each one flushes its queued records within its own flush timeout,
+// then tears down, so Close can take up to the longest flush timeout. A stream
+// whose flush fails still closes, and its records that were not acknowledged stay
+// available from its GetUnackedRecords. Close returns the errors of all streams
+// joined. To stop without waiting, call Abort on each stream first.
+//
+// It is idempotent: a second or concurrent call waits for the first and returns
+// the same result. After Close, CreateStream, NewUnaryClient and IngestRecords
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
 func (s *SDK) Close() error {
+	s.closeOnce.Do(func() { s.closeErr = s.close() })
+	return s.closeErr
+}
+
+func (s *SDK) close() error {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
 	s.closed = true
 	s.signalClose()
 	open := make([]*Stream, 0, len(s.streams))
@@ -214,7 +225,7 @@ func (s *SDK) Close() error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs[i] = st.terminate()
+			errs[i] = st.Close()
 		}()
 	}
 	wg.Wait()

@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
@@ -1819,6 +1820,239 @@ func TestStreamCloseDeregistersFromSDK(t *testing.T) {
 	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after Stream.Close", n)
+	}
+}
+
+func TestSDKCloseFlushesStreamsAndKeepsUnackedRecords(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close-flush", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+
+	idle, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider(idle): %v", err)
+	}
+	busy, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider(busy): %v", err)
+	}
+	record := []byte(`{"id":1}`)
+	if _, err := busy.IngestRecordOffset(record); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+
+	// The server never acknowledges, so the busy stream's flush times out. The
+	// idle stream has nothing to flush and closes cleanly.
+	if err := sdk.Close(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SDK.Close error = %v, want the busy stream's flush timeout", err)
+	}
+	if !idle.IsClosed() || !busy.IsClosed() {
+		t.Fatalf("IsClosed after SDK.Close: idle=%v busy=%v, want both true",
+			idle.IsClosed(), busy.IsClosed())
+	}
+	if got, err := idle.GetUnackedRecords(); err != nil || len(got) != 0 {
+		t.Errorf("idle GetUnackedRecords = %q, %v; want none", got, err)
+	}
+	got, err := busy.GetUnackedRecords()
+	if err != nil {
+		t.Fatalf("busy GetUnackedRecords: %v", err)
+	}
+	if len(got) != 1 || string(got[0]) != string(record) {
+		t.Fatalf("busy GetUnackedRecords = %q, want [%s]", got, record)
+	}
+}
+
+func TestSDKCloseConcurrentCallersGetTheFirstResult(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close-concurrent", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(100*time.Millisecond))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+
+	const callers = 4
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = sdk.Close()
+		}()
+	}
+	wg.Wait()
+	if !errors.Is(errs[0], context.DeadlineExceeded) {
+		t.Fatalf("SDK.Close error = %v, want the flush timeout", errs[0])
+	}
+	for i, err := range errs {
+		if err != errs[0] {
+			t.Errorf("caller %d: SDK.Close error = %v, want the shared result %v", i, err, errs[0])
+		}
+	}
+	if err := sdk.Close(); err != errs[0] {
+		t.Errorf("later SDK.Close error = %v, want the shared result %v", err, errs[0])
+	}
+}
+
+// closeOnError calls close from OnError, the callback a stream's teardown uses
+// to report records that were not acknowledged.
+type closeOnError struct {
+	close func()
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (*closeOnError) OnAck(int64) {}
+func (c *closeOnError) OnError(int64, error) {
+	c.once.Do(func() {
+		c.close()
+		close(c.done)
+	})
+}
+
+func TestSDKCloseFromCallbackDuringSDKClose(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-sdk-close-callback", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	cb := &closeOnError{done: make(chan struct{})}
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(50*time.Millisecond), zerobus.WithAckCallback(cb))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	cb.close = func() {
+		_ = st.Abort()
+		_ = st.Close()
+		_ = sdk.Close()
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- sdk.Close() }()
+	select {
+	case err := <-closed:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("SDK.Close error = %v, want the flush timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SDK.Close blocked while OnError called Abort, Close and SDK.Close")
+	}
+	select {
+	case <-cb.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnError calling Abort, Close and SDK.Close deadlocked")
+	}
+}
+
+func TestStreamAbortAfterFailedFlushReturnsUnackedRecords(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-abort", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	single := []byte(`{"id":1}`)
+	batch := [][]byte{[]byte(`{"id":2}`), []byte(`{"id":3}`)}
+	if _, err := st.IngestRecordOffset(single); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+	if _, err := st.IngestRecordsOffset(batch); err != nil {
+		t.Fatalf("IngestRecordsOffset: %v", err)
+	}
+
+	if err := st.Flush(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush error = %v, want the flush timeout", err)
+	}
+	// The stream is still active after a failed flush.
+	if _, err := st.GetUnackedRecords(); err == nil {
+		t.Fatal("GetUnackedRecords on an active stream succeeded, want an error")
+	}
+
+	if err := st.Abort(); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	if !st.IsClosed() {
+		t.Fatal("stream still open after Abort")
+	}
+	if n := sdk.OpenStreamCount(); n != 0 {
+		t.Errorf("SDK tracks %d streams after Abort, want 0", n)
+	}
+	batches, err := st.GetUnackedBatches()
+	if err != nil {
+		t.Fatalf("GetUnackedBatches after Abort: %v", err)
+	}
+	if len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 2 ||
+		string(batches[0][0]) != string(single) || string(batches[1][1]) != string(batch[1]) {
+		t.Fatalf("GetUnackedBatches = %q, want [[%s] %q]", batches, single, batch)
+	}
+	if got, err := st.GetUnackedRecords(); err != nil || len(got) != 3 {
+		t.Fatalf("GetUnackedRecords after Abort = %q, %v; want 3 records", got, err)
+	}
+	if err := st.Abort(); err != nil {
+		t.Errorf("second Abort: %v, want nil (idempotent)", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Errorf("Close after Abort: %v, want nil", err)
+	}
+}
+
+func TestStreamAbortStopsAWaitingClose(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-abort-close", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(
+		context.Background(), "main.sales.orders", provider, zerobus.WithJSON(),
+		zerobus.WithFlushTimeout(time.Minute))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- st.Close() }()
+	// Close rejects new records once it has started its flush.
+	waitFor(t, func() bool {
+		_, err := st.IngestRecordOffset([]byte(`{"id":2}`))
+		return err != nil
+	}, "Close to start its flush")
+
+	aborted := make(chan error, 1)
+	go func() { aborted <- st.Abort() }()
+	for range 2 {
+		select {
+		case err := <-closed:
+			if !errors.Is(err, stream.ErrAborted) {
+				t.Fatalf("Close error = %v, want ErrAborted", err)
+			}
+		case err := <-aborted:
+			if !errors.Is(err, stream.ErrAborted) {
+				t.Fatalf("Abort error = %v, want ErrAborted", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Close and Abort kept waiting for the flush after Abort")
+		}
+	}
+	if got, err := st.GetUnackedRecords(); err != nil || len(got) == 0 {
+		t.Fatalf("GetUnackedRecords after Abort = %q, %v; want the queued records", got, err)
 	}
 }
 
