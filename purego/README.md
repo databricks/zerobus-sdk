@@ -257,9 +257,15 @@ stream can accept either protobuf bytes or JSON converted at ingest time.
 > only when the table schema changes. Calling it per stream — or per record —
 > puts a UC round-trip on your ingestion path.
 
-UC schema conversion rejects nullable array/map fields and collections that
-allow null elements or values because protobuf cannot preserve those
-distinctions. JSON ingestion also rejects explicit `null` collection fields.
+UC schema conversion accepts nullable arrays and maps, but the generated
+protobuf collections cannot preserve null fields, elements, or map values. JSON ingestion on a
+proto stream rejects these nulls, including in nested structs. Send `[]` or
+`{}` for an empty array or map, and use non-null elements and values.
+
+On a proto stream, up to two JSON ingestion calls can convert or wait for core
+admission at once. Their temporary converted data is outside
+`WithMaxBufferedPayloadBytes`; each call must fit the raw batch size limit.
+Conversion overhead can make temporary memory larger than the raw JSON.
 
 ```go
 // Fetch once at startup, then reuse `descriptor` for every stream on this table.

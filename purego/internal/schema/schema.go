@@ -169,7 +169,7 @@ func columnToProto(c UcColumn, collector *messageCollector) (descriptorpb.FieldD
 		if err != nil {
 			return 0, nil, false, schemaErrf("invalid type_json for column %q: %v", c.Name, err)
 		}
-		if err := validateCollectionRepresentation(complexType, c.Nullable, c.Name); err != nil {
+		if err := validateCollectionRepresentation(complexType, c.Name); err != nil {
 			return 0, nil, false, err
 		}
 		repeated := complexType.kind == complexKindArray || complexType.kind == complexKindMap
@@ -454,39 +454,15 @@ func typeRefToComplex(ref *typeRef, depth int) (*complexType, error) {
 	}
 }
 
-func validateCollectionRepresentation(ct *complexType, nullable bool, path string) error {
+func validateCollectionRepresentation(ct *complexType, path string) error {
 	switch ct.kind {
 	case complexKindArray:
-		if nullable {
-			return schemaErrf(
-				"nullable array field %q is unsupported because protobuf cannot distinguish null from empty",
-				path,
-			)
-		}
 		if ct.containsNull == nil {
 			return schemaErrf("array field %q is missing containsNull", path)
 		}
-		if *ct.containsNull {
-			return schemaErrf(
-				"array field %q allows null elements, which protobuf cannot represent",
-				path,
-			)
-		}
 	case complexKindMap:
-		if nullable {
-			return schemaErrf(
-				"nullable map field %q is unsupported because protobuf cannot distinguish null from empty",
-				path,
-			)
-		}
 		if ct.valueContainsNull == nil {
 			return schemaErrf("map field %q is missing valueContainsNull", path)
-		}
-		if *ct.valueContainsNull {
-			return schemaErrf(
-				"map field %q allows null values, which protobuf cannot represent",
-				path,
-			)
 		}
 	}
 	return nil
@@ -625,7 +601,7 @@ func generateStructMessage(messageName string, fields []structField) (*descripto
 			return nil, err
 		}
 		path := messageName + "_" + f.name
-		if err := validateCollectionRepresentation(f.typ, f.nullable, path); err != nil {
+		if err := validateCollectionRepresentation(f.typ, path); err != nil {
 			return nil, err
 		}
 		typ, typeName, err := mapComplexTypeToProtobuf(f.typ, path, f.name, local)

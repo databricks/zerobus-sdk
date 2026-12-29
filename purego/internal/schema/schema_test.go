@@ -71,85 +71,62 @@ func TestDescriptorFromUCColumns_ComplexTypes(t *testing.T) {
 	}
 }
 
-func TestDescriptorFromUCColumns_RejectsUnrepresentableCollectionNullability(t *testing.T) {
+func TestDescriptorFromUCColumns_CollectionNullability(t *testing.T) {
 	tests := []struct {
 		name   string
 		column UcColumn
-		want   string
 	}{
-		{
-			name: "nullable array",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long","containsNull":false}`,
-				Nullable: true,
-			},
-			want: "nullable array",
-		},
-		{
-			name: "nullable map",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`,
-				Nullable: true,
-			},
-			want: "nullable map",
-		},
-		{
-			name: "nullable array elements",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`,
-			},
-			want: "allows null elements",
-		},
-		{
-			name: "nullable map values",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true}`,
-			},
-			want: "allows null values",
-		},
-		{
-			name: "array missing containsNull",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "ARRAY",
-				TypeJSON: `{"type":"array","elementType":"long"}`,
-			},
-			want: "missing containsNull",
-		},
-		{
-			name: "map missing valueContainsNull",
-			column: UcColumn{
-				Name:     "items",
-				TypeName: "MAP",
-				TypeJSON: `{"type":"map","keyType":"string","valueType":"long"}`,
-			},
-			want: "missing valueContainsNull",
-		},
-		{
-			name: "nested nullable array",
-			column: UcColumn{
-				Name:     "payload",
-				TypeName: "STRUCT",
-				TypeJSON: `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":false},"nullable":true}]}`,
-			},
-			want: "nullable array",
-		},
+		{"nullable array", UcColumn{Name: "items", TypeName: "ARRAY", Nullable: true, TypeJSON: `{"type":"array","elementType":"long","containsNull":false}`}},
+		{"nullable map", UcColumn{Name: "items", TypeName: "MAP", Nullable: true, TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`}},
+		{"nullable array elements", UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`}},
+		{"nullable struct elements", UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":{"type":"struct","fields":[{"name":"k","type":"string","nullable":true}]},"containsNull":true}`}},
+		{"nullable map values", UcColumn{Name: "items", TypeName: "MAP", TypeJSON: `{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true}`}},
+		{"nested collections", UcColumn{Name: "payload", TypeName: "STRUCT", TypeJSON: `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},{"name":"props","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true},"nullable":true}]}`}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("DescriptorFromUCColumns() error = %v, want %q", err, tc.want)
+			desc, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{Name: proto.String("test.proto"), Syntax: proto.String("proto2"), MessageType: []*descriptorpb.DescriptorProto{desc}}, nil); err != nil {
+				t.Fatal(err)
+			}
+			fields := desc.GetField()
+			if tc.column.TypeName == "STRUCT" {
+				fields = desc.GetNestedType()[0].GetField()
+			}
+			for _, field := range fields {
+				if field.GetLabel() != descriptorpb.FieldDescriptorProto_LABEL_REPEATED {
+					t.Fatalf("field %s is not repeated", field.GetName())
+				}
+			}
+			if tc.column.TypeName == "MAP" {
+				entry := desc.GetNestedType()[0]
+				wantValue := descriptorpb.FieldDescriptorProto_TYPE_INT64
+				if tc.name == "nullable map values" {
+					wantValue = descriptorpb.FieldDescriptorProto_TYPE_INT32
+				}
+				if !entry.GetOptions().GetMapEntry() || fieldByName(t, entry, "key").GetType() != descriptorpb.FieldDescriptorProto_TYPE_STRING || fieldByName(t, entry, "value").GetType() != wantValue {
+					t.Fatalf("bad map entry: %v", entry)
+				}
 			}
 		})
+	}
+}
+
+func TestDescriptorFromUCColumns_RejectsMissingCollectionNullability(t *testing.T) {
+	for _, tc := range []struct {
+		column UcColumn
+		want   string
+	}{
+		{UcColumn{Name: "items", TypeName: "ARRAY", TypeJSON: `{"type":"array","elementType":"long"}`}, "missing containsNull"},
+		{UcColumn{Name: "items", TypeName: "MAP", TypeJSON: `{"type":"map","keyType":"string","valueType":"long"}`}, "missing valueContainsNull"},
+	} {
+		_, err := DescriptorFromUCColumns([]UcColumn{tc.column}, "Message")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("error = %v, want %q", err, tc.want)
+		}
 	}
 }
 
@@ -473,5 +450,18 @@ func TestDescriptorFromUCSchema_DerivesName(t *testing.T) {
 	}
 	if got := desc.GetName(); got != "AnalyticsEvents" {
 		t.Fatalf("message name = %q, want AnalyticsEvents", got)
+	}
+}
+
+func TestDescriptorFromUCColumns_NullableArray(t *testing.T) {
+	column := UcColumn{Name: "tags", TypeName: "ARRAY", Nullable: true,
+		TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`}
+	desc, err := DescriptorFromUCColumns([]UcColumn{column}, "Message")
+	if err != nil {
+		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
+	}
+	field := fieldByName(t, desc, "tags")
+	if field.GetLabel() != descriptorpb.FieldDescriptorProto_LABEL_REPEATED || field.GetType() != descriptorpb.FieldDescriptorProto_TYPE_INT64 {
+		t.Fatalf("array field = %v, want repeated int64", field)
 	}
 }

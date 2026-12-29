@@ -14,11 +14,12 @@ import (
 // Stream is an open ingestion stream.
 // Use ingest methods to queue records, then Flush/WaitForOffset to confirm.
 type Stream struct {
-	core                    *stream.CoreStream[*zerobuspb.EphemeralStreamRequest, *zerobuspb.EphemeralStreamResponse]
-	recordType              zerobuspb.RecordType
-	jsonConverter           *dynamicproto.Converter
-	jsonConverterErr        error
-	conversionGate          chan struct{}
+	core             *stream.CoreStream[*zerobuspb.EphemeralStreamRequest, *zerobuspb.EphemeralStreamResponse]
+	recordType       zerobuspb.RecordType
+	jsonConverter    *dynamicproto.Converter
+	jsonConverterErr error
+	// pendingJSON bounds converted batches waiting for core admission.
+	pendingJSON             chan struct{}
 	maxBatchRecords         int
 	maxBufferedPayloadBytes int64
 	streamConn              io.Closer

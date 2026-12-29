@@ -188,7 +188,10 @@ func WithMaxInflight(n int) StreamOption {
 
 // WithMaxBufferedPayloadBytes caps the estimated encoded memory retained by
 // queued and in-flight payloads. Whichever of this and WithMaxInflight binds
-// first applies backpressure. A non-positive value keeps the default.
+// first applies backpressure. For proto-stream JSON ingestion, up to two
+// calls can hold temporary converted data outside this limit. Each call is
+// also limited by its raw JSON size, but conversion overhead can exceed it.
+// A non-positive value keeps the default.
 func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxBufferedPayloadBytes = n }
 }

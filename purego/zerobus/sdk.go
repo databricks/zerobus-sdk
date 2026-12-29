@@ -267,7 +267,8 @@ func (s *SDK) CreateStreamWithProvider(
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
 // SDK does not cache the result. A dropped connection or interrupted response
-// body is retryable.
+// body is retryable. Nullable arrays and maps map to protobuf collections.
+// JSON ingestion rejects null collections, array elements, and map values.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -374,7 +375,7 @@ func (s *SDK) createStreamConfigured(
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
-		st.conversionGate = make(chan struct{}, 1)
+		st.pendingJSON = make(chan struct{}, 2)
 	}
 	s.mu.Lock()
 	if s.closed {

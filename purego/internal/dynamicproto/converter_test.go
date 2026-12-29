@@ -1,6 +1,7 @@
 package dynamicproto
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,19 +39,21 @@ func testDescriptorBytes(t *testing.T) []byte {
 	return b
 }
 
-func collectionDescriptorBytes(t *testing.T) []byte {
+func collectionDescriptorBytes(t testing.TB) []byte {
 	t.Helper()
 	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{
 		{
 			Name:     "items",
 			TypeName: "ARRAY",
-			TypeJSON: `{"type":"array","elementType":"long","containsNull":false}`,
+			TypeJSON: `{"type":"array","elementType":"long","containsNull":true}`,
+			Nullable: true,
 			Position: 0,
 		},
 		{
 			Name:     "lookup",
 			TypeName: "MAP",
-			TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":false}`,
+			TypeJSON: `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true}`,
+			Nullable: true,
 			Position: 1,
 		},
 	}, "Collections")
@@ -68,6 +71,9 @@ func TestConverter_EncodeJSONBytes(t *testing.T) {
 	c, err := NewFromDescriptorProtoBytes(testDescriptorBytes(t))
 	if err != nil {
 		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
+	}
+	if c.validateNullCollections {
+		t.Fatal("scalar descriptor unexpectedly requires collection validation")
 	}
 	out, err := c.EncodeJSONBytes([]byte(`{"id": 123, "customer":"alice"}`))
 	if err != nil {
@@ -206,9 +212,13 @@ func TestConverter_RejectsNullCollections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
 	}
+	if !converter.validateNullCollections {
+		t.Fatal("collection descriptor does not require collection validation")
+	}
 	for _, record := range []string{
 		`{}`,
 		`{"items":[],"lookup":{}}`,
+		`{"items":[],"lookup":{"null-key":1}}`,
 	} {
 		if _, err := converter.EncodeJSONBytes([]byte(record)); err != nil {
 			t.Fatalf("valid record %s rejected: %v", record, err)
@@ -232,6 +242,33 @@ func TestConverter_RejectsNullCollections(t *testing.T) {
 	}
 }
 
+func TestConverter_DetectsNestedCollections(t *testing.T) {
+	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{{
+		Name:     "payload",
+		TypeName: "STRUCT",
+		TypeJSON: `{"type":"struct","fields":[{"name":"items","type":` +
+			`{"type":"array","elementType":"long","containsNull":false},"nullable":false}]}`,
+		Position: 0,
+	}}, "NestedCollections")
+	if err != nil {
+		t.Fatalf("DescriptorFromUCColumns() error = %v", err)
+	}
+	encoded, err := proto.Marshal(desc)
+	if err != nil {
+		t.Fatalf("marshal descriptor: %v", err)
+	}
+	converter, err := NewFromDescriptorProtoBytes(encoded)
+	if err != nil {
+		t.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
+	}
+	if !converter.validateNullCollections {
+		t.Fatal("nested collection descriptor does not require collection validation")
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"payload":{"items":[null]}}`)); err == nil {
+		t.Fatal("null nested collection element was accepted")
+	}
+}
+
 func TestConverter_RejectsMalformedDescriptor(t *testing.T) {
 	_, err := NewFromDescriptorProtoBytes([]byte{0x0a, 0x01})
 	if err == nil {
@@ -239,5 +276,153 @@ func TestConverter_RejectsMalformedDescriptor(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "parse descriptor bytes") {
 		t.Fatalf("error = %v, want descriptor parse error", err)
+	}
+}
+
+func BenchmarkConverter_EncodeJSONBytes_WideScalarRecord(b *testing.B) {
+	const columns = 105
+	desc := &descriptorpb.DescriptorProto{Name: proto.String("WideRecord")}
+	var record strings.Builder
+	record.WriteByte('{')
+	for i := 0; i < columns; i++ {
+		name := "field_" + strconv.Itoa(i)
+		desc.Field = append(desc.Field, &descriptorpb.FieldDescriptorProto{
+			Name:     proto.String(name),
+			Number:   proto.Int32(int32(i + 1)),
+			Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+			Type:     descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
+			JsonName: proto.String(name),
+		})
+		if i > 0 {
+			record.WriteByte(',')
+		}
+		record.WriteByte('"')
+		record.WriteString(name)
+		record.WriteString(`":`)
+		record.WriteString(strconv.Itoa(i))
+	}
+	record.WriteByte('}')
+
+	encoded, err := proto.Marshal(desc)
+	if err != nil {
+		b.Fatalf("marshal descriptor: %v", err)
+	}
+	converter, err := NewFromDescriptorProtoBytes(encoded)
+	if err != nil {
+		b.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
+	}
+	payload := []byte(record.String())
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := converter.EncodeJSONBytes(payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkConverter_EncodeJSONBytes_CollectionsWithoutNull(b *testing.B) {
+	converter, err := NewFromDescriptorProtoBytes(collectionDescriptorBytes(b))
+	if err != nil {
+		b.Fatalf("NewFromDescriptorProtoBytes() error = %v", err)
+	}
+	payload := []byte(`{"items":[1,2,3],"lookup":{"a":1,"b":2}}`)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := converter.EncodeJSONBytes(payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestConverter_JSONNameTakesPrecedenceOverProtoName(t *testing.T) {
+	desc := &descriptorpb.DescriptorProto{
+		Name: proto.String("Names"),
+		Field: []*descriptorpb.FieldDescriptorProto{
+			{Name: proto.String("fooBar"), JsonName: proto.String("other"), Number: proto.Int32(1), Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()},
+			{Name: proto.String("foo_bar"), JsonName: proto.String("fooBar"), Number: proto.Int32(2), Label: descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum()},
+		},
+	}
+	data, err := proto.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converter, err := NewFromDescriptorProtoBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"fooBar":null}`)); err == nil || !strings.Contains(err.Error(), "collection field") {
+		t.Fatalf("error = %v, want null collection error for JSON name", err)
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"foo_bar":null}`)); err == nil || !strings.Contains(err.Error(), "collection field") {
+		t.Fatalf("error = %v, want null collection error for proto name", err)
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"other":null}`)); err != nil {
+		t.Fatalf("nullable scalar rejected: %v", err)
+	}
+}
+
+func TestConverter_RejectsNestedNullCollections(t *testing.T) {
+	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{{
+		Name: "payload", TypeName: "STRUCT", Nullable: true,
+		TypeJSON: `{"type":"struct","fields":[` +
+			`{"name":"items","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},` +
+			`{"name":"lookup","type":{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true},"nullable":true}]}`,
+	}}, "Nested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := proto.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converter, err := NewFromDescriptorProtoBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []string{
+		`{"payload":{"items":null}}`, `{"payload":{"lookup":null}}`,
+		`{"payload":{"items":[null]}}`, `{"payload":{"lookup":{"a":null}}}`,
+	} {
+		if _, err := converter.EncodeJSONBytes([]byte(record)); err == nil {
+			t.Errorf("accepted %s", record)
+		}
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"payload":{"items":[],"lookup":{}}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConverter_RejectsNullCollectionsInArrayAndMapMessages(t *testing.T) {
+	inner := `{"type":"struct","fields":[{"name":"items","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},{"name":"lookup","type":{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true},"nullable":true}]}`
+	desc, err := schema.DescriptorFromUCColumns([]schema.UcColumn{
+		{Name: "outer_list", TypeName: "ARRAY", Nullable: true, TypeJSON: `{"type":"array","elementType":` + inner + `,"containsNull":true}`},
+		{Name: "outer_map", TypeName: "MAP", Position: 1, Nullable: true, TypeJSON: `{"type":"map","keyType":"string","valueType":` + inner + `,"valueContainsNull":true}`},
+	}, "NestedCollectionMessages")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := proto.Marshal(desc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converter, err := NewFromDescriptorProtoBytes(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range []string{
+		`{"outer_list":[{"items":null}]}`, `{"outer_list":[{"lookup":null}]}`,
+		`{"outer_map":{"a":{"items":null}}}`, `{"outer_map":{"a":{"lookup":null}}}`,
+		`{"outer_list":[null]}`, `{"outer_map":{"a":null}}`,
+	} {
+		if _, err := converter.EncodeJSONBytes([]byte(record)); err == nil {
+			t.Errorf("accepted %s", record)
+		}
+	}
+	if _, err := converter.EncodeJSONBytes([]byte(`{"outer_list":[{"items":[],"lookup":{}}],"outer_map":{"a":{"items":[],"lookup":{}}}}`)); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1233,7 +1234,7 @@ func TestNewSendsComposedUserAgent(t *testing.T) {
 	}
 }
 
-func dialEcho(t *testing.T, srv *echoServer) *transport.Conn {
+func dialEcho(t testing.TB, srv *echoServer) *transport.Conn {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	gsrv := grpc.NewServer()
@@ -1919,12 +1920,16 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 						"type_name": "STRUCT",
 						"type_json": `{"type":"struct","fields":[` +
 							`{"name":"name","type":"string","nullable":false},` +
-							`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":false},"nullable":false},` +
-							`{"name":"attributes","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":false},"nullable":false}` +
+							`{"name":"tags","type":{"type":"array","elementType":"long","containsNull":true},"nullable":true},` +
+							`{"name":"attributes","type":{"type":"map","keyType":"string","valueType":"integer","valueContainsNull":true},"nullable":true}` +
 							`]}`,
 						"nullable": true,
 						"position": 2,
 					},
+					{"name": "tags", "type_name": "ARRAY", "nullable": true, "position": 3,
+						"type_json": `{"type":"array","elementType":"long","containsNull":true}`},
+					{"name": "attributes", "type_name": "MAP", "nullable": true, "position": 4,
+						"type_json": `{"type":"map","keyType":"string","valueType":"long","valueContainsNull":true}`},
 				},
 			})
 		default:
@@ -1973,6 +1978,29 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	}
 	defer dynamic.Close()
 
+	for _, record := range []string{
+		`{"id":1,"tags":null}`,
+		`{"id":1,"attributes":null}`,
+		`{"id":1,"tags":[null]}`,
+		`{"id":1,"attributes":{"x":null}}`,
+		`{"id":1,"payload":{"name":"bad","tags":null}}`,
+		`{"id":1,"payload":{"name":"bad","attributes":null}}`,
+		`{"id":1,"payload":{"name":"bad","tags":[null]}}`,
+		`{"id":1,"payload":{"name":"bad","attributes":{"x":null}}}`,
+	} {
+		for _, batch := range []bool{false, true} {
+			var err error
+			if batch {
+				_, err = dynamic.IngestJSONRecordsOffset([][]byte{[]byte(record)})
+			} else {
+				_, err = dynamic.IngestJSONOffset([]byte(record))
+			}
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) || zerobus.Retryable(err) {
+				t.Errorf("record %s batch %t: error %v, want non-retryable error", record, batch, err)
+			}
+		}
+	}
 	if _, err := dynamic.IngestJSONOffset(
 		[]byte(`{"payload":{"name":"missing id"}}`),
 	); err == nil {
@@ -2059,5 +2087,179 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	batch := <-ingests
 	if got := len(batch.GetIngestRecordBatch().GetProtoEncodedBatch().GetRecords()); got != 2 {
 		t.Fatalf("dynamic batch records = %d, want 2", got)
+	}
+}
+
+func jsonIngestDescriptor(tb testing.TB) []byte {
+	tb.Helper()
+	b, err := proto.Marshal(&descriptorpb.DescriptorProto{
+		Name: proto.String("Record"),
+		Field: []*descriptorpb.FieldDescriptorProto{{
+			Name: proto.String("id"), Number: proto.Int32(1),
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+			Type:  descriptorpb.FieldDescriptorProto_TYPE_INT64.Enum(),
+		}},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return b
+}
+
+func TestJSONConversionWhileAnotherProducerIsBackpressured(t *testing.T) {
+	for _, firstBatch := range []bool{false, true} {
+		for _, secondBatch := range []bool{false, true} {
+			t.Run(fmt.Sprintf("firstBatch=%t/secondBatch=%t", firstBatch, secondBatch), func(t *testing.T) {
+				conn := dialEcho(t, &echoServer{streamID: "stream-backpressure", noAcks: true})
+				sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+				t.Cleanup(func() { _ = sdk.Close() })
+				st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+					zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+					zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatal(err)
+				}
+				firstCtx, cancelFirst := context.WithCancel(context.Background())
+				defer cancelFirst()
+				firstDone := make(chan error, 1)
+				go func() {
+					var err error
+					if firstBatch {
+						_, err = st.IngestJSONRecordsOffsetContext(firstCtx, [][]byte{[]byte(`{"id":2}`)})
+					} else {
+						_, err = st.IngestJSONOffsetContext(firstCtx, []byte(`{"id":2}`))
+					}
+					firstDone <- err
+				}()
+				waitFor(t, func() bool { return st.PendingJSONCalls() == 1 }, "first producer to reach backpressure")
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				if secondBatch {
+					_, err = st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":"invalid"}`)})
+				} else {
+					_, err = st.IngestJSONOffsetContext(ctx, []byte(`{"id":"invalid"}`))
+				}
+				var zerr *zerobus.Error
+				if !errors.As(err, &zerr) || errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
+					t.Errorf("second producer error = %v, want non-retryable conversion error", err)
+				}
+				cancelFirst()
+				if err := <-firstDone; !errors.Is(err, context.Canceled) {
+					t.Errorf("first producer error = %v, want canceled", err)
+				}
+			})
+		}
+	}
+}
+
+func BenchmarkConcurrentJSONProtoIngest(b *testing.B) {
+	const goroutines = 4
+	conn := dialEcho(b, &echoServer{streamID: "stream-benchmark"})
+	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+	defer sdk.Close()
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithProto(jsonIngestDescriptor(b)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	var next atomic.Int64
+	var failed atomic.Bool
+	payload := []byte(`{"id":123}`)
+	var wg sync.WaitGroup
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range goroutines {
+		wg.Go(func() {
+			for next.Add(1) <= int64(b.N) {
+				if _, err := st.IngestJSONOffset(payload); err != nil {
+					failed.Store(true)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	b.StopTimer()
+	if failed.Load() {
+		b.Fatal("ingest failed")
+	}
+	if err := st.Flush(); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func TestConcurrentJSONProtoIngest(t *testing.T) {
+	const workers, records = 8, 50
+	conn := dialEcho(t, &echoServer{streamID: "concurrent-json"})
+	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+	t.Cleanup(func() { _ = sdk.Close() })
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithProto(jsonIngestDescriptor(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Go(func() {
+			for range records {
+				var err error
+				if i%2 == 0 {
+					_, err = st.IngestJSONOffset([]byte(`{"id":1}`))
+				} else {
+					_, err = st.IngestJSONRecordsOffset([][]byte{[]byte(`{"id":2}`), []byte(`{"id":3}`)})
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJSONPendingAdmissionIsBounded(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "bounded-json", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://endpoint", "https://workspace")
+	t.Cleanup(func() { _ = sdk.Close() })
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}),
+		zerobus.WithProto(jsonIngestDescriptor(t)), zerobus.WithMaxInflight(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := st.IngestJSONOffsetContext(ctx, []byte(`{"id":2}`)); done <- err }()
+	}
+	waitFor(t, func() bool { return st.PendingJSONCalls() == 2 }, "two pending JSON calls")
+	thirdCtx, cancelThird := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelThird()
+	_, err = st.IngestJSONOffsetContext(thirdCtx, []byte(`{"id":"invalid"}`))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("third producer error = %v, want deadline", err)
+	}
+	cancel()
+	for range 2 {
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("pending producer error = %v, want canceled", err)
+		}
 	}
 }

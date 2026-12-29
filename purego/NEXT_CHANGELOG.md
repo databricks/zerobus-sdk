@@ -4,7 +4,15 @@
 
 ### New Features and Improvements
 
+- Speed up JSON-to-protobuf conversion with indexed field lookup and by skipping
+  unnecessary collection-null validation.
+
 ### Bug Fixes
+
+- Allow a second JSON producer to convert while another waits for stream capacity.
+
+- Accept nullable arrays and maps in fetched table schemas. JSON ingestion on a
+  protobuf stream still rejects null collections, elements, and map values.
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
