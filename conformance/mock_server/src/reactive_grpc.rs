@@ -44,6 +44,10 @@ pub(super) struct ReactivePolicy {
     pub(super) state: Arc<MockState>,
     pub(super) stream_open: bool,
     pub(super) next_expected: i64,
+    /// The stream's record_type from CreateStream (a RecordType i32), or None when unset. An
+    /// IngestRecord whose payload field does not match it is rejected (the proto says record_type
+    /// decides which records the stream accepts).
+    pub(super) record_type: Option<i32>,
 }
 
 #[tonic::async_trait]
@@ -56,7 +60,7 @@ impl ResponsePolicy for ReactivePolicy {
             return false;
         };
         let response = match request.payload {
-            Some(Payload::CreateStream(_)) => {
+            Some(Payload::CreateStream(create)) => {
                 if self.stream_open {
                     let _ = tx
                         .send(Err(Status::invalid_argument("create_stream already sent")))
@@ -67,6 +71,7 @@ impl ResponsePolicy for ReactivePolicy {
                 let id = self.state.next_stream_id();
                 info!("EphemeralStream created stream {id}");
                 self.stream_open = true;
+                self.record_type = create.record_type;
                 EphemeralStreamResponse {
                     payload: Some(ResponsePayload::CreateStreamResponse(
                         CreateIngestStreamResponse {
@@ -102,18 +107,34 @@ impl ResponsePolicy for ReactivePolicy {
                     return false;
                 }
                 self.next_expected += 1;
-                let bytes = match record.record {
-                    Some(Record::ProtoEncodedRecord(bytes))
-                    | Some(Record::AvroEncodedRecord(bytes)) => bytes,
-                    Some(Record::JsonRecord(json)) => json.into_bytes(),
-                    None => {
+                let Some(record_payload) = record.record else {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record has no record payload",
+                        )))
+                        .await;
+                    return false;
+                };
+                // The payload field must match the stream's record_type. A stream created without
+                // a record_type (unspecified) is not enforced.
+                let field_type = match &record_payload {
+                    Record::ProtoEncodedRecord(_) => RecordType::Proto,
+                    Record::JsonRecord(_) => RecordType::Json,
+                    Record::AvroEncodedRecord(_) => RecordType::Avro,
+                };
+                if let Some(expected) = self.record_type {
+                    if expected != RecordType::Unspecified as i32 && expected != field_type as i32 {
                         let _ = tx
-                            .send(Err(Status::invalid_argument(
-                                "ingest_record has no record payload",
-                            )))
+                            .send(Err(Status::invalid_argument(format!(
+                                "ingest_record carries {field_type:?}, but the stream's record_type is {expected}",
+                            ))))
                             .await;
                         return false;
                     }
+                }
+                let bytes = match record_payload {
+                    Record::ProtoEncodedRecord(bytes) | Record::AvroEncodedRecord(bytes) => bytes,
+                    Record::JsonRecord(json) => json.into_bytes(),
                 };
                 self.state.capture_record(offset, bytes);
                 if let Some(retryable) = self.state.take_inject(offset) {

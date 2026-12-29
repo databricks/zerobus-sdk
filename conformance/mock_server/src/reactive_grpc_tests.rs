@@ -41,6 +41,7 @@ async fn dense_offsets_capture_and_live_fault_injection() {
         state: Arc::clone(&state),
         stream_open: false,
         next_expected: 0,
+        record_type: None,
     };
     let (tx, mut rx) = mpsc::channel(10);
     assert!(
@@ -69,6 +70,7 @@ async fn dense_offsets_capture_and_live_fault_injection() {
         state,
         stream_open: false,
         next_expected: 0,
+        record_type: None,
     };
     assert!(
         other
@@ -83,4 +85,42 @@ async fn dense_offsets_capture_and_live_fault_injection() {
     let error = rx.try_recv().unwrap().unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert_eq!(error.message(), "expected offset_id 0, got 1");
+}
+
+#[tokio::test]
+async fn ingest_record_payload_field_must_match_record_type() {
+    let state = Arc::new(MockState::new());
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    // Create a JSON stream; the mock keeps record_type = JSON.
+    assert!(
+        policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest {
+                    record_type: Some(RecordType::Json as i32),
+                    ..Default::default()
+                })),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    // A matching json_record is accepted.
+    assert!(policy.on_event(record(0), &tx).await);
+    assert!(rx.try_recv().unwrap().is_ok());
+    // A proto_encoded_record on the same JSON stream is rejected.
+    let proto_on_json = message(Payload::IngestRecord(IngestRecordRequest {
+        offset_id: Some(1),
+        record: Some(Record::ProtoEncodedRecord(vec![1, 2, 3])),
+    }));
+    assert!(!policy.on_event(proto_on_json, &tx).await);
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
 }
