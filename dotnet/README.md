@@ -1325,9 +1325,9 @@ another array. Before export, the SDK checks that the batch has rows and that it
 stream schema (names, types, nullability, metadata), then the column types and every buffer. A batch
 that fails a check throws, and it stays usable. If the SDK cannot read the stream schema, it skips
 the schema check; the native ingest then rejects a mismatch after export, which consumes the batch.
-The ownership check reads Apache.Arrow internals
-tested with 18.x; if a version does not expose them, the call throws `NotSupportedException` without
-moving any buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
+The ownership check reads Apache.Arrow internals tested with 18.x; if a version does not expose
+them, the call throws `NotSupportedException` without moving any buffers (or the async task reports
+it after a close wait), so use `IngestBatch` instead.
 
 When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
 finalization, or stream disposal. Do not read or reuse the batch after the call starts. You may
