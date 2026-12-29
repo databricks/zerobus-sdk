@@ -1277,7 +1277,9 @@ class arrow:
         """Synchronous Arrow Flight stream for ingesting pyarrow RecordBatches."""
 
         @property
-        def is_closed(self) -> bool: ...
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
         @property
         def table_name(self) -> str: ...
         def ingest_batch(self, ipc_bytes: bytes) -> int:
@@ -1304,7 +1306,9 @@ class arrow:
         """Asynchronous Arrow Flight stream for ingesting pyarrow RecordBatches."""
 
         @property
-        def is_closed(self) -> bool: ...
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
         @property
         def table_name(self) -> str: ...
         async def ingest_batch(self, ipc_bytes: bytes) -> int:

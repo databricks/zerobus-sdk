@@ -392,7 +392,7 @@ impl ZerobusArrowStream {
         })
     }
 
-    /// Check if the stream has been closed.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
     fn is_closed(&self, py: Python) -> bool {
         // Only `close()` holds the write lock, so a held lock means the stream is
@@ -491,7 +491,7 @@ impl AsyncZerobusArrowStream {
         })
     }
 
-    /// Check if the stream has been closed.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
     fn is_closed(&self) -> PyResult<bool> {
         match self.inner.try_read() {
