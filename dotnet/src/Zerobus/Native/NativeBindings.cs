@@ -741,12 +741,6 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
-    public static extern IntPtr SdkRecreateStream(
-        IntPtr sdk,
-        IntPtr stream,
-        ref CResult result);
-
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream_async")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool SdkRecreateStreamAsync(
@@ -1068,6 +1062,16 @@ internal static partial class NativeMethods
     public static extern void SdkBuilderConnectionPerStream(
         IntPtr builder,
         [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    public static extern void SdkBuilderTokenCacheEnabled(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    public static extern void SdkBuilderTokenRefreshBufferMs(
+        IntPtr builder,
+        ulong bufferMs);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_disable_tls")]
     public static extern void SdkBuilderDisableTls(IntPtr builder);

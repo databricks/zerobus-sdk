@@ -243,6 +243,12 @@
   authentication (account federation, and workload identity with a client ID).
   The supplier returns an identity-provider token and must be thread-safe.
   See `examples/JsonFederated`.
+- Added `StreamAuth.Federated(Func<CancellationToken, Task<string>>)` and
+  `StreamAuth.Federated(Func<CancellationToken, Task<string>>, clientId)` for an
+  asynchronous identity-provider token supplier. The SDK starts the task with no
+  synchronization context and blocks a native thread until it ends. It currently
+  passes `CancellationToken.None`, so set a timeout on the IdP request. Errors follow
+  the sync supplier's rules; a null task is a non-retryable error.
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
@@ -258,6 +264,11 @@
   removes reconnect retries) or disabling recovery (no reconnects). Temporary
   headers-provider errors on the first open use this limit too, even when recovery
   is off.
+- Added `ZerobusSdkBuilder.TokenCacheEnabled(bool)` and
+  `ZerobusSdkBuilder.TokenRefreshBuffer(TimeSpan)` to control caching of tokens
+  minted by the built-in OAuth and federated authentication paths. Caching is
+  enabled by default with a 5-minute refresh lead time, capped at half the
+  token's lifetime. Personal access token authentication is unaffected.
 - `ZerobusSdk.GetToken` returns the table-scoped OAuth token the SDK uses for its
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
@@ -285,11 +296,11 @@
   `ArgumentException`.
 
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
-  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
-  methods wait synchronously for a `RecreateStream` that has started its native
-  recreate to finish, but not for `RecreateStreamAsync` once it has scheduled its
-  native work. They are safe to call more than once. After disposal, SDK calls
-  throw `ObjectDisposedException`. Use `await using` to dispose the SDK.
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. Neither
+  method waits: an admitted create or recreate keeps the native SDK alive, and the
+  handle is released when the last one is done with it. They are safe to call more
+  than once. After disposal, SDK calls throw `ObjectDisposedException`. Use
+  `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
   unchanged. Implement it to await I/O when you fetch headers. The callback is
@@ -318,15 +329,18 @@
   recorded. It works after `Close()` until the stream is disposed.
 - Added stream metrics (Beta) through `System.Diagnostics.Metrics` on the meter
   `ZerobusMetrics.MeterName` (`Databricks.Zerobus`). All stream kinds report the
-  `zerobus.client.records.in_flight` observable gauge and the `zerobus.client.errors`
-  counter (`ZerobusException` errors from ingest, flush, wait and close, including the
-  close error from `Dispose()` and `DisposeAsync()`). Both have table and stream kind
-  tags; errors also have an error type tag. The gauge and errors counter also cover
-  streams created before the listener was enabled. Arrow Flight streams also report
-  counters for records and bytes sent, batches acknowledged, and reconnects, tagged with
-  the table name and, for reconnects, the reason. An Arrow stream reports these counters
-  only if a listener for the meter is enabled when the stream is created. See the README
-  "Metrics" section.
+  `zerobus.client.records.in_flight` and `zerobus.client.stream.reconnects` observable
+  gauges and the `zerobus.client.errors` counter (`ZerobusException` errors from ingest,
+  flush, wait and close, including the close error from `Dispose()` and
+  `DisposeAsync()`). All three have table and stream kind tags; errors also have an
+  error type tag. The reconnects gauge is the sum of `StreamStats.Reconnects` over the
+  open streams, so it goes down when a stream closes, fails or is recreated. The gauges
+  and errors counter also cover streams created before the listener was enabled. Arrow
+  Flight streams also report counters for records and bytes sent, batches acknowledged,
+  and reconnects, tagged with the table name and, for reconnects, the reason. For a
+  reconnect count that only goes up, use the Arrow `zerobus.client.reconnects` counter.
+  An Arrow stream reports these counters only if a listener for the meter is enabled
+  when the stream is created. See the README "Metrics" section.
 
 ### Deprecations
 
@@ -404,13 +418,23 @@
   ingest that succeeded, even if its task has not completed. Tasks can complete in
   a different order. Calls that overlap have no defined order. Synchronous calls
   are unchanged and are not ordered with async calls.
+
+- Allow a headers provider to close or dispose the source while synchronous or
+  asynchronous recreation opens a replacement (not for Arrow streams, whose recreate
+  holds the source). Keep the source until the recreate returns if you may need to retry;
+  a retry can write some records twice. Synchronous recreation from a headers provider
+  or token supplier reports `BlockingInAckCallback` instead of waiting, and from an
+  ack callback instead of failing with `Panic`.
+
 - A `null` record in an async batch no longer leaks a native callback handle.
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with
   `ArgumentNullException` naming its index.
-- When the source is disposed during a recreate, the recreate now closes and frees the
-  replacement stream instead of leaking it. This close can write the source's
-  unacknowledged records, so sending them again can duplicate them.
+- After native recreation is scheduled, the caller receives the replacement even
+  if the source is disposed (not for Arrow streams). Use that replacement to avoid
+  replaying records twice.
+  Keep the source until the recreate returns if you may need to retry; a retry can write
+  some records twice.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
   throw a retryable timeout `ZerobusException` for an offset that the server
   acknowledged just before the timeout, so a retry does not write the record twice.
@@ -432,9 +456,8 @@
   so a slow dial can finish on a later attempt.
 - The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
   running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Dispose()` while a task from an async create or recreate is still pending
-  no longer frees memory the create uses.
-  `Dispose()` must still not run concurrently with other `ZerobusSdk` methods.
+  `Dispose()` while an admitted create or recreate is running no longer frees
+  memory the operation uses.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
@@ -459,6 +482,10 @@
   dictionary that another thread changes while the SDK converts it. The SDK
   now copies the headers once and sizes the native array from that copy. A
   native key is no longer leaked when its value fails to convert.
+- A recreate of a stream that is still open now fails before native recreation
+  starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
+  "The stream must be closed before it can be recreated." A concurrent close can no
+  longer race the replacement's snapshot of unacknowledged records.
 
 ### Documentation
 
@@ -477,9 +504,12 @@
   and this SDK's README and API docs link to it instead of repeating cloud-specific
   URLs.
 - Documented that `IHeadersProvider.GetHeaders()` and `GetHeadersAsync()` hold one
-  of the SDK's blocking-pool threads while they run, and that a provider must not
-  call the stream it authenticates: a recreate or close of that stream can wait for
-  the call to return (deadlock).
+  of the SDK's blocking-pool threads while they run. A provider may close or dispose
+  the stream it authenticates while a recreate opens its replacement (not for Arrow
+  streams, whose recreate holds the source), but keep it until the recreate returns if
+  you may need to retry; a retry can write some records twice. At other times, do not
+  call that stream: a close can wait for a running `Flush()` that
+  waits for the call to return.
 - Documented the SDK builder options, the HTTP proxy environment variables, the error-code
   retry table, and the features that are not supported yet. Corrected the Arrow and gRPC
   close and dispose order, and the test layout, in the README and CONTRIBUTING.
@@ -538,7 +568,9 @@
   creates take `TableProperties`, including the descriptor for protobuf.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
-  `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+  `StreamAuth.Federated(idpTokenSupplier, clientId)`. Both `Federated`
+  overloads take a `Func<string>` or a `Func<CancellationToken, Task<string>>`
+  supplier.
 - Added `ProtoSchema`, with static `FromUnityCatalogJson(tableJson)`,
   `DescriptorProto`, `EncodeJson(recordJson)`, and `Dispose()`.
 - Added static `ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret, options, cancellationToken)`
@@ -574,6 +606,8 @@
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
 - Added `ZerobusSdkBuilder.ProducerId(string)`.
+- Added `ZerobusSdkBuilder.TokenCacheEnabled(bool)` and
+  `ZerobusSdkBuilder.TokenRefreshBuffer(TimeSpan)`.
 - Added `ZerobusSdkBuilder.TlsCaCertificatePem(string)`,
   `TlsCaCertificateFile(string)`, `TlsClientIdentityPem(string, string)`,
   `TlsClientIdentityFiles(string, string)`, `TlsDomainName(string)`, and

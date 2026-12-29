@@ -18,8 +18,8 @@ use crate::proto::zerobus::{
     ephemeral_stream_request::Payload, ephemeral_stream_response::Payload as ResponsePayload,
     ingest_record_request::Record, zerobus_server::Zerobus, CreateIngestStreamResponse,
     EphemeralStreamRequest, EphemeralStreamResponse, IngestRecordResponse, InsertRecordsRequest,
-    InsertRecordsResponse, PersistentStreamRequest, PersistentStreamResponse, RetireStreamRequest,
-    RetireStreamResponse,
+    InsertRecordsResponse, PersistentStreamRequest, PersistentStreamResponse, RecordType,
+    RetireStreamRequest, RetireStreamResponse,
 };
 use crate::MockState;
 
@@ -55,6 +55,7 @@ impl Zerobus for MockGrpc {
                 state: Arc::clone(&state),
                 stream_open: false,
                 next_expected: 0,
+                record_type: None,
             },
             ReactiveObservations {
                 generation: state.generation(),
