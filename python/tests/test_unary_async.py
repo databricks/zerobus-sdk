@@ -333,6 +333,21 @@ async def test_federated_client_owner_cycle_is_collected():
     assert ref() is None
 
 
+async def test_headers_provider_client_cycle_is_collected():
+    provider = Headers()
+    ref = weakref.ref(provider)
+    sdk = ZerobusSdk("http://127.0.0.1:1", "http://127.0.0.1:1")
+    provider.client = await sdk.create_unary_client(TABLE, provider)
+    del provider
+    # As above: the decref of the create result can be deferred.
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        gc.collect()
+        if ref() is None:
+            break
+    assert ref() is None
+
+
 async def test_native_oauth_uses_client_credentials():
     token_endpoint = MockTokenEndpoint()
     try:

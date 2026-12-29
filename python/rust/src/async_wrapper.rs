@@ -15,7 +15,7 @@ use databricks_zerobus_ingest_sdk::{
 
 use crate::arrow;
 use crate::arrow::{ArrowStreamConfigurationOptions, AsyncZerobusArrowStream};
-use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
+use crate::auth::{HeadersProviderWrapper, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
     map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
@@ -98,29 +98,30 @@ impl PyAckFuture {
 pub struct ZerobusStream {
     pub(crate) inner: Arc<RwLock<RustStream>>,
     format: RecordFormat,
-    /// For a federated stream, a strong reference to the IdP callback holder (the
-    /// native supplier holds only a weak one). Exposed to the cyclic GC via
+    /// For a federated or headers-provider stream, a strong reference to the
+    /// callback holder (`IdpCallbackHolder` or `HeadersProviderHolder`; the
+    /// native side holds only a weak one). Exposed to the cyclic GC via
     /// `__traverse__`/`__clear__` so an `owner -> stream -> holder -> callback ->
-    /// owner` cycle is collectable. `None` for OAuth / headers-provider streams.
-    idp_holder: Option<Py<IdpCallbackHolder>>,
+    /// owner` cycle is collectable. `None` for OAuth and PAT streams.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 #[allow(deprecated)]
 impl ZerobusStream {
-    /// Let the cyclic GC see the strong reference to the IdP callback holder, so a
+    /// Let the cyclic GC see the strong reference to the callback holder, so a
     /// self-referential owner/stream/callback cycle can be collected.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(holder) = &self.idp_holder {
+        if let Some(holder) = &self.auth_holder {
             visit.call(holder)?;
         }
         Ok(())
     }
 
-    /// Drop the strong reference when the GC breaks a cycle (the native supplier's
+    /// Drop the strong reference when the GC breaks a cycle (the native side's
     /// weak reference then resolves to `None`; the stream is being torn down).
     fn __clear__(&mut self) {
-        self.idp_holder = None;
+        self.auth_holder = None;
     }
     /// Ingest a record and return a future that can be awaited for acknowledgment (legacy API)
     #[deprecated(
@@ -140,7 +141,7 @@ impl ZerobusStream {
         // driven by `wait_for_offset` may need to mint a fresh token; keeping the
         // holder alive means the IdP callback stays reachable even if the caller
         // has released the Python stream before awaiting.
-        let idp_holder = self.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        let auth_holder = self.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
         // Stage 1: enqueue, get offset. Stage 2: lazy wait_for_offset.
         let outer_future = async move {
@@ -157,7 +158,7 @@ impl ZerobusStream {
                 // Held for the whole ack wait so a recovery-driven mint can still
                 // resolve the (weakly-held) IdP callback; dropped when the ack
                 // future completes.
-                let _idp_holder = idp_holder;
+                let _auth_holder = auth_holder;
                 let stream_guard = stream_for_ack.read().await;
                 stream_guard
                     .wait_for_offset(offset)
@@ -320,10 +321,26 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    /// For a headers-provider stream, the strong reference to the provider's
+    /// holder (the native side holds only a weak one), visible to the cyclic GC.
+    auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl PersistentStream {
+    /// Let the cyclic GC see the strong reference to the provider's holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.auth_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle.
+    fn __clear__(&mut self) {
+        self.auth_holder = None;
+    }
+
     /// The durable stream identity. Persist it to resume the stream later.
     #[getter]
     fn stream_id(&self) -> Option<String> {
@@ -499,7 +516,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
-                idp_holder: None,
+                auth_holder: None,
             })
         })
     }
@@ -517,8 +534,9 @@ impl ZerobusSdk {
         let table_properties = table_properties.clone();
         let opts = options.unwrap_or_default();
         opts.validate()?;
-        let provider = Arc::new(HeadersProviderWrapper::new(headers_provider));
         let format = table_properties.resolve_format(opts.record_type)?;
+        let (provider, holder) = HeadersProviderWrapper::new(py, headers_provider)?;
+        let provider = Arc::new(provider);
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -529,7 +547,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
-                idp_holder: None,
+                auth_holder: Some(holder.into_any()),
             })
         })
     }
@@ -558,7 +576,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
-                idp_holder: None,
+                auth_holder: None,
             })
         })
     }
@@ -591,7 +609,7 @@ impl ZerobusSdk {
         // supplier handle and move it onto the stream; the native supplier keeps
         // only its weak reference. `holder` is `Some` for any freshly built handle;
         // it is `None` only after the cyclic GC has cleared this handle.
-        let idp_holder = idp_supplier
+        let auth_holder = idp_supplier
             .holder
             .as_ref()
             .ok_or_else(|| {
@@ -599,7 +617,8 @@ impl ZerobusSdk {
                     "federated IdP supplier handle has already been cleared",
                 )
             })?
-            .clone_ref(py);
+            .clone_ref(py)
+            .into_any();
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -611,7 +630,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
-                idp_holder: Some(idp_holder),
+                auth_holder: Some(auth_holder),
             })
         })
     }
@@ -658,8 +677,9 @@ impl ZerobusSdk {
         resume_stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
-        let config = PersistentConfig::resolve(py, settings, table_properties)?;
+        let mut config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let auth_holder = config.take_auth_holder();
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -672,6 +692,7 @@ impl ZerobusSdk {
                 resume_watermark: stream.resume_watermark(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
+                auth_holder,
             })
         })
     }
@@ -738,7 +759,7 @@ impl ZerobusSdk {
         let format = old_stream.format;
         // Carry the strong holder reference across recovery, or the native
         // supplier's weak reference would resolve to None on the new stream.
-        let idp_holder = old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        let auth_holder = old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
         future_into_py(py, async move {
             let guard = old_stream_inner.read().await;
@@ -751,7 +772,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(new_stream)),
                 format,
-                idp_holder,
+                auth_holder,
             })
         })
     }

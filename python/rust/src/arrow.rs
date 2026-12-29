@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use pyo3::{PyTraverseError, PyVisit};
 use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
@@ -333,10 +334,27 @@ impl ArrowStreamConfigurationOptions {
 pub struct ZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    /// For a headers-provider stream, the strong reference to the provider's
+    /// holder (the native side holds only a weak one), visible to the cyclic GC.
+    /// `None` for OAuth streams.
+    pub(crate) auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl ZerobusArrowStream {
+    /// Let the cyclic GC see the strong reference to the provider's holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.auth_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle.
+    fn __clear__(&mut self) {
+        self.auth_holder = None;
+    }
+
     /// Ingest a single Arrow RecordBatch (as IPC bytes) and return the offset.
     fn ingest_batch(&self, py: Python, ipc_bytes: &Bound<'_, PyBytes>) -> PyResult<i64> {
         let batch = ipc_bytes_to_record_batch(ipc_bytes.as_bytes()).map_err(map_error)?;
@@ -447,10 +465,27 @@ impl ZerobusArrowStream {
 #[pyclass(name = "AsyncZerobusArrowStream")]
 pub struct AsyncZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
+    /// For a headers-provider stream, the strong reference to the provider's
+    /// holder (the native side holds only a weak one), visible to the cyclic GC.
+    /// `None` for OAuth streams.
+    pub(crate) auth_holder: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl AsyncZerobusArrowStream {
+    /// Let the cyclic GC see the strong reference to the provider's holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.auth_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle.
+    fn __clear__(&mut self) {
+        self.auth_holder = None;
+    }
+
     /// Ingest a single Arrow RecordBatch (as IPC bytes) and return the offset.
     fn ingest_batch<'py>(
         &self,
@@ -551,13 +586,13 @@ fn build_arrow_builder<'a>(
     schema_ipc_bytes: &[u8],
     client_id: Option<String>,
     client_secret: Option<String>,
-    headers_provider: Option<Py<PyAny>>,
+    headers_provider: Option<Arc<HeadersProviderWrapper>>,
     options: &ArrowStreamConfigurationOptions,
 ) -> PyResult<StreamBuilder<'a>> {
     let schema = ipc_schema_bytes_to_arrow_schema(schema_ipc_bytes).map_err(map_error)?;
     let mut builder = sdk_guard.stream_builder().table(table_name);
     if let Some(provider) = headers_provider {
-        builder = builder.headers_provider(Arc::new(HeadersProviderWrapper::new(provider)));
+        builder = builder.headers_provider(provider);
     } else if let (Some(id), Some(secret)) = (client_id, client_secret) {
         builder = builder.oauth(id, secret);
     } else {
@@ -607,6 +642,7 @@ pub fn create_arrow_stream_sync(
     Ok(ZerobusArrowStream {
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
+        auth_holder: None,
     })
 }
 
@@ -625,6 +661,8 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     let runtime = runtime.clone();
     let runtime_for_return = runtime.clone();
     let schema_bytes = schema_ipc_bytes.to_vec();
+    let (provider, holder) = HeadersProviderWrapper::new(py, headers_provider)?;
+    let provider = Arc::new(provider);
 
     let stream = py.detach(|| {
         runtime.block_on(async move {
@@ -635,7 +673,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
                 &schema_bytes,
                 None,
                 None,
-                Some(headers_provider),
+                Some(provider),
                 &opts,
             )?;
             builder.build_arrow().await.map_err(map_error)
@@ -645,6 +683,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     Ok(ZerobusArrowStream {
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
+        auth_holder: Some(holder.into_any()),
     })
 }
 
@@ -674,6 +713,8 @@ pub fn recreate_arrow_stream_sync(
     Ok(ZerobusArrowStream {
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
+        // Carry the holder, or the new stream's provider would be released.
+        auth_holder: old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py)),
     })
 }
 
@@ -705,6 +746,7 @@ pub fn create_arrow_stream_async<'py>(
         let stream = builder.build_arrow().await.map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
             inner: Arc::new(RwLock::new(stream)),
+            auth_holder: None,
         })
     })
 }
@@ -720,6 +762,8 @@ pub fn create_arrow_stream_with_headers_provider_async<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let opts = options.unwrap_or_default();
     let sdk = sdk.clone();
+    let (provider, holder) = HeadersProviderWrapper::new(py, headers_provider)?;
+    let provider = Arc::new(provider);
 
     pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let sdk_guard = sdk.read().await;
@@ -729,12 +773,13 @@ pub fn create_arrow_stream_with_headers_provider_async<'py>(
             &schema_ipc_bytes,
             None,
             None,
-            Some(headers_provider),
+            Some(provider),
             &opts,
         )?;
         let stream = builder.build_arrow().await.map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
             inner: Arc::new(RwLock::new(stream)),
+            auth_holder: Some(holder.into_any()),
         })
     })
 }
@@ -747,6 +792,8 @@ pub fn recreate_arrow_stream_async<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
+    // Carry the holder, or the new stream's provider would be released.
+    let auth_holder = old_stream.auth_holder.as_ref().map(|h| h.clone_ref(py));
 
     pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let old_guard = old.read().await;
@@ -757,6 +804,7 @@ pub fn recreate_arrow_stream_async<'py>(
             .map_err(map_error)?;
         Ok(AsyncZerobusArrowStream {
             inner: Arc::new(RwLock::new(stream)),
+            auth_holder,
         })
     })
 }
