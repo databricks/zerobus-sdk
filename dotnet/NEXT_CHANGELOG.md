@@ -85,7 +85,8 @@
   Callers who relied on the automatic retries for this status now get the error
   at once. Migration: correct the failed condition before reopening the stream or
   calling again.
-- JSON and protobuf streams now use a dedicated gRPC connection by default.
+- Behavior change (no API change): JSON and protobuf streams now use a dedicated
+  gRPC connection by default, instead of sharing one HTTP/2 connection.
   Migration: call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share
   one HTTP/2 connection across streams.
 - Behavior change (no API change): stream creation and recovery retries now wait
@@ -101,8 +102,8 @@
   stream waits 10–20 s, since its first reconnect also waits. Migration: to keep the
   total retry window close to the previous one, lower `RecoveryRetries`.
 - Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
-  above 576,460,752,303,423,487 on a 64-bit process (268,435,455 on a 32-bit process)
-  now makes stream creation throw a non-retryable `ZerobusException`. Before, on a 64-bit
+  above 576,460,752,303,423,487 on a 64-bit process (from 268,435,456 to
+  4,294,967,295 on a 32-bit process) now makes stream creation throw a non-retryable `ZerobusException`. Before, on a 64-bit
   process a value up to 1,152,921,504,606,846,975 crashed the process, and a larger one made
   the async creates never complete and the sync creates throw a generic panic
   `ZerobusException`. A value below the maximum whose memory cannot be
@@ -122,10 +123,10 @@
   terminal error now throws that error's real cause with the correct `IsRetryable`, the
   same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
   retryable "Stream is closed" error. After `Dispose()`, ingest still throws
-  `ObjectDisposedException`. Empty batches return `null`.
+  `ObjectDisposedException`.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
-- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+- OAuth token endpoint HTTP 408 and 429 are now retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
   Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
@@ -157,6 +158,13 @@
   valid. Migration: code
   that relied on the single-record ingest rejecting an empty payload must
   validate it itself.
+- A second recreate of a source stream while one is running now fails with a
+  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
+  source's unacknowledged records twice.
+  Migration: run one recreate per source at a time; wait for it before trying again.
+- `CloseAsync` waits for running async native calls before closing. After a
+  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
+  Migration: allow about twice `FlushTimeout` for `CloseAsync` after a canceled flush.
 
 ### New Features and Improvements
 
@@ -395,14 +403,9 @@
 - An async batch call that waits for a pending close checks for `null` records again
   when it runs. A record set to `null` after the call now faults the task with
   `ArgumentNullException` naming its index.
-- A second recreate of a source stream while one is running now fails with a
-  non-retryable `ZerobusException` (`InvalidState`) instead of replaying the
-  source's unacknowledged records twice.
 - When the source is disposed during a recreate, the recreate now closes and frees the
   replacement stream instead of leaking it. This close can write the source's
   unacknowledged records, so sending them again can duplicate them.
-- `CloseAsync` waits for running async native calls before closing. After a
-  canceled flush, close can take about twice `FlushTimeout`, plus close overhead.
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
   throw a retryable timeout `ZerobusException` for an offset that the server
   acknowledged just before the timeout, so a retry does not write the record twice.
