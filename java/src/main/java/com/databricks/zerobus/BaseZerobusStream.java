@@ -3,6 +3,7 @@ package com.databricks.zerobus;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,7 +51,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
   protected volatile long nativeHandle;
   // Protect isClosed() from a concurrent native handle destruction.
   private final ReentrantReadWriteLock handleLock = new ReentrantReadWriteLock();
-  private volatile boolean closing;
+  private final AtomicBoolean closing = new AtomicBoolean();
 
   // Stream properties.
   protected final String tableName;
@@ -164,7 +165,7 @@ abstract class BaseZerobusStream implements AutoCloseable {
   public void close() throws ZerobusException {
     long handle = nativeHandle;
     if (handle != 0) {
-      closing = true;
+      boolean ownsClosing = closing.compareAndSet(false, true);
       try {
         ZerobusException closeFailure = null;
         try {
@@ -202,7 +203,9 @@ abstract class BaseZerobusStream implements AutoCloseable {
           throw closeFailure;
         }
       } finally {
-        closing = false;
+        if (ownsClosing) {
+          closing.set(false);
+        }
       }
     }
   }
@@ -272,16 +275,32 @@ abstract class BaseZerobusStream implements AutoCloseable {
   /**
    * Returns whether the stream is closed or closing, without waiting for stream operations. This
    * method may be called from an {@link AckCallback} or concurrently with another stream operation.
+   * It may return true before {@link #close()} returns. Wait for close to return before calling
+   * getUnacked methods or recreating the stream.
    *
    * @return true if the stream is closed or closing
    */
   public boolean isClosed() {
-    if (closing || !handleLock.readLock().tryLock()) {
+    if (closing.get() || !handleLock.readLock().tryLock()) {
       return true;
     }
     try {
       long handle = nativeHandle;
-      return closing || handle == 0 || nativeIsClosed(handle);
+      return closing.get() || handle == 0 || nativeIsClosed(handle);
+    } finally {
+      handleLock.readLock().unlock();
+    }
+  }
+
+  // Recreation must not release the handle until close has finished using it.
+  final boolean isClosedForRecreation() {
+    if (closing.get() || !handleLock.readLock().tryLock()) {
+      return false;
+    }
+    try {
+      long handle = nativeHandle;
+      // Check again: a close can start while the native check runs.
+      return (handle == 0 || nativeIsClosed(handle)) && !closing.get();
     } finally {
       handleLock.readLock().unlock();
     }
@@ -290,8 +309,10 @@ abstract class BaseZerobusStream implements AutoCloseable {
   private void destroyHandle(long handle) {
     handleLock.writeLock().lock();
     try {
-      nativeHandle = 0;
-      nativeDestroy(handle);
+      if (nativeHandle == handle) {
+        nativeHandle = 0;
+        nativeDestroy(handle);
+      }
     } finally {
       handleLock.writeLock().unlock();
     }

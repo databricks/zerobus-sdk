@@ -152,6 +152,10 @@ async fn is_closed_does_not_wait_for_stream_locks() -> Result<(), Box<dyn std::e
         .build_arrow()
         .await?;
     let handle = NativeArrowStreamHandle::new(stream, String::new(), String::new());
+    {
+        let _callback = crate::runtime::CallbackScope::enter();
+        assert!(!handle.is_closed());
+    }
     assert!(!handle.is_closed());
     {
         let _read = handle.stream.read().await;

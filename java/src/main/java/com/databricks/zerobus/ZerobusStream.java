@@ -83,7 +83,7 @@ public class ZerobusStream<RecordType extends Message> extends BaseZerobusStream
    *
    * @return the state of the stream
    * @deprecated The stream state is no longer exposed by the underlying SDK. This method always
-   *     returns {@link StreamState#OPENED} unless the stream is closed.
+   *     returns {@link StreamState#OPENED} unless the stream is closed or closing.
    */
   @Deprecated
   public StreamState getState() {
@@ -124,7 +124,8 @@ public class ZerobusStream<RecordType extends Message> extends BaseZerobusStream
    * Ingests a Protocol Buffer record into the stream.
    *
    * <p>This method enqueues the record for ingestion and returns a CompletableFuture that completes
-   * when the server acknowledges the record has been durably stored.
+   * when the server acknowledges the record has been durably stored. It waits for queue space
+   * before returning, but does not wait for the previous record's acknowledgment.
    *
    * @param record the Protocol Buffer record to ingest
    * @return a CompletableFuture that completes when the record is acknowledged

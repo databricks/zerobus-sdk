@@ -680,7 +680,7 @@ public class ZerobusSdk implements AutoCloseable {
    * @throws IllegalStateException if the original stream is not closed
    */
   public CompletableFuture<ZerobusAvroStream> recreateStream(ZerobusAvroStream closedStream) {
-    if (!closedStream.isClosed()) {
+    if (!closedStream.isClosedForRecreation()) {
       throw new IllegalStateException("Stream must be closed before recreation");
     }
 
@@ -927,7 +927,7 @@ public class ZerobusSdk implements AutoCloseable {
    * @throws IllegalStateException if the original stream is not closed
    */
   public CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream) {
-    if (!closedStream.isClosed()) {
+    if (!closedStream.isClosedForRecreation()) {
       throw new IllegalStateException("Stream must be closed before recreation");
     }
 
@@ -1005,7 +1005,7 @@ public class ZerobusSdk implements AutoCloseable {
    * @throws IllegalStateException if the original stream is not closed
    */
   public CompletableFuture<ZerobusJsonStream> recreateStream(ZerobusJsonStream closedStream) {
-    if (!closedStream.isClosed()) {
+    if (!closedStream.isClosedForRecreation()) {
       throw new IllegalStateException("Stream must be closed before recreation");
     }
 
@@ -1082,7 +1082,7 @@ public class ZerobusSdk implements AutoCloseable {
    */
   public CompletableFuture<ZerobusArrowStream> recreateArrowStream(
       ZerobusArrowStream closedStream) {
-    if (!closedStream.isClosed()) {
+    if (!closedStream.isClosedForRecreation()) {
       throw new IllegalStateException("Arrow stream must be closed before recreation");
     }
 
@@ -1159,7 +1159,7 @@ public class ZerobusSdk implements AutoCloseable {
   @Deprecated
   public <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> recreateStream(
       ZerobusStream<RecordType> closedStream) {
-    if (!closedStream.isClosed()) {
+    if (!closedStream.isClosedForRecreation()) {
       throw new IllegalStateException("Stream must be closed before recreation");
     }
 

@@ -10,7 +10,9 @@ use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
 use databricks_zerobus_ingest_sdk::ZerobusStream;
-use databricks_zerobus_ingest_sdk::{EncodedBatch, EncodedRecord, RecordType};
+use databricks_zerobus_ingest_sdk::{
+    EncodedBatch, EncodedRecord, OffsetId, RecordType, ZerobusResult,
+};
 use jni::objects::{JByteArray, JClass, JList, JObject, JValue};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -58,6 +60,8 @@ impl NativeStreamHandle {
         }
     }
 
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
     fn is_closed(&self) -> bool {
         match self.stream.try_read() {
             Ok(stream) => stream.as_ref().map_or(true, |stream| stream.is_closed()),
@@ -178,21 +182,35 @@ fn native_ingest_record<'local>(
         }
     };
 
-    // Spawn async operation
+    // Queue the record before returning so a subsequent flush includes it.
+    let offset = enqueue_legacy_record(&stream_arc, record);
     spawn_and_complete_void(future_ref, async move {
+        let offset = offset?;
         let guard = stream_arc.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
             )
         })?;
-
-        let offset = stream.ingest_record_offset(record).await?;
-        stream.wait_for_offset(offset).await?;
-        Ok(())
+        stream.wait_for_offset(offset).await
     });
 
     future
+}
+
+fn enqueue_legacy_record(
+    stream: &RwLock<Option<ZerobusStream>>,
+    record: EncodedRecord,
+) -> ZerobusResult<OffsetId> {
+    block_on(async {
+        let guard = stream.read().await;
+        let stream = guard.as_ref().ok_or_else(|| {
+            databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
+                "Stream is closed".to_string(),
+            )
+        })?;
+        stream.ingest_record_offset(record).await
+    })
 }
 
 /// Ingest a record and return the offset immediately (blocking until enqueued).

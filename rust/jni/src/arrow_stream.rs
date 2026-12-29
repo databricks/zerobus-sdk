@@ -31,6 +31,8 @@ impl NativeArrowStreamHandle {
         }
     }
 
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
     fn is_closed(&self) -> bool {
         match self.stream.try_read() {
             Ok(stream) => stream.as_ref().map_or(true, |stream| stream.is_closed()),

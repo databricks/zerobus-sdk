@@ -185,6 +185,10 @@ async fn is_closed_does_not_wait_for_stream_locks() {
     )
     .await
     .expect("create persistent stream");
+    {
+        let _callback = crate::runtime::CallbackScope::enter();
+        assert!(!handle.is_closed());
+    }
     assert!(!handle.is_closed());
     {
         let _read = handle.stream.read().await;

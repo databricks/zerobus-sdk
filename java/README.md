@@ -2285,7 +2285,9 @@ stream or SDK methods that block on native work: `ingestRecordOffset`,
 throw `IllegalStateException`. A callback should not throw; if it does, the exception is
 normally logged at ERROR level through SLF4J (if logging itself fails, it is dropped) and
 later callbacks are still delivered. You may call `isClosed()` from a callback; it returns
-without waiting and returns `true` while the stream is closing.
+without waiting and returns `true` while the stream is closing. It can return `true` before
+`close()` returns. Wait for `close()` to return before recreating the stream or calling
+`getUnacked*()`.
 
 ## Best Practices
 
