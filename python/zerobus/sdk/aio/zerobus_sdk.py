@@ -42,7 +42,7 @@ Example:
     >>> asyncio.run(main())
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, Iterator, List, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
@@ -178,7 +178,7 @@ class ZerobusStream:
         """Close the stream."""
         return await self._inner.close()
 
-    async def get_unacked_records(self):
+    async def get_unacked_records(self) -> Iterator[bytes]:
         """
         Get iterator of unacknowledged records.
 
@@ -508,12 +508,16 @@ class ZerobusSdk:
     async def recreate_arrow_stream(self, old_stream: ZerobusArrowStream) -> ZerobusArrowStream:
         """Recreate a closed Arrow stream with the same configuration.
 
-        Each stream can be recreated once, so its batches are not replayed twice:
-        recreate the returned stream, not this one again. If the await is cancelled
-        or times out, the new stream can be lost after the batches were queued on
-        it. The old stream is then used up, and a retry raises NonRetriableException.
-        To recover, ingest the batches from `await old_stream.get_unacked_batches()`
-        into a new stream.
+        After a successful recreate, recreate the returned stream, not this one
+        again. If opening the new stream or replaying the batches fails, the old
+        stream can be retried, but the retry can write batches twice.
+
+        To apply a timeout without cancelling the recreate, keep its task and use
+        `asyncio.shield`, as shown in `recreate_stream`. If the task is cancelled,
+        the new stream can be lost after batches were queued on it. The old stream
+        can then be used up. As a fallback, ingest batches from
+        `await old_stream.get_unacked_batches()` into a new stream. This can write
+        batches twice because the lost stream may already have sent them.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
@@ -665,12 +669,26 @@ class ZerobusSdk:
     async def recreate_stream(self, old_stream: ZerobusStream):
         """Recreate a stream from an old stream, preserving the Avro encoder if set.
 
-        Each stream can be recreated once, so its records are not replayed twice:
-        recreate the returned stream, not this one again. If the await is cancelled
-        or times out, the new stream can be lost after the records were queued on
-        it. The old stream is then used up, and a retry raises NonRetriableException.
-        To recover, ingest the records from `await old_stream.get_unacked_records()`
-        into a new stream.
+        After a successful recreate, recreate the returned stream, not this one
+        again. If opening the new stream or replaying the records fails, the old
+        stream can be retried, but the retry can write records twice.
+
+        To apply a timeout without cancelling the recreate, keep its task and shield it::
+
+            import asyncio
+
+            task = asyncio.ensure_future(sdk.recreate_stream(old_stream))
+            try:
+                new_stream = await asyncio.wait_for(asyncio.shield(task), timeout=30)
+            except asyncio.TimeoutError:
+                new_stream = await task
+
+        If the task is cancelled, the new stream can be lost after records were
+        queued on it. The old stream can then be used up. As a fallback, ingest
+        records from `await old_stream.get_unacked_records()` into a new stream.
+        This can write records twice because the lost stream may already have sent
+        them. For a JSON stream, decode each returned `bytes` record with
+        `.decode("utf-8")` before ingesting it.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another

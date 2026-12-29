@@ -10321,6 +10321,12 @@ mod create_retries_tests {
         let mut recreated = sdk.recreate_stream(&stream).await?;
         assert_eq!(mock_server.get_create_requests().await.len(), 3);
         recreated.flush().await?;
+        let by_stream = mock_server.get_ingest_record_requests_by_stream().await;
+        assert_eq!(
+            by_stream.last().map(Vec::len),
+            Some(2),
+            "the retry must replay both records"
+        );
         recreated.close().await?;
 
         Ok(())
