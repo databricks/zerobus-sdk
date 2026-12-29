@@ -1572,7 +1572,7 @@ Sends a record to the Zerobus server for ingestion. This method queues the recor
 4. Use `WaitForOffset()` when you need to confirm the server has durably stored the record
 
 Accepts either:
-- `string` for JSON-encoded records. A string that contains a NUL byte fails with a non-retryable error; escape a NUL in a JSON string as `\u0000`.
+- `string` for JSON-encoded records. A string that contains a NUL byte fails with a non-retryable error. To send a NUL character, write the escape `\u0000` in the JSON text: as is in a raw string literal, or as `\\u0000` in a double-quoted one (there, `\u0000` is itself a NUL byte). `encoding/json` writes the escape for you.
 - `[]byte` for Protocol Buffer-encoded records
 
 **Example:**
@@ -1766,7 +1766,7 @@ A durable stream (Eos). Beta: the API can change in a minor release. Open one wi
 |--------|-------------|
 | `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
 | `ResumeWatermark() (int64, bool)` | On a resume, returns the committed offset captured when the stream opened. On a create with `OffsetIDSeed` above 0, returns the seed minus one, also on a resume before the first commit. Otherwise returns `false`. A stream with watermark W numbers its offsets from W+1. |
-| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). A JSON string that contains a NUL byte fails with a non-retryable error; escape it as `\u0000`. Does not wait for the acknowledgment. |
+| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). A JSON string that contains a NUL byte fails with a non-retryable error; write `\u0000` in the JSON text instead (`\\u0000` in a double-quoted Go string). Does not wait for the acknowledgment. |
 | `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. A JSON string that contains a NUL byte fails the batch with a non-retryable error. An empty batch returns `-1` and no error. |
 | `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
 | `Flush() error` | Blocks until every pending record is acknowledged. |

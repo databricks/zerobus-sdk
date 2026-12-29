@@ -625,6 +625,9 @@ func sdkNew(zerobusEndpoint, unityCatalogURL string, opts sdkOptions) (unsafe.Po
 	if err := checkFfiAbi(); err != nil {
 		return nil, err
 	}
+	if err := checkNoNUL(noNUL{"endpoint", zerobusEndpoint}, noNUL{"Unity Catalog URL", unityCatalogURL}); err != nil {
+		return nil, err
+	}
 	builder := C.zerobus_sdk_builder_new()
 	if builder == nil {
 		return nil, &ZerobusError{
@@ -691,6 +694,9 @@ func sdkCreateStream(
 	clientSecret string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"client ID", clientID}, noNUL{"client secret", clientSecret}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 
@@ -830,6 +836,9 @@ func sdkCreateStreamWithHeadersProvider(
 	headersProvider HeadersProvider,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 
@@ -954,6 +963,9 @@ func sdkCreateStreamWithFederatedToken(
 	token *FederatedToken,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cClientID, cCacheIdentity := federatedTokenCStrings(token)
 	defer freeCStrings(cTableName, cClientID, cCacheIdentity)
@@ -1567,6 +1579,9 @@ func sdkCreatePersistentStream(
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"client ID", clientID}, noNUL{"client secret", clientSecret}, noNUL{"resume stream ID", derefOrEmpty(resumeStreamID)}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cClientID := C.CString(clientID)
 	cClientSecret := C.CString(clientSecret)
@@ -1615,6 +1630,9 @@ func sdkCreatePersistentStreamWithHeadersProvider(
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"resume stream ID", derefOrEmpty(resumeStreamID)}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	cResume := optionalCString(resumeStreamID)
 	defer freeCStrings(cTableName, cResume)
@@ -1801,6 +1819,29 @@ func cStringNoNUL(s, what string) (*C.char, error) {
 		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
 	}
 	return C.CString(s), nil
+}
+
+// noNUL names a string that must reach the FFI whole.
+type noNUL struct{ what, value string }
+
+// checkNoNUL fails if any value has a NUL byte. C.CString would pass on only the
+// part before it: a cut table name or endpoint opens the wrong target, and a cut
+// credential fails late with a misleading error. Call it before any copy or
+// handle is made, so a rejected create has nothing to free.
+func checkNoNUL(values ...noNUL) error {
+	for _, v := range values {
+		if strings.IndexByte(v.value, 0) >= 0 {
+			return &ZerobusError{Message: v.what + " must not contain a NUL byte", IsRetryable: false}
+		}
+	}
+	return nil
+}
+
+func derefOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // checkJSONRecordsNoNUL runs the cStringNoNUL check on every record of a batch

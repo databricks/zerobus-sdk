@@ -147,3 +147,29 @@ func TestPersonalAccessTokenAuthRejectionIsTerminal(t *testing.T) {
 		t.Errorf("authorization metadata = %q, want %q", got, want)
 	}
 }
+
+// TestPersonalAccessTokenWithNULIsRejected checks that a NUL byte in the token
+// fails before any native call, instead of sending a cut token.
+func TestPersonalAccessTokenWithNULIsRejected(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	options := zerobus.DefaultStreamConfigurationOptions()
+	options.RecordType = zerobus.RecordTypeJson
+	_, err = sdk.CreateStreamWithPersonalAccessToken(
+		zerobus.TableProperties{TableName: testTableName}, testPersonalAccessToken+"\x00x", options,
+	)
+	requireNULRejected(t, err, "personal access token must not contain a NUL byte")
+	if n := mockServer.GetCreateCount(); n != 0 {
+		t.Errorf("a rejected create must not open a stream; got %d CreateStream calls", n)
+	}
+}

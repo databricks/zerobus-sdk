@@ -385,6 +385,9 @@ func sdkCreateArrowStream(
 	clientSecret string,
 	options *ArrowStreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}, noNUL{"client ID", clientID}, noNUL{"client secret", clientSecret}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 	cClientID := C.CString(clientID)
@@ -424,6 +427,9 @@ func sdkCreateArrowStreamWithHeadersProvider(
 	headersProvider HeadersProvider,
 	options *ArrowStreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 
@@ -467,6 +473,9 @@ func sdkCreateArrowStreamWithFederatedToken(
 	token *FederatedToken,
 	options *ArrowStreamConfigurationOptions,
 ) (unsafe.Pointer, error) {
+	if err := checkNoNUL(noNUL{"table name", tableName}); err != nil {
+		return nil, err
+	}
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
 	var cClientID *C.char
