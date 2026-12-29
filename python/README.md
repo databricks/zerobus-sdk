@@ -133,6 +133,7 @@ pip install "databricks-zerobus-ingest-sdk[avro]"
 The snippets read the connection settings from environment variables. See the
 [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the
 `ZEROBUS_SERVER_ENDPOINT` and `DATABRICKS_WORKSPACE_URL` formats on each cloud.
+A lone surrogate in a string argument is replaced with U+FFFD.
 
 **Synchronous:**
 

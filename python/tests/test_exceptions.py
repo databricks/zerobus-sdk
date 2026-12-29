@@ -19,6 +19,8 @@ from zerobus import (
 from zerobus import _zerobus_core as core
 from zerobus.sdk import ZerobusSdk as SyncSdk
 from zerobus.sdk.aio import ZerobusSdk as AsyncSdk
+from zerobus.sdk.aio import get_token as get_token_async
+from zerobus.sdk.sync import get_token
 
 HOST = "https://workspace.zerobus.cloud.databricks.com"
 UC = "https://workspace.cloud.databricks.com"
@@ -104,15 +106,153 @@ class TestNonRetriableMapping(unittest.TestCase):
         self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
 
     def test_lone_surrogate_in_constructor_strings_is_replaced(self):
-        # Strict UTF-8 would raise UnicodeEncodeError; U+FFFD reaches the core instead.
         for sdk_class in (SyncSdk, AsyncSdk):
             for args, kwargs in [
-                (("https://ws\udcff.zerobus.example", UC), {}),
                 ((HOST, "https://ws\udcff.example"), {}),
                 ((HOST, UC), {"application_name": "my-app\udcff"}),
             ]:
                 with self.subTest(sdk=sdk_class.__module__, args=args, kwargs=kwargs):
                     sdk_class(*args, **kwargs)
+
+    def test_lone_surrogate_host_fails_at_stream_creation(self):
+        host = "https://ws\udcff.zerobus.example"
+        options = StreamConfigurationOptions(recovery=False, create_retries=0)
+        table = TableProperties("catalog.schema.table")
+        sdk = SyncSdk(host, UC)
+        with self.assertRaises(NonRetriableException) as ctx:
+            sdk.create_stream(table_properties=table, options=options, headers_provider=DummyHeaders())
+        self.assertIn("ws\ufffd.zerobus.example", str(ctx.exception))
+
+        async def run():
+            sdk = AsyncSdk(host, UC)
+            with self.assertRaises(NonRetriableException) as ctx:
+                await sdk.create_stream(table_properties=table, options=options, headers_provider=DummyHeaders())
+            self.assertIn("ws\ufffd.zerobus.example", str(ctx.exception))
+
+        asyncio.run(run())
+
+    def test_lone_surrogate_workspace_url_fails_at_token_fetch(self):
+        sdk = SyncSdk(HOST, LOCAL_REFUSED + "\udcff")
+        table = TableProperties("catalog.schema.table")
+        with self.assertRaises(ZerobusException):
+            sdk.create_stream("id", "secret", table, NO_RECOVERY)
+
+        async def run():
+            sdk = AsyncSdk(HOST, LOCAL_REFUSED + "\udcff")
+            with self.assertRaises(ZerobusException):
+                await sdk.create_stream("id", "secret", table, NO_RECOVERY)
+
+        asyncio.run(run())
+
+    def test_table_properties_replaces_each_surrogate(self):
+        properties = TableProperties("c.s.\udcff\ud800\U0001f600", avro_schema="prefix\udcffsuffix")
+        self.assertEqual(properties.table_name, "c.s.\ufffd\ufffd\U0001f600")
+        self.assertEqual(properties.avro_schema, "prefix\ufffdsuffix")
+        self.assertIsNone(TableProperties("c.s.t", avro_schema=None).avro_schema)
+
+        class StringSubclass(str):
+            def encode(self, *args, **kwargs):
+                raise AssertionError("subclass encode must not be called")
+
+        self.assertEqual(TableProperties(StringSubclass("c.s.\udcff")).table_name, "c.s.\ufffd")
+
+    def test_converted_arguments_still_reject_non_strings(self):
+        for call in (
+            lambda: TableProperties(1),
+            lambda: TableProperties("c.s.t", avro_schema=1),
+            lambda: SyncSdk(1, UC),
+            lambda: AsyncSdk(HOST, UC, application_name=1),
+            lambda: core.PersistentStreamSettings(client_id=1),
+        ):
+            with self.subTest(call=call), self.assertRaises(TypeError):
+                call()
+        core.PersistentStreamSettings(client_id=None, client_secret=None, personal_access_token=None)
+
+    def test_lone_surrogates_in_persistent_settings(self):
+        core.PersistentStreamSettings(client_id="id\udcff", client_secret="secret\udcff")
+        core.PersistentStreamSettings(personal_access_token="token\udcff")
+
+    def test_lone_surrogate_in_persistent_resume_id(self):
+        table = TableProperties("catalog.schema.table")
+        settings = core.PersistentStreamSettings(headers_provider=DummyHeaders(), recovery=False, create_retries=0)
+        host = "https://ws\udcff.zerobus.example"
+        sdk = core.sync.ZerobusSdk(host, UC)
+        with self.assertRaises(ZerobusException):
+            sdk.open_persistent_stream(table, settings, "stream\udcff")
+
+        async def run():
+            sdk = core.aio.ZerobusSdk(host, UC)
+            with self.assertRaises(ZerobusException):
+                await sdk.open_persistent_stream(table, settings, "stream\udcff")
+
+        asyncio.run(run())
+
+    def test_lone_surrogates_in_token_fetch_arguments(self):
+        base = [LOCAL_REFUSED, "catalog.schema.table", "id", "secret", "workspace"]
+        for index in range(len(base)):
+            args = base.copy()
+            args[index] += "\udcff"
+            with self.subTest(mode="sync", argument=index), self.assertRaises(ZerobusException):
+                get_token(*args)
+
+        async def run():
+            for index in range(len(base)):
+                args = base.copy()
+                args[index] += "\udcff"
+                with self.subTest(mode="async", argument=index), self.assertRaises(ZerobusException):
+                    await get_token_async(*args)
+
+        asyncio.run(run())
+
+    def test_lone_surrogates_in_stream_credentials(self):
+        table = TableProperties("catalog.schema.table")
+        sdk = SyncSdk(LOCAL_REFUSED, LOCAL_REFUSED)
+        for client_id, secret in (("id\udcff", "secret"), ("id", "secret\udcff")):
+            with self.subTest(mode="sync", client_id=client_id), self.assertRaises(ZerobusException):
+                sdk.create_stream(client_id, secret, table, NO_RECOVERY)
+
+        async def run():
+            sdk = AsyncSdk(LOCAL_REFUSED, LOCAL_REFUSED)
+            for client_id, secret in (("id\udcff", "secret"), ("id", "secret\udcff")):
+                with self.subTest(mode="async", client_id=client_id), self.assertRaises(ZerobusException):
+                    await sdk.create_stream(client_id, secret, table, NO_RECOVERY)
+
+        asyncio.run(run())
+
+    def test_lone_surrogates_in_unary_arguments(self):
+        host = "https://ws\udcff.zerobus.example"
+        inputs = (
+            ("c.s.\udcff", {"headers_provider": DummyHeaders()}),
+            ("c.s.t", {"client_id": "id\udcff", "client_secret": "secret"}),
+            ("c.s.t", {"client_id": "id", "client_secret": "secret\udcff"}),
+            ("c.s.t", {"personal_access_token": "token\udcff"}),
+            ("c.s.t", {"headers_provider": DummyHeaders(), "databricks_client_id": "id\udcff"}),
+        )
+        sdk = core.sync.ZerobusSdk(host, UC)
+        for table, kwargs in inputs:
+            with self.subTest(mode="sync", table=table, kwargs=kwargs), self.assertRaises(ZerobusException):
+                sdk.create_unary_client(table, **kwargs)
+
+        async def run():
+            sdk = core.aio.ZerobusSdk(host, UC)
+            for table, kwargs in inputs:
+                with self.subTest(mode="async", table=table, kwargs=kwargs), self.assertRaises(ZerobusException):
+                    await sdk.create_unary_client(table, **kwargs)
+
+        asyncio.run(run())
+
+    def test_lone_surrogates_in_arrow_arguments(self):
+        sdk = core.sync.ZerobusSdk(HOST, UC)
+        args = ("c.s.\udcff", b"not-ipc", "id\udcff", "secret\udcff")
+        with self.assertRaises(ZerobusException):
+            sdk.create_arrow_stream(*args)
+
+        async def run():
+            sdk = core.aio.ZerobusSdk(HOST, UC)
+            with self.assertRaises(ZerobusException):
+                await sdk.create_arrow_stream(*args)
+
+        asyncio.run(run())
 
     def test_application_name_with_lone_surrogate_and_producer_id(self):
         for sdk_class in (SyncSdk, AsyncSdk):

@@ -6,7 +6,7 @@ use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken, ZerobusErro
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
-use crate::common::map_error;
+use crate::common::{lossy_str, map_error};
 
 /// `(access_token, expires_at_unix_ms)`. The Python layer builds the public
 /// `OAuthToken`; abi3 has no native `datetime` constructor.
@@ -54,11 +54,11 @@ fn block_on_mint<T: Send>(mint: impl Future<Output = ZerobusResult<T>> + Send) -
 #[pyfunction]
 pub fn get_token(
     py: Python<'_>,
-    workspace_url: String,
-    table_name: String,
-    client_id: String,
-    client_secret: String,
-    workspace_id: String,
+    #[pyo3(from_py_with = lossy_str)] workspace_url: String,
+    #[pyo3(from_py_with = lossy_str)] table_name: String,
+    #[pyo3(from_py_with = lossy_str)] client_id: String,
+    #[pyo3(from_py_with = lossy_str)] client_secret: String,
+    #[pyo3(from_py_with = lossy_str)] workspace_id: String,
 ) -> PyResult<RawToken> {
     py.detach(|| {
         block_on_mint(DefaultTokenFactory::get_token_with_expiry(
@@ -78,11 +78,11 @@ pub fn get_token(
 #[pyfunction(name = "get_token")]
 pub fn get_token_async(
     py: Python<'_>,
-    workspace_url: String,
-    table_name: String,
-    client_id: String,
-    client_secret: String,
-    workspace_id: String,
+    #[pyo3(from_py_with = lossy_str)] workspace_url: String,
+    #[pyo3(from_py_with = lossy_str)] table_name: String,
+    #[pyo3(from_py_with = lossy_str)] client_id: String,
+    #[pyo3(from_py_with = lossy_str)] client_secret: String,
+    #[pyo3(from_py_with = lossy_str)] workspace_id: String,
 ) -> PyResult<Bound<'_, PyAny>> {
     future_into_py(py, async move {
         DefaultTokenFactory::get_token_with_expiry(

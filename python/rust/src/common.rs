@@ -10,6 +10,39 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
 };
 
+/// Reads a `str` argument. A lone surrogate (from a `surrogateescape` decode of an
+/// environment variable, for example) becomes U+FFFD, so the core or the server
+/// reports the bad value instead of the binding raising `UnicodeEncodeError`.
+pub(crate) fn lossy_str(obj: &Bound<'_, PyAny>) -> PyResult<String> {
+    let value = obj.cast::<PyString>()?;
+    if let Ok(s) = value.to_cow() {
+        return Ok(s.into_owned());
+    }
+
+    // PyO3's UTF-8 lossy conversion replaces each byte of a surrogate separately.
+    // Decode code points instead so each Python surrogate becomes one U+FFFD.
+    let encoded = obj.py().get_type::<PyString>().getattr("encode")?.call1((
+        value,
+        "utf-32-le",
+        "surrogatepass",
+    ))?;
+    let bytes = encoded.cast::<PyBytes>()?.as_bytes();
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| char::from_u32(u32::from_le_bytes(chunk)).unwrap_or('\u{fffd}'))
+        .collect())
+}
+
+pub(crate) fn lossy_opt_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if obj.is_none() {
+        Ok(None)
+    } else {
+        lossy_str(obj).map(Some)
+    }
+}
+
 /// User-agent prefix emitted by this wrapper SDK. Combined with the wrapper
 /// crate version via `env!("CARGO_PKG_VERSION")` at the call site.
 pub(crate) const SDK_IDENTIFIER_PREFIX: &str = "zerobus-sdk-py";
@@ -86,9 +119,9 @@ impl TableProperties {
     #[new]
     #[pyo3(signature = (table_name, descriptor_proto=None, avro_schema=None))]
     fn new(
-        table_name: String,
+        #[pyo3(from_py_with = lossy_str)] table_name: String,
         descriptor_proto: Option<&Bound<'_, PyAny>>,
-        avro_schema: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] avro_schema: Option<String>,
     ) -> PyResult<Self> {
         let rust_descriptor = if let Some(obj) = descriptor_proto {
             if obj.is_none() {

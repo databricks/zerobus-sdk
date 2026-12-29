@@ -8,11 +8,9 @@
 
 ### Bug Fixes
 
-- `ZerobusSdk` (sync and async) now converts `host`, `unity_catalog_url` and
-  `application_name` lossily: a lone surrogate, for example from an environment
-  variable decoded with `surrogateescape`, becomes U+FFFD instead of raising
-  `UnicodeEncodeError`. Where the SDK rejects the value, it raises its own
-  `NonRetriableException`
+- String arguments such as endpoints, table names, credentials, and stream IDs now
+  replace lone surrogates with U+FFFD instead of raising `UnicodeEncodeError`.
+  Record payloads are unchanged
   ([#1383](https://github.com/databricks/zerobus-sdk/issues/1383)).
 
 ### Documentation
