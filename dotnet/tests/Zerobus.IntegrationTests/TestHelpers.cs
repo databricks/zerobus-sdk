@@ -1,9 +1,12 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Grpc.Core;
 using Grpc.Core.Interceptors;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -151,9 +154,10 @@ public sealed class MockServerFixture : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts a new mock gRPC server on a random available port.
+    /// Starts a new mock gRPC server on a random available port. With <paramref name="tls"/>
+    /// the server listens on HTTPS and <see cref="ServerUrl"/> starts with <c>https://</c>.
     /// </summary>
-    public static async Task<MockServerFixture> StartAsync()
+    public static async Task<MockServerFixture> StartAsync(TlsServerOptions? tls = null)
     {
         var mockServer = new MockZerobusServer();
 
@@ -170,6 +174,18 @@ public sealed class MockServerFixture : IAsyncDisposable
             options.Listen(IPAddress.Loopback, 0, listenOptions =>
             {
                 listenOptions.Protocols = HttpProtocols.Http2;
+                if (tls is not null)
+                {
+                    listenOptions.UseHttps(https =>
+                    {
+                        https.ServerCertificate = tls.ServerCertificate;
+                        if (tls.ClientCa is { } clientCa)
+                        {
+                            https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                            https.ClientCertificateValidation = (cert, _, _) => TestPki.ChainsTo(cert, clientCa);
+                        }
+                    });
+                }
             });
         });
 
@@ -193,6 +209,98 @@ public sealed class MockServerFixture : IAsyncDisposable
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// TLS settings for <see cref="MockServerFixture"/>. A non-null <see cref="ClientCa"/>
+/// makes the server require a client certificate issued by that CA (mTLS).
+/// </summary>
+public sealed record TlsServerOptions(X509Certificate2 ServerCertificate, TestCa? ClientCa = null);
+
+/// <summary>A test certificate authority: its certificate (with key) and the certificate as PEM.</summary>
+public sealed record TestCa(X509Certificate2 Certificate, string Pem);
+
+/// <summary>A test client identity as PEM text.</summary>
+public sealed record TestClientIdentity(string CertificatePem, string PrivateKeyPem);
+
+/// <summary>Generates throwaway certificates for the TLS integration tests.</summary>
+public static class TestPki
+{
+    public static TestCa CreateCa(string name)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var cert = request.CreateSelfSigned(NotBefore, CaNotAfter);
+        return new TestCa(Reimport(cert), cert.ExportCertificatePem());
+    }
+
+    /// <summary>A server certificate signed by <paramref name="ca"/> for the given DNS names and 127.0.0.1.</summary>
+    public static X509Certificate2 CreateServerCertificate(TestCa ca, params string[] dnsNames)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={dnsNames[0]}", key, HashAlgorithmName.SHA256);
+        var san = new SubjectAlternativeNameBuilder();
+        foreach (var name in dnsNames)
+            san.AddDnsName(name);
+        san.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(san.Build());
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.1")], false));
+        using var signed = request.Create(ca.Certificate, NotBefore, NotAfter, NewSerial());
+        using var withKey = signed.CopyWithPrivateKey(key);
+        return Reimport(withKey);
+    }
+
+    /// <summary>A client identity signed by <paramref name="ca"/>.</summary>
+    public static TestClientIdentity CreateClientIdentity(TestCa ca)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=test-client", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid("1.3.6.1.5.5.7.3.2")], false));
+        using var signed = request.Create(ca.Certificate, NotBefore, NotAfter, NewSerial());
+        return new TestClientIdentity(signed.ExportCertificatePem(), key.ExportPkcs8PrivateKeyPem());
+    }
+
+    internal static bool ChainsTo(X509Certificate2? cert, TestCa ca)
+    {
+        if (cert is null)
+            return false;
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(ca.Certificate);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        return chain.Build(cert);
+    }
+
+    private static DateTimeOffset NotBefore => DateTimeOffset.UtcNow.AddDays(-1);
+
+    // Leaves expire before their CA, or Create throws.
+    private static DateTimeOffset NotAfter => DateTimeOffset.UtcNow.AddHours(12);
+
+    private static DateTimeOffset CaNotAfter => DateTimeOffset.UtcNow.AddDays(2);
+
+    private static byte[] NewSerial()
+    {
+        var serial = RandomNumberGenerator.GetBytes(8);
+        serial[0] &= 0x7f;
+        return serial;
+    }
+
+    // An ephemeral key is not usable by Kestrel on every platform; a PFX round trip makes it so.
+    private static X509Certificate2 Reimport(X509Certificate2 cert)
+    {
+        var pfx = cert.Export(X509ContentType.Pfx);
+#if NET9_0_OR_GREATER
+        return X509CertificateLoader.LoadPkcs12(pfx, null);
+#else
+        return new X509Certificate2(pfx);
+#endif
     }
 }
 
