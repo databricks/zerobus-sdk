@@ -65,8 +65,8 @@ const _: () = assert!(size_of::<CIdpToken>() == offset_of!(CIdpToken, reserved0)
 /// tables, and may perform a network call, so it must be thread-safe. It must
 /// not unwind across the FFI boundary.
 ///
-/// Must not be NULL: a create that gets a NULL callback fails with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still calls
+/// A create that takes this callback as an argument fails when it is NULL,
+/// with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
 /// `free_user_data` when it is set.
 pub type IdpTokenSupplierCallback =
     Option<extern "C" fn(user_data: *mut c_void, out: *mut CIdpToken)>;

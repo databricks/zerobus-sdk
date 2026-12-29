@@ -686,11 +686,11 @@ External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 `zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. The token
 callback must not be NULL: a NULL one fails the create with a non-retryable
 `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called when
-set. Its token callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
-buffer size. Write only complete
-fields that fit, and set `struct_size` to the size written, at most the supplied
-size; leaving it unchanged means the full buffer was written. The minimum is the
-end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
+set. The callback fills a zeroed `CIdpToken` output buffer. The SDK sets
+`struct_size` to the buffer size. Write only complete fields that fit, and set
+`struct_size` to the size written, at most the supplied size; leaving it
+unchanged means the full buffer was written. The minimum is the end of
+`is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
 byte within the returned size fails the call. An invalid returned size fails
 with a non-retryable error; cleanup uses only complete fields covered by the
 returned size, capped at the supplied size.

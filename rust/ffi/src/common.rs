@@ -939,8 +939,8 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// create passes the same `user_data`, so calls can overlap; make the callback
 /// safe for concurrent calls.
 ///
-/// Must not be NULL: a create that gets a NULL callback fails with a
-/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and still calls
+/// A create that takes this callback as an argument fails when it is NULL,
+/// with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
 /// `free_user_data` when it is set.
 pub type HeadersProviderCallback =
     Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>;
