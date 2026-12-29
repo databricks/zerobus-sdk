@@ -82,6 +82,23 @@ func ingestUnary(t *testing.T, sdk *zerobus.SDK, table string, a zerobus.Auth) e
 	return err
 }
 
+// An Auth holds no func value directly, so comparing two of them or using one
+// as a map key does not panic.
+func TestFederatedAuthIsComparable(t *testing.T) {
+	supplier := func(context.Context) (string, error) { return "idp-jwt", nil }
+	a := zerobus.Federated(supplier)
+	b := zerobus.Federated(supplier, zerobus.WithClientID("sp"))
+	if a == b {
+		t.Fatal("two Federated calls compare equal")
+	}
+	if a != a {
+		t.Fatal("an Auth does not equal itself")
+	}
+	if seen := map[zerobus.Auth]bool{a: true}; !seen[a] || seen[b] {
+		t.Fatalf("map lookup = (%t, %t), want (true, false)", seen[a], seen[b])
+	}
+}
+
 func TestFederatedExchangeRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name, clientID string
