@@ -122,6 +122,32 @@ class PatAuthNativeTest {
   }
 
   @Test
+  void recreateCancelledBeforeTheOpenAllowsAnotherRecreate() throws Exception {
+    try (CountingSdk countingSdk = new CountingSdk()) {
+      ZerobusJsonStream closed =
+          new ZerobusJsonStream(
+              0,
+              TABLE,
+              StreamConfigurationOptions.builder().setRecovery(false).build(),
+              "",
+              "",
+              null);
+      CompletableFuture<Long> open = new CompletableFuture<>();
+      countingSdk.pendingOpen = open;
+
+      assertTrue(countingSdk.recreateStream(closed).cancel(false));
+      // The stream opens after the cancel, so nothing replays the records.
+      open.complete(1L);
+      countingSdk.pendingOpen = null;
+
+      Throwable cause = causeOf(countingSdk.recreateStream(closed));
+
+      assertEquals("stream open refused", cause.getMessage());
+      assertEquals(2, countingSdk.openCalls);
+    }
+  }
+
+  @Test
   void emptyTokenReachingTheNativeLayerIsNonRetriable() {
     // The builder rejects an empty token, so bypass it to check the native layer's own guard.
     Throwable cause =
@@ -168,6 +194,7 @@ class PatAuthNativeTest {
 
   private static final class CountingSdk extends ZerobusSdk {
     private int openCalls;
+    private CompletableFuture<Long> pendingOpen;
 
     private CountingSdk() throws ZerobusException {
       super("http://127.0.0.1:1", "http://127.0.0.1:1");
@@ -185,8 +212,11 @@ class PatAuthNativeTest {
         Object options,
         int formatCode) {
       openCalls++;
+      if (pendingOpen != null) {
+        return pendingOpen;
+      }
       CompletableFuture<Long> failed = new CompletableFuture<>();
-      failed.completeExceptionally(new AssertionError("unexpected stream open"));
+      failed.completeExceptionally(new AssertionError("stream open refused"));
       return failed;
     }
   }

@@ -23,9 +23,18 @@ final class RecreateGuard {
     return ClaimResult.claimed(activeClaim);
   }
 
-  private synchronized void consume(Claim claim) {
+  private synchronized boolean consume(Claim claim) {
     if (activeClaim == claim && state == State.IN_PROGRESS) {
       state = State.CONSUMED;
+      return true;
+    }
+    return false;
+  }
+
+  private synchronized void abandon(Claim claim) {
+    if (activeClaim == claim && state == State.IN_PROGRESS) {
+      state = State.AVAILABLE;
+      activeClaim = null;
     }
   }
 
@@ -75,8 +84,14 @@ final class RecreateGuard {
       this.guard = guard;
     }
 
-    void consume() {
-      guard.consume(this);
+    /** Returns false if the claim was already freed; the caller must not replay then. */
+    boolean consume() {
+      return guard.consume(this);
+    }
+
+    /** Frees the claim unless a replay has started. */
+    void abandon() {
+      guard.abandon(this);
     }
 
     void release() {
