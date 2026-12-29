@@ -1307,7 +1307,7 @@ class arrow:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed. A close that is in progress counts as closed."""
+            """Whether the stream is closed. Raises RuntimeError while a close in progress holds the stream lock."""
             ...
         @property
         def table_name(self) -> str: ...

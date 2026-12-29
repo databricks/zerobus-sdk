@@ -491,7 +491,8 @@ impl AsyncZerobusArrowStream {
         })
     }
 
-    /// Whether the stream is closed. A close that is in progress counts as closed.
+    /// Whether the stream is closed. Raises RuntimeError while a close in progress
+    /// holds the stream lock.
     #[getter]
     fn is_closed(&self) -> PyResult<bool> {
         match self.inner.try_read() {
