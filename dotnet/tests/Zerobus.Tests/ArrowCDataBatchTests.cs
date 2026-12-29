@@ -117,6 +117,7 @@ public sealed class ArrowCDataBatchTests
             var error = Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidSchema));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data.Contains("Zerobus.CDataBatchUsable"), Is.False);
             Assert.That(GetManagerPointer(manager), Is.EqualTo(IntPtr.Zero));
             Assert.That(ReleaseTracker.ArrayCount, Is.EqualTo(1));
             Assert.That(ReleaseTracker.SchemaCount, Is.EqualTo(1));
@@ -130,22 +131,27 @@ public sealed class ArrowCDataBatchTests
         }
     }
 
-    [Test]
-    public void IngestCDataBatchAsync_ScheduleThrows_ReleasesCStructsOnce()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatchAsync_ScheduleThrows_ReleasesCStructsOnce(bool zerobusError)
     {
         var batch = MakeNativeBatch();
         var manager = GetManager(batch);
         var stream = FakeStream();
         ReleaseTracker.Reset();
         NativeArrowInterop.BeforeCDataAsyncScheduleForTest = ReleaseTracker.Attach;
-        NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new InvalidOperationException("schedule failed");
+        Exception failure = zerobusError
+            ? new ZerobusException("schedule failed", isRetryable: false)
+            : new InvalidOperationException("schedule failed");
+        NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw failure;
 
         try
         {
-            var error = Assert.ThrowsAsync<InvalidOperationException>(
+            var error = Assert.CatchAsync<Exception>(
                 async () => await stream.IngestCDataBatchAsync(batch).WaitAsync(TimeSpan.FromSeconds(10)));
 
-            Assert.That(error!.Message, Is.EqualTo("schedule failed"));
+            Assert.That(error, Is.SameAs(failure));
+            Assert.That(error!.Data.Contains("Zerobus.CDataBatchUsable"), Is.False);
             Assert.That(GetManagerPointer(manager), Is.EqualTo(IntPtr.Zero));
             Assert.That(ReleaseTracker.ArrayCount, Is.EqualTo(1));
             Assert.That(ReleaseTracker.SchemaCount, Is.EqualTo(1));
@@ -172,6 +178,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("default native allocator"));
             Assert.That(GetBufferOwner(batch), Is.SameAs(owner));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -181,7 +188,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_SharedNativeBufferRejectedBeforeExport_BatchRemainsUsable(bool useAsync)
+    public void IngestCDataBatch_SharedNativeBufferRejectedBeforeExport_BatchRemainsUsable(bool useAsync)
     {
         var schema = new Schema.Builder()
             .Field(new Field("first", Int64Type.Default, nullable: false))
@@ -204,6 +211,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("column 1 buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -214,7 +222,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_DecimalScaleMismatch_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_DecimalScaleMismatch_RejectedBeforeExport(bool useAsync)
     {
         // The column is decimal(10, 0) under a decimal(10, 2) field: exporting it would read 42 as 0.42.
         var schema = new Schema.Builder().Field(new Field("amount", new Decimal128Type(10, 2), true)).Build();
@@ -231,6 +239,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("Column 0 ('amount')"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Decimal128Array)batch.Column(0)).GetValue(0), Is.EqualTo(42m));
@@ -240,7 +249,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_ManagedChildBuffer_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_ManagedChildBuffer_RejectedBeforeExport(bool useAsync)
     {
         // The list's own offsets are native and the value child is managed. The walk reaches the
         // child after the parent buffers, so the parent offsets must stay unmoved.
@@ -261,6 +270,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("column 0 child 0 buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((ListArray)batch.Column(0)).Values, Is.InstanceOf<Int64Array>());
@@ -270,7 +280,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_ManagedValidityBuffer_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_ManagedValidityBuffer_RejectedBeforeExport(bool useAsync)
     {
         // The values are native and the null bitmap is managed.
         var schema = new Schema.Builder().Field(new Field("id", Int64Type.Default, nullable: true)).Build();
@@ -289,6 +299,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("column 0 buffer 0"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -298,7 +309,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_SharedDictionaryBuffer_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_SharedDictionaryBuffer_RejectedBeforeExport(bool useAsync)
     {
         // Column 0 claims the buffer first; column 1's dictionary then reuses it.
         var dictionary = new Int64Array.Builder().Append(17).Build();
@@ -322,6 +333,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("column 1 dictionary buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(plain.GetValue(0), Is.EqualTo(17L));
@@ -332,7 +344,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_StreamSchemaMismatch_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_StreamSchemaMismatch_RejectedBeforeExport(bool useAsync)
     {
         // The batch is valid on its own, so only the stream schema check can reject it before export.
         var batchSchema = new Schema.Builder().Field(new Field("other", Int64Type.Default, nullable: false)).Build();
@@ -347,6 +359,7 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("does not match the stream schema"));
             Assert.That(GetManagerPointer(batch), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
@@ -356,7 +369,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task IngestCDataBatch_EmptyBatch_RejectedBeforeExport(bool useAsync)
+    public void IngestCDataBatch_EmptyBatch_RejectedBeforeExport(bool useAsync)
     {
         // A zero-row column still allocates a native buffer, so a move would show in its pointer.
         var values = new Int64Array.Builder().Reserve(4).Build();
@@ -372,10 +385,205 @@ public sealed class ArrowCDataBatchTests
 
             Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
             Assert.That(error.Message, Does.Contain("empty record batch"));
             Assert.That(buffers.Select(buffer => GetManagerPointer(ManagerOf(buffer))), Is.EqualTo(pointers));
         }
         finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ColumnLengthMismatch_RejectedBeforeExport(bool useAsync)
+    {
+        using var batch = new RecordBatch(Schema, [new Int64Array.Builder().Append(17).Build()], 2);
+
+        AssertSizeRejected(batch, "column 0", useAsync);
+        Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ShortValidityBitmap_RejectedBeforeExport(bool useAsync)
+    {
+        var bitmap = new ArrowBuffer.Builder<byte>().Append(0xff).Build();
+        var length = bitmap.Length * 8; // Builders pad native buffers to 64 bytes.
+        var values = new Int64Array.Builder().AppendRange(Enumerable.Repeat(17L, length + 1)).Build();
+        var data = new ArrayData(Int64Type.Default, length, 0, 1, [bitmap, values.Data.Buffers[1]], []);
+        using var batch = new RecordBatch(Schema, [new Int64Array(data)], length);
+
+        AssertSizeRejected(batch, "column 0 buffer 0", useAsync);
+        Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_MissingValidityBitmap_RejectedBeforeExport(bool useAsync)
+    {
+        var values = new Int64Array.Builder().Append(17).Build();
+        var data = new ArrayData(Int64Type.Default, 1, 1, 0, values.Data.Buffers, []);
+        using var batch = new RecordBatch(Schema, [new Int64Array(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 buffer 0", useAsync);
+        Assert.That(((Int64Array)batch.Column(0)).Values[0], Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ShortFixedWidthValues_RejectedBeforeExport(bool useAsync)
+    {
+        var one = new Int64Array.Builder().Append(17).Build();
+        var data = new ArrayData(Int64Type.Default, 100, 0, 0, one.Data.Buffers, []);
+        using var batch = new RecordBatch(Schema, [new Int64Array(data)], 100);
+
+        AssertSizeRejected(batch, "column 0 buffer 1", useAsync);
+        Assert.That(MemoryMarshal.Read<long>(batch.Column(0).Data.Buffers[1].Span), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ShortOffsets_RejectedBeforeExport(bool useAsync)
+    {
+        var text = new StringArray.Builder().Append("a").Build();
+        var offset = text.Data.Buffers[1].Length / sizeof(int) - 1;
+        var data = new ArrayData(StringType.Default, 1, 0, offset, text.Data.Buffers, []);
+        var schema = SchemaOf(new Field("text", StringType.Default, true));
+        using var batch = new RecordBatch(schema, [new StringArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 buffer 1", useAsync);
+        Assert.That(batch.Column(0).Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_LastOffsetBeyondValues_RejectedBeforeExport(bool useAsync)
+    {
+        var text = new StringArray.Builder().Append("a").Build();
+        var offsets = new Int64Array.Builder().Append(0).Append(text.Data.Buffers[2].Length + 1).Build();
+        var data = new ArrayData(LargeStringType.Default, 1, 0, 0,
+            [ArrowBuffer.Empty, offsets.Data.Buffers[1], text.Data.Buffers[2]], []);
+        var schema = SchemaOf(new Field("text", LargeStringType.Default, true));
+        using var batch = new RecordBatch(schema, [new LargeStringArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 buffer 2", useAsync);
+        Assert.That(batch.Column(0).Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ListChildShorterThanLastOffset_RejectedBeforeExport(bool useAsync)
+    {
+        var listType = new ListType(Int64Type.Default);
+        var child = new Int64Array.Builder().Append(17).Build();
+        var offsets = new Int32Array.Builder().Append(0).Append(2).Build();
+        var data = new ArrayData(listType, 1, 0, 0,
+            [ArrowBuffer.Empty, offsets.Data.Buffers[1]], [child.Data]);
+        var schema = SchemaOf(new Field("items", listType, true));
+        using var batch = new RecordBatch(schema, [new ListArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 child 0", useAsync);
+        Assert.That(((Int64Array)((ListArray)batch.Column(0)).Values).GetValue(0), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_OffsetPlusLengthBeyondInt32_RejectedBeforeExport(bool useAsync)
+    {
+        var one = new Int64Array.Builder().Append(17).Build();
+        var data = new ArrayData(Int64Type.Default, 2, 0, int.MaxValue, one.Data.Buffers, []);
+        using var batch = new RecordBatch(Schema, [new Int64Array(data)], 2);
+
+        AssertSizeRejected(batch, "column 0 buffer 1", useAsync);
+        Assert.That(MemoryMarshal.Read<long>(batch.Column(0).Data.Buffers[1].Span), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_NegativeOffset_RejectedBeforeExport(bool useAsync)
+    {
+        var one = new Int64Array.Builder().Append(17).Build();
+        var data = new ArrayData(Int64Type.Default, 1, 0, -1, one.Data.Buffers, []);
+        using var batch = new RecordBatch(Schema, [new Int64Array(data)], 1);
+
+        AssertSizeRejected(batch, "column 0", useAsync);
+        Assert.That(MemoryMarshal.Read<long>(batch.Column(0).Data.Buffers[1].Span), Is.EqualTo(17));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_UnsupportedSizeCheck_RejectedBeforeExport(bool useAsync)
+    {
+        var listType = new ListViewType(Int64Type.Default);
+        var child = new Int64Array.Builder().Append(17).Build();
+        var offsets = new Int32Array.Builder().Append(0).Build();
+        var sizes = new Int32Array.Builder().Append(1).Build();
+        var data = new ArrayData(listType, 1, 0, 0,
+            [ArrowBuffer.Empty, offsets.Data.Buffers[1], sizes.Data.Buffers[1]], [child.Data]);
+        using var batch = new RecordBatch(SchemaOf(new Field("items", listType, true)), [new ListViewArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0", useAsync);
+        Assert.That(((Int64Array)((ListViewArray)batch.Column(0)).Values).GetValue(0), Is.EqualTo(17));
+    }
+
+    private static unsafe void AssertSizeRejected(RecordBatch batch, string path, bool useAsync)
+    {
+        var stream = FakeStream();
+        var manager = GetManager(batch);
+        var pointer = GetManagerPointer(manager);
+#if DEBUG
+        // A missed guard must fail the test, not send the fake stream pointer to native code.
+        NativeArrowInterop.IngestCDataForTest = (IntPtr _, CArrowArray* array, CArrowSchema* schema, ref CResult result) =>
+            throw new AssertionException("Invalid batch reached native ingest.");
+        NativeArrowInterop.BeforeAsyncScheduleForTest = () => throw new AssertionException("Invalid batch reached native ingest.");
+#endif
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.GrpcCode, Is.Null);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(error.Message, Does.Contain(path));
+            Assert.That(GetManagerPointer(manager), Is.EqualTo(pointer));
+        }
+        finally
+        {
+#if DEBUG
+            NativeArrowInterop.IngestCDataForTest = null;
+            NativeArrowInterop.BeforeAsyncScheduleForTest = null;
+#endif
+            DisposeFakeStream(stream);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IngestCDataBatch_ClaimedStream_RejectedBeforeExport(bool useAsync)
+    {
+        using var batch = MakeNativeBatch();
+        var stream = FakeStream();
+        var pointer = GetManagerPointer(batch);
+        stream.ClaimRecreate();
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Data["Zerobus.CDataBatchUsable"], Is.True);
+            Assert.That(GetManagerPointer(batch), Is.EqualTo(pointer));
+            Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
+        }
+        finally
+        {
+            stream.ReleaseRecreate();
+            DisposeFakeStream(stream);
+        }
     }
 
     [Test]
@@ -475,7 +683,7 @@ public sealed class ArrowCDataBatchTests
         var batch = MakeNativeBatch();
         var manager = GetManager(batch);
         ReleaseTracker.Reset();
-        using var export = ArrowCDataExport.Create(batch, streamSchema: null);
+        using var export = ArrowCDataExport.Create(batch, streamSchema: null, out _);
         ReleaseTracker.Attach(export);
         var callerThread = Environment.CurrentManagedThreadId;
 

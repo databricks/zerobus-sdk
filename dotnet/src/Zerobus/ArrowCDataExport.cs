@@ -1,7 +1,9 @@
+using System.Buffers.Binary;
 using System.Reflection;
 using Apache.Arrow;
 using Apache.Arrow.C;
 using Apache.Arrow.Memory;
+using Apache.Arrow.Types;
 
 namespace Databricks.Zerobus;
 
@@ -37,10 +39,10 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     /// Checks the batch before the exporter can move any allocation. First the checks the native
     /// ingest makes after it has taken the buffers: a batch with rows, and the stream schema. Then
     /// the column types (the native import reads each array with the exported schema's type, so a
-    /// mismatch would be read wrong), then every data buffer. Arrow 18's TryAcquire rule is an
-    /// exclusive NativeMemoryManager with a live pointer.
+    /// mismatch would be read wrong), then every data buffer's ownership and size. Arrow 18's
+    /// TryAcquire rule is an exclusive NativeMemoryManager with a live pointer.
     /// </summary>
-    /// <exception cref="ZerobusException">The batch has no rows, its schema differs from the stream schema, a column type differs from its schema field, or a buffer is not exclusively owned (InvalidArgument, non-retryable).</exception>
+    /// <exception cref="ZerobusException">The batch has no rows, its schema differs from the stream schema, a column type or length differs from its schema or batch, or a buffer is not exclusively owned or is too short (InvalidArgument, non-retryable).</exception>
     internal static void ValidateExportable(RecordBatch batch, ArrowStreamSchema? streamSchema)
     {
         if (batch.Length == 0)
@@ -48,6 +50,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             throw new ZerobusException("Cannot ingest an empty record batch (zero rows).",
                 isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
         }
+        if (batch.Length < 0)
+            throw InvalidLayout("record batch", "length must be non-negative");
         streamSchema?.Validate(batch);
         ArrowIpc.ValidateBatchSchema(batch);
         var fields = Fields.Value;
@@ -55,13 +59,16 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         var column = 0;
         foreach (var array in batch.Arrays)
         {
+            if (array.Length != batch.Length)
+                throw InvalidLayout($"column {column}", $"length {array.Length} differs from batch length {batch.Length}");
             ValidateArray(array.Data, $"column {column}", owners, fields);
             column++;
         }
     }
 
-    internal static ArrowCDataExport Create(RecordBatch batch, ArrowStreamSchema? streamSchema)
+    internal static ArrowCDataExport Create(RecordBatch batch, ArrowStreamSchema? streamSchema, out bool exportStarted)
     {
+        exportStarted = false;
         ValidateExportable(batch, streamSchema);
         CArrowArray* array = null;
         CArrowSchema* schema = null;
@@ -70,6 +77,7 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             schema = CArrowSchema.Create();
             array = CArrowArray.Create();
             CArrowSchemaExporter.ExportSchema(batch.Schema, schema);
+            exportStarted = true;
             CArrowArrayExporter.ExportRecordBatch(batch, array);
             return new ArrowCDataExport(array, schema);
         }
@@ -126,6 +134,8 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             }
         }
 
+        ValidateLayout(data, path);
+
         if (data.Children is { } children)
         {
             for (var i = 0; i < children.Length; i++)
@@ -135,6 +145,89 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         if (data.Dictionary is not null)
             ValidateArray(data.Dictionary, $"{path} dictionary", owners, fields);
     }
+
+    // C Data carries no buffer sizes. Check each layout before the native importer derives sizes
+    // from length and offset. Read only the last offset, never scan rows on the ingest path.
+    private static void ValidateLayout(ArrayData data, string path)
+    {
+        if (data.Length < 0 || data.Offset < 0 || data.NullCount < -1 || data.NullCount > data.Length)
+            throw InvalidLayout(path, "length, offset or null count is invalid");
+        var end = (long)data.Offset + data.Length;
+        if (data.DataType is NullType)
+            return;
+        var offsetSize = data.DataType.TypeId switch
+        {
+            ArrowTypeId.LargeBinary or ArrowTypeId.LargeString or ArrowTypeId.LargeList => 8,
+            ArrowTypeId.Binary or ArrowTypeId.String or ArrowTypeId.List or ArrowTypeId.Map => 4,
+            _ => 0,
+        };
+        if (offsetSize == 0 && data.DataType is not (FixedWidthType or StructType or FixedSizeListType))
+            throw InvalidLayout(path, $"type {data.DataType.Name} has no supported C Data size check; use IngestBatch instead");
+
+        RequireBuffer(data, 0, 0, path, "validity bitmap");
+        if (!data.Buffers[0].IsEmpty || data.NullCount > 0)
+            RequireBuffer(data, 0, (end + 7) / 8, path, "validity bitmap");
+
+        try
+        {
+            checked
+            {
+                switch (data.DataType)
+                {
+                    case FixedSizeBinaryType binary:
+                        RequireBuffer(data, 1, end * binary.ByteWidth, path, "fixed-size binary values");
+                        break;
+                    case FixedWidthType fixedWidth:
+                        if (fixedWidth.BitWidth <= 0)
+                            throw InvalidLayout(path, "value bit width must be positive");
+                        RequireBuffer(data, 1, (end * fixedWidth.BitWidth + 7) / 8, path, "fixed-width values");
+                        break;
+                    case StructType:
+                        for (var i = 0; i < data.Children.Length; i++)
+                            RequireChildLength(data, i, end, path);
+                        break;
+                    case FixedSizeListType list:
+                        if (list.ListSize < 0)
+                            throw InvalidLayout(path, "fixed-size list size must be non-negative");
+                        RequireChildLength(data, 0, end * list.ListSize, path);
+                        break;
+                    default:
+                        RequireBuffer(data, 1, (end + 1) * offsetSize, path, "offsets");
+                        var offsets = data.Buffers[1].Span.Slice((int)(end * offsetSize));
+                        long last = offsetSize == 4
+                            ? BinaryPrimitives.ReadInt32LittleEndian(offsets)
+                            : BinaryPrimitives.ReadInt64LittleEndian(offsets);
+                        if (last < 0)
+                            throw InvalidLayout($"{path} buffer 1", "last offset must be non-negative");
+                        if (data.DataType.TypeId is ArrowTypeId.List or ArrowTypeId.LargeList or ArrowTypeId.Map)
+                            RequireChildLength(data, 0, last, path);
+                        else
+                            RequireBuffer(data, 2, last, path, "values for the last offset");
+                        break;
+                }
+            }
+        }
+        catch (OverflowException)
+        {
+            throw InvalidLayout(path, "required buffer size overflows a 64-bit length");
+        }
+    }
+
+    private static void RequireBuffer(ArrayData data, int index, long bytes, string path, string kind)
+    {
+        if (bytes < 0 || index >= data.Buffers.Length || data.Buffers[index].Length < bytes)
+            throw InvalidLayout($"{path} buffer {index}", $"{kind} is missing or too short; requires at least {bytes} bytes");
+    }
+
+    private static void RequireChildLength(ArrayData data, int index, long length, string path)
+    {
+        if (length < 0 || data.Children[index].Length < length)
+            throw InvalidLayout($"{path} child {index}", $"length is too short; requires at least {length} elements");
+    }
+
+    private static ZerobusException InvalidLayout(string path, string reason) =>
+        new($"Arrow C Data export rejected {path}: {reason}.",
+            isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
 
     private static FieldInfo RequiredField(Type type, string name) =>
         type.GetField(name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic)
