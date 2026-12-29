@@ -95,9 +95,9 @@ func wrapErr(op string, err error) error {
 // acknowledgment or flush timeout of the SDK; a Flush or WaitForOffset that
 // Close or SDK.Close ended before its records were acknowledged; a token
 // endpoint failure with HTTP status 408, 429 or 5xx, or a dropped response; and
-// any error that implements IsRetryable() bool and returns true. A cancel or deadline of the
-// caller's own context is permanent, and so is another net.Error, such as a
-// raw syscall.Errno.
+// any error that implements IsRetryable() bool and returns true. A cancel or
+// deadline of the caller's own context is permanent, and so is another
+// net.Error, such as a raw syscall.Errno.
 //
 // Retryable classifies the cause, not the stream. After a flush timeout the
 // stream is still open: call Flush or WaitForOffset again, and do not ingest
