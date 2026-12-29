@@ -8,6 +8,8 @@
 
 ### Bug Fixes
 
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a clear message instead of `PanicException`.
+
 ### Documentation
 
 ### Internal Changes

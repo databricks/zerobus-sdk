@@ -322,8 +322,9 @@ pub(crate) fn build_unary_client(
     options: Option<UnaryClientOptions>,
     auth: UnaryAuthArgs,
 ) -> PyResult<UnaryClient> {
+    crate::runtime::check_not_in_callback()?;
     let (future, idp_holder) = prepare_unary_client(py, sdk, table_name, options, auth)?;
-    let client = py.detach(|| runtime.block_on(future))?;
+    let client = py.detach(|| crate::runtime::block_on(&runtime, future))?;
     Ok(UnaryClient {
         inner: Arc::new(client),
         runtime,
@@ -391,12 +392,15 @@ impl UnaryClient {
         py: Python,
         records: &Bound<'_, PyAny>,
     ) -> PyResult<UnaryIngestResult> {
+        crate::runtime::check_not_in_callback()?;
         // Convert under the GIL; the detached call owns its data.
         let records = extract_record_payloads(records, RecordFormat::Json)?;
         let client = self.inner.clone();
         let runtime = self.runtime.clone();
         py.detach(|| {
-            runtime.block_on(async move { client.ingest_records(records).await.map_err(map_error) })
+            crate::runtime::block_on(&runtime, async move {
+                client.ingest_records(records).await.map_err(map_error)
+            })
         })?;
         Ok(UnaryIngestResult {})
     }
@@ -404,11 +408,14 @@ impl UnaryClient {
     /// Send one record and return once it is durable. For sparse traffic only:
     /// each call waits for the server.
     fn ingest_record(&self, py: Python, record: &Bound<'_, PyAny>) -> PyResult<UnaryIngestResult> {
+        crate::runtime::check_not_in_callback()?;
         let record = extract_record_payload(record, RecordFormat::Json)?;
         let client = self.inner.clone();
         let runtime = self.runtime.clone();
         py.detach(|| {
-            runtime.block_on(async move { client.ingest_record(record).await.map_err(map_error) })
+            crate::runtime::block_on(&runtime, async move {
+                client.ingest_record(record).await.map_err(map_error)
+            })
         })?;
         Ok(UnaryIngestResult {})
     }

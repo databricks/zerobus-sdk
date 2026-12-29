@@ -8,6 +8,7 @@ mod async_wrapper;
 mod auth;
 mod common;
 mod persistent;
+mod runtime;
 mod sync_wrapper;
 mod token;
 mod unary;
