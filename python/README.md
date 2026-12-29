@@ -730,6 +730,7 @@ the original error and keep the stream. `recreate_stream()` re-queues records th
 already accepted; it does not retry a payload that failed to enqueue. Each stream can be
 recreated once, so its records are not replayed twice: a second `recreate_stream()` of the
 same stream raises `NonRetriableException`, so recreate the stream it returned instead.
+`recreate_arrow_stream()` follows the same rule.
 
 ```python
 from zerobus.sdk.shared import ZerobusException

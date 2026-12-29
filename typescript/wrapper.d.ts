@@ -217,6 +217,15 @@ export declare class ZerobusSdk extends SdkBase {
    * @param options - Optional stream configuration, as for `createStream`.
    */
   createStreamWithPersonalAccessToken(tableProperties: TableProperties, token: string, options?: StreamConfigurationOptions | undefined | null): Promise<ZerobusStream>
+  /**
+   * Recreates a failed stream and re-ingests its unacknowledged records.
+   *
+   * Each stream can be recreated once, so its records are not replayed twice: recreate the
+   * returned stream instead. A second recreate of the same stream rejects with
+   * `isRetryable: false`. A recreate that starts while another runs waits for it first. A
+   * recreate whose new stream fails to open or to take the replay can be retried; a failed
+   * replay may already have re-sent records, so a retry can write them twice.
+   */
   recreateStream(stream: ZerobusStream): Promise<ZerobusStream>
   /**
    * Creates a client that ingests JSON records into one table with one unary

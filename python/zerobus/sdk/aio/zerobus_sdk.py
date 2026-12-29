@@ -508,8 +508,12 @@ class ZerobusSdk:
     async def recreate_arrow_stream(self, old_stream: ZerobusArrowStream) -> ZerobusArrowStream:
         """Recreate a closed Arrow stream with the same configuration.
 
-        Each stream can be recreated once, so its records are not replayed twice:
-        recreate the returned stream, not this one again.
+        Each stream can be recreated once, so its batches are not replayed twice:
+        recreate the returned stream, not this one again. If the await is cancelled
+        or times out, the new stream can be lost after the batches were queued on
+        it. The old stream is then used up, and a retry raises NonRetriableException.
+        To recover, ingest the batches from `await old_stream.get_unacked_batches()`
+        into a new stream.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another
@@ -662,7 +666,11 @@ class ZerobusSdk:
         """Recreate a stream from an old stream, preserving the Avro encoder if set.
 
         Each stream can be recreated once, so its records are not replayed twice:
-        recreate the returned stream, not this one again.
+        recreate the returned stream, not this one again. If the await is cancelled
+        or times out, the new stream can be lost after the records were queued on
+        it. The old stream is then used up, and a retry raises NonRetriableException.
+        To recover, ingest the records from `await old_stream.get_unacked_records()`
+        into a new stream.
 
         Raises:
             NonRetriableException: The stream was already recreated, or another

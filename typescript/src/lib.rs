@@ -1670,9 +1670,9 @@ impl ZerobusSdk {
     /// - The stream was already recreated (`isRetryable: false`). A recreate that
     ///   starts while another runs waits for it first. Each stream can be recreated
     ///   once, so its records are not replayed twice; recreate the returned stream
-    ///   instead. A recreate whose new
-    ///   stream fails to open or to take the replay can be retried; a failed replay may
-    ///   already have re-sent records, so a retry can write them twice.
+    ///   instead. A recreate whose new stream fails to open or to take the replay can
+    ///   be retried; a failed replay may already have re-sent records, so a retry can
+    ///   write them twice.
     ///
     /// # Examples
     ///
@@ -2771,7 +2771,9 @@ impl ZerobusSdk {
     /// Each stream can be recreated once, so its batches are not replayed twice. A second
     /// recreate of the same stream rejects with `isRetryable: false`; recreate the
     /// returned stream instead. A recreate that starts while another runs waits for it,
-    /// then rejects the same way if the first one succeeded.
+    /// then rejects the same way if the first one succeeded. A recreate whose new stream
+    /// fails to open or to take the replay can be retried; a failed replay may already
+    /// have re-sent batches, so a retry can write them twice.
     #[napi]
     pub async fn recreate_arrow_stream(
         &self,

@@ -1137,10 +1137,10 @@ This method is the **recommended approach** for recovering from stream failures.
 
 Each stream can be recreated once, so its records are not replayed twice. A second
 recreate of the same stream rejects with `isRetryable: false`; recreate the returned
-stream instead. A recreate that starts while another runs waits for it, then rejects the
-same way if the first one succeeded. A recreate whose new stream
-fails to open or to take the replay can be retried; a failed replay may already have
-re-sent records, so a retry can write them twice.
+stream instead. A recreate that starts while another runs waits for it, then rejects
+the same way if the first one succeeded. A recreate whose new stream fails to open or
+to take the replay can be retried; a failed replay may already have re-sent records, so
+a retry can write them twice.
 
 **Example:**
 ```typescript

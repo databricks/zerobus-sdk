@@ -1148,7 +1148,11 @@ class aio:
             Recreate a closed stream with the same configuration.
 
             Each stream can be recreated once, so its records are not replayed
-            twice: recreate the returned stream, not this one again.
+            twice: recreate the returned stream, not this one again. If the await
+            is cancelled or times out, the new stream can be lost after the records
+            were queued on it. The old stream is then used up, and a retry raises
+            NonRetriableException. To recover, ingest the records from
+            `await old_stream.get_unacked_records()` into a new stream.
 
             Args:
                 old_stream: The closed stream to recreate
