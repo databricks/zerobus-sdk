@@ -134,12 +134,11 @@
   retries it while attempts remain: on the first open up to `CreateRetries`, or
   `RecoveryRetries` with `Recovery` enabled when it is unset; on a reconnect up to
   `RecoveryRetries` with `Recovery` enabled. Other exceptions stay permanent.
-  Migration: a provider
-  that already throws `ZerobusException(isRetryable: true)` was failing the
-  stream at once; it now retries. Throw a non-retryable `ZerobusException` or
-  another exception type to keep the old behavior. When no retry attempts
-  remain, `RawMessage` is `Token fetch failed: Headers provider error:
-  <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+  Migration: a provider that already throws `ZerobusException(isRetryable: true)`
+  was failing the stream at once; it now retries. Throw a non-retryable
+  `ZerobusException` or another exception type to keep the old behavior. When no
+  retry attempts remain, `RawMessage` is `Token fetch failed: Headers provider
+  error: <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
   This needs the matching native library; with an older one the error stays
   permanent.
 - A slow `IHeadersProvider` no longer stalls other streams: the native library now runs
