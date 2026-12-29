@@ -476,6 +476,80 @@ func ffiMirrorStructSizes() map[int32]uintptr {
 	}
 }
 
+// ffiMirrorFieldOffsets returns the field offsets of the C structs mirrored
+// in ffi.go's cgo preamble, keyed by struct name and then field name. The ABI
+// test compares them with zerobus.h, because a size check alone misses two
+// swapped fields of the same size.
+func ffiMirrorFieldOffsets() map[string]map[string]uintptr {
+	var result C.CResult
+	var opts C.CStreamConfigurationOptions
+	var record C.CRecord
+	var records C.CRecordArray
+	var header C.CHeader
+	var headers C.CHeaders
+	var token C.CIdpToken
+	return map[string]map[string]uintptr{
+		"CResult": {
+			"struct_size":   unsafe.Offsetof(result.struct_size),
+			"success":       unsafe.Offsetof(result.success),
+			"error_message": unsafe.Offsetof(result.error_message),
+			"is_retryable":  unsafe.Offsetof(result.is_retryable),
+			"error_code":    unsafe.Offsetof(result.error_code),
+			"grpc_code":     unsafe.Offsetof(result.grpc_code),
+		},
+		"CStreamConfigurationOptions": {
+			"struct_size":                        unsafe.Offsetof(opts.struct_size),
+			"max_inflight_requests":              unsafe.Offsetof(opts.max_inflight_requests),
+			"recovery":                           unsafe.Offsetof(opts.recovery),
+			"recovery_timeout_ms":                unsafe.Offsetof(opts.recovery_timeout_ms),
+			"recovery_backoff_ms":                unsafe.Offsetof(opts.recovery_backoff_ms),
+			"recovery_retries":                   unsafe.Offsetof(opts.recovery_retries),
+			"server_lack_of_ack_timeout_ms":      unsafe.Offsetof(opts.server_lack_of_ack_timeout_ms),
+			"flush_timeout_ms":                   unsafe.Offsetof(opts.flush_timeout_ms),
+			"record_type":                        unsafe.Offsetof(opts.record_type),
+			"stream_paused_max_wait_time_ms":     unsafe.Offsetof(opts.stream_paused_max_wait_time_ms),
+			"has_stream_paused_max_wait_time_ms": unsafe.Offsetof(opts.has_stream_paused_max_wait_time_ms),
+			"callback_max_wait_time_ms":          unsafe.Offsetof(opts.callback_max_wait_time_ms),
+			"has_callback_max_wait_time_ms":      unsafe.Offsetof(opts.has_callback_max_wait_time_ms),
+			"ack_on_ack":                         unsafe.Offsetof(opts.ack_on_ack),
+			"ack_on_error":                       unsafe.Offsetof(opts.ack_on_error),
+			"ack_user_data":                      unsafe.Offsetof(opts.ack_user_data),
+			"has_max_ingest_payload_bytes":       unsafe.Offsetof(opts.has_max_ingest_payload_bytes),
+			"max_ingest_payload_bytes":           unsafe.Offsetof(opts.max_ingest_payload_bytes),
+			"has_offset_id_seed":                 unsafe.Offsetof(opts.has_offset_id_seed),
+			"offset_id_seed":                     unsafe.Offsetof(opts.offset_id_seed),
+			"has_create_retries":                 unsafe.Offsetof(opts.has_create_retries),
+			"create_retries":                     unsafe.Offsetof(opts.create_retries),
+		},
+		"CRecord": {
+			"is_json":  unsafe.Offsetof(record.is_json),
+			"data":     unsafe.Offsetof(record.data),
+			"data_len": unsafe.Offsetof(record.data_len),
+		},
+		"CRecordArray": {
+			"records": unsafe.Offsetof(records.records),
+			"len":     unsafe.Offsetof(records.len),
+		},
+		"CHeader": {
+			"key":   unsafe.Offsetof(header.key),
+			"value": unsafe.Offsetof(header.value),
+		},
+		"CHeaders": {
+			"struct_size":   unsafe.Offsetof(headers.struct_size),
+			"headers":       unsafe.Offsetof(headers.headers),
+			"count":         unsafe.Offsetof(headers.count),
+			"error_message": unsafe.Offsetof(headers.error_message),
+		},
+		"CIdpToken": {
+			"struct_size":   unsafe.Offsetof(token.struct_size),
+			"token":         unsafe.Offsetof(token.token),
+			"error_message": unsafe.Offsetof(token.error_message),
+			"is_retryable":  unsafe.Offsetof(token.is_retryable),
+			"reserved0":     unsafe.Offsetof(token.reserved0),
+		},
+	}
+}
+
 func newCResult() C.CResult {
 	return C.CResult{struct_size: C.uintptr_t(C.sizeof_CResult)}
 }

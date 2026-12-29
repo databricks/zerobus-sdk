@@ -32,6 +32,115 @@ func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
 	}
 }
 
+// headerFieldOffsets lists the field offsets of each mirrored struct in
+// rust/ffi/zerobus.h on 64-bit targets.
+var headerFieldOffsets = map[string]map[string]uintptr{
+	"CResult": {
+		"struct_size": 0, "success": 8, "error_message": 16,
+		"is_retryable": 24, "error_code": 28, "grpc_code": 32,
+	},
+	"CStreamConfigurationOptions": {
+		"struct_size":                        0,
+		"max_inflight_requests":              8,
+		"recovery":                           16,
+		"recovery_timeout_ms":                24,
+		"recovery_backoff_ms":                32,
+		"recovery_retries":                   40,
+		"server_lack_of_ack_timeout_ms":      48,
+		"flush_timeout_ms":                   56,
+		"record_type":                        64,
+		"stream_paused_max_wait_time_ms":     72,
+		"has_stream_paused_max_wait_time_ms": 80,
+		"callback_max_wait_time_ms":          88,
+		"has_callback_max_wait_time_ms":      96,
+		"ack_on_ack":                         104,
+		"ack_on_error":                       112,
+		"ack_user_data":                      120,
+		"has_max_ingest_payload_bytes":       128,
+		"max_ingest_payload_bytes":           136,
+		"has_offset_id_seed":                 144,
+		"offset_id_seed":                     152,
+		"has_create_retries":                 160,
+		"create_retries":                     164,
+	},
+	"CRecord":      {"is_json": 0, "data": 8, "data_len": 16},
+	"CRecordArray": {"records": 0, "len": 8},
+	"CHeader":      {"key": 0, "value": 8},
+	"CHeaders": {
+		"struct_size": 0, "headers": 8, "count": 16, "error_message": 24,
+	},
+	"CIdpToken": {
+		"struct_size": 0, "token": 8, "error_message": 16,
+		"is_retryable": 24, "reserved0": 25,
+	},
+	"CArrowStreamConfigurationOptions": {
+		"struct_size":                        0,
+		"max_inflight_batches":               8,
+		"recovery":                           16,
+		"recovery_timeout_ms":                24,
+		"recovery_backoff_ms":                32,
+		"recovery_retries":                   40,
+		"server_lack_of_ack_timeout_ms":      48,
+		"flush_timeout_ms":                   56,
+		"connection_timeout_ms":              64,
+		"ipc_compression":                    72,
+		"has_stream_paused_max_wait_time_ms": 76,
+		"stream_paused_max_wait_time_ms":     80,
+		"dictionary_handling":                88,
+		"reserved0":                          92,
+		"has_create_retries":                 96,
+		"create_retries":                     100,
+		"stats_callback":                     104,
+		"stats_user_data":                    112,
+	},
+	"CArrowBatchArray": {"batches": 0, "lengths": 8, "count": 16},
+}
+
+// TestFfiFieldOffsetsMatchHeader compares the field offsets of each cgo
+// mirror in ffi.go and arrow_ffi.go with zerobus.h. The size test misses two
+// swapped fields of the same size; this test catches them.
+func TestFfiFieldOffsetsMatchHeader(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("the expected offsets are for 64-bit targets")
+	}
+	for name, tc := range map[string]struct {
+		offsets map[string]map[string]uintptr
+		structs int
+	}{
+		"ffi.go":       {ffiMirrorFieldOffsets(), len(ffiMirrorStructSizes())},
+		"arrow_ffi.go": {ffiArrowMirrorFieldOffsets(), len(ffiArrowMirrorStructSizes())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(tc.offsets) != tc.structs {
+				t.Errorf("offsets cover %d structs, the size check covers %d",
+					len(tc.offsets), tc.structs)
+			}
+			for structName, fields := range tc.offsets {
+				want, ok := headerFieldOffsets[structName]
+				if !ok {
+					t.Errorf("%s: no expected offsets", structName)
+					continue
+				}
+				if len(fields) != len(want) {
+					t.Errorf("%s: mirror lists %d fields, zerobus.h has %d",
+						structName, len(fields), len(want))
+				}
+				for field, wantOffset := range want {
+					got, ok := fields[field]
+					if !ok {
+						t.Errorf("%s.%s: missing from the mirror offsets", structName, field)
+						continue
+					}
+					if got != wantOffset {
+						t.Errorf("%s.%s: cgo mirror offset %d, zerobus.h offset %d",
+							structName, field, got, wantOffset)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestCheckFfiAbiVersionRejectsMismatchedVersion pins the load-time check: a
 // library that reports another ABI version gives a non-retryable error that
 // names both versions; the expected version passes.

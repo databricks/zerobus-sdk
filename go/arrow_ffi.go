@@ -276,6 +276,71 @@ func ffiArrowMirrorStructSizes() map[int32]uintptr {
 	}
 }
 
+// ffiArrowMirrorFieldOffsets returns the field offsets of the C structs
+// mirrored in arrow_ffi.go's cgo preamble, keyed by struct name and then field
+// name. The ABI test compares them with zerobus.h, because a size check alone
+// misses two swapped fields of the same size.
+func ffiArrowMirrorFieldOffsets() map[string]map[string]uintptr {
+	var result C.CResult
+	var header C.CHeader
+	var headers C.CHeaders
+	var token C.CIdpToken
+	var opts C.CArrowStreamConfigurationOptions
+	var batches C.CArrowBatchArray
+	return map[string]map[string]uintptr{
+		"CResult": {
+			"struct_size":   unsafe.Offsetof(result.struct_size),
+			"success":       unsafe.Offsetof(result.success),
+			"error_message": unsafe.Offsetof(result.error_message),
+			"is_retryable":  unsafe.Offsetof(result.is_retryable),
+			"error_code":    unsafe.Offsetof(result.error_code),
+			"grpc_code":     unsafe.Offsetof(result.grpc_code),
+		},
+		"CHeader": {
+			"key":   unsafe.Offsetof(header.key),
+			"value": unsafe.Offsetof(header.value),
+		},
+		"CHeaders": {
+			"struct_size":   unsafe.Offsetof(headers.struct_size),
+			"headers":       unsafe.Offsetof(headers.headers),
+			"count":         unsafe.Offsetof(headers.count),
+			"error_message": unsafe.Offsetof(headers.error_message),
+		},
+		"CIdpToken": {
+			"struct_size":   unsafe.Offsetof(token.struct_size),
+			"token":         unsafe.Offsetof(token.token),
+			"error_message": unsafe.Offsetof(token.error_message),
+			"is_retryable":  unsafe.Offsetof(token.is_retryable),
+			"reserved0":     unsafe.Offsetof(token.reserved0),
+		},
+		"CArrowStreamConfigurationOptions": {
+			"struct_size":                        unsafe.Offsetof(opts.struct_size),
+			"max_inflight_batches":               unsafe.Offsetof(opts.max_inflight_batches),
+			"recovery":                           unsafe.Offsetof(opts.recovery),
+			"recovery_timeout_ms":                unsafe.Offsetof(opts.recovery_timeout_ms),
+			"recovery_backoff_ms":                unsafe.Offsetof(opts.recovery_backoff_ms),
+			"recovery_retries":                   unsafe.Offsetof(opts.recovery_retries),
+			"server_lack_of_ack_timeout_ms":      unsafe.Offsetof(opts.server_lack_of_ack_timeout_ms),
+			"flush_timeout_ms":                   unsafe.Offsetof(opts.flush_timeout_ms),
+			"connection_timeout_ms":              unsafe.Offsetof(opts.connection_timeout_ms),
+			"ipc_compression":                    unsafe.Offsetof(opts.ipc_compression),
+			"has_stream_paused_max_wait_time_ms": unsafe.Offsetof(opts.has_stream_paused_max_wait_time_ms),
+			"stream_paused_max_wait_time_ms":     unsafe.Offsetof(opts.stream_paused_max_wait_time_ms),
+			"dictionary_handling":                unsafe.Offsetof(opts.dictionary_handling),
+			"reserved0":                          unsafe.Offsetof(opts.reserved0),
+			"has_create_retries":                 unsafe.Offsetof(opts.has_create_retries),
+			"create_retries":                     unsafe.Offsetof(opts.create_retries),
+			"stats_callback":                     unsafe.Offsetof(opts.stats_callback),
+			"stats_user_data":                    unsafe.Offsetof(opts.stats_user_data),
+		},
+		"CArrowBatchArray": {
+			"batches": unsafe.Offsetof(batches.batches),
+			"lengths": unsafe.Offsetof(batches.lengths),
+			"count":   unsafe.Offsetof(batches.count),
+		},
+	}
+}
+
 // arrowFfiResult converts a C.CResult (from this translation unit) to a Go error.
 func arrowFfiResult(cres C.CResult) error {
 	if cres.success {
