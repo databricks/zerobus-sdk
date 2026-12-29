@@ -362,6 +362,10 @@ func TestOpenRejectsInvalidHeaders(t *testing.T) {
 			if err == nil {
 				t.Fatal("Open with invalid provider header: got nil error, want rejection")
 			}
+			// Marked so an open that also times out cannot become retryable.
+			if !errors.Is(err, transport.ErrInvalidParams) {
+				t.Fatalf("Open error %v does not match ErrInvalidParams", err)
+			}
 		})
 	}
 }

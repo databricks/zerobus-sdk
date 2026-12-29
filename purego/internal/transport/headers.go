@@ -73,14 +73,14 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		// opaquely, and validating first means a doubled invalid key reports as
 		// invalid rather than misleadingly as a duplicate.
 		if !isUsableAsHeaderKey(k) {
-			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k))
+			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key: %w", p.TableName, strings.TrimSpace(k), ErrInvalidParams)
 		}
 		if !isUsableAsHeaderValue(v) {
-			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k))
+			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters: %w", p.TableName, strings.TrimSpace(k), ErrInvalidParams)
 		}
 		normalized := normalizeHeaderKey(k)
 		if _, exists := seenNormalizedKeys[normalized]; exists {
-			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized)
+			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization: %w", p.TableName, normalized, ErrInvalidParams)
 		}
 		seenNormalizedKeys[normalized] = struct{}{}
 	}
