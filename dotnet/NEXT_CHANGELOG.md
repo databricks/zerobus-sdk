@@ -116,6 +116,7 @@
   `RecreateStream()` now throws the replacement stream's real error instead of a generic
   retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
   Migration: check `IsRetryable` on the thrown error and do not retry a terminal cause.
+  A failed recreate may already have re-sent records, so a retry can send them twice.
 - Ingest after `Close()`/`CloseAsync()` on an open stream (before `Dispose()`) now throws
   a non-retryable `ZerobusException` instead of a retryable one. Ingest on a stream already failed by a
   terminal error now throws that error's real cause with the correct `IsRetryable`, the
@@ -162,6 +163,7 @@
   source's unacknowledged records twice.
   Migration: run one recreate per source at a time, and use the stream it returns;
   the source is disposed on success. Try again only if that recreate failed.
+  A failed recreate may already have re-sent records, so a retry can send them twice.
 - `Close()`, `CloseAsync()`, `Dispose()` and `DisposeAsync()` wait for running async
   native calls before closing. After a canceled flush, close or dispose can take about
   twice `FlushTimeout`, plus close overhead; `Close()` and `Dispose()` block the calling
