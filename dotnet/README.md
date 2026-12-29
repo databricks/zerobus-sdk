@@ -668,6 +668,7 @@ stream.Flush();
 ```
 
 See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
+Run it with `dotnet run -- async` to use an async token supplier.
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
@@ -944,6 +945,7 @@ var custom = StreamAuth.Headers(new CustomHeadersProvider());
 var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
 var account = StreamAuth.Federated(() => GetIdpToken());
 var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
+var accountAsync = StreamAuth.Federated(cancellationToken => GetIdpTokenAsync(cancellationToken));
 ```
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
@@ -962,6 +964,12 @@ A null or empty result, or one with a NUL character, is a non-retryable error. I
 fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
 create or recovery, which may retry it. An exception is retryable unless it is a
 `ZerobusException` with `IsRetryable` false.
+
+The supplier can also return a `Task<string>`. The SDK starts the task with no
+synchronization context and blocks a native thread until it ends. It passes
+`CancellationToken.None`: it cannot cancel the task, so set a timeout on the IdP request.
+A faulted task follows the same rules as an exception, and a null task is a
+non-retryable error.
 
 A headers provider or token supplier must not call the stream it authenticates. A recreate
 or close of that stream can wait for the call to return (deadlock).
