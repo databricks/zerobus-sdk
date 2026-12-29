@@ -175,6 +175,12 @@
 
 ### New Features and Improvements
 
+- Added Beta multiplexed JSON and protobuf streams. A mux sends records over
+  several sub-streams to one table. IDs are opaque and may be negative.
+  The API uses `TableProperties` and `StreamAuth`; async calls and mux ack
+  callbacks are not yet available. `Dispose()` logs a close error through
+  `Trace` instead of throwing it; `Close()` still throws.
+
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
 - Added `ProtoSchema.FetchAsync` and `SchemaFetchOptions` to fetch a table schema from
@@ -557,6 +563,16 @@
 
 ### API Changes
 
+- Added Beta multiplexed stream types: `ZerobusSdk.CreateJsonMultiplexedStream` and
+  `CreateProtoMultiplexedStream`, `MultiplexedStreamOptions`, and
+  `TypedZerobusMultiplexedStream` with `JsonZerobusMultiplexedStream` and
+  `ProtoZerobusMultiplexedStream`. An older native library that lacks a
+  multiplexed export gives a non-retryable `ZerobusException`
+  (`InvalidArgument`) naming the export and the required FFI version. A
+  blocking multiplexed call (a sync create, ingest, wait, flush, close,
+  `GetUnackedRecords` or `Dispose`) from a mux headers provider fails at once
+  with `ZerobusErrorCode.BlockingInAckCallback`; a rejected `Dispose` leaves the
+  stream open. Multiplexed streams report no metrics in this Beta.
 - Added `ZerobusSdk.CreateArrowStream`, `CreateArrowStreamAsync`, and Arrow overloads of
   `RecreateStream` and `RecreateStreamAsync` (Beta), `ArrowTableProperties`,
   `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and

@@ -9,7 +9,6 @@ High-performance .NET SDK for streaming data ingestion into Databricks Delta tab
 
 ## Not supported yet
 
-- Multiplexed streams.
 - Persistent streams.
 - Personal access tokens for Arrow streams. The SDK rejects them.
 - A proxy option in code. Use the environment variables; see [HTTP proxy](#http-proxy).
@@ -69,6 +68,58 @@ stream.Flush();
 
 Change the JSON to match your table. Later snippets use `serverEndpoint`, `workspaceUrl`,
 `tableName`, `clientId` and `clientSecret` for these values.
+
+### Multiplexed streams (Beta)
+
+A multiplexed stream sends records to one table over 1 to 64 sub-streams. Use it
+when one stream limits throughput. This Beta API may change in a minor release.
+
+```csharp
+// Change the JSON to match your table.
+var records = new[] { "{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}" };
+using var stream = sdk.CreateJsonMultiplexedStream(
+    new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4);
+foreach (var record in records)
+    stream.IngestRecord(record);
+stream.Flush();
+```
+
+See [JsonMultiplexed](examples/JsonMultiplexed) for a complete example. For
+protobuf, use `CreateProtoMultiplexedStream` with the descriptor in
+`TableProperties`. Both factories accept OAuth, headers, personal access token,
+and federated `StreamAuth` values. PAT has the same preview and native library
+requirements as ordinary streams.
+
+Each single-record or batch call selects the next sub-stream. A batch stays on
+one sub-stream, so send at least as many batches as sub-streams to spread load.
+Ordering holds within a sub-stream, not across them. Ingest returns an opaque
+`long` message ID that can be negative. Use it only with the same stream; do not
+sort or decode IDs. An empty batch returns `null`. `WaitForMessageId` waits for
+one submission, but a loop followed by `Flush` gives better throughput.
+
+`MultiplexedStreamOptions.Options` supplies stream settings. Its
+`MaxInflightRequests` is the total budget; each sub-stream gets the integer
+quotient by stream count. The budget must be at least the stream count. Ordinary
+stream `AckCallback` is not supported. Mux async methods and mux callbacks are
+not available yet. JSON records containing NUL are rejected. Each open is
+staggered by up to one second; create fails if
+any sub-stream cannot open. A shared headers provider is called serially, and
+its time counts against each sub-stream open timeout. Keep it fast. Do not call
+the authenticated stream from its headers provider. While a multiplexed
+stream's headers provider runs, including after an `await` in it, every blocking
+multiplexed call from it fails at once with a non-retryable `ZerobusException`
+(`BlockingInAckCallback`): the sync creates, ingest, batch ingest,
+`WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and `Dispose`. A rejected `Dispose` leaves the stream open.
+The SDK does not check the ordinary `IAckCallback` methods or a federated token
+supplier, but the same calls block there and must not be made.
+
+A failed sub-stream closes the mux for new ingests. `GetUnackedRecords()` closes
+the mux and returns a snapshot of records not acknowledged. Repeated reads return
+the same records; resend them once on a new stream. Include records from failed
+ingest calls, which were not queued. `Close()` retains the handle for recovery;
+`Dispose()` closes and frees it; it logs a close error through `Trace`
+instead of throwing it, so call `Close()` first to check it. A separate `Flush`
+and `Close` can each wait for their full timeout.
 
 ### Protobuf from a Unity Catalog table
 
@@ -1201,7 +1252,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | An Avro writer schema could not be parsed, or an Arrow schema does not match the table or uses an unsupported feature, such as dictionary columns. | No |
 | `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
-| `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously. | No |
+| `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously, or a blocking multiplexed call (a sync create, ingest, wait, flush, close, `GetUnackedRecords` or `Dispose`) ran from a mux headers provider callback, where it would deadlock the stream. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |
@@ -1546,7 +1597,9 @@ Beta: this API may change in a minor release before it is stable.
 
 The SDK publishes metrics through `System.Diagnostics.Metrics`, on the meter
 `Databricks.Zerobus` (`ZerobusMetrics.MeterName`). The five event counters are reported only
-by Arrow Flight streams. The two gauges and the errors counter cover every stream kind.
+by Arrow Flight streams. The two gauges and the errors counter cover every ordinary and Arrow stream.
+Multiplexed streams report no metrics in this Beta: the native library has no stats
+function for them yet.
 
 An Arrow stream reports event counters only if a listener for the meter is enabled when it
 is created. Enable the listener before you create the stream. An Arrow stream created before

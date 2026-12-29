@@ -11,7 +11,7 @@ namespace Databricks.Zerobus.Native;
 /// Provides safe, managed wrappers around the raw P/Invoke layer.
 /// All methods convert <see cref="CResult"/> errors into <see cref="ZerobusException"/>.
 /// </summary>
-internal static class NativeInterop
+internal static partial class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
     private const string MissingPatFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
@@ -664,6 +664,7 @@ internal static class NativeInterop
     // Test hooks for the StreamAuth creates: a throw right before the native
     // call, and a native size that replaces the queried one.
     internal static Action? BeforeStreamAuthCreateCallForTest;
+    internal static Action? BeforeDefaultConfigCallForTest;
     internal static Action? AfterStreamAuthCreateEntryForTest;
     internal static nuint? StreamAuthSizeOverrideForTest;
 
@@ -911,7 +912,9 @@ internal static class NativeInterop
 
     // Frees its own allocations if it throws. On success the caller frees the
     // strings with FreeStreamAuthStrings and owns UserData until the FFI call.
-    internal static CStreamAuth ToNativeStreamAuth(StreamAuth auth)
+    // Only the multiplexed create passes mux: true, so its headers provider runs
+    // in mux callback scope.
+    internal static CStreamAuth ToNativeStreamAuth(StreamAuth auth, bool mux = false)
     {
         var native = new CStreamAuth { StructSize = StreamAuthSize };
         try
@@ -926,7 +929,7 @@ internal static class NativeInterop
                 case StreamAuth.HeadersProviderAuth headers:
                     // The handle roots the bridge, and with it both delegates,
                     // until the FFI calls FreeUserData.
-                    var bridge = new HeadersProviderBridge(headers.Provider);
+                    var bridge = new HeadersProviderBridge(headers.Provider, mux);
                     native.Kind = CStreamAuthKind.HeadersProvider;
                     native.HeadersCallback = Marshal.GetFunctionPointerForDelegate(bridge.Callback);
                     native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);
@@ -2163,6 +2166,9 @@ internal static class NativeInterop
     /// </summary>
     public static CStreamConfigurationOptions DefaultConfig()
     {
+#if DEBUG
+        BeforeDefaultConfigCallForTest?.Invoke();
+#endif
         var config = new CStreamConfigurationOptions
         {
             StructSize = (nuint)Marshal.SizeOf<CStreamConfigurationOptions>(),

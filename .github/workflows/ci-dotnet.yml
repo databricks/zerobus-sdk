@@ -151,6 +151,10 @@ jobs:
         working-directory: dotnet/examples/JsonSingle
         run: dotnet build
 
+      - name: Test JSON multiplexed example builds
+        working-directory: dotnet/examples/JsonMultiplexed
+        run: dotnet build
+
       - name: Test JSON batch example builds
         working-directory: dotnet/examples/JsonBatch
         run: dotnet build

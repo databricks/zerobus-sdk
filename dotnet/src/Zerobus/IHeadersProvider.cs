@@ -31,6 +31,16 @@ namespace Databricks.Zerobus;
 /// At other times, do not call that stream from
 /// <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>: a close can wait for a
 /// running Flush that is waiting for this call to return.
+/// For a multiplexed stream, do not call that stream from <see cref="GetHeaders"/> or
+/// <see cref="GetHeadersAsync"/> either. The SDK checks this while its headers provider
+/// runs, including after an <c>await</c> in it:
+/// every blocking multiplexed call from it fails at once with a non-retryable
+/// <see cref="ZerobusException"/> (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>) —
+/// the sync creates, ingest, batch ingest, <c>WaitForMessageId</c>, <c>Flush</c>,
+/// <c>Close</c>, <c>GetUnackedRecords</c> and <c>Dispose</c>. A rejected Dispose
+/// leaves the stream open. The SDK does not check these multiplexed calls from the
+/// ordinary <see cref="IAckCallback"/> methods or a federated token supplier, but they
+/// block there and must not be made. Call Close or Flush outside callbacks.
 /// </para>
 /// <para>
 /// Blocking: while <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/> runs, it
