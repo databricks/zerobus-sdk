@@ -19,8 +19,8 @@ func ExampleStream_ingestThenFlush() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(), zerobus.WithJSON())
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithJSON())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -49,8 +49,8 @@ func ExampleStream_ackCallback() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(),
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()),
 		zerobus.WithJSON(),
 		zerobus.WithAckCallback(logAckCallback{}),
 	)
@@ -83,8 +83,8 @@ func ExampleStream_proto() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(), zerobus.WithProto(descriptorProto()))
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithProto(descriptorProto()))
 	if err != nil {
 		log.Fatal(err)
 	}

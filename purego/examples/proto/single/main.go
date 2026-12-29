@@ -58,8 +58,8 @@ func main() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), cfg.TableName,
-		cfg.ClientID, cfg.ClientSecret, zerobus.WithProto(descriptor))
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), cfg.TableName,
+		zerobus.OAuth(cfg.ClientID, cfg.ClientSecret), zerobus.WithProto(descriptor))
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}

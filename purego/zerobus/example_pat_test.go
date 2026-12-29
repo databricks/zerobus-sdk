@@ -12,7 +12,7 @@ import (
 // Authenticate with a Databricks personal access token (Private Preview)
 // instead of OAuth client credentials. The workspace URL is not used. Build
 // with -tags zerobus_pat.
-func ExampleSDK_CreateStreamWithPersonalAccessToken() {
+func ExamplePersonalAccessToken() {
 	sdk, err := zerobus.New(
 		serverEndpoint(),
 		workspaceURL(),
@@ -22,8 +22,8 @@ func ExampleSDK_CreateStreamWithPersonalAccessToken() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
-		"catalog.schema.table", personalAccessToken(), zerobus.WithJSON())
+	stream, err := sdk.CreateStreamWithAuth(context.Background(),
+		"catalog.schema.table", zerobus.PersonalAccessToken(personalAccessToken()), zerobus.WithJSON())
 	if err != nil {
 		log.Fatal(err)
 	}

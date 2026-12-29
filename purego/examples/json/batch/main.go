@@ -56,8 +56,8 @@ func main() {
 
 	// Open stream with async ack callback.
 	obs := &ackObserver{}
-	stream, err := sdk.CreateStream(context.Background(), cfg.TableName,
-		cfg.ClientID, cfg.ClientSecret,
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), cfg.TableName,
+		zerobus.OAuth(cfg.ClientID, cfg.ClientSecret),
 		zerobus.WithJSON(),
 		zerobus.WithAckCallback(obs),
 	)

@@ -24,8 +24,8 @@ if err != nil {
 }
 defer sdk.Close()
 
-stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
-    clientID, clientSecret, zerobus.WithJSON())
+stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
+    zerobus.OAuth(clientID, clientSecret), zerobus.WithJSON())
 if err != nil {
     log.Fatal(err)
 }
@@ -99,13 +99,13 @@ The identifier must contain printable ASCII characters.
 
 ## Authentication
 
-`CreateStream` uses Unity Catalog OAuth client-credentials.
-For custom auth, use `HeadersProvider` with `CreateStreamWithProvider`. A
-`user-agent` value returned by a `HeadersProvider` is not sent:
+Use `OAuth` with `CreateStreamWithAuth` or `NewUnaryClientWithAuth` for Unity
+Catalog OAuth client credentials. For custom auth, wrap a `HeadersProvider` with
+`Headers`. A `user-agent` value returned by a `HeadersProvider` is not sent:
 
 ```go
-stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
-    myProvider, zerobus.WithProto(descriptorProto))
+stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
+    zerobus.Headers(myProvider), zerobus.WithProto(descriptorProto))
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
@@ -115,7 +115,7 @@ and unary clients from one SDK. Caching is enabled by default, with a 5-minute
 refresh buffer, capped at half of the token lifetime. Use
 `WithTokenCacheEnabled` to turn caching off, or `WithTokenRefreshBuffer` to
 change the buffer; zero refreshes only at expiry. These options do not affect
-`CreateStreamWithProvider` or PAT authentication, which manage their own tokens.
+custom headers or PAT authentication, which manage their own tokens.
 A negative refresh buffer makes SDK construction fail with a non-retryable
 error.
 
@@ -140,30 +140,30 @@ go test -tags zerobus_pat ./...
 ```
 
 `-tags` takes a comma-separated list, so add `zerobus_pat` to any tags your
-build already sets. Without the tag, `CreateStreamWithPersonalAccessToken` and
+build already sets. Without the tag, `PersonalAccessToken` and
 `NewPersonalAccessTokenHeadersProvider` do not exist and a call to either fails
 to compile. pkg.go.dev and `go doc` build documentation without custom tags, so
 they don't list these two functions; this section and the doc comments in
 `zerobus/pat.go` describe them.
 
-Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks
-personal access token (PAT). Create the PAT with the `zerobus` API scope in the
-workspace that the Zerobus endpoint belongs to. The SDK sends it as a bearer
-token when it creates or recovers a stream. It does not exchange, cache, or
-refresh the token. Once the token expires or is revoked, creating or recovering
-a stream fails with a non-retryable error (`Retryable(err)` reports `false`).
-The SDK does not retry that failure, not even with the one-shot
-credential-refresh retry available to other streams when their first-open budget
-permits it, because a PAT cannot be refreshed. Only the SDK's own PAT provider
-skips that retry; a provider you implement keeps it, with or without the tag. With
-`WithWaitForReady()`, the rejection at creation is returned by
-`CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
-surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+Use `PersonalAccessToken` with `CreateStreamWithAuth` or
+`NewUnaryClientWithAuth` to authenticate with a Databricks personal access token
+(PAT). Create the PAT with the `zerobus` API scope in the workspace that the
+Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates
+or recovers a stream. It does not exchange, cache, or refresh the token. Once
+the token expires or is revoked, creating or recovering a stream fails with a
+non-retryable error (`Retryable(err)` reports `false`). The SDK does not retry
+that failure, not even with the one-shot credential-refresh retry available to
+other streams when their first-open budget permits it, because a PAT cannot be
+refreshed. Only the SDK's own PAT provider skips that retry; a provider you
+implement keeps it, with or without the tag. With `WithWaitForReady()`, the
+rejection at creation is returned by `CreateStreamWithAuth`; otherwise, and
+during recovery, it surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
 
 ```go
 token := os.Getenv("DATABRICKS_TOKEN")
-stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "catalog.schema.table",
-    token, zerobus.WithJSON(), zerobus.WithWaitForReady())
+stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
+    zerobus.PersonalAccessToken(token), zerobus.WithJSON(), zerobus.WithWaitForReady())
 if err != nil {
     log.Fatal(err)
 }
@@ -174,13 +174,13 @@ An empty or whitespace-only token, or one containing control or non-ASCII
 characters, is rejected before the SDK connects. Validation errors never contain
 the token, and the SDK never adds it to errors or logs. PAT authentication does
 not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
-string when you create only PAT streams. OAuth streams (`CreateStream`) still
+string when you create only PAT streams. OAuth streams still
 need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
 not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
 ingestion, so PAT authentication applies to its proto and JSON streams.
 
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
-`CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
+`Headers` and either creation method; formatting the provider with
 `fmt` redacts the token.
 
 See `examples/json/pat/main.go` for a complete example; run it with
@@ -188,18 +188,17 @@ See `examples/json/pat/main.go` for a complete example; run it with
 
 ## Stream open
 
-By default, stream open is asynchronous: `CreateStream` returns after argument
-validation while first-open runs in the background, and terminal open failures
-surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the creation
-context propagate to the connection and later reconnects, but cancellation and
-deadlines are detached because first-open outlives the call.
+By default, stream open is asynchronous: `CreateStreamWithAuth` returns after
+argument validation while first-open runs in the background, and terminal open
+failures surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the
+creation context propagate to the connection and later reconnects, but
+cancellation and deadlines are detached because first-open outlives the call.
 
-Pass `WithWaitForReady()` to make `CreateStream`,
-`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag), or
-`CreateStreamWithProvider` block until first-open succeeds or fails. In this
-mode, the creation context directly bounds token resolution, handshake, retry
-backoff, and every attempt before success. Cancellation is detached after the
-first successful open, so it does not terminate the live stream.
+Pass `WithWaitForReady()` to make `CreateStreamWithAuth` block until first-open
+succeeds or fails. In this mode, the creation context directly bounds token
+resolution, handshake, retry backoff, and every attempt before success.
+Cancellation is detached after the first successful open, so it does not
+terminate the live stream.
 
 ## OAuth tokens for other clients
 
@@ -284,11 +283,10 @@ if err != nil {
     log.Fatal(err)
 }
 
-stream, err := sdk.CreateStream(
+stream, err := sdk.CreateStreamWithAuth(
     ctx,
     "catalog.schema.table",
-    clientID,
-    clientSecret,
+    zerobus.OAuth(clientID, clientSecret),
     zerobus.WithProto(descriptor),
 )
 if err != nil {
@@ -400,11 +398,11 @@ open (a connection pool growing under server pressure) while keeping reconnects
 for a stream that did open:
 
 ```go
-stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
-    clientID, clientSecret,
+stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
+    zerobus.OAuth(clientID, clientSecret),
     zerobus.WithJSON(),
     zerobus.WithCreateRetries(0), // no first-open retries; reconnects unaffected
-    zerobus.WithWaitForReady(),   // return the first-open result from CreateStream
+    zerobus.WithWaitForReady(),   // return the first-open result from CreateStreamWithAuth
 )
 ```
 
@@ -415,8 +413,8 @@ Both apply even with recovery disabled, so
 `WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
 before its one retry.
 
-Without `WithWaitForReady()`, the first open runs asynchronously and its
-failure is not returned by `CreateStream`. Once the stream has failed, it can
+Without `WithWaitForReady()`, the first open runs asynchronously and its failure
+is not returned by `CreateStreamWithAuth`. Once the stream has failed, it can
 surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
 the ack callback for queued records. A `Flush` with no queued records can
 return before the background open completes.
@@ -444,8 +442,8 @@ the batch is durable. It opens no stream, so there is nothing to flush or close.
   as a batch of one; prefer `IngestRecords`.
 
 ```go
-client, err := sdk.NewUnaryClient("catalog.schema.orders",
-    clientID, clientSecret, zerobus.WithUnaryJSON())
+client, err := sdk.NewUnaryClientWithAuth("catalog.schema.orders",
+    zerobus.OAuth(clientID, clientSecret), zerobus.WithUnaryJSON())
 if err != nil {
     log.Fatal(err)
 }
@@ -456,13 +454,12 @@ if _, err := client.IngestRecords(ctx, batch); err != nil {
 }
 ```
 
-Create the client once per table and reuse it. `NewUnaryClient` sends nothing;
-the connection opens on the first call. For custom auth, use
-`NewUnaryClientWithProvider` with a `HeadersProvider`. `WithUnaryJSON()` is
-required: unary calls support only JSON. A `UnaryClient` is safe for concurrent
-use, and concurrent calls run in parallel. It has no `Close`: `sdk.Close()`
-releases its connection, and later non-empty calls fail with a non-retryable
-error.
+Create the client once per table and reuse it. `NewUnaryClientWithAuth` sends
+nothing; the connection opens on the first call. For custom auth, use `Headers`
+with a `HeadersProvider`. `WithUnaryJSON()` is required: unary calls support
+only JSON. A `UnaryClient` is safe for concurrent use, and concurrent calls run
+in parallel. It has no `Close`: `sdk.Close()` releases its connection, and later
+non-empty calls fail with a non-retryable error.
 
 How a call behaves:
 
