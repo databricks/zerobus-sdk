@@ -475,7 +475,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
     /// it. Batches stored before the failure can be written twice. A C Data ingest
     /// (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that failed after export
-    /// started consumed its batch, so rebuild that batch from your source data.
+    /// started consumed its batch, which was not queued and is not returned here. Rebuild it from
+    /// your source data and send it on the new stream after the replayed batches.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -513,7 +514,8 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
     /// it. Batches that reached the server before the failure can be written twice by the replay. A
     /// C Data ingest (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that
-    /// failed after export started consumed its batch, so rebuild that batch from your source data.
+    /// failed after export started consumed its batch, which was not queued and is not returned here.
+    /// Rebuild it from your source data and send it on the new stream after the replayed batches.
     /// </para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
