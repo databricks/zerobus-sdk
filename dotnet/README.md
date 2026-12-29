@@ -1718,8 +1718,10 @@ dotnet test tests/Zerobus.Tests
 ### Integration Tests
 
 Integration tests exercise the full SDK through the native FFI layer. Most tests start a mock
-gRPC server with `MockServerFixture` on a loopback port. Some tests, such as the Arrow tests,
-start none. They require the Rust toolchain to build the native library:
+gRPC server with `MockServerFixture` on a loopback port. The Arrow tests in
+`ArrowFlightMockIntegrationTests` start a mock Arrow Flight server with `FlightFixture` and
+`MockFlightServer` on a loopback port. A few tests start no server. They require the Rust
+toolchain to build the native library:
 
 ```bash
 dotnet test tests/Zerobus.IntegrationTests
@@ -1774,8 +1776,9 @@ dotnet/
 │   └── Native/                   # P/Invoke layer (internal)
 ├── tests/
 │   ├── Zerobus.Tests/            # Unit tests (NUnit)
-│   └── Zerobus.IntegrationTests/ # Integration tests (NUnit, mock gRPC server)
+│   └── Zerobus.IntegrationTests/ # Integration tests (NUnit, mock gRPC and Arrow Flight servers)
 │       ├── MockZerobusServer.cs  # Mock gRPC service
+│       ├── MockFlightServer.cs   # Arrow Flight mock and FlightFixture
 │       ├── TestHelpers.cs        # Fixtures and response builders
 │       └── Protos/               # Proto definition for gRPC stubs
 └── examples/                     # One project per example
