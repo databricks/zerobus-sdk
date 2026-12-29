@@ -183,8 +183,9 @@
   or a batch whose schema differs from the stream schema is rejected before export and stays usable.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
-  Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
-  `RecreateStream` is not supported for C Data batches yet.
+  `RecreateStream` and `RecreateStreamAsync` replay unacknowledged C Data batches: they copy
+  each one into SDK-owned buffers first, and a copy failure fails with `InvalidArgument`
+  and sends nothing.
 
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,

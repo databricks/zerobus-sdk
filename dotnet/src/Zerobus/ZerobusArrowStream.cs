@@ -464,7 +464,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
     /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, use
-    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native IPC bytes
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native batches
     /// even when an entry cannot be read, or create a new stream and call <see cref="IngestBatch"/> for
     /// each. Use one path, not both, or the batches are sent twice. Then resume at the sync ingest call
     /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw, and resend the batch

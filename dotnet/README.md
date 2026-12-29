@@ -1408,10 +1408,13 @@ the wait only; the batch may still be queued. The limits of `IngestIpcBatchAsync
 call keeps its imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound
 pending calls. Await each group of N ingest tasks, then flush.
 
-`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
-`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
-returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
-both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+`RecreateStream` and `RecreateStreamAsync` also recover a stream that ingested C Data batches.
+They copy each unacknowledged C Data batch into SDK-owned buffers before they send it; IPC batches
+are replayed without a copy. The copy needs memory for the unacknowledged data, and more when batches
+share a dictionary. A copy failure fails with `InvalidArgument` and sends nothing. For manual replay,
+read `GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
+returned byte array to `IngestIpcBatch` on a new stream. Choose one replay path: recreation,
+the IPC results or the `GetUnackedBatches()` results. Using two can duplicate records.
 
 Dispose a stream that ingested C Data batches. Freeing it waits for native shutdown with no timeout,
 and a stream that is only garbage collected can block the finalizer thread for that wait.
