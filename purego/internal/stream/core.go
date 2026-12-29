@@ -1441,6 +1441,10 @@ func (cs *CoreStream[Req, Resp]) receiver(
 	nextPhysical := int64(0)
 	var submitted []SubmittedRange
 	var sending *SubmittedRange
+	// sendFailed records that a Send on this connection failed. The server may
+	// have acknowledged data from that Send, so an ack that the submitted ranges
+	// cannot support is then a consequence of the send failure, not a violation.
+	var sendFailed bool
 	var pendingAckUnits uint64
 	pendingAck := false
 
@@ -1539,6 +1543,10 @@ func (cs *CoreStream[Req, Resp]) receiver(
 		state := ackState(true)
 		resolution, err := resolveAck(resp, legacyOffset, state)
 		if err != nil {
+			if sendFailed {
+				// The send failure drives recovery, which replays the record.
+				return &temporaryError{cause: err}
+			}
 			// An acknowledgment the submitted ranges can't support will not
 			// resolve after a reconnect either: fail the stream.
 			return &invalidAcknowledgment{cause: err}
@@ -1587,6 +1595,9 @@ func (cs *CoreStream[Req, Resp]) receiver(
 				ItemUnitEnd:   event.unitEnd,
 			}
 			return nil
+		}
+		if event.err != nil {
+			sendFailed = true
 		}
 		// rejectSubmission releases the sender and clears the active-send state
 		// before reporting a protocol violation. The completion event has
