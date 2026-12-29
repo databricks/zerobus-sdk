@@ -361,6 +361,11 @@ def get_token(
     """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
     ...
 
+def _extract_record_payloads(payloads: Any, record_format: str, max_ingest_payload_bytes: int) -> int:
+    """TESTING ONLY: converts ``payloads`` as a stream batch call does and returns the
+    record count. Present only in a wheel built with ``--features testing``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================

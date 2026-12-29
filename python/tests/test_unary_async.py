@@ -140,6 +140,22 @@ async def test_record_validation_and_payload_limit_before_send():
         assert endpoint.attempts == 0
 
 
+async def test_ingest_records_stops_an_endless_batch_at_the_limit():
+    pulled = []
+
+    def records():
+        while True:
+            pulled.append(None)
+            yield "{}"
+
+    with RefusingEndpoint() as endpoint:
+        client = await make_client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException, match="13 bytes .* after record 3"):
+            await client.ingest_records(records())
+        assert endpoint.attempts == 0
+    assert len(pulled) == 4
+
+
 async def test_empty_batch():
     with RefusingEndpoint() as endpoint:
         client = await make_client(endpoint.port)

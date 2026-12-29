@@ -330,6 +330,42 @@ def test_ingest_rejects_batch_over_payload_limit_before_sending():
         assert endpoint.attempts == 0
 
 
+def _counting(records):
+    """Yield `records` without end, counting how many the caller pulls."""
+    pulled = []
+
+    def gen():
+        while True:
+            pulled.append(None)
+            yield records
+
+    return gen(), pulled
+
+
+def test_ingest_stops_a_batch_at_the_first_record_over_the_limit():
+    # The body is the records joined into a JSON array: 4, 7, 10, then 13 bytes.
+    records, pulled = _counting("{}")
+    with RefusingEndpoint() as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException) as info:
+            client.ingest_records(records)
+        assert endpoint.attempts == 0
+    assert len(pulled) == 4
+    assert str(info.value) == (
+        "Invalid argument: Ingest payload too large: 13 bytes (the records joined into a "
+        "JSON array) after record 3 exceeds the configured limit of 10 bytes."
+    )
+
+
+def test_ingest_sends_a_batch_exactly_at_the_limit():
+    with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(recovery=False, max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException) as info:
+            client.ingest_records(["{}", "{}", "{}"])
+        assert endpoint.attempts == 1
+    assert "too large" not in str(info.value)
+
+
 def test_ingest_converts_values_like_json_streams():
     with RefusingEndpoint(GRPC_INVALID_ARGUMENT) as endpoint:
         client = _client(endpoint.port, UnaryClientOptions(recovery=False))

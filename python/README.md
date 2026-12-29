@@ -779,6 +779,13 @@ every prior record. In async code, an [`AckCallback`](#ackcallback) tracks durab
 without blocking. Calling `wait_for_offset()` after every record in a tight loop limits
 throughput to one record per round-trip, so save it for confirming a specific record.
 
+A batch call takes a list or any other iterable, including a generator. A batch may hold
+up to 10 MiB minus 64 KiB of encoded records (a persistent stream's
+`max_ingest_payload_bytes`). The call converts the records in order and stops at the
+first record that takes the batch over the limit, so it reads no further from the
+iterable. It then raises `NonRetriableException` and queues nothing. For an unbounded
+source, ingest it in batches under the limit.
+
 `ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks and discard
 enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are
 not a safe durability path. Prefer the offset APIs.

@@ -14,6 +14,7 @@ from zerobus import (
     ZerobusSdk,
 )
 from zerobus import _zerobus_core as core
+from zerobus.sdk.shared.avro import AvroEncoder
 
 
 class _FakeInner:
@@ -140,3 +141,53 @@ class TestNoTls:
             with pytest.raises(ZerobusException):
                 sdk.create_stream(table_properties=_props(), options=options, _no_auth=True)
             assert endpoint.attempts == expected
+
+
+def _counting(record):
+    """Yield `record` without end, counting how many the caller pulls."""
+    pulled = []
+
+    def gen():
+        while True:
+            pulled.append(None)
+            yield record
+
+    return gen(), pulled
+
+
+@pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+class TestBatchPayloadLimit:
+    """A stream batch call stops converting at the first record over the limit."""
+
+    def test_endless_iterable_stops_after_the_first_record_over_the_limit(self):
+        records, pulled = _counting("abcd")
+        with pytest.raises(NonRetriableException) as info:
+            core._extract_record_payloads(records, "json", 10)
+        assert len(pulled) == 3
+        assert str(info.value) == (
+            "Invalid argument: Ingest payload too large: 12 bytes after record 2 "
+            "exceeds the configured limit of 10 bytes."
+        )
+
+    def test_batch_exactly_at_the_limit_is_accepted(self):
+        assert core._extract_record_payloads(["abcde", "fghij"], "json", 10) == 2
+        assert core._extract_record_payloads([b"12345", b"67890"], "proto", 10) == 2
+
+    def test_list_stops_at_the_first_record_over_the_limit(self):
+        with pytest.raises(NonRetriableException, match="11 bytes after record 1 "):
+            core._extract_record_payloads([b"12345", b"123456", object()], "proto", 10)
+
+    def test_serialized_objects_count_their_encoded_size(self):
+        # json.dumps({"a": 1}) is 8 bytes.
+        assert core._extract_record_payloads([{"a": 1}], "json", 8) == 1
+        with pytest.raises(NonRetriableException, match="16 bytes after record 1 "):
+            core._extract_record_payloads([{"a": 1}, {"a": 1}], "json", 8)
+
+    def test_avro_batch_encodes_only_up_to_the_limit(self):
+        records, pulled = _counting(b"abcd")
+        encoded = AvroEncoder("not-json").encode_batch(records)
+        assert pulled == []
+        with pytest.raises(NonRetriableException, match="12 bytes after record 2 "):
+            core._extract_record_payloads(encoded, "avro", 10)
+        assert len(pulled) == 3
+

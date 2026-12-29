@@ -773,6 +773,34 @@ pub(crate) fn extract_record_payloads(
     Ok(out)
 }
 
+/// TESTING ONLY: converts `payloads` as a stream batch call does, with
+/// `max_ingest_payload_bytes` as the limit, and returns the record count. Lets
+/// Python tests check the limit without a server.
+#[cfg(feature = "testing")]
+#[pyfunction]
+pub(crate) fn _extract_record_payloads(
+    payloads: &Bound<'_, PyAny>,
+    record_format: &str,
+    max_ingest_payload_bytes: usize,
+) -> PyResult<usize> {
+    let format = match record_format {
+        "proto" => RecordFormat::Proto,
+        "json" => RecordFormat::Json,
+        "avro" => RecordFormat::Avro,
+        _ => {
+            return Err(PyValueError::new_err(
+                "record_format must be proto, json or avro",
+            ))
+        }
+    };
+    extract_record_payloads(
+        payloads,
+        format,
+        PayloadLimit::Records(max_ingest_payload_bytes),
+    )
+    .map(|records| records.len())
+}
+
 pub(crate) fn encoded_record_to_pybytes(py: Python, record: EncodedRecord) -> PyResult<Py<PyAny>> {
     let bytes = match record {
         EncodedRecord::Proto(bytes) => bytes,

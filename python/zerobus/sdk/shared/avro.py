@@ -39,7 +39,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from io import BytesIO
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterator, Optional
 
 _FASTAVRO_IMPORT_ERROR = (
     "fastavro is required for Avro support. " "Install with: pip install databricks-zerobus-ingest-sdk[avro]"
@@ -118,11 +118,12 @@ class AvroEncoder:
             return bytes(payload)
         return _encode(self._schema(), payload)
 
-    def encode_batch(self, payloads: Any) -> list:
+    def encode_batch(self, payloads: Any) -> Iterator[bytes]:
         # A single record is not a batch; reject it as the Rust batch API does.
         if isinstance(payloads, (str, bytes, bytearray, memoryview, Mapping)):
             raise TypeError("payloads must be a list of records")
-        return [self.encode(p) for p in payloads]
+        # Lazy, so the native call stops encoding at the payload limit.
+        return (self.encode(p) for p in payloads)
 
 
 def make_encoder(schema_json: Optional[str]) -> Optional[AvroEncoder]:
