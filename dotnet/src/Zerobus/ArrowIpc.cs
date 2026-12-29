@@ -63,7 +63,7 @@ internal static class ArrowIpc
         }
     }
 
-    private static void ValidateBatchSchema(RecordBatch batch)
+    internal static void ValidateBatchSchema(RecordBatch batch)
     {
         var fields = batch.Schema.FieldsList;
         if (batch.ColumnCount != fields.Count)

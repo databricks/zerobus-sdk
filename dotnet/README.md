@@ -1250,41 +1250,6 @@ The SDK writes each `RecordBatch` as an Arrow IPC stream and does not keep a ref
 If you already have Arrow IPC bytes, use `IngestIpcBatch`, `IngestIpcBatchAsync` and
 `GetUnackedIpcBatches`, and build `ArrowTableProperties` from the schema-only IPC bytes.
 
-#### Arrow C Data batch ingestion (Beta)
-
-`IngestCDataBatch` and `IngestCDataBatchAsync` pass a `RecordBatch` through Apache.Arrow's C Data
-exporter. Every non-empty buffer must have exclusive ownership from Apache.Arrow's default native
-allocator. Do not share its buffers. The SDK checks all buffers before export. A rejected batch
-remains usable. The check reads Apache.Arrow internals tested with 18.x; if a version does not
-expose them, the call throws `NotSupportedException` without moving any buffers (or the async task
-reports it after a close wait), so use `IngestBatch` instead.
-
-After export starts, the batch is consumed on success and on error. Do not read or reuse it. You may
-dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
-including when the task fails or is canceled. The stream owns its buffers until acknowledgment,
-recovery finalization, or stream disposal. Buffer release can run on an SDK thread, not only on the
-thread that called ingest.
-
-```csharp
-foreach (RecordBatch batch in cDataBatches) // Batches use the stream schema and default native allocator.
-{
-    using (batch)
-    {
-        stream.IngestCDataBatch(batch);
-    }
-}
-stream.Flush();
-```
-
-For async ingest, await each task before calling `FlushAsync`. Cancellation before export starts
-leaves the batch usable. After export starts, cancellation stops the wait only; the batch may still
-be queued.
-
-`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
-`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
-returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
-both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
-
 To recover, close the source first. `Close()` can rethrow the stored failure; catch it so
 recreation can run. `RecreateStream` rejects an open source with a non-retryable
 `InvalidState` error. It reuses the source's table, options and auth, and replays its
@@ -1301,7 +1266,8 @@ replacement.Flush();
 ```
 
 Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
-queued, so `RecreateStream` does not replay it. After a failed `Flush()`, every batch is
+queued, so `RecreateStream` does not replay it. C Data batches are the exception: see
+[Arrow C Data batch ingestion](#arrow-c-data-batch-ingestion-beta). After a failed `Flush()`, every batch is
 already queued, so resend none. Batches that reached the server before the failure can be
 written twice by the replay. A non-retryable error needs a fix to the input or the
 configuration first.
@@ -1320,11 +1286,11 @@ lock wait finish.
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
-- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`
-  or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
+- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` task has completed; a pending task may not be included. Await the
   ingest tasks before you flush.
-- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
-  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
   each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
   the calls.
 - `Dispose` waits for pending operations, closes the stream, then frees it. If the close fails,
@@ -1334,6 +1300,57 @@ lock wait finish.
 - `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
   `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
   unacknowledged rows.
+
+#### Arrow C Data batch ingestion (Beta)
+
+Ingest in a loop, then call `Flush()` once. `IngestCDataBatch` and `IngestCDataBatchAsync` pass a
+`RecordBatch` through Apache.Arrow's C Data exporter.
+
+```csharp
+for (var i = 0; i < 10; i++)
+{
+    using var batch = new RecordBatch.Builder() // Builds a batch that matches the stream schema.
+        .Append("id", false, col => col.Int64(b => b.AppendRange([1L, 2L])))
+        .Build();
+    stream.IngestCDataBatch(batch); // Queues the batch. Do not wait per batch.
+}
+stream.Flush(); // One flush for all queued batches.
+```
+
+Build the batch with Apache.Arrow builders, such as `RecordBatch.Builder` or `Int64Array.Builder`.
+They use the default native allocator, which the SDK requires. Every non-empty buffer must have
+exclusive ownership from that allocator. Do not use managed buffers (for example `new ArrowBuffer`
+over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
+another array. The SDK checks the column types and every buffer before export. A batch that fails
+the check throws, and it stays usable. The ownership check reads Apache.Arrow internals tested with
+18.x; if a version does not expose them, the call throws `NotSupportedException` without moving any
+buffers (or the async task reports it after a close wait), so use `IngestBatch` instead.
+
+When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
+finalization, or stream disposal. Do not read or reuse the batch after the call starts. You may
+dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
+including when the task fails or is canceled. Buffer release can run on an SDK thread, not only on the
+thread that called ingest.
+
+C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
+
+- A `ZerobusException` from the native ingest (for example, a closed or failed stream) consumes
+  the batch. Resume from your source data, not at the failed call.
+- After an `OperationCanceledException`, treat the batch as consumed unless the token was already
+  canceled when you called. A cancel before export leaves the batch usable.
+- A batch that fails the pre-export checks (`InvalidArgument`) or meets a recreate claim
+  (`InvalidState`) stays usable.
+
+For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
+the wait only; the batch may still be queued.
+
+`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
+`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
+returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
+both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+
+Dispose a stream that ingested C Data batches. Freeing it waits for native shutdown with no timeout,
+and a stream that is only garbage collected can block the finalizer thread for that wait.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.

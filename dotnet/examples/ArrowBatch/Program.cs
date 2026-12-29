@@ -67,7 +67,20 @@ for (var i = 0; i < batchCount; i++)
 }
 Console.WriteLine($"Queued {batchCount} batches");
 
-// Flush once for all queued batches.
+// Arrow C Data (Beta): the SDK moves the batch buffers into the native library. Build each batch
+// with the Apache.Arrow builders, which use the default native allocator. Do not use managed or
+// shared buffers. A batch that fails the pre-export check throws and stays usable.
+for (var i = 0; i < batchCount; i++)
+{
+    using var cDataBatch = new RecordBatch.Builder()
+        .Append("id", false, col => col.Int64(b => b.AppendRange([1L, 2L])))
+        .Append("name", true, col => col.String(b => b.Append("a").Append("b")))
+        .Build();
+    stream.IngestCDataBatch(cDataBatch);
+}
+Console.WriteLine($"Queued {batchCount} C Data batches");
+
+// Flush once for all queued batches, IPC and C Data.
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 await stream.FlushAsync(cts.Token);
 Console.WriteLine("Batches successfully acknowledged!");

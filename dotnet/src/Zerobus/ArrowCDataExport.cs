@@ -34,11 +34,15 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     internal CArrowSchema* Schema => _schema;
 
     /// <summary>
-    /// Checks every data buffer before the exporter can move any allocation.
-    /// Arrow 18's TryAcquire rule is an exclusive NativeMemoryManager with a live pointer.
+    /// Checks the batch before the exporter can move any allocation: first the column types
+    /// (the native import reads each array with the exported schema's type, so a mismatch
+    /// would be read wrong), then every data buffer. Arrow 18's TryAcquire rule is an exclusive
+    /// NativeMemoryManager with a live pointer.
     /// </summary>
+    /// <exception cref="ZerobusException">A column type differs from its schema field, or a buffer is not exclusively owned (InvalidArgument, non-retryable).</exception>
     internal static void ValidateExportable(RecordBatch batch)
     {
+        ArrowIpc.ValidateBatchSchema(batch);
         var fields = Fields.Value;
         var owners = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var column = 0;
@@ -109,9 +113,9 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                 (IntPtr)fields.ManagerPointer.GetValue(manager)! == IntPtr.Zero ||
                 !owners.Add(manager))
             {
-                throw new ArgumentException(
+                throw new ZerobusException(
                     $"Arrow C Data export rejected {path} buffer {i}: it is not an exclusively owned, live native Arrow buffer. Build the batch with Apache.Arrow's default native allocator and do not share or reuse its buffers.",
-                    "batch");
+                    isRetryable: false, ZerobusErrorCode.InvalidArgument, grpcCode: null);
             }
         }
 

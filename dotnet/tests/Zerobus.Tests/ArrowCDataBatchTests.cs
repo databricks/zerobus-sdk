@@ -48,6 +48,10 @@ public sealed class ArrowCDataBatchTests
 
     private static IntPtr GetManagerPointer(RecordBatch batch) => GetManagerPointer(GetManager(batch));
 
+    private static NativeMemoryManager ManagerOf(ArrowBuffer buffer) =>
+        (NativeMemoryManager)typeof(ArrowBuffer).GetField("_memoryOwner", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(buffer)!;
+
     private static ZerobusArrowStream FakeStream() => new(new IntPtr(1));
 
     private static void DisposeFakeStream(ZerobusArrowStream stream)
@@ -132,9 +136,11 @@ public sealed class ArrowCDataBatchTests
         var owner = GetBufferOwner(batch);
         try
         {
-            var error = Assert.Throws<ArgumentException>(() => stream.IngestCDataBatch(batch));
+            var error = Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
 
-            Assert.That(error!.Message, Does.Contain("default native allocator"));
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("default native allocator"));
             Assert.That(GetBufferOwner(batch), Is.SameAs(owner));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
         }
@@ -143,7 +149,7 @@ public sealed class ArrowCDataBatchTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public void IngestCDataBatch_SharedNativeBufferRejectedBeforeExport_BatchRemainsUsable(bool useAsync)
+    public async Task IngestCDataBatch_SharedNativeBufferRejectedBeforeExport_BatchRemainsUsable(bool useAsync)
     {
         var schema = new Schema.Builder()
             .Field(new Field("first", Int64Type.Default, nullable: false))
@@ -160,15 +166,106 @@ public sealed class ArrowCDataBatchTests
             Assert.That(pointer, Is.Not.EqualTo(IntPtr.Zero));
             Assert.That(typeof(ArrowBuffer).GetField("_memoryOwner", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(batch.Column(1).Data.Buffers[1]), Is.SameAs(owner));
-            var error = Assert.Throws<ArgumentException>(() =>
-            {
-                if (useAsync) _ = stream.IngestCDataBatchAsync(batch); else stream.IngestCDataBatch(batch);
-            });
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
 
-            Assert.That(error!.Message, Does.Contain("column 1 buffer 1"));
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("column 1 buffer 1"));
             Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
             Assert.That(((Int64Array)batch.Column(0)).GetValue(0), Is.EqualTo(17));
             Assert.That(((Int64Array)batch.Column(1)).GetValue(0), Is.EqualTo(17));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_DecimalScaleMismatch_RejectedBeforeExport(bool useAsync)
+    {
+        // The column is decimal(10, 0) under a decimal(10, 2) field: exporting it would read 42 as 0.42.
+        var schema = new Schema.Builder().Field(new Field("amount", new Decimal128Type(10, 2), true)).Build();
+        var amount = new Decimal128Array.Builder(new Decimal128Type(10, 0)).Append(42m).Build();
+        using var batch = new RecordBatch(schema, [amount], 1);
+        var owner = ManagerOf(batch.Column(0).Data.Buffers[1]);
+        var pointer = GetManagerPointer(owner);
+        var stream = FakeStream();
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("Column 0 ('amount')"));
+            Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
+            Assert.That(((Decimal128Array)batch.Column(0)).GetValue(0), Is.EqualTo(42m));
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_ManagedChildBuffer_RejectedBeforeExport(bool useAsync)
+    {
+        // The list's own offsets are native and the value child is managed. The walk reaches the
+        // child after the parent buffers, so the parent offsets must stay unmoved.
+        var listType = new ListType(Int64Type.Default);
+        var schema = new Schema.Builder().Field(new Field("items", listType, true)).Build();
+        var offsets = new Int32Array.Builder().Append(0).Append(1).Build();
+        var managedChild = MakeManagedBatch().Column(0).Data;
+        var listData = new ArrayData(listType, 1, 0, 0, [ArrowBuffer.Empty, offsets.Data.Buffers[1]], [managedChild]);
+        using var batch = new RecordBatch(schema, [new ListArray(listData)], 1);
+        var owner = ManagerOf(batch.Column(0).Data.Buffers[1]);
+        var pointer = GetManagerPointer(owner);
+        var stream = FakeStream();
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("column 0 child 0 buffer 1"));
+            Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
+            Assert.That(((ListArray)batch.Column(0)).Values, Is.InstanceOf<Int64Array>());
+        }
+        finally { DisposeFakeStream(stream); }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IngestCDataBatch_SharedDictionaryBuffer_RejectedBeforeExport(bool useAsync)
+    {
+        // Column 0 claims the buffer first; column 1's dictionary then reuses it.
+        var dictionary = new Int64Array.Builder().Append(17).Build();
+        var plain = new Int64Array(new ArrayData(Int64Type.Default, 1, 0, 0, dictionary.Data.Buffers, []));
+        var dictionaryType = new DictionaryType(Int32Type.Default, Int64Type.Default, false);
+        var indices = new Int32Array.Builder().Append(0).Build();
+        var encoded = new ArrayData(dictionaryType, 1, 0, 0, indices.Data.Buffers, [], dictionary: dictionary.Data);
+        var schema = new Schema.Builder()
+            .Field(new Field("plain", Int64Type.Default, nullable: false))
+            .Field(new Field("code", dictionaryType, nullable: false))
+            .Build();
+        using var batch = new RecordBatch(schema, [plain, new DictionaryArray(encoded)], 1);
+        var owner = ManagerOf(dictionary.Data.Buffers[1]);
+        var pointer = GetManagerPointer(owner);
+        var stream = FakeStream();
+        try
+        {
+            var error = useAsync
+                ? Assert.ThrowsAsync<ZerobusException>(() => stream.IngestCDataBatchAsync(batch))
+                : Assert.Throws<ZerobusException>(() => stream.IngestCDataBatch(batch));
+
+            Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.IsRetryable, Is.False);
+            Assert.That(error.Message, Does.Contain("column 1 dictionary buffer 1"));
+            Assert.That(GetManagerPointer(owner), Is.EqualTo(pointer));
+            Assert.That(plain.GetValue(0), Is.EqualTo(17L));
+            Assert.That(dictionary.GetValue(0), Is.EqualTo(17L));
         }
         finally { DisposeFakeStream(stream); }
     }
