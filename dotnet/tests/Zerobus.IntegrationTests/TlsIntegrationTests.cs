@@ -107,9 +107,9 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Create_TrustedCa_IngestsAndFlushes()
+    public async Task TlsCaCertificatePem_TrustedCa_IngestsAndFlushes()
     {
-        var ca = TestPki.CreateCa("trusted-ca");
+        using var ca = TestPki.CreateCa("trusted-ca");
         await using var fixture = await StartTlsServerAsync(ca);
         InjectIngestResponses(fixture, "tls_trusted_ca");
         using var sdk = TlsBuilder(fixture)
@@ -125,23 +125,23 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Create_UntrustedCa_Fails()
+    public async Task TlsCaCertificatePem_UntrustedCa_CreateFails()
     {
-        var serverCa = TestPki.CreateCa("server-ca");
-        var otherCa = TestPki.CreateCa("other-ca");
+        using var serverCa = TestPki.CreateCa("server-ca");
+        using var otherCa = TestPki.CreateCa("other-ca");
         await using var fixture = await StartTlsServerAsync(serverCa);
         using var sdk = TlsBuilder(fixture)
             .TlsWithoutNativeRoots()
             .TlsCaCertificatePem(otherCa.Pem)
             .Build();
 
-        AssertCreateFails(sdk, ZerobusErrorCode.CreateStream);
+        AssertHandshakeFails(sdk);
     }
 
     [Test]
-    public async Task Create_MtlsWithClientIdentityPem_Succeeds()
+    public async Task TlsClientIdentityPem_MtlsServer_IngestsAndFlushes()
     {
-        var ca = TestPki.CreateCa("mtls-ca");
+        using var ca = TestPki.CreateCa("mtls-ca");
         var client = TestPki.CreateClientIdentity(ca);
         await using var fixture = await StartTlsServerAsync(ca, requireClientCertificate: true);
         InjectIngestResponses(fixture, "tls_mtls_pem");
@@ -159,9 +159,9 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Create_MtlsWithClientIdentityFiles_Succeeds()
+    public async Task TlsClientIdentityFiles_MtlsServer_IngestsAndFlushes()
     {
-        var ca = TestPki.CreateCa("mtls-files-ca");
+        using var ca = TestPki.CreateCa("mtls-files-ca");
         var client = TestPki.CreateClientIdentity(ca);
         await using var fixture = await StartTlsServerAsync(ca, requireClientCertificate: true);
         InjectIngestResponses(fixture, "tls_mtls_files");
@@ -191,23 +191,24 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Create_MtlsWithoutClientIdentity_Fails()
+    public async Task TlsClientIdentity_MissingOnMtlsServer_CreateFails()
     {
-        var ca = TestPki.CreateCa("mtls-missing-ca");
+        using var ca = TestPki.CreateCa("mtls-missing-ca");
         await using var fixture = await StartTlsServerAsync(ca, requireClientCertificate: true);
         using var sdk = TlsBuilder(fixture)
             .TlsWithoutNativeRoots()
             .TlsCaCertificatePem(ca.Pem)
             .Build();
 
-        AssertCreateFails(sdk, ZerobusErrorCode.CreateStream);
+        AssertHandshakeFails(sdk);
     }
 
     [Test]
-    public async Task Create_MtlsWithUntrustedClientIdentity_Fails()
+    public async Task TlsClientIdentityPem_UntrustedClientCa_CreateFails()
     {
-        var ca = TestPki.CreateCa("mtls-server-ca");
-        var otherClient = TestPki.CreateClientIdentity(TestPki.CreateCa("other-client-ca"));
+        using var ca = TestPki.CreateCa("mtls-server-ca");
+        using var otherClientCa = TestPki.CreateCa("other-client-ca");
+        var otherClient = TestPki.CreateClientIdentity(otherClientCa);
         await using var fixture = await StartTlsServerAsync(ca, requireClientCertificate: true);
         using var sdk = TlsBuilder(fixture)
             .TlsWithoutNativeRoots()
@@ -215,13 +216,13 @@ public class TlsIntegrationTests : IntegrationTestBase
             .TlsClientIdentityPem(otherClient.CertificatePem, otherClient.PrivateKeyPem)
             .Build();
 
-        AssertCreateFails(sdk, ZerobusErrorCode.CreateStream);
+        AssertHandshakeFails(sdk);
     }
 
     [Test]
-    public async Task Create_DomainNameOverride_MatchesServerCertificate()
+    public async Task TlsDomainName_MatchesServerCertificate_IngestsAndFlushes()
     {
-        var ca = TestPki.CreateCa("domain-ca");
+        using var ca = TestPki.CreateCa("domain-ca");
         // No 127.0.0.1 SAN: the connection to 127.0.0.1 verifies only through the override.
         var serverCertificate = TestPki.CreateServerCertificate(ca, "zerobus.test", loopbackIp: false);
         await using var fixture = await MockServerFixture.StartAsync(new TlsServerOptions(serverCertificate));
@@ -240,9 +241,9 @@ public class TlsIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Create_DomainNameOverride_MismatchFails()
+    public async Task TlsDomainName_Mismatch_CreateFails()
     {
-        var ca = TestPki.CreateCa("domain-mismatch-ca");
+        using var ca = TestPki.CreateCa("domain-mismatch-ca");
         await using var fixture = await StartTlsServerAsync(ca);
         using var sdk = TlsBuilder(fixture)
             .TlsWithoutNativeRoots()
@@ -250,7 +251,7 @@ public class TlsIntegrationTests : IntegrationTestBase
             .TlsDomainName("wrong.example")
             .Build();
 
-        AssertCreateFails(sdk, ZerobusErrorCode.CreateStream);
+        AssertHandshakeFails(sdk);
     }
 
     [Test]
@@ -296,14 +297,14 @@ public class TlsIntegrationTests : IntegrationTestBase
             MockResponses.RecordAckResponse(0),
         ]);
 
-    private static void AssertCreateFails(ZerobusSdk sdk, ZerobusErrorCode expected)
+    private static void AssertHandshakeFails(ZerobusSdk sdk)
     {
         var ex = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStream(
             CreateTableProperties(), Auth(), CreateDefaultOptions()));
 
         // The core reports a failed handshake as a retryable CreateStream error, as the FFI TLS
         // tests expect; never an authentication error such as InvalidUcToken.
-        Assert.That(ex!.ErrorCode, Is.EqualTo(expected));
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.CreateStream));
         Assert.That(ex.IsRetryable, Is.True);
     }
 

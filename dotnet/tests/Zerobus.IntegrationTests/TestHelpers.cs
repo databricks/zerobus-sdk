@@ -146,8 +146,11 @@ public sealed class MockServerFixture : IAsyncDisposable
 
     private readonly WebApplication _app;
 
-    private MockServerFixture(MockZerobusServer mockServer, string serverUrl, WebApplication app)
+    private readonly TlsServerOptions? _tls;
+
+    private MockServerFixture(MockZerobusServer mockServer, string serverUrl, WebApplication app, TlsServerOptions? tls)
     {
+        _tls = tls;
         MockServer = mockServer;
         ServerUrl = serverUrl;
         _app = app;
@@ -202,24 +205,30 @@ public sealed class MockServerFixture : IAsyncDisposable
         var serverUrl = addresses.FirstOrDefault()
             ?? throw new InvalidOperationException("No server URL was bound.");
 
-        return new MockServerFixture(mockServer, serverUrl, app);
+        return new MockServerFixture(mockServer, serverUrl, app, tls);
     }
 
     public async ValueTask DisposeAsync()
     {
         await _app.StopAsync();
         await _app.DisposeAsync();
+        // The fixture owns the server certificate; its key can live in a platform key store.
+        _tls?.ServerCertificate.Dispose();
     }
 }
 
 /// <summary>
 /// TLS settings for <see cref="MockServerFixture"/>. A non-null <see cref="ClientCa"/>
-/// makes the server require a client certificate issued by that CA (mTLS).
+/// makes the server require a client certificate issued by that CA (mTLS). The fixture
+/// disposes <see cref="ServerCertificate"/>.
 /// </summary>
 public sealed record TlsServerOptions(X509Certificate2 ServerCertificate, TestCa? ClientCa = null);
 
 /// <summary>A test certificate authority: its certificate (with key) and the certificate as PEM.</summary>
-public sealed record TestCa(X509Certificate2 Certificate, string Pem);
+public sealed record TestCa(X509Certificate2 Certificate, string Pem) : IDisposable
+{
+    public void Dispose() => Certificate.Dispose();
+}
 
 /// <summary>A test client identity as PEM text.</summary>
 public sealed record TestClientIdentity(string CertificatePem, string PrivateKeyPem);
@@ -278,6 +287,7 @@ public static class TestPki
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.Add(ca.Certificate);
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.ApplicationPolicy.Add(new Oid("1.3.6.1.5.5.7.3.2")); // Client authentication.
         return chain.Build(cert);
     }
 
