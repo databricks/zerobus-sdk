@@ -1,10 +1,10 @@
 /**
  * Custom headers provider accepted by `createStream()`.
  *
- * The native adapter invokes `getHeadersCallback` synchronously once during
- * stream creation and stores the returned tuples. Returning a Promise, or
- * passing a class with async `getHeaders()`, is not supported and can terminate
- * the process. Token refresh is not currently wired through this callback.
+ * The native adapter calls `getHeadersCallback` once during stream creation,
+ * awaits it if it returns a Promise, and stores the returned tuples. If it
+ * throws, rejects or returns anything else, `createStream()` rejects. Token
+ * refresh is not currently wired through this callback.
  *
  * With the `pat-auth` Cargo feature, a personal access token (Private Preview) does not
  * need a custom provider: `createStreamWithPersonalAccessToken()` keeps it in the native layer.
@@ -17,7 +17,7 @@ export interface HeadersProvider {
      * - ["authorization", "Bearer <token>"]
      * - ["x-databricks-zerobus-table-name", "<table_name>"]
      */
-    getHeadersCallback: () => Array<[string, string]>;
+    getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>;
 }
 
 /**

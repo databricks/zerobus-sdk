@@ -37,7 +37,7 @@ The native addon compiles to a platform-specific `.node` binary. NAPI-RS generat
 type definitions automatically. The package entry point is `wrapper.js` (not the generated
 `index.js`): it encodes Avro record objects to bytes and forwards stream calls otherwise
 unchanged. For unary clients it also calls a lone `headersProvider` callback once at create and
-passes the native layer a static callback (a throwing or async native callback aborts Node), and
+passes the native layer a static callback (so its errors name the TS properties), and
 its `UnaryClient` methods turn synchronous throws into rejections. Keep both.
 The `avro`, `arrow-flight`, `pat-auth`, and `variant` Cargo features are off by default for a
 from-source `npm run build`, but CI and release builds enable all four (`npm run build:all`).

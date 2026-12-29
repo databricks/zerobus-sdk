@@ -379,6 +379,86 @@ describe('HeadersProvider', () => {
     });
 });
 
+describe('createStream headers callback', () => {
+    const TABLE = 'catalog.schema.table';
+    const headers = (): Array<[string, string]> => [
+        ['authorization', 'Bearer callback-token'],
+        ['x-databricks-zerobus-table-name', TABLE],
+    ];
+
+    // The callback runs before the SDK connects, so no server is needed.
+    function createWith(getHeadersCallback: () => unknown): Promise<unknown> {
+        const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+        return sdk.createStream(
+            { tableName: TABLE }, '', '',
+            { recordType: RecordType.Json, recovery: false },
+            { getHeadersCallback: getHeadersCallback as () => Array<[string, string]> },
+        );
+    }
+
+    const invalidHeaders = /^Headers callback failed: getHeadersCallback must return an array of \[name, value\] string pairs, or a Promise of one$/;
+    const cases: Array<[string, () => unknown, RegExp]> = [
+        ['throws', () => { throw new Error('boom'); }, /^Headers callback failed: Error: boom$/],
+        ['returns a rejected Promise', async () => { throw new Error('no token'); }, /^Headers callback failed: Error: no token$/],
+        ['throws a value with no string form', () => { throw Object.create(null); },
+            /^Headers callback failed: the thrown value cannot be converted to a string$/],
+        ['returns a number', () => 42, invalidHeaders],
+        ['returns pairs of numbers', () => [[1, 2]], invalidHeaders],
+        ['returns a Promise of a number', async () => 42, invalidHeaders],
+    ];
+    for (const [name, callback, message] of cases) {
+        it(`rejects when the callback ${name}`, async () => {
+            await assert.rejects(createWith(callback), { message });
+        });
+    }
+
+    for (const [name, callback] of [
+        ['a sync', headers],
+        ['an async', async () => headers()],
+    ] as const) {
+        it(`sends the headers of ${name} callback`, { timeout: 30_000 }, async () => {
+            const authorizations: Array<string | undefined> = [];
+            const sessions = new Set<http2.ServerHttp2Session>();
+            const zerobus = http2.createServer();
+            zerobus.on('session', (session) => {
+                sessions.add(session);
+                session.on('close', () => sessions.delete(session));
+            });
+            zerobus.on('stream', (stream, requestHeaders) => {
+                authorizations.push(requestHeaders['authorization'] as string | undefined);
+                stream.respond({
+                    ':status': 200,
+                    'content-type': 'application/grpc',
+                    'grpc-status': '14',
+                    'grpc-message': 'fixture unavailable',
+                }, { endStream: true });
+            });
+            const endpoint = await new Promise<string>((resolve) => {
+                zerobus.listen(0, '127.0.0.1', () => {
+                    const address = zerobus.address();
+                    assert.ok(address && typeof address !== 'string');
+                    resolve(`http://127.0.0.1:${address.port}`);
+                });
+            });
+            try {
+                const sdk = new ZerobusSdk(endpoint, 'http://127.0.0.1:1');
+                await assert.rejects(
+                    sdk.createStream(
+                        { tableName: TABLE }, '', '',
+                        { recordType: RecordType.Json, recovery: false },
+                        { getHeadersCallback: callback },
+                    ),
+                    /fixture unavailable/,
+                );
+                assert.deepStrictEqual(authorizations, ['Bearer callback-token']);
+            } finally {
+                for (const session of sessions) session.destroy();
+                await new Promise<void>((resolve) => zerobus.close(() => resolve()));
+            }
+        });
+    }
+});
+
 describe('Descriptor utilities', () => {
     it('should load DescriptorProto from the CommonJS helper', () => {
         const descriptorPath = path.join(os.tmpdir(), `zerobus-descriptor-${process.pid}.pb`);
@@ -2066,7 +2146,7 @@ describe('Unary client', () => {
             assert.match(err.message, /^Headers callback failed: no token$/);
         });
 
-        // The native layer aborts the process on these, so the wrapper must reject first.
+        // The wrapper rejects these first, with a message that names the TS property.
         for (const [kind, callback] of [
             ['a number', 5],
             ['a string', 'x'],
@@ -2104,8 +2184,8 @@ describe('Unary client', () => {
             assert.strictEqual(err.message, 'auth.headersProvider.getHeadersCallback must be a function');
         });
 
-        // A class as the auth object is a function too; without the guard, the
-        // native layer aborts the process on a throwing callback.
+        // A class as the auth object is a function too; its callback must still be
+        // resolved by the wrapper.
         it('rejects a throwing headers callback on a class used as the auth object', async () => {
             class Auth {
                 static headersProvider = {
@@ -2121,7 +2201,7 @@ describe('Unary client', () => {
         });
 
         // TS lets a variable with extra fields pass the auth union; an extra key
-        // must not skip the wrapper checks, or the native layer aborts the process.
+        // must not skip the wrapper checks.
         it('rejects a non-function headers callback next to an extra auth property', async () => {
             const auth = { headersProvider: { getHeadersCallback: 5 }, label: 'prod' };
             const err = await rejectionOf(() =>
@@ -2212,7 +2292,7 @@ describe('Unary client', () => {
         it('passes a copy of the validated headers to the native layer', async () => {
             // A value that changes after its first read stands for a caller that
             // changes its array after validation; a getter makes that deterministic.
-            // Without the copy, the native layer would read 42 and abort the process.
+            // Without the copy, the native layer would read 42.
             let reads = 0;
             const authorization = ['authorization', ''];
             Object.defineProperty(authorization, 1, {

@@ -84,9 +84,9 @@ class UnaryClient {
   async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
 }
 
-// Calls a unary headers callback once and checks its result. In the native layer
-// a callback that throws, returns a Promise or returns other values aborts the
-// process, so the native side only gets a callback that returns these headers.
+// Calls a unary headers callback once and checks its result, so its errors name
+// the TS property and the native side only gets a callback that returns these
+// headers.
 async function resolveUnaryHeaders(provider) {
   let headers;
   try {
@@ -172,7 +172,7 @@ class ZerobusSdk {
       // Any lone provider is resolved, not only a plain object: a class with a
       // static getHeadersCallback is a function, and it must reach the guard too.
       if (provider != null && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
-        // The native layer aborts the process on a callback that is not a function.
+        // The error names the TS property.
         if (typeof provider.getHeadersCallback !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');
         }

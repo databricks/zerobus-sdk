@@ -862,6 +862,8 @@ const stream = await sdk.createStream(
 );
 ```
 
+The callback runs once, when the stream is created, and may be async. If it throws, rejects, or returns anything other than `[name, value]` string pairs, `createStream()` rejects with `Headers callback failed: ...`.
+
 **Required headers:**
 - `authorization` - Bearer token or other auth header
 - `x-databricks-zerobus-table-name` - The fully qualified table name

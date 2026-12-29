@@ -45,8 +45,15 @@
   `createStream`, `createStreamWithPersonalAccessToken`, and `createArrowStream`, and to
   the matching `recreate*` calls.
 
+- `createStream()` now accepts an async `getHeadersCallback`: a returned Promise is
+  awaited, and its headers are used.
+
 ### Bug Fixes
 
+- A `getHeadersCallback` passed to `createStream()` that throws, returns a Promise,
+  or returns a value other than `[name, value]` string pairs no longer ends the Node
+  process. If the callback throws, rejects, or returns a wrong value,
+  `createStream()` now rejects with `Headers callback failed: ...`.
 - `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
