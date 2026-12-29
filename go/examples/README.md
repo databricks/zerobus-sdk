@@ -203,11 +203,12 @@ Ingestion errors from the background task are silently ignored.
 Nothing reports when the background task has queued the record. `Flush()` and `Close()` cover only records that are already queued, so they can return before a nowait record is queued and then do not cover it. When records must be durable, call `IngestRecordOffset` or `IngestRecordsOffset` in a loop, then call `Flush()` once, as shown above.
 
 ```go
+// Only argument-validation errors (nil stream, wrong type) are returned here.
+// A nil error does not mean the record is durable: it can still be lost.
+
 // Single record
 err := stream.IngestRecordNowait(`{"device_name": "sensor-001", "temp": 20, "humidity": 60}`)
 if err != nil {
-    // Only argument-validation errors (nil stream, wrong type) are returned here;
-    // the record can still be lost.
     log.Fatal(err)
 }
 

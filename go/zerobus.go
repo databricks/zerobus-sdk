@@ -686,7 +686,8 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //
 // Returns an error only for argument validation failures (e.g. nil stream, invalid payload type).
 //
-// Note: The stream must remain open until all background tasks have completed.
+// If the stream closes before the background task queues the record, the record
+// is dropped and nothing reports it.
 //
 // Example:
 //
@@ -731,7 +732,8 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 // All records in the batch must be of the same type.
 // Returns an error only for argument validation failures (nil stream, mixed types, invalid payload type).
 //
-// Note: The stream must remain open until all background tasks have completed.
+// If the stream closes before the background task queues the batch, the batch is
+// dropped and nothing reports it.
 //
 // Example:
 //
@@ -951,7 +953,7 @@ func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
 	return records, err
 }
 
-// Flush blocks until all pending records have been acknowledged by the server.
+// Flush blocks until all queued records have been acknowledged by the server.
 // This ensures durability guarantees before proceeding.
 //
 // This is the idiomatic way to confirm durability for high-throughput ingestion:
@@ -987,8 +989,8 @@ func (st *ZerobusStream) Flush() error {
 	return err
 }
 
-// Close gracefully closes the stream after flushing all pending records.
-// This method ensures all records are durably stored before closing the connection.
+// Close gracefully closes the stream after flushing all queued records.
+// It waits until every record already queued is durably stored before closing the connection.
 // Like Flush(), it can miss a record from IngestRecordNowait() or IngestRecordsNowait()
 // that its background task has not queued yet.
 //
