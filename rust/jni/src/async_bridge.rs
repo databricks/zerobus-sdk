@@ -6,7 +6,7 @@
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{
     create_exception_from_error, create_non_retriable_exception, create_zerobus_exception,
-    panic_message,
+    panic_message, take_java_exception,
 };
 use crate::runtime::{get_jvm, spawn};
 use databricks_zerobus_ingest_sdk::ZerobusError;
@@ -70,6 +70,64 @@ async fn run_catching_panic<T>(
     }
 }
 
+/// Local references one future completion creates: the result or exception,
+/// its message, and what a failed exception build leaves.
+const COMPLETION_LOCAL_FRAME_CAPACITY: i32 = 16;
+
+/// Runs `complete` inside a local frame that frees its local references.
+///
+/// Futures complete on daemon-attached pool threads that never return to Java,
+/// so without a frame every local reference made here (the boxed result, an
+/// exception and its message) would stay alive until the thread exits.
+fn in_local_frame(env: &mut JNIEnv, complete: impl FnOnce(&mut JNIEnv)) {
+    let mut complete = Some(complete);
+    let result = env.with_local_frame(
+        COMPLETION_LOCAL_FRAME_CAPACITY,
+        |env| -> jni::errors::Result<()> {
+            if let Some(complete) = complete.take() {
+                complete(env);
+            }
+            Ok(())
+        },
+    );
+    if let Err(error) = result {
+        // Pushing a frame fails only when the JVM is out of memory, which also throws.
+        let _ = env.exception_clear();
+        tracing::error!("Failed to push a local frame to complete a future: {error}");
+        // Complete the future anyway, or its caller waits forever.
+        if let Some(complete) = complete.take() {
+            complete(env);
+        }
+    }
+}
+
+/// Completes `future` after building its exception failed.
+///
+/// The build fails only with a Java exception pending, such as an
+/// `OutOfMemoryError`. That exception is taken off the thread, so the pool
+/// thread stays usable, and it completes the future.
+fn complete_with_pending_exception<'local>(
+    env: &mut JNIEnv<'local>,
+    future: &JObject<'local>,
+    message: &str,
+) {
+    match take_java_exception(env) {
+        Some(pending) => {
+            if let Err(e) = complete_future_exceptionally(env, future, pending.throwable.into()) {
+                tracing::error!("Failed to complete future exceptionally: {}", e);
+            }
+        }
+        None => {
+            // Last resort: complete with null to avoid hanging the future
+            tracing::error!(
+                "Failed to create exception for error: {}. Completing future with null.",
+                message
+            );
+            let _ = complete_future_void(env, future);
+        }
+    }
+}
+
 /// Completes `future` exceptionally for `failure`: a panic becomes a
 /// `NonRetriableException`, an error the exception for its class.
 fn complete_failure<'local>(env: &mut JNIEnv<'local>, future: &JObject<'local>, failure: Failure) {
@@ -84,16 +142,11 @@ fn complete_failure<'local>(env: &mut JNIEnv<'local>, future: &JObject<'local>, 
             }
         }
         None => {
-            // Last resort: complete with null to avoid hanging the future
             let message = match &failure {
                 Failure::Error(error) => error.to_string(),
                 Failure::Panic(message) => message.clone(),
             };
-            tracing::error!(
-                "Failed to create exception for error: {}. Completing future with null.",
-                message
-            );
-            let _ = complete_future_void(env, future);
+            complete_with_pending_exception(env, future, &message);
         }
     }
 }
@@ -155,6 +208,9 @@ pub fn complete_future_exceptionally<'local>(
 /// to ensure that any Java callbacks (like `thenApply`) can safely call back into
 /// JNI methods that use `block_on`.
 ///
+/// A panic in `async_fn` completes the future with a `NonRetriableException`.
+/// `label` names the operation in the log line of that panic.
+///
 /// # Type Parameters
 ///
 /// * `F` - The future type that produces the result
@@ -188,30 +244,42 @@ pub(crate) fn spawn_and_complete<F, T, C>(
 
             let future = future_ref.as_obj();
 
-            match result {
+            in_local_frame(&mut env, |env| match result {
                 Ok(value) => {
                     let handle_value = convert_result(value);
                     // Box as Java Long using cached class reference
                     let long_class = as_jclass(&get_class_cache().long_class);
                     match env.new_object(long_class, "(J)V", &[JValue::Long(handle_value)]) {
                         Ok(java_value) => {
-                            if let Err(e) = complete_future(&mut env, future, java_value) {
+                            if let Err(e) = complete_future(env, future, java_value) {
                                 tracing::error!("Failed to complete future: {}", e);
                             }
                         }
                         Err(e) => {
                             tracing::error!("Failed to create Long object: {}", e);
-                            if let Some(exc) = create_zerobus_exception(&mut env, &e.to_string()) {
-                                let _ = complete_future_exceptionally(&mut env, future, exc.into());
+                            // The failed allocation left its exception pending; take it first.
+                            if let Some(pending) = take_java_exception(env) {
+                                if let Err(e) = complete_future_exceptionally(
+                                    env,
+                                    future,
+                                    pending.throwable.into(),
+                                ) {
+                                    tracing::error!(
+                                        "Failed to complete future exceptionally: {}",
+                                        e
+                                    );
+                                }
+                            } else if let Some(exc) = create_zerobus_exception(env, &e.to_string())
+                            {
+                                let _ = complete_future_exceptionally(env, future, exc.into());
                             } else {
-                                // Last resort: complete with null to avoid hanging the future
-                                let _ = complete_future_void(&mut env, future);
+                                complete_with_pending_exception(env, future, &e.to_string());
                             }
                         }
                     }
                 }
-                Err(failure) => complete_failure(&mut env, future, failure),
-            }
+                Err(failure) => complete_failure(env, future, failure),
+            });
         });
         if let Err(e) = handle.await {
             tracing::error!("Blocking task panicked: {}", e);
@@ -225,6 +293,9 @@ pub(crate) fn spawn_and_complete<F, T, C>(
 ///
 /// The future is completed on Tokio's blocking thread pool (via `spawn_blocking`)
 /// to ensure that any Java callbacks can safely call back into JNI methods.
+///
+/// A panic in `async_fn` completes the future with a `NonRetriableException`.
+/// `label` names the operation in the log line of that panic.
 pub(crate) fn spawn_and_complete_void<F>(label: TaskLabel, future_ref: GlobalRef, async_fn: F)
 where
     F: Future<Output = Result<(), ZerobusError>> + Send + 'static,
@@ -247,14 +318,14 @@ where
 
             let future = future_ref.as_obj();
 
-            match result {
+            in_local_frame(&mut env, |env| match result {
                 Ok(()) => {
-                    if let Err(e) = complete_future_void(&mut env, future) {
+                    if let Err(e) = complete_future_void(env, future) {
                         tracing::error!("Failed to complete future: {}", e);
                     }
                 }
-                Err(failure) => complete_failure(&mut env, future, failure),
-            }
+                Err(failure) => complete_failure(env, future, failure),
+            });
         });
         if let Err(e) = handle.await {
             tracing::error!("Blocking task panicked: {}", e);

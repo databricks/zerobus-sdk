@@ -33,8 +33,8 @@ class NativePanicGuardTest {
       ExecutionException thrown =
           assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
       assertInstanceOf(NonRetriableException.class, thrown.getCause());
-      assertTrue(
-          thrown.getCause().getMessage().contains("test async panic"),
+      assertEquals(
+          "Internal error in Zerobus native code: test async panic",
           thrown.getCause().getMessage());
     }
   }
