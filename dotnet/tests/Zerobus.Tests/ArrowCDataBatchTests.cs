@@ -469,6 +469,24 @@ public sealed class ArrowCDataBatchTests
         Assert.That(batch.Column(0).Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
     }
 
+    [TestCase(false, 5)]
+    [TestCase(true, 5)]
+    [TestCase(false, -1)]
+    [TestCase(true, -1)]
+    public void IngestCDataBatch_SlicedFirstOffsetOutOfRange_RejectedBeforeExport(bool useAsync, int first)
+    {
+        // The array starts at row 1, so its first offset is offsets[1] and its last is offsets[2].
+        var text = new StringArray.Builder().Append("ab").Build();
+        var offsets = new Int32Array.Builder().Append(0).Append(first).Append(2).Build();
+        var data = new ArrayData(StringType.Default, 1, 0, 1,
+            [ArrowBuffer.Empty, offsets.Data.Buffers[1], text.Data.Buffers[2]], []);
+        var schema = SchemaOf(new Field("text", StringType.Default, true));
+        using var batch = new RecordBatch(schema, [new StringArray(data)], 1);
+
+        AssertSizeRejected(batch, "column 0 buffer 1", useAsync);
+        Assert.That(batch.Column(0).Data.Buffers[2].Span[0], Is.EqualTo((byte)'a'));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void IngestCDataBatch_ListChildShorterThanLastOffset_RejectedBeforeExport(bool useAsync)
