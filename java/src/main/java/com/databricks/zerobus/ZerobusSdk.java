@@ -400,6 +400,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create proto stream: null handle returned",
         handle -> {
           return new ZerobusProtoStream(
@@ -505,6 +506,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create JSON stream: null handle returned",
         handle -> {
           return new ZerobusJsonStream(
@@ -560,6 +562,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create persistent JSON stream: null handle returned",
         handle -> {
           return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
@@ -608,6 +611,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create persistent proto stream: null handle returned",
         handle -> {
           return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
@@ -653,6 +657,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create Avro stream: null handle returned",
         handle -> {
           return new ZerobusAvroStream(
@@ -670,6 +675,11 @@ public class ZerobusSdk implements AutoCloseable {
    * Recreates an Avro stream from a closed stream, re-ingesting unacknowledged records.
    *
    * <p>The original stream must be closed before calling this method.
+   *
+   * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
+   * records. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. Do not ingest them again or recreate the old stream again.
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
@@ -705,6 +715,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        closedStream.getTableName(),
         "Failed to recreate Avro stream: null handle returned",
         handle ->
             new ZerobusAvroStream(
@@ -777,6 +788,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableProperties.getTableName(),
         "Failed to create stream: null handle returned",
         handle -> {
           return new ZerobusStream<>(
@@ -889,6 +901,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        tableName,
         "Failed to create Arrow stream: null handle returned",
         handle -> {
           return new ZerobusArrowStream(
@@ -911,6 +924,11 @@ public class ZerobusSdk implements AutoCloseable {
    * re-ingests any records that were not acknowledged before the stream was closed.
    *
    * <p>The original stream must be closed before calling this method.
+   *
+   * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
+   * records. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. Do not ingest them again or recreate the old stream again.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -949,6 +967,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        closedStream.getTableName(),
         "Failed to recreate proto stream: null handle returned",
         handle ->
             new ZerobusProtoStream(
@@ -986,6 +1005,11 @@ public class ZerobusSdk implements AutoCloseable {
    * re-ingests any records that were not acknowledged before the stream was closed.
    *
    * <p>The original stream must be closed before calling this method.
+   *
+   * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
+   * records. A cancel during the replay does not stop it: the records are written, then the new
+   * stream is closed. Do not ingest them again or recreate the old stream again.
    *
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
@@ -1028,6 +1052,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        closedStream.getTableName(),
         "Failed to recreate JSON stream: null handle returned",
         handle ->
             new ZerobusJsonStream(
@@ -1059,6 +1084,11 @@ public class ZerobusSdk implements AutoCloseable {
 
   /**
    * Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches.
+   *
+   * <p>If the caller completes the returned future first, for example with {@code cancel} or {@code
+   * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
+   * batches. A cancel during the replay does not stop it: the batches are written, then the new
+   * stream is closed. Do not ingest them again or recreate the old stream again.
    *
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
@@ -1094,6 +1124,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        closedStream.getTableName(),
         "Failed to recreate Arrow stream: null handle returned",
         handle ->
             new ZerobusArrowStream(
@@ -1178,6 +1209,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return adoptStream(
         handleFuture,
+        closedStream.getTableName(),
         "Failed to recreate stream: null handle returned",
         handle ->
             new ZerobusStream<>(
@@ -1229,13 +1261,16 @@ public class ZerobusSdk implements AutoCloseable {
    * runs, and a stream that the returned future can no longer deliver is closed.
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
-      CompletableFuture<Long> handleFuture, String nullHandleMessage, Function<Long, T> wrap) {
-    return adoptStream(handleFuture, nullHandleMessage, wrap, null, null);
+      CompletableFuture<Long> handleFuture,
+      String tableName,
+      String nullHandleMessage,
+      Function<Long, T> wrap) {
+    return adoptStream(handleFuture, tableName, nullHandleMessage, wrap, null, null);
   }
 
   /**
-   * Like {@link #adoptStream(CompletableFuture, String, Function)}, for a recreate: {@code replay}
-   * re-ingests the old stream's records into the new one before the future completes.
+   * Like {@link #adoptStream(CompletableFuture, String, String, Function)}, for a recreate: {@code
+   * replay} re-ingests the old stream's records into the new one before the future completes.
    *
    * <p>If the returned future is already complete when the stream opens, the replay does not run
    * and {@code discard} destroys the stream without a flush. Otherwise a later {@code
@@ -1245,6 +1280,7 @@ public class ZerobusSdk implements AutoCloseable {
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
       CompletableFuture<Long> handleFuture,
+      String tableName,
       String nullHandleMessage,
       Function<Long, T> wrap,
       Consumer<T> replay,
@@ -1284,7 +1320,10 @@ public class ZerobusSdk implements AutoCloseable {
             try {
               stream.close();
             } catch (Exception e) {
-              logger.warn("Failed to close a stream whose create future was already completed", e);
+              logger.error(
+                  "Failed to close a stream for table {} whose create future was already completed",
+                  tableName,
+                  e);
             }
           }
         });

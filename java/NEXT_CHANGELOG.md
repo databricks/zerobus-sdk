@@ -8,10 +8,13 @@
 
 ### Bug Fixes
 
-- A stream create, persistent `build()` or `resume()`, or `recreateStream` whose returned future
-  the caller completed first, for example with `cancel` or `orTimeout`, no longer leaks the native
-  stream that a later retry opens. The SDK now closes that stream; for `recreateStream`, it
-  destroys the stream without replaying the old stream's records
+- A stream create, persistent `build()` or `resume()`, `recreateStream` or `recreateArrowStream`
+  whose returned future the caller completed first, for example with `cancel` or `orTimeout`, no
+  longer leaks the native stream that the SDK's open retries still open after that. The SDK now
+  closes that stream. For a recreate cancelled before the new stream opens, it destroys the
+  stream without replaying the old stream's records. A cancel during the replay does not stop
+  it: the records are written, then the new stream is closed, so do not ingest them again or
+  recreate the old stream again
   ([#1507](https://github.com/databricks/zerobus-sdk/issues/1507)).
 
 ### Documentation

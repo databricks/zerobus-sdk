@@ -8,6 +8,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -50,7 +51,7 @@ class AdoptStreamTest {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "null handle", h -> built[0] = new FakeStream(h));
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", h -> built[0] = new FakeStream(h));
 
     assertTrue(result.cancel(false));
     handleFuture.complete(42L);
@@ -65,7 +66,7 @@ class AdoptStreamTest {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "null handle", h -> built[0] = new FakeStream(h));
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", h -> built[0] = new FakeStream(h));
 
     result.completeExceptionally(new java.util.concurrent.TimeoutException());
     handleFuture.complete(7L);
@@ -77,7 +78,7 @@ class AdoptStreamTest {
   void deliversStreamWithoutClosingIt() throws Exception {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "null handle", FakeStream::new);
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", FakeStream::new);
 
     handleFuture.complete(5L);
 
@@ -90,7 +91,7 @@ class AdoptStreamTest {
   void reportsNativeFailureLikeThenApply() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "null handle", FakeStream::new);
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", FakeStream::new);
     ZerobusException failure = new ZerobusException("open failed");
     CompletableFuture<FakeStream> expected = handleFuture.thenApply(FakeStream::new);
 
@@ -124,6 +125,7 @@ class AdoptStreamTest {
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
             handleFuture,
+            "t",
             "null handle",
             h -> built[0] = new FakeStream(h),
             stream -> replays.incrementAndGet(),
@@ -140,15 +142,17 @@ class AdoptStreamTest {
   @Test
   void replaysBeforeDeliveringRecreatedStream() throws Exception {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicInteger closesAtReplay = new AtomicInteger(-1);
     AtomicInteger replays = new AtomicInteger();
     AtomicInteger discards = new AtomicInteger();
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
             handleFuture,
+            "t",
             "null handle",
             FakeStream::new,
             stream -> {
-              assertFalse(stream.closes.get() > 0);
+              closesAtReplay.set(stream.closes.get());
               replays.incrementAndGet();
             },
             stream -> discards.incrementAndGet());
@@ -156,6 +160,7 @@ class AdoptStreamTest {
     handleFuture.complete(3L);
 
     FakeStream stream = result.get(5, TimeUnit.SECONDS);
+    assertEquals(0, closesAtReplay.get(), "the replay must run on an open stream");
     assertEquals(1, replays.get());
     assertEquals(0, discards.get());
     assertEquals(0, stream.closes.get());
@@ -164,21 +169,53 @@ class AdoptStreamTest {
   @Test
   void failsRecreateWhenReplayFails() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicInteger discards = new AtomicInteger();
     RuntimeException failure = new RuntimeException("Failed to re-ingest unacked records");
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
             handleFuture,
+            "t",
             "null handle",
             FakeStream::new,
             stream -> {
               throw failure;
             },
-            stream -> fail("the replay discards its own stream"));
+            stream -> discards.incrementAndGet());
 
     handleFuture.complete(4L);
 
     CompletionException got = assertThrows(CompletionException.class, result::join);
     assertSame(failure, got.getCause());
+    assertEquals(0, discards.get(), "the replay discards its own stream");
+  }
+
+  @Test
+  void finishesRecreateReplayWhenCancelledDuringIt() {
+    // A cancel during the replay cannot stop it: the records are written, so the stream is
+    // closed (which flushes), not discarded.
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicReference<CompletableFuture<FakeStream>> result = new AtomicReference<>();
+    AtomicInteger replays = new AtomicInteger();
+    AtomicInteger discards = new AtomicInteger();
+    FakeStream[] built = new FakeStream[1];
+    result.set(
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "t",
+            "null handle",
+            h -> built[0] = new FakeStream(h),
+            stream -> {
+              replays.incrementAndGet();
+              result.get().cancel(false);
+            },
+            stream -> discards.incrementAndGet()));
+
+    handleFuture.complete(6L);
+
+    assertTrue(result.get().isCancelled());
+    assertEquals(1, replays.get());
+    assertEquals(0, discards.get());
+    assertEquals(1, built[0].closes.get());
   }
 
   @Test
@@ -188,6 +225,7 @@ class AdoptStreamTest {
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
             handleFuture,
+            "t",
             "Failed to create JSON stream: null handle returned",
             h -> {
               wraps.incrementAndGet();
