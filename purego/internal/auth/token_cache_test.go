@@ -1210,3 +1210,44 @@ func seedRefreshable(c *tokenCache, clientID, secret, table, audience, value str
 	}
 	entry.mu.Unlock()
 }
+
+// A refresh that fails and falls back to the cached token defers the next
+// refresh, so the calls that follow do not each ask the endpoint again. A
+// Retry-After hint longer than the backoff sets the wait.
+func TestTokenCacheFailedRefreshDefersTheNextRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantWait time.Duration
+	}{
+		// 5-minute buffer: half of the hour left, clamped to buffer/60.
+		{"server error", &TokenError{msg: "HTTP 503", retryable: true}, defaultRefreshBuffer / 60},
+		{"throttled with Retry-After", &TokenError{msg: "HTTP 429", retryable: true, retryAfter: 30 * time.Second}, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTokenCache()
+			seedRefreshable(c, "id", "secret", "c.s.t", "", "valid")
+			var mints atomic.Int64
+			mint := func(_ context.Context, _ mintReason) (fetchedToken, error) {
+				mints.Add(1)
+				return fetchedToken{}, tc.err
+			}
+			before := time.Now()
+			for range 5 {
+				if tok := getOrFetch(t, c, "id", "secret", "c.s.t", mint); tok != "valid" {
+					t.Fatalf("token = %q, want the cached %q", tok, "valid")
+				}
+			}
+			if got := mints.Load(); got != 1 {
+				t.Fatalf("mints = %d, want 1: the failed refresh must defer the next", got)
+			}
+			entry := c.slot(newTokenKey("id", "secret", "c.s.t", ""))
+			entry.mu.Lock()
+			refreshAt := entry.cached.refreshAt
+			entry.mu.Unlock()
+			if lo, hi := before.Add(tc.wantWait), time.Now().Add(tc.wantWait); refreshAt.Before(lo) || refreshAt.After(hi) {
+				t.Fatalf("refreshAt = %v, want in [%v, %v]", refreshAt, lo, hi)
+			}
+		})
+	}
+}

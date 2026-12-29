@@ -127,6 +127,34 @@ func newCachedToken(value string, ttl, refreshBuffer time.Duration, mintedAt tim
 	}
 }
 
+// Bounds of the wait before the next refresh after a failed one, as fractions
+// of the refresh buffer, as in the Rust core's token cache: the normal wait,
+// and a floor near expiry so the remaining/2 shrink does not reach zero.
+const (
+	maxRefreshBackoffFraction = 60
+	minRefreshBackoffFraction = 300
+)
+
+// deferRefresh moves refreshAt after a failed refresh that fell back to this
+// token, so the calls that follow reuse it instead of each asking a throttled
+// or failing endpoint again. The wait is half the remaining validity, clamped
+// to [refreshBuffer/300, refreshBuffer/60], or the endpoint's Retry-After hint
+// when that is longer. It never passes expiresAt. The caller holds the entry
+// lock.
+func (c *cachedToken) deferRefresh(refreshBuffer time.Duration, err error) {
+	now := time.Now()
+	wait := min(max(c.expiresAt.Sub(now)/2, refreshBuffer/minRefreshBackoffFraction),
+		refreshBuffer/maxRefreshBackoffFraction)
+	var hinter interface{ RetryAfter() time.Duration }
+	if errors.As(err, &hinter) {
+		wait = max(wait, hinter.RetryAfter())
+	}
+	c.refreshAt = now.Add(wait)
+	if c.refreshAt.After(c.expiresAt) {
+		c.refreshAt = c.expiresAt
+	}
+}
+
 // tokenCacheEntry is the per-key slot. Its mutex is held only for short state
 // transitions, never across the mint call, so callers single-flight the mint
 // yet each waiter can still abandon on its own context. Different keys never
@@ -312,6 +340,7 @@ func (c *tokenCache) tryGetOrFetch(
 			// Proactive refresh failed transiently; serve the still-valid token.
 			// Caller cancellation is non-retryable, so it propagates instead.
 			token, resErr = entry.cached.value, nil
+			entry.cached.deferRefresh(c.refreshBuffer, err)
 		}
 		// Publish to waiters: writes before close(done) happen-before <-done.
 		// Cancellation provenance was captured before synchronous logging, while
