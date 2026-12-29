@@ -48,7 +48,7 @@ internal sealed class StreamMetricsRegistry
                 "zerobus.client.errors", "{error}", "Stream operation errors reported to the caller."));
         }
         catch (Exception ex) { failures.Add(("zerobus.client.errors", ex)); }
-        // The framework's meter list holds the gauge callback, which points into this assembly.
+        // The framework's meter list holds the gauge callbacks, which point into this assembly.
         // Dispose the meter on unload, so a collectible load context can unload.
         var context = AssemblyLoadContext.GetLoadContext(typeof(StreamMetricsRegistry).Assembly);
         if (context is { IsCollectible: true })
@@ -56,7 +56,7 @@ internal sealed class StreamMetricsRegistry
         try
         {
             _meter.CreateObservableGauge(
-                "zerobus.client.records.in_flight", Observe, "{record}",
+                "zerobus.client.records.in_flight", ObserveRecordsInFlight, "{record}",
                 "Records accepted by ingest and not yet acknowledged.");
         }
         catch (Exception ex) { failures.Add(("zerobus.client.records.in_flight", ex)); }
@@ -102,7 +102,7 @@ internal sealed class StreamMetricsRegistry
 
     internal void Remove(Entry entry) => _entries.TryRemove(entry, out _);
 
-    internal IEnumerable<Measurement<long>> Observe() => Observe(static stats => stats.RecordsInFlight);
+    internal IEnumerable<Measurement<long>> ObserveRecordsInFlight() => Observe(static stats => stats.RecordsInFlight);
 
     internal IEnumerable<Measurement<long>> ObserveReconnects() => Observe(static stats => stats.Reconnects);
 
