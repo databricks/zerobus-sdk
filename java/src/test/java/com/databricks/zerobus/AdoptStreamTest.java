@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,18 +37,32 @@ class AdoptStreamTest {
     }
   }
 
-  /** A stream whose close fails, to test the close-failure log. */
+  /**
+   * A stream whose close fails and keeps the handle, as a close that cannot copy out the unacked
+   * records does; counts how often it is discarded.
+   */
   private static final class FailingCloseStream implements AutoCloseable {
     final long handle;
+    final Throwable closeFailure;
+    final AtomicInteger discards = new AtomicInteger();
 
-    FailingCloseStream(long handle) {
+    FailingCloseStream(long handle, Throwable closeFailure) {
       this.handle = handle;
+      this.closeFailure = closeFailure;
     }
 
     @Override
-    public void close() {
-      throw new IllegalStateException("native destroy failed");
+    public void close() throws Exception {
+      if (closeFailure instanceof Error) {
+        throw (Error) closeFailure;
+      }
+      throw (Exception) closeFailure;
     }
+  }
+
+  /** For paths that must never discard the stream. */
+  private static <T> Consumer<T> noDiscard() {
+    return stream -> fail("discard must not run");
   }
 
   /** For paths that must never destroy the handle: only a throwing {@code wrap} does. */
@@ -75,7 +90,12 @@ class AdoptStreamTest {
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
-            handleFuture, "t", "null handle", NO_DESTROY, h -> built[0] = new FakeStream(h));
+            handleFuture,
+            "t",
+            "null handle",
+            NO_DESTROY,
+            h -> built[0] = new FakeStream(h),
+            noDiscard());
 
     assertTrue(result.cancel(false));
     handleFuture.complete(42L);
@@ -91,7 +111,12 @@ class AdoptStreamTest {
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
         ZerobusSdk.adoptStream(
-            handleFuture, "t", "null handle", NO_DESTROY, h -> built[0] = new FakeStream(h));
+            handleFuture,
+            "t",
+            "null handle",
+            NO_DESTROY,
+            h -> built[0] = new FakeStream(h),
+            noDiscard());
 
     result.completeExceptionally(new java.util.concurrent.TimeoutException());
     handleFuture.complete(7L);
@@ -103,7 +128,8 @@ class AdoptStreamTest {
   void deliversStreamWithoutClosingIt() throws Exception {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new);
+        ZerobusSdk.adoptStream(
+            handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new, noDiscard());
 
     handleFuture.complete(5L);
 
@@ -116,7 +142,8 @@ class AdoptStreamTest {
   void reportsNativeFailureLikeThenApply() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new);
+        ZerobusSdk.adoptStream(
+            handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new, noDiscard());
     ZerobusException failure = new ZerobusException("open failed");
     CompletableFuture<FakeStream> expected = handleFuture.thenApply(FakeStream::new);
 
@@ -286,18 +313,39 @@ class AdoptStreamTest {
   }
 
   @Test
-  void logsCloseFailureWhenReturnedFutureWasAlreadyCompleted() {
+  void discardsAndLogsWhenCloseFailsAfterReturnedFutureWasAlreadyCompleted() {
     // The caller's future can no longer receive the close failure, so it must reach the log.
+    FailingCloseStream stream =
+        closeUnreturnedStream(new ZerobusException("could not copy unacked records"));
+
+    assertEquals(1, stream.discards.get());
+  }
+
+  @Test
+  void discardsWhenCloseThrowsAnError() {
+    // An OutOfMemoryError while close() copies out the unacked records is not an Exception.
+    FailingCloseStream stream = closeUnreturnedStream(new OutOfMemoryError("Java heap space"));
+
+    assertEquals(1, stream.discards.get());
+  }
+
+  /**
+   * Opens a stream after the caller cancelled the returned future, so the SDK closes it; the close
+   * throws {@code closeFailure}. Checks that the failure is logged and returns the stream.
+   */
+  private static FailingCloseStream closeUnreturnedStream(Throwable closeFailure) {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     PrintStream originalErr = System.err;
     ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    FailingCloseStream[] built = new FailingCloseStream[1];
     CompletableFuture<FailingCloseStream> result =
         ZerobusSdk.adoptStream(
             handleFuture,
             "close-failure-table",
             "null handle",
             NO_DESTROY,
-            FailingCloseStream::new);
+            h -> built[0] = new FailingCloseStream(h, closeFailure),
+            stream -> stream.discards.incrementAndGet());
 
     assertTrue(result.cancel(false));
     System.setErr(new PrintStream(captured, true));
@@ -309,7 +357,8 @@ class AdoptStreamTest {
 
     String log = captured.toString();
     assertTrue(log.contains("close-failure-table"), log);
-    assertTrue(log.contains("native destroy failed"), log);
+    assertTrue(log.contains(closeFailure.getMessage()), log);
+    return built[0];
   }
 
   @Test
@@ -325,7 +374,8 @@ class AdoptStreamTest {
             h -> {
               wraps.incrementAndGet();
               return new FakeStream(h);
-            });
+            },
+            noDiscard());
 
     handleFuture.complete(0L);
 
@@ -352,7 +402,8 @@ class AdoptStreamTest {
             },
             handle -> {
               throw failure;
-            });
+            },
+            noDiscard());
 
     handleFuture.complete(42L);
 
@@ -403,7 +454,8 @@ class AdoptStreamTest {
             },
             handle -> {
               throw failure;
-            });
+            },
+            noDiscard());
 
     handleFuture.complete(3L);
 

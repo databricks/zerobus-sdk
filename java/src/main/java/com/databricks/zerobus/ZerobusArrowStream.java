@@ -312,7 +312,11 @@ public class ZerobusArrowStream implements AutoCloseable {
     return batches;
   }
 
-  /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */
+  /**
+   * Destroys a replacement stream whose recovery replay failed, without flushing it again. Also
+   * destroys a created stream that the caller's future could no longer deliver and whose close
+   * threw.
+   */
   void discardFailedRecreation() {
     long handle = nativeHandle;
     if (handle != 0) {

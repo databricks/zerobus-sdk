@@ -256,7 +256,8 @@ abstract class BaseZerobusStream implements AutoCloseable {
 
   /**
    * Destroys a replacement stream whose recovery replay failed, or was skipped because the caller's
-   * future was already complete, without flushing it.
+   * future was already complete, without flushing it. Also destroys a created stream that the
+   * caller's future could no longer deliver and whose close threw.
    */
   final void discardFailedRecreation() {
     long handle = nativeHandle;

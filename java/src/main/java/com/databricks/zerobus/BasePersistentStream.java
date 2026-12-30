@@ -220,6 +220,18 @@ abstract class BasePersistentStream implements AutoCloseable {
   }
 
   /**
+   * Destroys a created stream that the caller's future could no longer deliver and whose close
+   * threw, without flushing it.
+   */
+  final void discardUnreturnedStream() {
+    long handle = nativeHandle;
+    if (handle != 0) {
+      nativeHandle = 0;
+      nativeDestroy(handle);
+    }
+  }
+
+  /**
    * Returns whether the stream is closed.
    *
    * @return true if the stream is closed

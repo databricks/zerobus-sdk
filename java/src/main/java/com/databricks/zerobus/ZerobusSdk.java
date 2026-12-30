@@ -413,7 +413,8 @@ public class ZerobusSdk implements AutoCloseable {
               effectiveClientId,
               effectiveClientSecret,
               headersProvider);
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   // ==================== JSON Stream Creation ====================
@@ -519,7 +520,8 @@ public class ZerobusSdk implements AutoCloseable {
               effectiveClientId,
               effectiveClientSecret,
               headersProvider);
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   // ==================== Persistent Stream Creation ====================
@@ -570,7 +572,8 @@ public class ZerobusSdk implements AutoCloseable {
         BasePersistentStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
-        });
+        },
+        stream -> stream.discardUnreturnedStream());
   }
 
   /**
@@ -620,7 +623,8 @@ public class ZerobusSdk implements AutoCloseable {
         BasePersistentStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
-        });
+        },
+        stream -> stream.discardUnreturnedStream());
   }
 
   // ==================== Avro Stream Creation ====================
@@ -674,7 +678,8 @@ public class ZerobusSdk implements AutoCloseable {
               effectiveClientId,
               effectiveClientSecret,
               headersProvider);
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -801,7 +806,8 @@ public class ZerobusSdk implements AutoCloseable {
         handle -> {
           return new ZerobusStream<>(
               handle, tableProperties, effectiveOptions, clientId, clientSecret);
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   /**
@@ -921,7 +927,8 @@ public class ZerobusSdk implements AutoCloseable {
               effectiveClientId,
               effectiveClientSecret,
               headersProvider);
-        });
+        },
+        stream -> stream.discardFailedRecreation());
   }
 
   // ==================== Stream Recreation ====================
@@ -1277,21 +1284,24 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, while the native open still retries. A plain {@code thenApply} then skips its
    * function, so nothing owns the native stream and it is never closed. Here {@code wrap} always
    * runs, and a stream that the returned future can no longer deliver is closed. If {@code wrap}
-   * throws, {@code destroy} releases the handle, and the returned future fails with the error.
+   * throws, {@code destroy} releases the handle, and the returned future fails with the error. If
+   * closing a stream that the future can no longer deliver throws, {@code discard} destroys its
+   * handle without a flush, because nothing else holds the stream to retry the close.
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
       CompletableFuture<Long> handleFuture,
       String tableName,
       String nullHandleMessage,
       LongConsumer destroy,
-      Function<Long, T> wrap) {
-    return adoptStream(handleFuture, tableName, nullHandleMessage, destroy, wrap, null, null);
+      Function<Long, T> wrap,
+      Consumer<T> discard) {
+    return adoptStream(handleFuture, tableName, nullHandleMessage, destroy, wrap, null, discard);
   }
 
   /**
-   * Like {@link #adoptStream(CompletableFuture, String, String, LongConsumer, Function)}, for a
-   * recreate: {@code replay} re-ingests the old stream's records into the new one before the future
-   * completes.
+   * Like {@link #adoptStream(CompletableFuture, String, String, LongConsumer, Function, Consumer)},
+   * for a recreate: {@code replay} re-ingests the old stream's records into the new one before the
+   * future completes.
    *
    * <p>If the returned future is already complete when the stream opens, the replay does not run
    * and {@code discard} destroys the stream without a flush. Without this skip, a later {@code
@@ -1308,6 +1318,7 @@ public class ZerobusSdk implements AutoCloseable {
       Function<Long, T> wrap,
       Consumer<T> replay,
       Consumer<T> discard) {
+    Objects.requireNonNull(discard, "discard");
     CompletableFuture<T> result = new CompletableFuture<>();
     handleFuture.whenComplete(
         (handle, error) -> {
@@ -1335,7 +1346,6 @@ public class ZerobusSdk implements AutoCloseable {
             return;
           }
           if (replay != null) {
-            Objects.requireNonNull(discard, "discard");
             if (result.isDone()) {
               discard.accept(stream);
               return;
@@ -1363,7 +1373,15 @@ public class ZerobusSdk implements AutoCloseable {
           if (!result.complete(stream)) {
             try {
               stream.close();
-            } catch (Exception e) {
+            } catch (Throwable e) {
+              // A close that fails to copy out the unacked records keeps the handle so that its
+              // caller can retry, but nothing holds this stream. An OutOfMemoryError in that copy
+              // is an Error, so catch every Throwable. The discard is a no-op once the handle is 0.
+              try {
+                discard.accept(stream);
+              } catch (Throwable discardError) {
+                e.addSuppressed(discardError);
+              }
               logger.error(
                   "Failed to close a stream for table {} whose create future was already completed",
                   tableName,
