@@ -405,16 +405,17 @@ class sync:
         call raises NonRetriableException.
         """
 
-        def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:
+        def ingest_records(self, records: Iterable[str] | Iterable[Any]) -> UnaryIngestResult:
             """
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once); see UnaryClientOptions.recovery.
-            An empty list sends nothing.
+            An empty batch sends nothing. Conversion stops at the first record over
+            max_ingest_payload_bytes.
 
             Args:
-                records: A list of records
+                records: An iterable of records
 
             Raises:
                 ValueError: A value has a circular reference (from json.dumps)
@@ -506,8 +507,9 @@ class sync:
             Ingest multiple records without waiting (batch fire-and-forget).
 
             A record that can't be converted, or a batch over the payload limit,
-            raises at the call, and nothing is queued. Errors after the batch is
-            queued are discarded.
+            raises at the call, and nothing is queued. Errors in the detached task
+            are discarded and its records are dropped, for example on a closed or
+            failed stream.
 
             Args:
                 payloads: Iterable of bytes (for Proto) or of str (for Json)
@@ -819,18 +821,19 @@ class aio:
         call raises NonRetriableException.
         """
 
-        def ingest_records(self, records: List[str] | List[Any]) -> Awaitable[UnaryIngestResult]:
+        def ingest_records(self, records: Iterable[str] | Iterable[Any]) -> Awaitable[UnaryIngestResult]:
             """
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once); see UnaryClientOptions.recovery.
-            An empty list sends nothing.
+            An empty batch sends nothing. Conversion stops at the first record over
+            max_ingest_payload_bytes.
             This native method converts records when called. The public async wrapper
             converts records when its coroutine runs.
 
             Args:
-                records: A list of records
+                records: An iterable of records
 
             Raises:
                 ValueError: A value has a circular reference (from json.dumps)
@@ -905,8 +908,9 @@ class aio:
             Ingest multiple records without waiting (batch fire-and-forget).
 
             A record that can't be converted, or a batch over the payload limit,
-            raises at the call, and nothing is queued. Errors after the batch is
-            queued are discarded.
+            raises at the call, and nothing is queued. Errors in the detached task
+            are discarded and its records are dropped, for example on a closed or
+            failed stream.
 
             Args:
                 payloads: Iterable of bytes (for Proto) or of str (for Json)

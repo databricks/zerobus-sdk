@@ -795,8 +795,9 @@ lists under the limit, then ingest each list.
 
 `ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks. A record
 that can't be converted raises at the call, and so does a batch over the payload limit
-for `ingest_records_nowait()`. They discard every error after the records are queued,
-which for `ingest_record_nowait()` includes a record over the limit. `flush()` can
+for `ingest_records_nowait()`. Errors in the detached task are discarded and its
+records are dropped, for example on a closed or failed stream (and, for
+`ingest_record_nowait()`, a record over the limit). `flush()` can
 complete before those tasks allocate offsets, so they are not a safe durability path.
 Prefer the offset APIs.
 

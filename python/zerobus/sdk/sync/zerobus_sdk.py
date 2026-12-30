@@ -117,8 +117,9 @@ class ZerobusStream:
 
         A record that can't be converted, or a batch over the payload limit
         (``NonRetriableException``), raises at the call, and nothing is queued.
-        Errors after the batch is queued are discarded. Same detached-task caveats
-        as ``ingest_record_nowait()``. Prefer ``ingest_records_offset()``.
+        Errors in the detached task are discarded and its records are dropped, for
+        example on a closed or failed stream. Same detached-task caveats as
+        ``ingest_record_nowait()``. Prefer ``ingest_records_offset()``.
         """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_nowait(payloads)

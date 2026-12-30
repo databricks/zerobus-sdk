@@ -42,7 +42,7 @@ Example:
     >>> asyncio.run(main())
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
@@ -156,8 +156,9 @@ class ZerobusStream:
 
         A record that can't be converted, or a batch over the payload limit
         (``NonRetriableException``), raises at the call, and nothing is queued.
-        Errors after the batch is queued are discarded. Same detached-task caveats
-        as ``ingest_record_nowait()``. Prefer ``ingest_records_offset()``.
+        Errors in the detached task are discarded and its records are dropped, for
+        example on a closed or failed stream. Same detached-task caveats as
+        ``ingest_record_nowait()``. Prefer ``ingest_records_offset()``.
         """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_nowait(payloads)
@@ -293,11 +294,12 @@ class UnaryClient:
     def __init__(self, rust_client: _core.aio.UnaryClient):
         self._inner = rust_client
 
-    async def ingest_records(self, records: Union[List[str], List[Any]]) -> "UnaryIngestResult":
+    async def ingest_records(self, records: Union[Iterable[str], Iterable[Any]]) -> "UnaryIngestResult":
         """Send a batch of JSON records and wait until they are durable.
 
-        Each record is JSON text or a JSON-serializable value. An empty batch
-        sends nothing. A retry can write the batch more than once. If the call is
+        Each record is JSON text or a JSON-serializable value, from any iterable.
+        An empty batch sends nothing. Conversion stops at the first record over
+        ``max_ingest_payload_bytes``. A retry can write the batch more than once. If the call is
         cancelled, it is unknown whether the batch was written; sending it again
         can write it twice, even with ``recovery=False``. Don't change the batch
         until the call finishes.
