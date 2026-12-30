@@ -333,7 +333,8 @@ impl<'a> StreamBuilder<'a> {
     /// [`federated_auth`](Self::federated_auth), this also caps a proactive
     /// token refresh at half this value, but only when the cached token has more
     /// life left than that cap, so a stalled endpoint falls back before the
-    /// attempt deadline. Very near expiry the refresh runs unbounded.
+    /// attempt deadline. Very near expiry the refresh has no such cap and is
+    /// bounded only by the 30-second token request timeout, like a cold miss.
     pub fn recovery_timeout_ms(mut self, ms: u64) -> Self {
         self.settings.recovery_timeout_ms = ms;
         self

@@ -1,8 +1,6 @@
 //! Fetching a table's schema, and a token to read it, from the Unity Catalog
 //! REST API.
 
-use std::error::Error as _;
-use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -10,7 +8,7 @@ use reqwest::header::ACCEPT;
 use reqwest::{StatusCode, Url};
 
 use super::UcTableSchema;
-use crate::default_token_factory::{no_redirect_client, FetchedToken};
+use crate::default_token_factory::{describe, no_redirect_client, FetchedToken};
 use crate::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -265,18 +263,6 @@ fn fetch_error(message: String, status: Option<u16>, retryable: bool) -> Zerobus
 /// request itself was malformed (e.g. a token that isn't a valid header value).
 fn transport_error(error: reqwest::Error) -> ZerobusError {
     fetch_error(describe(&error), None, !error.is_builder())
-}
-
-/// The error followed by its causes, which carry the actual reason (e.g.
-/// "connection refused") that reqwest's own message leaves out.
-fn describe(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let _ = write!(message, ": {cause}");
-        source = cause.source();
-    }
-    message
 }
 
 /// 5xx (except 501 Not Implemented), 408 Request Timeout, and 429 Too Many

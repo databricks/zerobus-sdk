@@ -1,3 +1,5 @@
+use std::error::Error as _;
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
@@ -63,6 +65,18 @@ pub(crate) fn no_redirect_client(timeout: Duration) -> Result<reqwest::Client, r
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
+}
+
+/// The error followed by its causes, which carry the actual reason (e.g.
+/// "connection refused") that reqwest's own message leaves out.
+pub(crate) fn describe(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let _ = write!(message, ": {cause}");
+        source = cause.source();
+    }
+    message
 }
 
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
@@ -587,7 +601,7 @@ impl DefaultTokenFactory {
         let client = no_redirect_client(TOKEN_REQUEST_TIMEOUT).map_err(|e| {
             ZerobusError::InvalidStateError(format!(
                 "Failed to build the HTTP client for the token request: {}",
-                e
+                describe(&e)
             ))
         })?;
         Self::send_token_request(&client, &token_endpoint, params, basic_auth).await
