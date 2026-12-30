@@ -120,7 +120,7 @@ public class LegacyStreamExample {
                     .setTemp(40 + i)
                     .setHumidity(70 + i)
                     .build();
-                lastFuture = newStream.ingestRecord(record); // returns immediately
+                lastFuture = newStream.ingestRecord(record); // waits for queue space, not for the ack
                 newRecords++;
             }
             if (lastFuture != null) {
