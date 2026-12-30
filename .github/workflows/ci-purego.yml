@@ -256,8 +256,7 @@ jobs:
           go build -tags zerobus_pat ./...
           go vet -tags zerobus_pat ./...
 
-      # The zerobus_arrow example steps compile the same code as the untagged
-      # build until the Arrow stream PR uses the tag in purego/zerobus.
+      # Build the examples with the zerobus_arrow tag so tagged files keep compiling.
       - name: Build and vet (zerobus_arrow)
         run: |
           go build -tags zerobus_arrow ./...

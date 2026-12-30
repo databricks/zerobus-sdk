@@ -641,14 +641,16 @@ func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
 }
 
 func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
-	const rows = 100
+	const rows = 10_000
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
 	valueType := arrow.StructOf(arrow.Field{Name: "doc", Type: arrow.BinaryTypes.String})
 	valuesBuilder := array.NewStructBuilder(mem, valueType)
 	docs := valuesBuilder.FieldBuilder(0).(*array.StringBuilder)
-	valuesBuilder.Append(true)
-	docs.Append("x")
+	for range 9 {
+		valuesBuilder.Append(true)
+		docs.Append("x")
+	}
 	valuesBuilder.Append(true)
 	docs.Append(strings.Repeat("y", 1<<20))
 	values := buildTestArray(valuesBuilder)
@@ -665,11 +667,16 @@ func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
 
 	seen := make(map[*memory.Buffer]struct{})
 	selected := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()), length: 1}, seen)
-	largest := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()) + 1, length: 1}, seen)
+	largest := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()) + 9, length: 1}, seen)
 	want := saturatingSum(saturatingProduct(rows, selected), saturatingProduct(bufferEntryCount(values.Data()), 32))
-	got := dictionaryTypedExpansion(column.Data())
-	if got != want {
-		t.Fatalf("expansion = %d, want selected-entry bound %d", got, want)
+	var calls int
+	got := dictionaryTypedExpansionWithSizer(column.Data(),
+		func(values arrow.ArrayData, window rowWindow, seen map[*memory.Buffer]struct{}) int64 {
+			calls++
+			return dictionaryEntryBytes(values, window, seen)
+		})
+	if got != want || calls != 10 {
+		t.Fatalf("expansion = %d, entry walks = %d, want %d and 10 walks", got, calls, want)
 	}
 	if got >= saturatingProduct(rows, largest) {
 		t.Fatalf("expansion %d did not beat largest-entry bound %d", got, rows*largest)

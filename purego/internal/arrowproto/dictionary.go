@@ -112,6 +112,13 @@ func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 // dictionaryTypedExpansion bounds the buffers produced by take. Binary values
 // use the selected lengths, not the size of the entire dictionary per row.
 func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
+	return dictionaryTypedExpansionWithSizer(indices, dictionaryEntryBytes)
+}
+
+func dictionaryTypedExpansionWithSizer(
+	indices arrow.ArrayData,
+	sizeEntry func(arrow.ArrayData, rowWindow, map[*memory.Buffer]struct{}) int64,
+) int64 {
 	values := indices.Dictionary()
 	if absentArrayData(values) {
 		return math.MaxInt64
@@ -162,11 +169,17 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 
 	// A null selection can still create fixed-size children. Include a virtual
 	// entry when the dictionary is empty, then use it as the null-row bound.
+	entrySizes := make([]int64, values.Len())
 	var largest int64
 	seen := make(map[*memory.Buffer]struct{})
-	for i := 0; i < max(values.Len(), 1); i++ {
+	for i := range entrySizes {
 		window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
-		largest = max(largest, dictionaryEntryBytes(values, window, seen))
+		entrySizes[i] = sizeEntry(values, window, seen)
+		largest = max(largest, entrySizes[i])
+	}
+	if len(entrySizes) == 0 {
+		largest = sizeEntry(values,
+			rowWindow{offset: int64(values.Offset()), length: 1}, seen)
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
 	if rows == 0 {
@@ -185,8 +198,7 @@ func dictionaryTypedExpansion(indices arrow.ArrayData) int64 {
 		if index >= uint64(values.Len()) {
 			return -1
 		}
-		window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
-		total = saturatingSum(total, dictionaryEntryBytes(values, window, seen))
+		total = saturatingSum(total, entrySizes[index])
 	}
 	return total
 }
@@ -242,20 +254,6 @@ func dictionaryEntryBytes(data arrow.ArrayData, window rowWindow, seen map[*memo
 		typ = typ.(arrow.ExtensionType).StorageType()
 	}
 	total := ownedBufferSize(data, window, seen)
-	if data.DataType().ID() == arrow.EXTENSION {
-		// The extension node shares the storage layout and row offsets.
-		switch typ.ID() {
-		case arrow.STRUCT, arrow.FIXED_SIZE_LIST:
-			total = 0
-		case arrow.LIST, arrow.MAP:
-			total = saturatingProduct(saturatingSum(rows, 1), 4)
-		case arrow.LARGE_LIST:
-			total = saturatingProduct(saturatingSum(rows, 1), 8)
-		}
-		if len(data.Buffers()) > 0 && data.Buffers()[0] != nil {
-			total = saturatingSum(total, validity)
-		}
-	}
 	if len(data.Buffers()) == 0 || data.Buffers()[0] == nil {
 		total = saturatingSum(total, validity)
 	}
