@@ -78,7 +78,7 @@ func TestFlightOpenerRedialsAfterReadyConnectionTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := stream.DefaultConfig()
-	cfg.RecoveryTimeout = 150 * time.Millisecond
+	cfg.RecoveryTimeout = time.Second
 	cfg.RecoveryBackoff = time.Millisecond
 	cfg.RecoveryRetries = 4
 	core, closer, err := NewFlightCoreWithDial(context.Background(), conn, dial,

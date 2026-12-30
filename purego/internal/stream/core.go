@@ -788,6 +788,15 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 // bounded by DrainTimeout) so the server observes an orderly END_STREAM rather
 // than an abrupt reset; see gracefulTeardown.
 func (cs *CoreStream[Req, Resp]) Close() error {
+	return cs.close(context.Background(), false)
+}
+
+// CloseContext limits the final flush wait with ctx, then completes teardown.
+func (cs *CoreStream[Req, Resp]) CloseContext(ctx context.Context) error {
+	return cs.close(ctx, true)
+}
+
+func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bool) error {
 	cs.closeOnce.Do(func() {
 		// Publish closing under the same lock used for the final admission
 		// check. Every successful Ingest is therefore either included in target
@@ -797,10 +806,13 @@ func (cs *CoreStream[Req, Resp]) Close() error {
 		target := cs.lastEnqueued.Load()
 		cs.offsetMu.Unlock()
 
-		cs.closeErr = cs.flushThrough(context.Background(), target)
+		cs.closeErr = cs.flushThrough(ctx, target)
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
+		if recheckDurability && (errors.Is(cs.closeErr, context.Canceled) || errors.Is(cs.closeErr, context.DeadlineExceeded)) && cs.wm.current() >= target {
+			cs.closeErr = nil
+		}
 	})
 	return cs.closeErr
 }

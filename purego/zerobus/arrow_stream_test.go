@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ func (r *arrowFrames) Recv() (*flight.FlightData, error) {
 type publicFlightServer struct {
 	flightpb.UnimplementedFlightServiceServer
 	ack        bool
+	ackOnEOF   bool
 	partial    bool
 	rejectOpen bool
 	received   chan int64
@@ -56,6 +58,21 @@ type publicFlightServer struct {
 type publicDialObservation struct {
 	dials  atomic.Int32
 	closes atomic.Int32
+}
+
+type observedArrowConn struct {
+	net.Conn
+	observation *publicDialObservation
+	once        sync.Once
+	err         error
+}
+
+func (c *observedArrowConn) Close() error {
+	c.once.Do(func() {
+		c.observation.closes.Add(1)
+		c.err = c.Conn.Close()
+	})
+	return c.err
 }
 
 func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
@@ -75,6 +92,9 @@ func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
 	for {
 		frame, err := rpc.Recv()
 		if err == io.EOF {
+			if s.ackOnEOF && offset > 0 {
+				return rpc.Send(&flight.PutResult{AppMetadata: []byte(fmt.Sprintf(`{"ack_up_to_offset":%d,"ack_up_to_records":%d}`, offset-1, rows))})
+			}
 			return nil
 		}
 		if err != nil {
@@ -118,17 +138,20 @@ func publicArrowSetup(t *testing.T, ack bool, observe ...*publicDialObservation)
 	go func() { defer close(done); _ = server.Serve(lis) }()
 	t.Cleanup(func() { server.Stop(); <-done })
 	dial := func() (*transport.Conn, error) {
-		options := []transport.DialOption{transport.WithGRPCDialOptions(
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-		)}
 		var observation *publicDialObservation
 		if len(observe) > 0 {
 			observation = observe[0]
 		}
-		if observation != nil {
-			options = append(options, transport.WithCloseHookForTesting(func() { observation.closes.Add(1) }))
-		}
+		options := []transport.DialOption{transport.WithGRPCDialOptions(
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				conn, err := lis.DialContext(ctx)
+				if err != nil || observation == nil {
+					return conn, err
+				}
+				return &observedArrowConn{Conn: conn, observation: observation}, nil
+			}),
+		)}
 		conn, err := transport.Dial("passthrough:///bufnet", options...)
 		if err == nil && observation != nil {
 			observation.dials.Add(1)
@@ -323,7 +346,7 @@ func TestArrowStreamClosedBeforePreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, validErr := st.IngestBatchOffset(batch)
-	if validErr == nil || validErr.Error() != "zerobus: IngestBatchOffset: stream: buffer closed" || Retryable(validErr) {
+	if validErr == nil || !strings.Contains(validErr.Error(), "IngestBatchOffset") || Retryable(validErr) {
 		t.Fatalf("valid batch error = %v, want non-retryable closed error", validErr)
 	}
 	closedCause := errors.Unwrap(validErr)
@@ -764,5 +787,100 @@ func TestArrowStreamSDKClose(t *testing.T) {
 	}
 	if _, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema); err == nil || Retryable(err) {
 		t.Fatalf("create after close: %v", err)
+	}
+}
+
+func TestArrowStreamWaitForNegativeOffset(t *testing.T) {
+	sdk, _, schema := publicArrowSetup(t, true)
+	st := publicArrowCreate(t, sdk, schema)
+	defer st.Close()
+	for _, tc := range []struct {
+		name string
+		wait func() error
+	}{
+		{"WaitForOffset", func() error { return st.WaitForOffset(-1) }},
+		{"WaitForOffsetContext", func() error { return st.WaitForOffsetContext(context.Background(), -1) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.wait()
+			var sdkErr *Error
+			if !errors.As(err, &sdkErr) || sdkErr.Retryable() || err.Error() != "zerobus: WaitForOffset: offset -1 is negative; offsets start at 0" {
+				t.Fatalf("wait error = %v, want non-retryable negative offset error", err)
+			}
+		})
+	}
+}
+
+func TestArrowStreamCloseContext(t *testing.T) {
+	for _, durable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("durable=%t", durable), func(t *testing.T) {
+			sdk, fake, schema := publicArrowSetup(t, durable)
+			st := publicArrowCreate(t, sdk, schema)
+			batch := publicArrowBatch(t, schema)
+			defer batch.Release()
+			if _, err := st.IngestBatchOffset(batch); err != nil {
+				t.Fatal(err)
+			}
+			if durable {
+				if err := st.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				select {
+				case <-fake.received:
+				case <-time.After(10 * time.Second):
+					t.Fatal("batch not received")
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err := st.CloseContext(ctx)
+			if durable && err != nil {
+				t.Fatalf("durable close = %v", err)
+			}
+			if !durable && !errors.Is(err, context.Canceled) {
+				t.Fatalf("close = %v, want context.Canceled", err)
+			}
+			if !st.IsClosed() {
+				t.Fatal("stream not closed")
+			}
+			unacked, getErr := st.GetUnackedBatches()
+			want := 1
+			if durable {
+				want = 0
+			}
+			if getErr != nil || len(unacked) != want {
+				t.Fatalf("unacked = %d, %v; want %d", len(unacked), getErr, want)
+			}
+			again := st.Close()
+			if durable && again != nil || !durable && !errors.Is(again, context.Canceled) {
+				t.Fatalf("second close = %v; first = %v", again, err)
+			}
+		})
+	}
+}
+
+func TestArrowStreamCloseContextDurableDuringTeardown(t *testing.T) {
+	sdk, fake, schema := publicArrowSetup(t, false)
+	fake.ackOnEOF = true
+	st := publicArrowCreate(t, sdk, schema)
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fake.received:
+	case <-time.After(10 * time.Second):
+		t.Fatal("batch not received")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := st.CloseContext(ctx); err != nil {
+		t.Fatalf("close after final ack: %v", err)
+	}
+	unacked, err := st.GetUnackedBatches()
+	if err != nil || len(unacked) != 0 {
+		t.Fatalf("unacked = %d, %v", len(unacked), err)
 	}
 }

@@ -59,29 +59,38 @@ type OpenFunc[Req, Resp any] func(
 	p StreamParams,
 ) (WireStream[Req, Resp], error)
 
+// ProtocolOpener opens a stream and handles an expired open attempt.
+type ProtocolOpener[Req, Resp any] interface {
+	Open(context.Context, StreamParams) (WireStream[Req, Resp], error)
+	OpenTimedOut()
+}
+
+func (f OpenFunc[Req, Resp]) Open(ctx context.Context, p StreamParams) (WireStream[Req, Resp], error) {
+	return f(ctx, p)
+}
+
+func (f OpenFunc[Req, Resp]) OpenTimedOut() {}
+
 type hookOpener[Req, Resp any] struct {
-	open         OpenFunc[Req, Resp]
-	openTimedOut func()
+	open ProtocolOpener[Req, Resp]
 }
 
 func (o hookOpener[Req, Resp]) Open(
 	ctx context.Context,
 	p StreamParams,
 ) (wireStream[Req, Resp], error) {
-	return o.open(ctx, p)
+	return o.open.Open(ctx, p)
 }
 
 func (o hookOpener[Req, Resp]) OpenTimedOut() {
-	if o.openTimedOut != nil {
-		o.openTimedOut()
-	}
+	o.open.OpenTimedOut()
 }
 
 // StreamParams aliases the transport parameters.
 type StreamParams = transport.StreamParams
 
-// ephemeralOpener adapts a transport connection and can replace it after a timeout.
-type ephemeralOpener struct {
+// ConnectionSlot owns a connection and can replace it after an open timeout.
+type ConnectionSlot struct {
 	mu   sync.Mutex
 	conn *transport.Conn
 	dial func() (*transport.Conn, error)
@@ -93,12 +102,20 @@ type ephemeralOpener struct {
 	closing sync.WaitGroup
 }
 
-// NewEphemeralOpener returns an opener backed by conn.
-func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
-	return &ephemeralOpener{conn: conn}
+// NewConnectionSlot returns a slot backed by conn and an optional redialer.
+func NewConnectionSlot(conn *transport.Conn, dial func() (*transport.Conn, error)) *ConnectionSlot {
+	return &ConnectionSlot{conn: conn, dial: dial}
 }
 
-func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+type ephemeralOpener = ConnectionSlot
+
+// NewEphemeralOpener returns an opener backed by conn.
+func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
+	return NewConnectionSlot(conn, nil)
+}
+
+// Acquire returns the current connection and installs its RPC start observer.
+func (o *ConnectionSlot) Acquire(p *StreamParams) (*transport.Conn, error) {
 	o.mu.Lock()
 	o.upAtRPCStart = nil
 	if o.conn == nil {
@@ -123,17 +140,21 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 		}
 		o.mu.Unlock()
 	}
-	s, err := conn.Open(ctx, p)
+	return conn, nil
+}
+
+func (o *ConnectionSlot) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	conn, err := o.Acquire(&p)
 	if err != nil {
 		return nil, err
 	}
-	return s, nil
+	return conn.Open(ctx, p)
 }
 
 // OpenTimedOut discards the connection when the timed-out attempt's stream RPC
 // started on it while it was up and it is still up. Other connections are kept,
 // so the next attempt reuses or completes them.
-func (o *ephemeralOpener) OpenTimedOut() {
+func (o *ConnectionSlot) OpenTimedOut() {
 	if o.dial == nil {
 		return
 	}
@@ -155,7 +176,7 @@ func (o *ephemeralOpener) OpenTimedOut() {
 
 // Close closes the current connection and waits for connections dropped by
 // OpenTimedOut to finish closing.
-func (o *ephemeralOpener) Close() error {
+func (o *ConnectionSlot) Close() error {
 	o.mu.Lock()
 	conn := o.conn
 	o.conn = nil
@@ -223,8 +244,7 @@ func newProtoJSONStream(
 
 // NewCoreStreamWithHooks constructs a generic stream from exported/internal
 // protocol hooks. It is intended for protocol adapters in sibling internal
-// packages; user-facing SDK constructors should wrap it. An optional timeout
-// hook lets the core apply its open-timeout connection policy to the opener.
+// packages; user-facing SDK constructors should wrap it.
 func NewCoreStreamWithHooks[Req, Resp any](
 	openingCtx context.Context,
 	params StreamParams,
@@ -233,13 +253,25 @@ func NewCoreStreamWithHooks[Req, Resp any](
 	enc EncoderHooks[Req],
 	acks AckModelHooks[Resp],
 	callback AckCallback,
-	openTimedOut ...func(),
 ) (*CoreStream[Req, Resp], error) {
 	if open == nil {
 		return nil, fmt.Errorf("stream: protocol Open hook is required")
 	}
-	if len(openTimedOut) > 1 {
-		return nil, fmt.Errorf("stream: at most one OpenTimedOut hook is allowed")
+	return NewCoreStreamWithOpener(openingCtx, params, cfg, open, enc, acks, callback)
+}
+
+// NewCoreStreamWithOpener constructs a stream with a connection-owning opener.
+func NewCoreStreamWithOpener[Req, Resp any](
+	openingCtx context.Context,
+	params StreamParams,
+	cfg Config,
+	open ProtocolOpener[Req, Resp],
+	enc EncoderHooks[Req],
+	acks AckModelHooks[Resp],
+	callback AckCallback,
+) (*CoreStream[Req, Resp], error) {
+	if open == nil {
+		return nil, fmt.Errorf("stream: protocol Open hook is required")
 	}
 	if enc.EncodeRecord == nil || enc.EncodeBatch == nil ||
 		enc.StampOffset == nil || enc.UnitCount == nil || enc.Slice == nil ||
@@ -254,15 +286,11 @@ func NewCoreStreamWithHooks[Req, Resp any](
 	if acks.Resolve != nil {
 		ackMdl = resolvingHookAckModel[Resp]{hookAckModel: hookAckModel[Resp]{hooks: acks}}
 	}
-	var timedOut func()
-	if len(openTimedOut) == 1 {
-		timedOut = openTimedOut[0]
-	}
 	return NewCoreStream[Req, Resp](
 		openingCtx,
 		params,
 		cfg,
-		hookOpener[Req, Resp]{open: open, openTimedOut: timedOut},
+		hookOpener[Req, Resp]{open: open},
 		hookEncoder[Req]{hooks: enc},
 		ackMdl,
 		callback,

@@ -22,15 +22,15 @@ type FlightCore struct {
 // bounds IPC message bodies decoded by the encoder and overrides
 // options.MaxBufferedPayloadBytes.
 func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
-	return newFlightCore(ctx, conn, nil, params, cfg, schema, options, callback)
-}
-
-func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
 	}
-	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes <= 128 {
-		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least 129: %w", transport.ErrInvalidParams)
+	return newFlightCore(ctx, &flightOpener{ConnectionSlot: stream.NewConnectionSlot(conn, nil)}, params, cfg, schema, options, callback)
+}
+
+func newFlightCore(ctx context.Context, open *flightOpener, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
+	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes < MinimumPayloadBytes {
+		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least %d: %w", MinimumPayloadBytes, transport.ErrInvalidParams)
 	}
 	options.MaxBufferedPayloadBytes = cfg.MaxBufferedPayloadBytes
 	protocol, err := New(schema, options)
@@ -38,7 +38,7 @@ func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener
 		return nil, err
 	}
 	if cfg.MaxPayloadBytes > 0 {
-		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-128)
+		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-(MinimumPayloadBytes-1))
 	}
 	unsupported := func() error { return fmt.Errorf("arrow protocol: use typed Arrow ingestion") }
 	hooks := stream.EncoderHooks[*Payload]{
@@ -51,18 +51,9 @@ func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener
 		MaxWireSize:  func(p *Payload) int { return p.maxWireBytes },
 		RetainedSize: func(int, int) int64 { return 0 },
 	}
-	openWire := func(ctx context.Context, params stream.StreamParams) (stream.WireStream[*Payload, *flight.PutResult], error) {
-		if open != nil {
-			return open.open(ctx, params, protocol)
-		}
-		return OpenFlightWire(ctx, conn, params, protocol)
-	}
-	var openTimedOut func()
-	if open != nil {
-		openTimedOut = open.OpenTimedOut
-	}
-	core, err := stream.NewCoreStreamWithHooks(ctx, params, cfg,
-		openWire, hooks, protocol.AckModelHooks(), callback, openTimedOut)
+	open.protocol = protocol
+	core, err := stream.NewCoreStreamWithOpener(ctx, params, cfg,
+		open, hooks, protocol.AckModelHooks(), callback)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +123,9 @@ func (s *FlightCore) Flush(ctx context.Context) error { return s.core.Flush(ctx)
 
 // Close flushes and closes the stream.
 func (s *FlightCore) Close() error { return s.core.Close() }
+
+// CloseContext bounds the final flush wait and then closes the stream.
+func (s *FlightCore) CloseContext(ctx context.Context) error { return s.core.CloseContext(ctx) }
 
 // Terminate stops the stream without flushing.
 func (s *FlightCore) Terminate() error { return s.core.Terminate() }

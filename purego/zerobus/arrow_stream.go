@@ -53,9 +53,9 @@ func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, 
 	if sc.cfg.MaxInflight <= 0 {
 		sc.cfg.MaxInflight = 1000
 	}
-	if sc.cfg.MaxPayloadBytes > 0 && sc.cfg.MaxPayloadBytes < 129 {
+	if sc.cfg.MaxPayloadBytes > 0 && sc.cfg.MaxPayloadBytes < arrowproto.MinimumPayloadBytes {
 		return sc.cfg, arrowproto.Options{}, false, nil,
-			fmt.Errorf("WithMaxPayloadBytes must be at least 129 for Arrow streams")
+			fmt.Errorf("WithMaxPayloadBytes must be at least %d for Arrow streams", arrowproto.MinimumPayloadBytes)
 	}
 	if sc.cfg.MaxBufferedPayloadBytes > 0 && sc.cfg.MaxBufferedPayloadBytes < arrowproto.MinimumBufferedPayloadBytes {
 		return sc.cfg, arrowproto.Options{}, false, nil,
@@ -91,7 +91,8 @@ type ArrowStream struct {
 
 // CreateArrowStream opens a Beta OAuth-authenticated Arrow stream. Creation
 // runs in the background unless WithWaitForReady is set. The schema must match
-// every submitted batch. See the Stream open section in README.md for details.
+// every submitted batch. WithJSON, WithProto, and WithMaxBatchRecords are
+// rejected. See the Stream open section in README.md for details.
 func (s *SDK) CreateArrowStream(ctx context.Context, tableName, clientID, clientSecret string, schema *arrow.Schema, opts ...StreamOption) (*ArrowStream, error) {
 	const op = "CreateArrowStream"
 	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
@@ -106,7 +107,8 @@ func (s *SDK) CreateArrowStream(ctx context.Context, tableName, clientID, client
 }
 
 // CreateArrowStreamWithProvider opens a Beta Arrow stream with custom headers.
-// See the Stream open section in README.md for creation context behavior.
+// WithJSON, WithProto, and WithMaxBatchRecords are rejected. See the Stream
+// open section in README.md for creation context behavior.
 func (s *SDK) CreateArrowStreamWithProvider(ctx context.Context, tableName string, provider HeadersProvider, schema *arrow.Schema, opts ...StreamOption) (*ArrowStream, error) {
 	const op = "CreateArrowStreamWithProvider"
 	if provider == nil {
@@ -207,6 +209,9 @@ func (s *ArrowStream) WaitForOffset(offset int64) error {
 
 // WaitForOffsetContext is WaitForOffset with caller context.
 func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) error {
+	if offset < 0 {
+		return &Error{Op: "WaitForOffset", cause: fmt.Errorf("offset %d is negative; offsets start at 0", offset), retryable: false}
+	}
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
@@ -230,8 +235,13 @@ func (s *ArrowStream) closeConn() error {
 }
 
 // Close flushes and closes the stream. It is idempotent.
-func (s *ArrowStream) Close() error {
-	err := errors.Join(s.core.Close(), s.closeConn())
+func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()) }
+
+// CloseContext bounds the final flush wait with ctx. It still tears down the
+// stream if ctx ends first. GetUnackedBatches returns batches not made durable.
+// Later Close or CloseContext calls return the first close result.
+func (s *ArrowStream) CloseContext(ctx context.Context) error {
+	err := errors.Join(s.core.CloseContext(ctx), s.closeConn())
 	s.sdk.forget(s)
 	return wrapErr("Close", err)
 }
