@@ -15,6 +15,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 - **`single.ts`** - Ingest records one at a time using `ingestRecordOffset()` / `ingestRecord()`
 - **`batch.ts`** - Ingest multiple records at once using `ingestRecordsOffset()` / `ingestRecords()`
 - **`pat.ts`** *(Private Preview)* - Authenticate with a personal access token using `createStreamWithPersonalAccessToken()`
+- **`headers_callback.ts`** - Authenticate with custom headers from an async `getHeadersCallback` passed to `createStream()`
 - **`recovery.ts`** - The `ingestWithRecovery()` pattern: ingest, `flush()`, and recover a failed stream with `recreateStream()`, classifying failures by `isRetryable`. A pattern to copy rather than a runnable script (a real server cannot be failed on demand); verified end-to-end against a mock gRPC server in `test/recovery.test.ts`.
 - **`unary.ts`** - Send one batch in one request with `createUnaryClient()` and `ingestRecords()`, without opening a stream
 
@@ -201,6 +202,51 @@ await stream.flush();
 The SDK sends the token as a bearer token and does not refresh it: once it expires or is
 revoked, creating or recovering a stream fails. Arrow Flight streams do not support PAT
 authentication yet.
+
+## Headers Callback Example
+
+Pass a headers provider to `createStream()` to supply the authentication headers yourself.
+This example's callback is async and sends a personal access token as a bearer token, so
+it needs the same server-side enablement as the
+[personal access token example](#personal-access-token-example-private-preview).
+
+### Running the Example
+
+1. Set `ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`, and
+   `DATABRICKS_TOKEN`, as for the personal access token example.
+
+2. Run the example:
+   ```bash
+   npm run example:json:headers
+   ```
+
+**Expected output:**
+```
+JSON Ingestion Example (headers callback)
+============================================================
+Stream created for catalog.schema.air_quality
+Ingested and acknowledged 100 records
+Stream closed
+```
+
+### Code Highlights
+
+```typescript
+const stream = await sdk.createStream(tableProperties, '', '', options, {
+    getHeadersCallback: async () => [
+        ['authorization', `Bearer ${await loadToken()}`],
+        ['x-databricks-zerobus-table-name', TABLE_NAME]
+    ]
+});
+for (const record of records) {
+    await stream.ingestRecordOffset(record);
+}
+await stream.flush();
+```
+
+The SDK calls the callback once, when the stream is created, and waits for it with no time
+limit. A callback that fetches a token over the network needs its own timeout, for example
+`fetch(url, { signal: AbortSignal.timeout(10_000) })`. The SDK does not refresh the headers.
 
 ## Unary Example
 

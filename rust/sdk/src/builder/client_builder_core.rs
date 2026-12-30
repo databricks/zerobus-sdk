@@ -229,6 +229,22 @@ impl<'a> ClientBuilderCore<'a> {
         }
     }
 
+    /// Rejects a zero ack timeout, and a zero payload limit when the client
+    /// enforces one (`checks_payload`).
+    pub(super) fn validate_limits(&self, checks_payload: bool) -> ZerobusResult<()> {
+        crate::stream_options::check_greater_than_zero(
+            "server_lack_of_ack_timeout_ms",
+            self.server_lack_of_ack_timeout_ms,
+        )?;
+        if checks_payload {
+            crate::stream_options::check_greater_than_zero(
+                "max_ingest_payload_bytes",
+                self.max_ingest_payload_bytes as u64,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Checks that the table name and authentication are set, in that order.
     pub(super) fn validate_target(&self) -> ZerobusResult<()> {
         if self.table_name.is_empty() {

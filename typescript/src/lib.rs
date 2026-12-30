@@ -26,8 +26,8 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
     ZerobusStream as RustZerobusStream,
 };
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex;
 
 /// User-Agent header value for TypeScript SDK requests.
@@ -56,7 +56,8 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// Default: 1,000,000. Minimum 1: 0 makes stream creation reject with a non-retryable
+            /// error. On 32-bit targets, a value above 268,435,455 makes stream creation
             /// reject with a non-retryable error. On any target, so does a value whose memory
             /// cannot be reserved. On Linux, the OS can still kill the process later if it
             /// overcommits memory.
@@ -109,7 +110,8 @@ macro_rules! define_stream_configuration_options {
             pub flush_timeout_ms: Option<u32>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
@@ -274,12 +276,13 @@ const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_U32: f64 = 4_294_967_295.0;
 
 /// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
-/// attempt at once; the core accepts it, so the binding rejects it instead.
+/// attempt at once. The core rejects it too; the binding checks first so that the
+/// error names the TS option.
 const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
 
 /// Minimum request body limit in bytes. A value of 0 would reject every batch
-/// (the JSON array brackets alone exceed it); the core accepts it, so the
-/// binding rejects it instead.
+/// (the JSON array brackets alone exceed it). The core rejects it too; the
+/// binding checks first so that the error names the TS option.
 const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
 
 /// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
@@ -1124,7 +1127,7 @@ enum UnaryAuth {
         client_id: String,
         client_secret: String,
     },
-    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::Fatal>),
+    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>),
     #[cfg(feature = "pat-auth")]
     PersonalAccessToken(String),
 }
@@ -1210,7 +1213,7 @@ fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
 /// `producerId`.
 #[napi(object)]
 pub struct JsHeadersProvider {
-    /// JavaScript function: () => Array<[string, string]>
+    /// JavaScript function: () => Array<[string, string]> | Promise<Array<[string, string]>>
     pub get_headers_callback: JsFunction,
 }
 
@@ -1220,14 +1223,30 @@ struct StaticHeadersProvider {
     headers: HashMap<&'static str, String>,
 }
 
+/// Returns a `&'static str` for a header name, which the core's
+/// `HeadersProvider` needs. Each distinct name is leaked once for the life of
+/// the process, so repeated stream and unary-client creates with the same
+/// names do not grow memory.
+fn intern_header_name(name: String) -> &'static str {
+    static NAMES: OnceLock<StdMutex<HashSet<&'static str>>> = OnceLock::new();
+    // A poisoned lock still holds valid names, so keep using it.
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&existing) = names.get(name.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
 impl StaticHeadersProvider {
     fn new(headers: Vec<(String, String)>) -> RustZerobusResult<Self> {
-        // Convert Vec<(String, String)> to HashMap<&'static str, String>
-        // We need to leak strings to get 'static lifetime for keys
         let mut map = HashMap::new();
         for (k, v) in headers {
-            let static_key: &'static str = Box::leak(k.into_boxed_str());
-            map.insert(static_key, v);
+            map.insert(intern_header_name(k), v);
         }
 
         if !map.contains_key("authorization") {
@@ -1252,6 +1271,50 @@ impl RustHeadersProvider for StaticHeadersProvider {
     }
 }
 
+#[cfg(test)]
+mod header_name_tests {
+    use super::{intern_header_name, StaticHeadersProvider};
+
+    #[test]
+    fn interns_each_header_name_once() {
+        let first = intern_header_name("x-test-intern-header".to_string());
+        let second = intern_header_name("x-test-intern-header".to_string());
+        assert_eq!(first, "x-test-intern-header");
+        assert!(std::ptr::eq(first, second));
+
+        let other = intern_header_name("x-test-intern-other".to_string());
+        assert_eq!(other, "x-test-intern-other");
+        assert!(!std::ptr::eq(first, other));
+    }
+
+    fn provider(token: &str) -> StaticHeadersProvider {
+        StaticHeadersProvider::new(vec![
+            ("authorization".to_string(), format!("Bearer {token}")),
+            (
+                "x-databricks-zerobus-table-name".to_string(),
+                "main.default.t".to_string(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn name_key(provider: &StaticHeadersProvider, name: &str) -> &'static str {
+        *provider.headers.keys().find(|key| **key == name).unwrap()
+    }
+
+    #[test]
+    fn providers_with_the_same_names_share_them() {
+        let first = provider("first");
+        let first_key = name_key(&first, "authorization");
+        drop(first);
+
+        let second = provider("second");
+
+        assert!(std::ptr::eq(first_key, name_key(&second, "authorization")));
+        assert_eq!(second.headers["authorization"], "Bearer second");
+    }
+}
+
 /// Static headers for a unary client. Unlike `StaticHeadersProvider`, it
 /// reports that it cannot refresh its credential: the headers never change, so
 /// the core's one auth retry would only resend the rejected headers after a
@@ -1269,21 +1332,70 @@ impl RustHeadersProvider for UnaryStaticHeadersProvider {
     }
 }
 
-/// Helper to create a threadsafe function from JavaScript callback
+/// Helper to create a threadsafe function from JavaScript callback.
+///
+/// `CalleeHandled` hands a throw or a wrong return value back to the caller as
+/// an `Err`; `Fatal` would abort the process on either.
 fn create_headers_tsfn(
     js_func: JsFunction,
-) -> Result<ThreadsafeFunction<(), ErrorStrategy::Fatal>> {
+) -> Result<ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>> {
     js_func.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))
 }
 
-/// Helper to call headers callback and get result
+const INVALID_HEADERS_MESSAGE: &str =
+    "getHeadersCallback must return an array of [name, value] string pairs, or a Promise of one";
+
+/// The `[name, value]` pairs a headers callback returned.
+struct HeaderPairs(Vec<Vec<String>>);
+
+impl FromNapiValue for HeaderPairs {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        Vec::<Vec<String>>::from_napi_value(env, value)
+            .map(Self)
+            .map_err(|_| Error::new(Status::InvalidArg, INVALID_HEADERS_MESSAGE))
+    }
+}
+
+/// A headers callback's return value: the pairs, or a Promise of them.
+enum HeadersCallbackResult {
+    Pairs(HeaderPairs),
+    Promise(Promise<HeaderPairs>),
+}
+
+impl FromNapiValue for HeadersCallbackResult {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        let mut is_promise = false;
+        check_status!(sys::napi_is_promise(env, value, &mut is_promise))?;
+        if is_promise {
+            Promise::from_napi_value(env, value).map(Self::Promise)
+        } else {
+            HeaderPairs::from_napi_value(env, value).map(Self::Pairs)
+        }
+    }
+}
+
+/// A thrown value that can't be converted to a string gives an empty reason.
+fn with_thrown_reason(e: Error) -> Error {
+    if e.reason.is_empty() {
+        Error::new(e.status, "the thrown value cannot be converted to a string")
+    } else {
+        e
+    }
+}
+
+/// Calls the headers callback, awaits it if it returns a Promise, and returns
+/// its pairs. The error's reason is the thrown or rejected value as a string.
 async fn call_headers_tsfn(
-    tsfn: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
+    tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>,
 ) -> Result<Vec<(String, String)>> {
-    let raw_headers: Vec<Vec<String>> = tsfn
-        .call_async(())
+    let returned = tsfn
+        .call_async::<HeadersCallbackResult>(Ok(()))
         .await
-        .map_err(|e| Error::from_reason(format!("Failed to call headers callback: {}", e)))?;
+        .map_err(with_thrown_reason)?;
+    let HeaderPairs(raw_headers) = match returned {
+        HeadersCallbackResult::Pairs(pairs) => pairs,
+        HeadersCallbackResult::Promise(promise) => promise.await.map_err(with_thrown_reason)?,
+    };
 
     let headers: Vec<(String, String)> = raw_headers
         .into_iter()
@@ -1613,8 +1725,10 @@ impl ZerobusSdk {
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
+                    // For a direct native caller, a thrown value stays referenced by the
+                    // native layer. The package entry (wrapper.js) catches it first.
                     let headers = call_headers_tsfn(tsfn).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Headers callback failed: {}", e))
+                        napi::Error::from_reason(format!("Headers callback failed: {}", e.reason))
                     })?;
                     let static_provider = StaticHeadersProvider::new(headers)
                         .map_err(|e| napi::Error::from_reason(format!("Invalid headers: {}", e)))?;
@@ -1764,8 +1878,10 @@ impl ZerobusSdk {
                         client_secret,
                     } => sdk.unary_client_builder().oauth(client_id, client_secret),
                     UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        // For a direct native caller, a thrown value stays referenced by
+                        // the native layer. The package entry (wrapper.js) catches it first.
                         let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
-                            Error::from_reason(format!("Headers callback failed: {}", e))
+                            Error::from_reason(format!("Headers callback failed: {}", e.reason))
                         })?;
                         let static_provider = StaticHeadersProvider::new(headers)
                             .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;
@@ -2197,7 +2313,8 @@ macro_rules! define_arrow_stream_configuration_options {
             pub create_retries: Option<f64>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Timeout for flush operations in milliseconds.

@@ -1,8 +1,9 @@
 // Managed wrappers for the Arrow Flight entry points. Follows NativeInterop: native errors
 // become ZerobusException, async callbacks complete a TaskCompletionSource, and the GCHandle
-// that keeps a callback alive is freed when its task completes. Only IPC bytes cross the boundary.
+// that keeps a callback alive is freed when its task completes. IPC bytes and C Data structs cross the boundary.
 
 using System.Runtime.InteropServices;
+using Apache.Arrow.C;
 
 namespace Databricks.Zerobus.Native;
 
@@ -101,6 +102,10 @@ internal static class NativeArrowInterop
 #if DEBUG
     // Runs inside each async operation's scheduling try, just before the P/Invoke.
     internal static Action? BeforeAsyncScheduleForTest;
+    internal unsafe delegate long CDataIngestForTest(IntPtr stream, CArrowArray* array, CArrowSchema* schema, ref CResult result);
+    internal static CDataIngestForTest? IngestCDataForTest;
+    // Runs on the async C Data path before BeforeAsyncScheduleForTest, with the export to schedule.
+    internal static Action<ArrowCDataExport>? BeforeCDataAsyncScheduleForTest;
 #endif
 
     // feature is the .NET method that needs the export, so the caller sees the method it called.
@@ -337,6 +342,67 @@ internal static class NativeArrowInterop
         }
 
         return Track(tcs, handle, scheduled, ref result, "Failed to schedule async ingest");
+    }
+
+    internal static unsafe long IngestCDataBatch(IntPtr stream, ArrowCDataExport export)
+    {
+        try
+        {
+            var result = CResult.Create();
+            long offset;
+            try
+            {
+#if DEBUG
+                offset = IngestCDataForTest is { } test
+                    ? test(stream, export.Array, export.Schema, ref result)
+                    : NativeMethods.ArrowStreamIngestCData(stream, export.Array, export.Schema, ref result);
+#else
+                offset = NativeMethods.ArrowStreamIngestCData(stream, export.Array, export.Schema, ref result);
+#endif
+            }
+            catch (EntryPointNotFoundException missing)
+            {
+                throw RequiresNewerFfi("zerobus_arrow_stream_ingest_c_data", "IngestCDataBatch", missing);
+            }
+
+            if (offset < 0)
+            {
+                NativeInterop.ThrowIfFailed(ref result);
+                throw new ZerobusException("Arrow C Data ingest failed with unknown error", isRetryable: false);
+            }
+
+            return offset;
+        }
+        finally { export.Dispose(); }
+    }
+
+    internal static unsafe Task<long> IngestCDataBatchAsync(IntPtr stream, ArrowCDataExport export, string feature)
+    {
+        try
+        {
+            var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+            OffsetAsyncCallback callback = (offset, callResult, _) => Resolve(tcs, callResult, offset);
+            var handle = GCHandle.Alloc(callback);
+            var result = CResult.Create();
+            bool scheduled;
+            try
+            {
+#if DEBUG
+                BeforeCDataAsyncScheduleForTest?.Invoke(export);
+                BeforeAsyncScheduleForTest?.Invoke();
+#endif
+                scheduled = NativeMethods.ArrowStreamIngestCDataAsync(
+                    stream, export.Array, export.Schema, callback, IntPtr.Zero, ref result);
+            }
+            catch (Exception e)
+            {
+                NativeInterop.ScheduleThrew(handle, "zerobus_arrow_stream_ingest_c_data_async", feature, e);
+                throw;
+            }
+
+            return Track(tcs, handle, scheduled, ref result, "Failed to schedule async C Data ingest");
+        }
+        finally { export.Dispose(); }
     }
 
     internal static void WaitForOffset(IntPtr stream, long offset)

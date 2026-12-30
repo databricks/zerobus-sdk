@@ -5,7 +5,7 @@
 #![allow(non_snake_case)]
 
 use crate::arrow_stream::NativeArrowStreamHandle;
-use crate::async_bridge::{create_completable_future, spawn_and_complete};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, TaskLabel};
 use crate::errors::{
     guard, guard_or, throw_from_zerobus_error, throw_non_retriable_exception,
     throw_zerobus_exception,
@@ -887,68 +887,69 @@ fn create_stream<'local>(
     let credentials = auth.stored_credentials();
 
     // Spawn async operation to create stream
-    spawn_and_complete(
-        future_ref,
-        async move {
-            // Parse descriptor proto if provided
-            let descriptor_proto = if let Some(bytes) = descriptor_proto_bytes {
-                Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
-                    databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
-                        "Failed to parse descriptor proto: {}",
-                        e
-                    ))
-                })?)
-            } else {
-                None
-            };
+    let label = TaskLabel {
+        operation: "createStream",
+        table: Some(table_name.clone()),
+        stream_id: None,
+    };
+    spawn_and_complete(label, future_ref, async move {
+        // Parse descriptor proto if provided
+        let descriptor_proto = if let Some(bytes) = descriptor_proto_bytes {
+            Some(prost::Message::decode(bytes.as_slice()).map_err(|e| {
+                databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
+                    "Failed to parse descriptor proto: {}",
+                    e
+                ))
+            })?)
+        } else {
+            None
+        };
 
-            let base = auth.apply(sdk_arc.stream_builder().table(table_name));
-            // Map the wire format code to the builder, mirroring the FFI layer's integer
-            // dispatch. `RecordType` no longer derives `TryFrom<i32>`, and its `Avro` variant
-            // only exists with the `avro` feature, so match on the code (its discriminant).
-            let (record_type, mut builder) = match format_code {
-                code if code == RecordType::Proto as jint => {
-                    let desc = descriptor_proto.ok_or_else(|| {
-                        databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(
-                            "Proto descriptor is required for Proto record type".to_string(),
-                        )
-                    })?;
-                    (RecordType::Proto, base.compiled_proto(desc))
-                }
-                code if code == RecordType::Json as jint => (RecordType::Json, base.json()),
-                #[cfg(feature = "avro")]
-                code if code == RecordType::Avro as jint => {
-                    let schema = avro_schema_json.ok_or_else(|| {
-                        databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(
-                            "Avro schema is required for Avro record type".to_string(),
-                        )
-                    })?;
-                    (RecordType::Avro, base.avro(schema))
-                }
-                _ => {
-                    return Err(
-                        databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
-                            "Unsupported record format code: {}",
-                            format_code
-                        )),
-                    );
-                }
-            };
-            if let Some(opts) = extracted_options {
-                builder = apply_stream_options(builder, opts)?;
+        let base = auth.apply(sdk_arc.stream_builder().table(table_name));
+        // Map the wire format code to the builder, mirroring the FFI layer's integer
+        // dispatch. `RecordType` no longer derives `TryFrom<i32>`, and its `Avro` variant
+        // only exists with the `avro` feature, so match on the code (its discriminant).
+        let (record_type, mut builder) = match format_code {
+            code if code == RecordType::Proto as jint => {
+                let desc = descriptor_proto.ok_or_else(|| {
+                    databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(
+                        "Proto descriptor is required for Proto record type".to_string(),
+                    )
+                })?;
+                (RecordType::Proto, base.compiled_proto(desc))
             }
+            code if code == RecordType::Json as jint => (RecordType::Json, base.json()),
+            #[cfg(feature = "avro")]
+            code if code == RecordType::Avro as jint => {
+                let schema = avro_schema_json.ok_or_else(|| {
+                    databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(
+                        "Avro schema is required for Avro record type".to_string(),
+                    )
+                })?;
+                (RecordType::Avro, base.avro(schema))
+            }
+            _ => {
+                return Err(
+                    databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
+                        "Unsupported record format code: {}",
+                        format_code
+                    )),
+                );
+            }
+        };
+        if let Some(opts) = extracted_options {
+            builder = apply_stream_options(builder, opts)?;
+        }
 
-            let stream = builder.build().await?;
+        let stream = builder.build().await?;
 
-            Ok(NativeStreamHandle::new(
-                stream,
-                record_type,
-                credentials.0,
-                credentials.1,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
+        Ok(NativeStreamHandle::new(
+            stream,
+            record_type,
+            credentials.0,
+            credentials.1,
+        ))
+    });
 
     future
 }
@@ -1178,36 +1179,37 @@ fn create_arrow_stream<'local>(
     let credentials = auth.stored_credentials();
 
     // Spawn async operation
-    spawn_and_complete(
-        future_ref,
-        async move {
-            // Deserialize Arrow schema from IPC format using StreamReader
-            let reader = arrow_ipc::reader::StreamReader::try_new(&schema_bytes[..], None)
-                .map_err(|e| {
-                    databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
-                        "Failed to parse Arrow schema: {}",
-                        e
-                    ))
-                })?;
+    let label = TaskLabel {
+        operation: "createArrowStream",
+        table: Some(table_name.clone()),
+        stream_id: None,
+    };
+    spawn_and_complete(label, future_ref, async move {
+        // Deserialize Arrow schema from IPC format using StreamReader
+        let reader =
+            arrow_ipc::reader::StreamReader::try_new(&schema_bytes[..], None).map_err(|e| {
+                databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
+                    "Failed to parse Arrow schema: {}",
+                    e
+                ))
+            })?;
 
-            let schema = reader.schema();
+        let schema = reader.schema();
 
-            let builder = auth.apply(sdk_arc.stream_builder().table(table_name));
-            let mut builder = builder.arrow(schema);
-            if let Some(opts) = extracted_options {
-                builder = apply_arrow_stream_options(builder, opts)?;
-            }
+        let builder = auth.apply(sdk_arc.stream_builder().table(table_name));
+        let mut builder = builder.arrow(schema);
+        if let Some(opts) = extracted_options {
+            builder = apply_arrow_stream_options(builder, opts)?;
+        }
 
-            let stream = builder.build_arrow().await?;
+        let stream = builder.build_arrow().await?;
 
-            Ok(NativeArrowStreamHandle::new(
-                stream,
-                credentials.0,
-                credentials.1,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
+        Ok(NativeArrowStreamHandle::new(
+            stream,
+            credentials.0,
+            credentials.1,
+        ))
+    });
 
     future
 }

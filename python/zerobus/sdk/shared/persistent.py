@@ -211,8 +211,11 @@ class _PersistentStreamBuilderBase:
         return self
 
     def server_lack_of_ack_timeout_ms(self, ms: int):
-        """Set the timeout in milliseconds for server acknowledgment."""
-        self._settings["server_lack_of_ack_timeout_ms"] = _int_in_range("server_lack_of_ack_timeout_ms", ms)
+        """Set the timeout in milliseconds for server acknowledgment. Must be at least 1.
+
+        A value of 0 raises ValueError here.
+        """
+        self._settings["server_lack_of_ack_timeout_ms"] = _int_in_range("server_lack_of_ack_timeout_ms", ms, minimum=1)
         return self
 
     def flush_timeout_ms(self, ms: int):
@@ -234,8 +237,11 @@ class _PersistentStreamBuilderBase:
         return self
 
     def max_ingest_payload_bytes(self, n: int):
-        """Set the maximum total encoded record size in bytes for one ingest call."""
-        self._settings["max_ingest_payload_bytes"] = _int_in_range("max_ingest_payload_bytes", n)
+        """Set the maximum total encoded record size in bytes for one ingest call.
+
+        Must be at least 1: a value of 0 raises ValueError here.
+        """
+        self._settings["max_ingest_payload_bytes"] = _int_in_range("max_ingest_payload_bytes", n, minimum=1)
         return self
 
     def ack_callback(self, callback):

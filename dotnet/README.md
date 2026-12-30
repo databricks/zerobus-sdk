@@ -201,8 +201,10 @@ sealed class AckLogger : IAckCallback
   5 seconds. `Timeout.InfiniteTimeSpan` removes this bound. A callback that is already running
   is not stopped when the bound expires. Queued calls can still start after close returns,
   until the stream is disposed.
-- Known limit: for a failed (closed) stream, dispose and recreate free the native stream without
-  closing it. Queued `OnAck` and `OnError` calls can both be lost. Check the flush or ingest result.
+- Known limit: a close on a failed (closed) stream does not run queued callbacks, so disposing
+  it, with or without an earlier `Close()`, or recreating from it can drop queued `OnAck` and
+  `OnError` calls. Disposing after a successful close frees the stream without another close.
+  Check the flush or ingest result.
 
 ## Installation
 
@@ -588,6 +590,7 @@ replay them on a new stream. Here `failed` is the JSON stream that failed with t
 and `tableName` and `options` are the values used to create it.
 
 ```csharp
+try { failed.Close(); } catch (ZerobusException) { } // Observes the close failure, so Dispose does not log it.
 string[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties(tableName), newToken, options);
 foreach (var record in pending)
@@ -608,6 +611,7 @@ protobuf stream it returns `ReadOnlyMemory<byte>[]`, and `IngestRecord` takes ea
 also needs the descriptor:
 
 ```csharp
+try { failed.Close(); } catch (ZerobusException) { } // Observes the close failure, so Dispose does not log it.
 ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateProtoStreamWithPersonalAccessToken(new TableProperties(tableName, descriptorProto), newToken, options);
 foreach (var record in pending)
@@ -692,10 +696,14 @@ for (int i = 0; i < 5; i++)
 stream.Flush();
 ```
 
-See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
-Run it with `dotnet run -- async` to use an async token supplier.
+See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated)
+for a runnable version with an async token supplier.
 Find the endpoint and workspace URL formats in the
 [Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+
+To supply the identity-provider token asynchronously, pass an async supplier to
+`StreamAuth.Federated` with a cancellation token; see [`StreamAuth`](#streamauth).
+For custom request headers, pass the token to `StreamAuth.Headers(provider, cancellationToken)`.
 
 #### Avro streams (Beta)
 
@@ -911,20 +919,27 @@ if (stats.LastError is { } error)
 `Close()` gracefully closes the stream (flushes first) but keeps the stream readable
 for recovery and inspection (`GetUnackedRecords`, `GetStats`, `RecreateStream`).
 Later close calls return without error once a caller has received the close result.
-If that close failed before the native close ran and the stream is still open, a
-later close tries again. Callers already waiting for that close still receive its
-failure. Other stream calls wait for a pending close. On successful recreation with
+If that close failed before the native close ran, a later close tries again. Callers
+already waiting for that close still receive its failure. During close, new ingests
+fail immediately with a non-retryable `InvalidState` error. Other operations wait
+for close to finish. On successful recreation with
 `RecreateStream(stream)`, the original stream object is disposed and no longer
-usable.
+usable. If the stream failed with unacknowledged records, the first `Close()` throws
+`ZerobusException` and `GetUnackedRecords()` still works. Later closes return without error.
 `Dispose()` frees native resources and should be called when recovery work is done.
-If the stream is still open, `Dispose()` closes it and frees it. If that close fails, it throws
-the close error after the free.
+`Dispose()` and `DisposeAsync()` run the native close unless an earlier close succeeded,
+then free the stream. They do not throw close failures; they log unobserved failures through
+`ZerobusSdk.SetLoggerFactory`, or to stderr when no factory is set.
 If `Close()` fails, read the unacknowledged records with `GetUnackedRecords()` before you dispose.
 `using` calls `Dispose()` automatically.
 
 ```csharp
-stream.Close();
-// or let `using` / `await using` handle cleanup
+try {
+    stream.Close(); // Throws if a failed stream still has unacknowledged records.
+} catch (ZerobusException) {
+    var unacked = stream.GetUnackedRecords(); // Re-send or persist them; a re-send can write some records twice.
+}
+// `using` then frees the stream. Disposal logs a close failure only if no Close() call received it, and never throws it.
 ```
 
 ### `IHeadersProvider`
@@ -971,10 +986,13 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
 instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK
-blocking-pool thread. It currently passes `CancellationToken.None`, so bound your
-own wait, for example with a timeout on the `HttpClient`. A timeout is a permanent
-failure unless you rethrow it as a retryable `ZerobusException`.
-A provider that implements only `GetHeaders()` needs no change.
+blocking-pool thread. It passes the token given to `StreamAuth.Headers(provider, cancellationToken)`,
+or `CancellationToken.None` with `StreamAuth.Headers(provider)`. Bound your own wait as well,
+for example with a timeout on the `HttpClient`. A timeout is a permanent
+failure unless you rethrow it as a retryable `ZerobusException`. Cancel the token only once the
+streams that use this value are closed. After cancellation, a reconnect that needs another header
+fetch, even during a final `Flush()` or `Close()`, fails instead of calling the provider again. A
+provider that implements only `GetHeaders()` needs no change.
 While either method runs, it holds one of the SDK's blocking-pool threads, not a
 native runtime worker, so a slow fetch does not delay other streams. It still delays
 later header fetches for the same stream.
@@ -1024,7 +1042,11 @@ var custom = StreamAuth.Headers(new CustomHeadersProvider());
 var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
 var account = StreamAuth.Federated(() => GetIdpToken());
 var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
-var accountAsync = StreamAuth.Federated(cancellationToken => GetIdpTokenAsync(cancellationToken));
+
+// Asynchronous forms, with a cancellation token shared by every stream that reuses the value.
+var customAsync = StreamAuth.Headers(new CustomHeadersProvider(), cancellationToken);
+var accountAsync = StreamAuth.Federated(ct => GetIdpTokenAsync(ct), cancellationToken);
+var workloadAsync = StreamAuth.Federated(ct => GetIdpTokenAsync(ct), clientId, cancellationToken);
 ```
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
@@ -1046,12 +1068,22 @@ create or recovery, which may retry it. An exception is retryable unless it is a
 with `IsRetryable` false.
 
 The supplier can also be a `Func<CancellationToken, Task<string>>`, as in `accountAsync` above.
-A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, matches no
-overload and does not compile. The SDK starts the task with no
-synchronization context and blocks a native thread until it ends. It currently passes
-`CancellationToken.None`, so set a timeout on the IdP request.
-A faulted or canceled task follows the same rules as an exception, and a null task is a
-non-retryable error.
+A lambda with no parameter, such as `async () => await GetIdpTokenAsync()`, does not match an
+overload. The SDK starts the task without a synchronization context, passes the optional token,
+and blocks a native thread until it ends. A null task is a non-retryable error; a faulted or
+canceled task follows the exception rules above, except when the supplied token is canceled.
+
+The SDK does not interrupt the supplier, so it must observe the token and bound its own waits.
+Once the token is canceled, the SDK does not call the supplier again, and later creates and
+recoveries needing new credentials fail with a non-retryable error. A recovery on a stream whose
+earlier call is still running waits for that call first, so an attempt can time out and be retried
+before it fails. If an already-running call throws `OperationCanceledException` after cancellation,
+it gets the same error. Other exceptions keep their usual classification. A cached federated
+token can still serve creates and recoveries until it expires, or longer with workload identity
+while another value with the same client ID refreshes it. With `TokenCacheEnabled(false)`, every
+create and recovery that starts after the cancel fails. Cancel only once the streams that use this
+value are closed. A reconnect that needs a new token, even during a final `Flush()` or `Close()`,
+fails instead of fetching one.
 
 While a recreate opens a replacement for the stream a headers provider or token supplier
 authenticates, the provider or supplier may close or dispose that source stream, but keep
@@ -1150,13 +1182,13 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; minimum 1 (0 fails stream creation with a non-retryable `ZerobusException`); maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
-| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
@@ -1166,8 +1198,10 @@ var options = StreamConfigurationOptions.Default with
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
 for no limit. Values are truncated to whole milliseconds. A positive value below
-one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
-time to wait. An operation that completes without waiting can still succeed.
+one millisecond becomes zero. `ServerLackOfAckTimeout` must be at least 1 ms:
+zero fails stream creation. For the other durations, zero gives creation,
+recovery, or flush no time to wait. An operation that completes without waiting
+can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
 deprecated aliases until 2.0.0. To migrate, replace `RecoveryTimeoutMs = x`
 with `RecoveryTimeout = TimeSpan.FromMilliseconds(x)`, and likewise for the others.
@@ -1200,7 +1234,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidZerobusEndpoint`, `InvalidTableName`, `InvalidUcEndpoint`, `InvalidUcToken` | A value is invalid. | No |
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | An Avro writer schema could not be parsed, or an Arrow schema does not match the table or uses an unsupported feature, such as dictionary columns. | No |
-| `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
+| `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream or ingesting on a gRPC stream during close. | No |
 | `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
@@ -1237,7 +1271,8 @@ catch (ZerobusException ex)
 
 With recovery enabled, the SDK retries transient errors while retries remain.
 After retries are exhausted, or when recovery is disabled, a failed stream
-continues to return its cause. When `IsRetryable` is `true` and recovery cannot
+continues to return its cause until it is closed. On JSON, protobuf and Avro streams,
+ingests after `Close()` fail with a non-retryable `InvalidState`. When `IsRetryable` is `true` and recovery cannot
 continue, call `stream.Close()` first, then `sdk.RecreateStream(stream)` to
 re-queue unacknowledged records. Then resume at the `IngestRecord` call that
 threw: that record was never queued, so `RecreateStream` does not replay it.
@@ -1257,10 +1292,7 @@ SDK errors without native detail also use `Unknown` and `null`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
 returning a task. A call that waits for a pending close reports `ObjectDisposedException`
-through its task if the stream is disposed during that wait. An async batch call that
-waits for a pending close reads its records when it runs, so a record set to `null`
-during the wait faults the task with `ArgumentNullException`. Do not change the array
-until the task completes. If the source or SDK is disposed before recreation is scheduled,
+through its task if the stream is disposed during that wait. If the source or SDK is disposed before recreation is scheduled,
 `RecreateStream` throws `ObjectDisposedException` and `RecreateStreamAsync` reports it
 through its task. After scheduling, await the result even if the source is disposed. The
 caller owns the returned replacement (Arrow streams differ; see
@@ -1283,10 +1315,10 @@ is not queued, and a canceled wait hides its error, so a successful flush does n
 show that a canceled ingest was written. A sync `Flush()`, or a call that overlaps
 the ingest, may not include it. A later wait or flush can confirm a canceled wait or
 flush.
-After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
+After a canceled close, use another `CloseAsync` to join it and observe any failure.
 If close fails, a later close reports the failure only if no caller has received it,
-and tries again if that close failed before the native close ran and the stream is
-still open. Callers already waiting for the same close still receive its failure.
+and tries again if that close failed before the native close ran. Callers already
+waiting for the same close still receive its failure.
 
 ```csharp
 foreach (var record in records)
@@ -1308,8 +1340,9 @@ also waits up to `CallbackMaxWaitTime` (default 5 seconds; no bound for
 `Timeout.InfiniteTimeSpan`). `DisposeAsync` waits for async operations and the close without
 blocking. Its final free of that last handle still blocks the caller thread until a running
 ack callback returns.
-If every wait for a close was canceled and that close fails, disposal frees the
-stream and then reports the failure.
+On JSON, protobuf and Avro streams, disposal logs unobserved close failures after freeing
+the stream, through the factory set by `SetLoggerFactory`, or to stderr when none is set.
+Call `Close()` or `CloseAsync()` before disposal to handle delivery errors explicitly.
 
 A create canceled after scheduling disposes any stream delivered later.
 A recreate honors cancellation until native scheduling, including while it waits
@@ -1367,8 +1400,11 @@ replacement.Flush();
 ```
 
 Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
-queued, so `RecreateStream` does not replay it. After a failed `Flush()`, every batch is
-already queued, so resend none. Batches that reached the server before the failure can be
+queued, so `RecreateStream` does not replay it. For C Data, a `ZerobusException` from the native
+ingest (for example, a closed or failed stream) consumes the batch, which was not queued.
+Rebuild it from your source data and send it on the new stream after the replayed batches. See
+[Arrow C Data batch ingestion](#arrow-c-data-batch-ingestion-beta). After a failed `Flush()`, every
+batch is already queued, so resend none. Batches that reached the server before the failure can be
 written twice by the replay. A non-retryable error needs a fix to the input or the
 configuration first.
 
@@ -1386,20 +1422,102 @@ lock wait finish.
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
-- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`
-  or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
+- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` task has completed; a pending task may not be included. Await the
   ingest tasks before you flush.
-- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
-  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
   each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
   the calls.
 - `Dispose` waits for pending operations, closes the stream, then frees it. If the close fails,
-  `Dispose` frees the stream and then throws, so the unacknowledged batches are no longer
-  readable. Call `Close()` first. If it fails, read `GetUnackedBatches` or `GetUnackedIpcBatches`,
-  then dispose. Batches that reached the server before the failure can be written twice by the replay.
+  `Dispose` frees the stream and then throws, unless an earlier close already threw the same
+  error, so the unacknowledged batches are no longer readable. Call `Close()` first. If it fails,
+  read `GetUnackedBatches` or `GetUnackedIpcBatches`, then dispose. Batches that reached the
+  server before the failure can be written twice by the replay.
 - `GetStats()` (Beta) works as on the gRPC streams (see [`GetStats`](#getstats-beta)), but
   `RecordsInFlight` counts rows, not batches. A partially acknowledged batch counts only its
   unacknowledged rows.
+- After an observed close failure, a later close retries the idempotent native close even if
+  the stream already reports closed. Callers waiting for the failed close still receive its failure.
+- Unlike JSON, protobuf and Avro streams, an Arrow ingest that starts during a close waits
+  for it to finish.
+
+#### Arrow C Data batch ingestion (Beta)
+
+Ingest in a loop, then call `Flush()` once. `IngestCDataBatch` and `IngestCDataBatchAsync` pass a
+`RecordBatch` through Apache.Arrow's C Data exporter.
+
+```csharp
+for (var i = 0; i < 10; i++)
+{
+    using var batch = new RecordBatch.Builder() // Builds a batch that matches the stream schema.
+        .Append("id", false, col => col.Int64(b => b.AppendRange([1L, 2L])))
+        .Append("name", true, col => col.String(b => b.Append("a").Append("b")))
+        .Build();
+    stream.IngestCDataBatch(batch); // Queues the batch. Do not wait per batch.
+}
+stream.Flush(); // One flush for all queued batches.
+```
+
+Build the batch with Apache.Arrow builders, such as `RecordBatch.Builder` or `Int64Array.Builder`.
+They use the default native allocator, which the SDK requires. Every non-empty buffer must have
+exclusive ownership from that allocator. Do not use managed buffers (for example `new ArrowBuffer`
+over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
+another array. Before export, the SDK checks that the batch has rows and that its schema equals the
+stream schema (names, types, nullability, metadata), then the column types, lengths and every
+buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
+must cover each array's offset and length, including the last string or list offset. The first
+string or list offset must be between 0 and the last offset, and no offset may be less than the
+one before it. Each non-null dictionary key must be at least 0 and less than the dictionary length.
+String values must be valid UTF-8, and no string offset may point inside a character. A
+non-nullable field must have no nulls, except in a struct or fixed-size list child under a null
+parent row. These checks make one pass over each offsets, dictionary-key and UTF-8 value buffer,
+and over the validity bitmap of each non-nullable field, per batch. C Data currently rejects
+unions, list views and binary/string views. Use `IngestBatch` for those types. A batch that fails
+a check throws, and it stays usable. A pre-export
+`ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
+(`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
+key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
+rejects a mismatch after export, which consumes the batch. The ownership check reads
+Apache.Arrow internals tested with 18.x; if a version does not expose them, the call throws
+`NotSupportedException` without moving any buffers (or the async task reports it after a close
+wait), so use `IngestBatch` instead.
+
+When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
+finalization, or stream disposal. Do not read or reuse the batch after export starts. You may
+dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
+including when the task fails or is canceled. Buffer release can run on an SDK thread, not only on the
+thread that called ingest.
+
+C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
+
+- A `ZerobusException` from the native ingest (for example, a closed or failed stream) consumes
+  the batch, which was not queued. Rebuild it from your source data and send it on the new stream
+  after the replayed batches. `GetUnackedIpcBatches()` and replay omit this batch.
+- After an `OperationCanceledException`, treat the batch as consumed unless the token was already
+  canceled when you called. A cancel before export leaves the batch usable. A canceled async ingest
+  may or may not be queued, so resending it can write it twice and skipping it can lose it.
+- A batch rejected before export stays usable: an empty batch, a schema that differs from the
+  stream schema, a column type, length, ownership, size or layout (offsets, dictionary keys,
+  UTF-8, nulls in non-nullable fields) check (all `InvalidArgument`), or a recreate claim
+  (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
+  native ingest rejects a mismatch after export.
+- Any error after export starts consumes the batch, including an `InvalidArgument` from the native
+  import.
+
+For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
+the wait only. A canceled async ingest may or may not be queued, so resending it can write it twice
+and skipping it can lose it. The limits of `IngestIpcBatchAsync` apply: each pending call keeps its
+imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound pending calls.
+Await each group of N ingest tasks, then flush.
+
+`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
+`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
+returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
+both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+
+Dispose a stream that ingested C Data batches. Freeing it waits for native shutdown with no timeout,
+and a stream that is only garbage collected can block the finalizer thread for that wait.
 
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
@@ -1407,7 +1525,8 @@ for a runnable version.
 #### `ArrowStreamConfigurationOptions`
 
 A `null` field keeps the native default. Durations must be non-negative. They are truncated to
-whole milliseconds; a positive value below 1 ms becomes zero.
+whole milliseconds; a positive value below 1 ms becomes zero. `ServerLackOfAckTimeout` must be
+at least 1 ms: zero fails stream creation.
 
 | Property | Default | Description |
 | --- | --- | --- |
@@ -1417,7 +1536,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
-| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
 | `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |
@@ -1466,9 +1585,11 @@ Call it once at startup. The setting is process-wide; the last call wins.
 | `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
 | any other target                            | `Databricks.Zerobus.Native`              |
 | managed callback failures                   | `Databricks.Zerobus`                     |
+| disposal close failures                     | `Databricks.Zerobus.Stream`              |
 
-The three categories without suffixes are stable. The native suffixes follow module
+The four categories without suffixes are stable. The native suffixes follow module
 paths and can change in any release, so set filters on the root categories.
+A filter on `Databricks.Zerobus` covers all four.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
@@ -1501,8 +1622,13 @@ callback still registers at Error. Two consequences:
 - A slow provider fills the queue. Events then drop, with one warning at most
   once per second. The warning arrives only when Warning is enabled on
   `Databricks.Zerobus.Native`.
-- Records are text only. The message holds the event fields as `key=value`.
+- Native records are text only. The message holds the event fields as `key=value`.
   There are no scopes and no structured state.
+- A disposal log call runs inline on the thread that finishes disposal, which after
+  `DisposeAsync` can be a pool thread, not on `zerobus-ffi-log`. It is not queued and is
+  not subject to the drop limit above. It uses the factory set in the load context that
+  created the stream. With no factory set, it writes the full exception to stderr, whatever
+  `RUST_LOG` says. `SetLoggerFactory` waits for a disposal log call that is running.
 - When `SetLoggerFactory` returns, the old factory gets no more calls and you
   may dispose it. Unset the current factory before you dispose it.
 - The call waits for a running log call. Do not call it while you hold a lock
@@ -1582,7 +1708,7 @@ Call `DisableMeasurementEvents` on each of them before you dispose the listener.
 | `zerobus.client.reconnects` | Counter, `long` | `{reconnect}` | Stream reconnects. |
 | `zerobus.client.records.in_flight` | Observable gauge, `long` | `{record}` | Records accepted but not yet acknowledged; rows for Arrow. |
 | `zerobus.client.stream.reconnects` | Observable gauge, `long` | `{reconnect}` | Completed reconnects of the open streams, from `StreamStats.Reconnects`. A current value: it goes down when a stream closes, fails or is recreated. For a count that only goes up, use `zerobus.client.reconnects` (Arrow streams, with the reason). |
-| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error that `Dispose()` and `DisposeAsync()` throw. |
+| `zerobus.client.errors` | Counter, `long` | `{error}` | `ZerobusException` errors returned by ingest, flush, wait for offset, and close, including the close error from `Dispose()` and `DisposeAsync()`, which Arrow streams throw and other streams log. |
 
 Every instrument has the tag `zerobus.table`, the target table name. `zerobus.client.reconnects`
 also has the tag `zerobus.reconnect.reason`: `transient_failure`, `server_rotation`, or
@@ -1697,7 +1823,9 @@ section lists the same variables.
 ## Best Practices
 
 1. Reuse one `ZerobusSdk` instance across multiple streams.
-2. Use `using` / `await using`, or call `Close()` explicitly, so pending records are flushed.
+2. On JSON, protobuf and Avro streams, call `Close()` before disposal so pending records
+   are flushed and close failures are thrown. `using` / `await using` still frees the
+   stream, but it only logs a close failure.
 3. Follow the [acknowledgment and throughput](#acknowledgments-and-throughput) guidance.
 4. Prefer `IngestRecords()` in high-throughput paths to reduce P/Invoke overhead.
 5. Tune `MaxInflightRequests` for your memory and throughput requirements.
