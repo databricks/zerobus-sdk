@@ -19,6 +19,7 @@ use napi_derive::napi;
 
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
+use databricks_zerobus_ingest_sdk::stream_options;
 use databricks_zerobus_ingest_sdk::{
     DefaultTokenFactory, EncodedRecord as RustRecordPayload,
     HeadersProvider as RustHeadersProvider, JsonString, StreamBuilder as RustStreamBuilder,
@@ -414,6 +415,95 @@ fn convert_js_to_record_payload(
     }
 }
 
+/// How a batch call counts its size against the payload limit: the same bytes
+/// the Rust core counts.
+#[derive(Clone, Copy)]
+struct BatchLimit {
+    max_bytes: usize,
+    /// Bytes counted before the first record.
+    initial_bytes: usize,
+    /// Bytes counted between two records.
+    separator_bytes: usize,
+}
+
+impl BatchLimit {
+    /// A stream batch: the encoded records added up.
+    fn records(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            initial_bytes: 0,
+            separator_bytes: 0,
+        }
+    }
+
+    /// A unary request body: the records joined into a JSON array, with its
+    /// brackets and commas.
+    fn json_array(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            initial_bytes: 2,
+            separator_bytes: 1,
+        }
+    }
+}
+
+/// Converts the records of a batch call in order, and stops after the first
+/// record that takes the batch over the payload limit.
+///
+/// The Rust core checks the limit only on the records it gets. Without the stop,
+/// a batch over the limit would be converted in full before the core rejects it.
+/// The record over the limit is the last one returned, so the core checks the
+/// stream or client first, as before, and then rejects the batch at that record
+/// with its usual error. A batch within the limit is returned in full.
+fn convert_batch<T>(
+    records: Vec<Unknown>,
+    limit: BatchLimit,
+    mut convert: impl FnMut(usize, Unknown) -> Result<T>,
+    encoded_len: impl Fn(&T) -> usize,
+) -> Result<Vec<T>> {
+    let mut converted = Vec::with_capacity(records.len());
+    let mut total = limit.initial_bytes;
+    for (index, record) in records.into_iter().enumerate() {
+        let record = convert(index, record)?;
+        if index > 0 {
+            total = total.saturating_add(limit.separator_bytes);
+        }
+        total = total.saturating_add(encoded_len(&record));
+        converted.push(record);
+        if total > limit.max_bytes {
+            break;
+        }
+    }
+    Ok(converted)
+}
+
+/// The size of a record as the Rust core counts it against the payload limit.
+fn encoded_record_len(record: &RustRecordPayload) -> usize {
+    match record {
+        RustRecordPayload::Json(json) => json.len(),
+        RustRecordPayload::Proto(bytes) => bytes.len(),
+        #[cfg(feature = "avro")]
+        RustRecordPayload::Avro(bytes) => bytes.len(),
+        // The enum is non-exhaustive; the core rejects any other variant.
+        _ => 0,
+    }
+}
+
+/// Converts the records of a stream batch call; see [`convert_batch`]. Streams
+/// have no `maxIngestPayloadBytes` option, so the limit is the core's default.
+fn convert_stream_batch(
+    env: &Env,
+    records: Vec<Unknown>,
+    record_type: RecordType,
+) -> Result<Vec<RustRecordPayload>> {
+    convert_batch(
+        records,
+        BatchLimit::records(stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES),
+        |_, payload| convert_js_to_record_payload(env, payload, record_type),
+        encoded_record_len,
+    )
+}
+
 /// Converts one record of a unary ingest call to JSON text. Unary clients accept
 /// only JSON: a string is taken as JSON text as-is and a plain object is
 /// JSON.stringify'd, the same way JSON streams treat them. A Buffer and a
@@ -634,12 +724,7 @@ impl ZerobusStream {
         // Rust SDK 2.0 removed the blocking `ingest_records`. v1 semantics
         // (Promise resolves after server ack; `null` for empty batches) are
         // preserved via `ingest_records_offset` + `wait_for_offset`.
-        let record_type = self.record_type;
-        let record_payloads: Result<Vec<RustRecordPayload>> = records
-            .into_iter()
-            .map(|payload| convert_js_to_record_payload(&env, payload, record_type))
-            .collect();
-        let record_payloads = record_payloads?;
+        let record_payloads = convert_stream_batch(&env, records, self.record_type)?;
         let stream = self.inner.clone();
 
         env.execute_tokio_future(
@@ -781,13 +866,7 @@ impl ZerobusStream {
     /// ```
     #[napi(ts_return_type = "Promise<bigint | null>")]
     pub fn ingest_records_offset(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
-        let record_type = self.record_type;
-        let record_payloads: Result<Vec<RustRecordPayload>> = records
-            .into_iter()
-            .map(|payload| convert_js_to_record_payload(&env, payload, record_type))
-            .collect();
-
-        let record_payloads = record_payloads?;
+        let record_payloads = convert_stream_batch(&env, records, self.record_type)?;
 
         let stream = self.inner.clone();
 
@@ -1005,6 +1084,8 @@ pub struct UnaryIngestResult {}
 #[napi]
 pub struct UnaryClient {
     inner: Arc<RustUnaryClient>,
+    /// The client's `maxIngestPayloadBytes`, or the core's default.
+    max_ingest_payload_bytes: usize,
 }
 
 #[napi]
@@ -1060,16 +1141,17 @@ impl UnaryClient {
     pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and
         // cannot cross into the tokio runtime.
-        let records = records
-            .into_iter()
-            .enumerate()
-            .map(|(index, record)| {
+        let records = convert_batch(
+            records,
+            BatchLimit::json_array(self.max_ingest_payload_bytes),
+            |index, record| {
                 convert_unary_record(&env, record, "ingestRecords").map_err(|mut e| {
                     e.reason = format!("{} (record {index})", e.reason);
                     e
                 })
-            })
-            .collect::<Result<Vec<_>>>()?;
+            },
+            String::len,
+        )?;
         let client = self.inner.clone();
         env.execute_tokio_future(
             async move {
@@ -1859,6 +1941,8 @@ impl ZerobusSdk {
                     .map_err(|e| sdk_error("Failed to create unary client", &e))?;
                 Ok(UnaryClient {
                     inner: Arc::new(client),
+                    max_ingest_payload_bytes: max_ingest_payload_bytes
+                        .unwrap_or(stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES),
                 })
             },
             |_env, client| Ok(client),

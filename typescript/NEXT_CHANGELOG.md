@@ -50,6 +50,16 @@
 
 ### Bug Fixes
 
+- The batch calls `ZerobusStream.ingestRecordsOffset()`, the deprecated
+  `ZerobusStream.ingestRecords()` and `UnaryClient.ingestRecords()` now stop
+  converting records at the first record that takes the batch over the payload
+  limit. The call rejects with the same error as before. Before, every record
+  was converted (JSON-stringified, protobuf-encoded or copied from a `Buffer`)
+  before the batch was rejected. A record after that point is no longer
+  converted, so a unary batch over the limit now rejects for its size even if
+  a later record is not a valid JSON record
+  ([#1660](https://github.com/databricks/zerobus-sdk/issues/1660)).
+
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`

@@ -2545,6 +2545,25 @@ describe('Unary client', () => {
             assert.doesNotMatch(err.message, /ZBRETRYABLE/);
         });
 
+        it('stops converting a batch at the first record over the limit', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                maxIngestPayloadBytes: 30,
+            });
+            let conversions = 0;
+            const record = { toJSON: () => { conversions += 1; return { a: 'xxxxxxxxxx' }; } };
+            // Each record is 18 bytes of JSON; the body is 2 + 18 = 20 bytes after
+            // record 0 and 20 + 1 + 18 = 39 bytes after record 1. The Buffer is never
+            // reached, so it does not change the error.
+            const records = [record, record, record, Buffer.from('{}'), record];
+            const err = await rejectionOf(() => client.ingestRecords(records as any));
+            assert.strictEqual(
+                err.message,
+                'Failed to ingest records: Invalid argument: Ingest payload too large: 39 bytes (the records joined into a JSON array) after record 1 exceeds the configured limit of 30 bytes.'
+            );
+            assert.strictEqual(conversions, 2);
+        });
+
         it('rejects on an unreachable server without retrying, as retryable', { timeout: 10_000 }, async () => {
             // The headers provider skips the OAuth token endpoint, so the refusal
             // hits the gRPC call itself. A retry would wait at least the 60 s
