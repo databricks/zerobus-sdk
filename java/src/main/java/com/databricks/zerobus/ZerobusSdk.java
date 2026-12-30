@@ -680,7 +680,8 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
    * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
    * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
-   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * it opens. If {@code cancel} returns false, the future already completed: if it holds a stream,
+   * close it. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
    * and fails the future with the error; after a cancel, it logs the error instead. You can
@@ -929,7 +930,8 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
    * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
    * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
-   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * it opens. If {@code cancel} returns false, the future already completed: if it holds a stream,
+   * close it. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
    * and fails the future with the error; after a cancel, it logs the error instead. You can
@@ -1010,7 +1012,8 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
    * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
    * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
-   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * it opens. If {@code cancel} returns false, the future already completed: if it holds a stream,
+   * close it. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
    * and fails the future with the error; after a cancel, it logs the error instead. You can
@@ -1089,7 +1092,8 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
    * batches. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
    * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
-   * it opens. A cancel during the replay does not stop it: the batches are written, then the new
+   * it opens. If {@code cancel} returns false, the future already completed: if it holds a stream,
+   * close it. A cancel during the replay does not stop it: the batches are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its batches twice. If the replay fails, the SDK discards the new stream
    * and fails the future with the error; after a cancel, it logs the error instead. You can
@@ -1166,7 +1170,8 @@ public class ZerobusSdk implements AutoCloseable {
    * orTimeout}, before the new stream opens, the SDK destroys the new stream without replaying the
    * records. Only completing the returned future itself counts: when a {@code get(timeout, unit)}
    * times out, the future stays open; call {@code cancel} on it so the SDK closes the stream when
-   * it opens. A cancel during the replay does not stop it: the records are written, then the new
+   * it opens. If {@code cancel} returns false, the future already completed: if it holds a stream,
+   * close it. A cancel during the replay does not stop it: the records are written, then the new
    * stream is closed. After a cancel it is unknown whether the replay ran, so recreating the old
    * stream again can write its records twice. If the replay fails, the SDK discards the new stream
    * and fails the future with the error; after a cancel, it logs the error instead. You can
