@@ -98,9 +98,7 @@ coarse admission estimate.
 
 Use `ArrowStreamOptions` for limits, recovery, timeouts and callbacks. Creation
 is asynchronous unless `WaitForReady` is set. Custom authentication uses
-`CreateArrowStreamWithProvider`. With both `zerobus_arrow` and `zerobus_pat`,
-`CreateArrowStreamWithPersonalAccessToken` is also available; PAT authentication
-is Private Preview and requires server-side enablement.
+`CreateArrowStreamWithProvider`.
 
 See [the Arrow example](examples/arrow/batch/main.go).
 
@@ -214,8 +212,8 @@ the token, and the SDK never adds it to errors or logs. PAT authentication does
 not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
 string when you create only PAT streams. OAuth streams (`CreateStream`) still
 need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
-not cover: it still needs OAuth client credentials. Arrow PAT creation also
-requires the `zerobus_arrow` build tag.
+not cover: it still needs OAuth client credentials. PAT is not available for
+Arrow streams yet; it applies to proto and JSON streams.
 
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
 `CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
