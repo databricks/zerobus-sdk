@@ -224,7 +224,6 @@ superviseLoop:
 			continue
 		}
 
-		// A server pause is routine, so it is not recorded for Stats.
 		if runErr == nil {
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
