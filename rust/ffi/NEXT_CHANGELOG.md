@@ -176,6 +176,12 @@
 
 ### Bug Fixes
 
+- `zerobus_arrow_stream_ingest_batch` and the async Arrow IPC ingest now fail with
+  an invalid-argument error when bytes follow the IPC end-of-stream marker, for
+  example a second IPC stream joined to the first. Before, the call queued the first
+  batch, returned an offset, and dropped the rest of the input without an error
+  ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
+
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The

@@ -16,6 +16,10 @@
 
 ### Internal Changes
 
+- The native Arrow IPC decoder rejects bytes after the end-of-stream marker. The SDK
+  always passes one IPC stream with one batch, so ingest behavior does not change
+  ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
+
 ### Breaking Changes
 
 ### Deprecations

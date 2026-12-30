@@ -110,6 +110,36 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeInge
     })
 }
 
+/// Decodes Arrow IPC stream bytes that hold exactly one RecordBatch.
+///
+/// The reader stops at the end-of-stream marker, so bytes after it (a second stream)
+/// are rejected rather than dropped.
+fn ipc_bytes_to_record_batch(
+    bytes: &[u8],
+) -> Result<arrow_array::RecordBatch, databricks_zerobus_ingest_sdk::ZerobusError> {
+    use databricks_zerobus_ingest_sdk::ZerobusError;
+
+    let mut reader = arrow_ipc::reader::StreamReader::try_new(bytes, None).map_err(|e| {
+        ZerobusError::InvalidArgument(format!("Failed to parse Arrow IPC data: {e}"))
+    })?;
+    let batch = reader
+        .next()
+        .ok_or_else(|| ZerobusError::InvalidArgument("No batches found in Arrow IPC data".into()))?
+        .map_err(|e| ZerobusError::InvalidArgument(format!("Failed to read Arrow batch: {e}")))?;
+    if reader.next().is_some() {
+        return Err(ZerobusError::InvalidArgument(
+            "Expected exactly one RecordBatch in Arrow IPC data, found multiple".into(),
+        ));
+    }
+    if !reader.get_ref().is_empty() {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "Arrow IPC data has {} bytes of trailing data after its end-of-stream marker",
+            reader.get_ref().len()
+        )));
+    }
+    Ok(batch)
+}
+
 fn native_ingest_batch<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -137,36 +167,8 @@ fn native_ingest_batch<'local>(
             )
         })?;
 
-        // Deserialize the RecordBatch from IPC format
-        let reader = arrow_ipc::reader::StreamReader::try_new(&bytes[..], None).map_err(|e| {
-            databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
-                "Failed to parse Arrow IPC data: {}",
-                e
-            ))
-        })?;
-
-        // Read the batch (assuming single batch in the stream)
-        let mut batches = Vec::new();
-        for batch_result in reader {
-            let batch = batch_result.map_err(|e| {
-                databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(format!(
-                    "Failed to read Arrow batch: {}",
-                    e
-                ))
-            })?;
-            batches.push(batch);
-        }
-
-        if batches.is_empty() {
-            return Err(
-                databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(
-                    "No batches found in Arrow IPC data".to_string(),
-                ),
-            );
-        }
-
-        // Ingest the first batch
-        stream.ingest_batch(batches.remove(0)).await
+        let batch = ipc_bytes_to_record_batch(&bytes)?;
+        stream.ingest_batch(batch).await
     });
 
     match result {

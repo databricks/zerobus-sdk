@@ -748,8 +748,9 @@ impl ZerobusArrowStream {
     /// The `ipc_bytes` must be a valid Arrow IPC *stream* containing exactly one
     /// RecordBatch (i.e. the output of `pyarrow.RecordBatch.serialize()`,
     /// `tableToIPC(table, 'stream')`, etc.). Dictionary messages between the schema and
-    /// the RecordBatch are supported. Trailing stream metadata (such as an end-of-stream
-    /// marker after `finish()`) is allowed after that batch.
+    /// the RecordBatch are supported. An end-of-stream marker (as written by `finish()`)
+    /// may follow that batch, but no bytes may follow the marker: input with more than
+    /// one IPC stream (for example, two streams joined together) returns `InvalidArgument`.
     ///
     /// After the caller starts `close()`, ingestion returns a non-retryable
     /// `InvalidStateError`. A recorded terminal error (such as `InvalidSchema`)

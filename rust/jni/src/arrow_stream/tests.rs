@@ -133,3 +133,66 @@ async fn terminal_cause_is_none_for_an_open_stream() -> Result<(), Box<dyn std::
     assert!(terminal_cause_for(None).await?.is_none());
     Ok(())
 }
+
+fn one_batch_ipc_stream(ids: &[i64]) -> Vec<u8> {
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(Int64Array::from(ids.to_vec()))],
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    bytes
+}
+
+#[test]
+fn ipc_decode_accepts_one_stream_with_one_batch() {
+    let batch = ipc_bytes_to_record_batch(&one_batch_ipc_stream(&[1, 2, 3])).unwrap();
+    assert_eq!(batch.num_rows(), 3);
+}
+
+#[test]
+fn ipc_decode_rejects_a_second_batch_in_the_stream() {
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(Int64Array::from(vec![1]))],
+    )
+    .unwrap();
+    let mut bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema).unwrap();
+    writer.write(&batch).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+
+    match ipc_bytes_to_record_batch(&bytes) {
+        Err(databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)) => assert_eq!(
+            message,
+            "Expected exactly one RecordBatch in Arrow IPC data, found multiple"
+        ),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn ipc_decode_rejects_a_second_concatenated_stream() {
+    let second = one_batch_ipc_stream(&[4, 5]);
+    let mut bytes = one_batch_ipc_stream(&[1, 2, 3]);
+    bytes.extend_from_slice(&second);
+
+    match ipc_bytes_to_record_batch(&bytes) {
+        Err(databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)) => assert_eq!(
+            message,
+            format!(
+                "Arrow IPC data has {} bytes of trailing data after its end-of-stream marker",
+                second.len()
+            )
+        ),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}

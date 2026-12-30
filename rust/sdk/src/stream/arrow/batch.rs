@@ -227,6 +227,10 @@ pub(super) fn rebuild_pending_for_replay(
 
 /// Deserialises Arrow IPC stream bytes into a [`RecordBatch`]; the decoded batch
 /// owns its buffers.
+///
+/// The bytes must hold exactly one IPC stream with exactly one record batch. Bytes
+/// after the end-of-stream marker are rejected: the reader stops at the marker, so a
+/// second stream after it would be dropped silently.
 #[allow(clippy::result_large_err)]
 pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
     let mut reader = StreamReader::try_new(Cursor::new(bytes), None).map_err(|e| {
@@ -246,7 +250,17 @@ pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
         Some(Ok(b)) => b,
     };
     match reader.next() {
-        None => Ok(batch),
+        None => {
+            let read = usize::try_from(reader.get_ref().position()).unwrap_or(usize::MAX);
+            if read < bytes.len() {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "IPC stream has {} bytes of trailing data after its end-of-stream marker; \
+                     pass exactly one IPC stream with one RecordBatch",
+                    bytes.len() - read
+                )));
+            }
+            Ok(batch)
+        }
         Some(Ok(_)) => Err(ZerobusError::InvalidArgument(
             "IPC stream must contain exactly one RecordBatch (found extra batch)".into(),
         )),
@@ -321,9 +335,9 @@ mod tests {
     use crate::ZerobusError;
 
     use super::{
-        make_ipc_write_options, oldest_pending_ack_deadline, rebuild_pending_for_replay,
-        refresh_pending_ack_deadlines, stream_ipc_write_options, ArrowCompression,
-        ArrowStreamConfigurationOptions, PendingBatch, RecordBatch,
+        make_ipc_write_options, materialize_ipc, oldest_pending_ack_deadline,
+        rebuild_pending_for_replay, refresh_pending_ack_deadlines, stream_ipc_write_options,
+        ArrowCompression, ArrowStreamConfigurationOptions, PendingBatch, RecordBatch,
     };
 
     #[allow(clippy::manual_div_ceil)]
@@ -356,6 +370,44 @@ mod tests {
             None,
             Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         )
+    }
+
+    /// One IPC stream with one batch, closed with an end-of-stream marker.
+    fn one_batch_ipc_stream(rows: i32) -> Vec<u8> {
+        let batch = pending_batch(rows, 0, rows as u64).batch;
+        let mut bytes = Vec::new();
+        let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &batch.schema())
+            .expect("IPC writer");
+        writer.write(&batch).expect("write batch");
+        writer.finish().expect("write end-of-stream marker");
+        drop(writer);
+        bytes
+    }
+
+    #[test]
+    fn materialize_ipc_accepts_one_stream_with_end_of_stream_marker() {
+        let batch = materialize_ipc(&one_batch_ipc_stream(3)).expect("one IPC stream");
+        assert_eq!(batch.num_rows(), 3);
+    }
+
+    #[test]
+    fn materialize_ipc_rejects_a_second_concatenated_stream() {
+        let first = one_batch_ipc_stream(3);
+        let second = one_batch_ipc_stream(2);
+        let mut bytes = first.clone();
+        bytes.extend_from_slice(&second);
+
+        match materialize_ipc(&bytes) {
+            Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
+                message,
+                format!(
+                    "IPC stream has {} bytes of trailing data after its end-of-stream marker; \
+                     pass exactly one IPC stream with one RecordBatch",
+                    second.len()
+                )
+            ),
+            other => panic!("expected InvalidArgument for trailing data, got {other:?}"),
+        }
     }
 
     #[test]
