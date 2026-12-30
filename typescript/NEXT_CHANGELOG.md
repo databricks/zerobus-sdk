@@ -63,6 +63,10 @@
   Migration: recreate the stream that `recreateStream()` or `recreateArrowStream()`
   returned instead of the original stream again.
 
+- Creating a stream or a unary client with a custom `headersProvider` no longer
+  leaks memory for its header names on every create. Each distinct header name is
+  now stored once for the life of the process
+  ([#1392](https://github.com/databricks/zerobus-sdk/issues/1392)).
 - Behavior change (no API change): stream creation now rejects with a non-retryable
   error when `StreamConfigurationOptions` sets `maxInflightRequests: 0` or
   `serverLackOfAckTimeoutMs: 0`, or when `ArrowStreamConfigurationOptions` sets
