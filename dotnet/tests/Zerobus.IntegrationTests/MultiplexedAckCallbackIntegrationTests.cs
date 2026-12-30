@@ -101,11 +101,20 @@ public class MultiplexedAckCallbackIntegrationTests : IntegrationTestBase
         Assert.That(callback.Errors.All(e => !string.IsNullOrEmpty(e.Message)), Is.True);
     }
 
-    // Assumes the native runtime has more than one worker thread: the blocked callback holds
-    // one worker while Close runs on another.
+    // The native runtime sizes its worker pool like tokio does: TOKIO_WORKER_THREADS when set,
+    // else the CPUs this process may use. Mirrors _runtime_workers in python/tests/test_unary_async.py.
+    private static int RuntimeWorkers() =>
+        int.TryParse(Environment.GetEnvironmentVariable("TOKIO_WORKER_THREADS"), out var workers)
+            ? workers
+            : Environment.ProcessorCount;
+
+    // Needs two worker threads: the blocked callback holds one worker while Close runs on another.
+    // With one worker, Close times out behind the callback.
     [Test]
     public async Task CloseCanReturnWhileCallbackRuns_DisposeWaitsForIt()
     {
+        if (RuntimeWorkers() < 2)
+            Assert.Ignore("Needs two native runtime worker threads (TOKIO_WORKER_THREADS or CPU count).");
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
