@@ -140,7 +140,9 @@ jobs:
 
       - name: Install cargo-zigbuild (zigbuild targets)
         if: matrix.zigbuild
-        run: cargo install cargo-zigbuild --locked --version 0.23.0
+        # 0.25.1 or newer: it drops the -mfix-cortex-a53-843419 linker flag that rustc 1.101+
+        # passes for aarch64-unknown-linux-musl, which Zig 0.13 does not know.
+        run: cargo install cargo-zigbuild --locked --version 0.25.1
 
       - name: Build JNI library
         if: '!matrix.zigbuild'
