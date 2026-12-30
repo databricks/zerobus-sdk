@@ -127,7 +127,8 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // CreateStream and FetchProtoDescriptorFromUC still need it. See the
 // [connection URL table] for cloud-specific formats.
 //
-// TLS uses host root CAs unless overridden by WithTLSConfig.
+// TLS uses host root CAs unless overridden by WithTLSConfig or the CA/client
+// certificate helpers. The helpers also configure SDK-managed HTTP requests.
 // Network dialing is lazy and happens on the first stream open or unary call.
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
@@ -138,6 +139,18 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
+		}
+	}
+
+	tlsConfig := cfg.tlsConfig
+	if tlsConfig == nil && (len(cfg.tlsSources.ca) != 0 || cfg.tlsSources.identity != nil) {
+		var err error
+		tlsConfig, err = newManagedTLSConfig(cfg.tlsSources)
+		if err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+		if cfg.httpClient == nil {
+			cfg.httpClient = defaultHTTPClient(tlsConfig)
 		}
 	}
 
@@ -154,8 +167,8 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	dialOpts := []transport.DialOption{
 		transport.WithGRPCDialOptions(grpc.WithUserAgent(ua)),
 	}
-	if cfg.tlsConfig != nil {
-		dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
+	if tlsConfig != nil {
+		dialOpts = append(dialOpts, transport.WithTLSConfig(tlsConfig))
 	}
 	if cfg.insecureForTesting {
 		// Testing only. Appended after the TLS credentials, so this option wins.

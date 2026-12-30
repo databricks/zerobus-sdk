@@ -16,6 +16,7 @@ type sdkConfig struct {
 	applicationName           string
 	producerID                string
 	tlsConfig                 *tls.Config
+	tlsSources                tlsSources
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
 	connectionPerStream       bool
@@ -56,9 +57,64 @@ func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
 }
 
-// WithTLSConfig replaces the default system-root TLS configuration.
+// WithTLSConfig replaces the default system-root TLS configuration. It applies
+// to the gRPC connection only. If you use it with TLS helpers, the last call
+// between WithTLSConfig and a helper wins: WithTLSConfig clears earlier helpers,
+// and a helper after WithTLSConfig replaces this config. Later helper calls
+// compose with that helper.
 func WithTLSConfig(tc *tls.Config) Option {
-	return func(c *sdkConfig) { c.tlsConfig = tc }
+	return func(c *sdkConfig) {
+		c.tlsConfig = tc
+		c.tlsSources = tlsSources{}
+	}
+}
+
+// WithCACertificatePEM adds a CA certificate in PEM format. The SDK uses it for
+// gRPC and SDK-managed HTTP requests, in addition to the system roots.
+func WithCACertificatePEM(pem []byte) Option {
+	return func(c *sdkConfig) {
+		c.tlsConfig = nil
+		c.tlsSources.ca = append(c.tlsSources.ca, pemBytes("WithCACertificatePEM", pem))
+	}
+}
+
+// WithCACertificateFile adds a CA certificate from a PEM file. The SDK reads
+// the file for each new TLS connection, so replacing it affects later
+// connections. It applies to gRPC and SDK-managed HTTP requests.
+func WithCACertificateFile(path string) Option {
+	return func(c *sdkConfig) {
+		c.tlsConfig = nil
+		c.tlsSources.ca = append(c.tlsSources.ca, pemFile("WithCACertificateFile", path))
+	}
+}
+
+// WithClientCertificatePEM sets a client certificate chain and private key for
+// mutual TLS. Both arguments must contain PEM data. The SDK uses them for gRPC
+// and SDK-managed HTTP requests.
+func WithClientCertificatePEM(certPEM, keyPEM []byte) Option {
+	return func(c *sdkConfig) {
+		c.tlsConfig = nil
+		c.tlsSources.identity = &clientIdentitySource{
+			option: "WithClientCertificatePEM",
+			cert:   pemBytes("WithClientCertificatePEM", certPEM),
+			key:    pemBytes("WithClientCertificatePEM", keyPEM),
+		}
+	}
+}
+
+// WithClientCertificateFiles sets a client certificate chain and private key
+// from PEM files. The SDK reads both files for each new TLS connection, so
+// replacing them affects later connections. It applies to gRPC and
+// SDK-managed HTTP requests.
+func WithClientCertificateFiles(certPath, keyPath string) Option {
+	return func(c *sdkConfig) {
+		c.tlsConfig = nil
+		c.tlsSources.identity = &clientIdentitySource{
+			option: "WithClientCertificateFiles",
+			cert:   pemFile("WithClientCertificateFiles", certPath),
+			key:    pemFile("WithClientCertificateFiles", keyPath),
+		}
+	}
 }
 
 // WithProtoDescriptorFetchTimeout sets the timeout used by
@@ -69,8 +125,8 @@ func WithProtoDescriptorFetchTimeout(d time.Duration) Option {
 }
 
 // WithHTTPClient overrides the HTTP client used for OAuth and Unity Catalog
-// schema requests.
-// A nil client is ignored.
+// schema requests. A supplied client keeps its own TLS settings, and the SDK
+// does not modify it. A nil client is ignored.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *sdkConfig) {
 		if client != nil {
