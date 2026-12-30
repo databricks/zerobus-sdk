@@ -483,6 +483,15 @@ impl ZerobusSdk {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl ZerobusSdk {
+    /// Test-only hook: the `user-agent` value this SDK's gRPC channels send.
+    #[doc(hidden)]
+    pub fn test_user_agent(&self) -> &str {
+        &self.sdk_identifier
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,5 +521,93 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &second));
             assert!(sdk.shared_stream_channel.get().is_none());
         }
+    }
+
+    struct NoHeaders;
+
+    #[async_trait::async_trait]
+    impl crate::HeadersProvider for NoHeaders {
+        async fn get_headers(
+            &self,
+        ) -> ZerobusResult<std::collections::HashMap<&'static str, String>> {
+            Ok(std::collections::HashMap::new())
+        }
+    }
+
+    fn invalid_argument<T>(result: ZerobusResult<T>) -> String {
+        match result {
+            Err(crate::ZerobusError::InvalidArgument(message)) => message,
+            Err(other) => panic!("expected InvalidArgument, got {other}"),
+            Ok(_) => panic!("expected InvalidArgument, got a stream"),
+        }
+    }
+
+    /// Recreate opens its stream from the source's options without a builder,
+    /// so the stream constructor rejects a zero limit itself, before it connects.
+    #[tokio::test]
+    async fn stream_constructor_rejects_zero_limits() {
+        let sdk = test_sdk(true);
+        for (name, options) in [
+            (
+                "server_lack_of_ack_timeout_ms",
+                crate::StreamConfigurationOptions {
+                    server_lack_of_ack_timeout_ms: 0,
+                    ..Default::default()
+                },
+            ),
+            (
+                "max_ingest_payload_bytes",
+                crate::StreamConfigurationOptions {
+                    max_ingest_payload_bytes: 0,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let table_properties = crate::TableProperties {
+                table_name: "catalog.schema.table".to_string(),
+                descriptor_proto: None,
+                message_descriptor: None,
+                #[cfg(feature = "avro")]
+                avro_schema: None,
+            };
+            let result = ZerobusStream::new_stream(
+                sdk.stream_channel_source(),
+                table_properties,
+                Arc::new(NoHeaders),
+                options,
+            )
+            .await;
+            assert_eq!(
+                invalid_argument(result),
+                format!("{name} must be greater than 0")
+            );
+        }
+    }
+
+    #[cfg(feature = "arrow-flight")]
+    #[tokio::test]
+    async fn arrow_stream_constructor_rejects_a_zero_ack_timeout() {
+        let options = crate::ArrowStreamConfigurationOptions {
+            server_lack_of_ack_timeout_ms: 0,
+            ..Default::default()
+        };
+        let result = ZerobusArrowStream::new(
+            "http://localhost:1234",
+            Arc::new(crate::tls_config::SecureTlsConfig::new()),
+            None,
+            crate::stream::ArrowTableProperties {
+                table_name: "catalog.schema.table".to_string(),
+                schema: Arc::new(crate::ArrowSchema::empty()),
+            },
+            Arc::new(NoHeaders),
+            options,
+            Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+            None,
+        )
+        .await;
+        assert_eq!(
+            invalid_argument(result),
+            "server_lack_of_ack_timeout_ms must be greater than 0"
+        );
     }
 }

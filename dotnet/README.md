@@ -1182,13 +1182,13 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; minimum 1 (0 fails stream creation with a non-retryable `ZerobusException`); maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
-| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
@@ -1198,8 +1198,10 @@ var options = StreamConfigurationOptions.Default with
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
 for no limit. Values are truncated to whole milliseconds. A positive value below
-one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
-time to wait. An operation that completes without waiting can still succeed.
+one millisecond becomes zero. `ServerLackOfAckTimeout` must be at least 1 ms:
+zero fails stream creation. For the other durations, zero gives creation,
+recovery, or flush no time to wait. An operation that completes without waiting
+can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
 deprecated aliases until 2.0.0. To migrate, replace `RecoveryTimeoutMs = x`
 with `RecoveryTimeout = TimeSpan.FromMilliseconds(x)`, and likewise for the others.
@@ -1509,10 +1511,17 @@ and skipping it can lose it. The limits of `IngestIpcBatchAsync` apply: each pen
 imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound pending calls.
 Await each group of N ingest tasks, then flush.
 
-`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
+`RecreateStream` and `RecreateStreamAsync` also recover a stream that ingested C Data batches. If
+the stream imported any C Data batch, even one whose ingest then failed, they first copy every
+unacknowledged batch into SDK-owned buffers, IPC batches included. A stream that never imported a
+C Data batch is replayed without a copy. The copy needs memory for the unacknowledged data and
+temporary IPC buffers, and more when batches share a dictionary. A copy failure fails with
+`InvalidArgument`, sends nothing and keeps the source. For manual replay, read
 `GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
-returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
-both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+returned byte array to `IngestIpcBatch` on a new stream. Choose one replay path: recreation, the IPC
+results or the `GetUnackedBatches()` results. Using two can duplicate records.
+`GetUnackedIpcBatches()` and `GetUnackedBatches()` use the same IPC encoding as the copy, so after a
+copy failure they can fail the same way; then rebuild the batches from your source data.
 
 Dispose a stream that ingested C Data batches. Freeing it waits for native shutdown with no timeout,
 and a stream that is only garbage collected can block the finalizer thread for that wait.
@@ -1523,7 +1532,8 @@ for a runnable version.
 #### `ArrowStreamConfigurationOptions`
 
 A `null` field keeps the native default. Durations must be non-negative. They are truncated to
-whole milliseconds; a positive value below 1 ms becomes zero.
+whole milliseconds; a positive value below 1 ms becomes zero. `ServerLackOfAckTimeout` must be
+at least 1 ms: zero fails stream creation.
 
 | Property | Default | Description |
 | --- | --- | --- |
@@ -1533,7 +1543,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
-| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
 | `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |

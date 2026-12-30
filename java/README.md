@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 9 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 9 build before upgrading, or remove it from the
+Java SDK 1.13.0 requires JNI ABI 10 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 10 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -1238,21 +1238,20 @@ The future-based API is still available for backward compatibility but will be r
 
 ```java
 // DEPRECATED - use ingestRecordOffset() instead.
-// Each ingestRecord() returns immediately; keep the last future and join once after
-// the loop to confirm durability (joining after every record limits throughput).
+// Each ingestRecord() waits for queue space but not for the ack; keep every future
+// and join them once after the loop to confirm durability (joining after every
+// record limits throughput).
 try {
-    CompletableFuture<Void> lastFuture = null;
+    List<CompletableFuture<Void>> futures = new ArrayList<>();
     for (int i = 0; i < 1000; i++) {
         AirQuality record = AirQuality.newBuilder()
             .setDeviceName("sensor-" + i)
             .setTemp(20 + i % 15)
             .build();
 
-        lastFuture = stream.ingestRecord(record);  // Deprecated; non-blocking
+        futures.add(stream.ingestRecord(record));  // Deprecated; waits for queue space, not for the ack
     }
-    if (lastFuture != null) {
-        lastFuture.join();  // wait once, after the loop
-    }
+    CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();  // wait once, after the loop
 } finally {
     try {
         stream.close();  // throws if a failure left records unacknowledged
@@ -1265,13 +1264,11 @@ try {
 **Migration:**
 ```java
 // Before (deprecated ZerobusStream): wait once after the loop
-CompletableFuture<Void> last = null;
+List<CompletableFuture<Void>> futures = new ArrayList<>();
 for (AirQuality record : records) {
-    last = stream.ingestRecord(record);
+    futures.add(stream.ingestRecord(record));
 }
-if (last != null) {
-    last.join();
-}
+CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
 // After (recommended ZerobusProtoStream): queue, then flush once
 for (AirQuality record : records) {
@@ -1338,18 +1335,35 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 
 ## Configuration
 
+### Application Name
+
+Pass an application name to the `ZerobusSdk` constructor to name your client and its version,
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` of its Zerobus gRPC
+requests, so the server can attribute the traffic to your application. The gRPC library adds its
+own suffix after the SDK value:
+
+```java
+try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl, "my-app/1.0")) {
+    // user-agent: zerobus-sdk-java/<version> my-app/1.0 <gRPC library suffix>
+}
+```
+
+`ZerobusSdkBuilder.applicationName(String)` sets the same value. With a producer id, the header is
+`zerobus-sdk-java/<version> producer/<id> my-app/1.0`. Pass `null` to omit the name. See
+[ZerobusSdk](#zerobussdk) and [ZerobusSdkBuilder](#zerobussdkbuilder).
+
 ### Stream Configuration Options
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records. A negative value from the legacy `StreamConfigurationOptions` `setMaxInflightRecords` reaches the native core as a huge value and makes stream creation fail with a non-retryable exception, and so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records. Minimum 1. The `streamBuilder()` setters throw `IllegalArgumentException` for 0; 0 from the legacy `StreamConfigurationOptions` makes stream creation fail with a non-retryable exception. A negative value from the legacy `StreamConfigurationOptions` `setMaxInflightRecords` reaches the native core as a huge value and makes stream creation fail with a non-retryable exception, and so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
 | `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateStream` is a first open too. See [`setCreateRetries`](#set-create-retries) for retry timing and attempt timeouts. |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
-| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms). Minimum 1. The `streamBuilder()` setters throw `IllegalArgumentException` for 0; 0 from the legacy `StreamConfigurationOptions` makes stream creation fail with a non-retryable exception |
 | `ackCallback` | None | Callback invoked on record acknowledgment |
 
 ### Arrow Stream Configuration Options
@@ -1364,7 +1378,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
 | `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateArrowStream` is a first open too. See [`setCreateRetries`](#set-create-retries) for retry timing and attempt timeouts. |
-| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms). Minimum 1: 0 makes stream creation fail with a non-retryable exception |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `connectionTimeoutMs` | 30000 | Timeout for establishing a gRPC connection (ms) |
 | `ipcCompression` | `IPCCompressionType.ZSTD` | Arrow IPC compression codec on the wire (`NONE`, `LZ4_FRAME`, `ZSTD`). Pass `NONE` to send uncompressed payloads |
@@ -1995,7 +2009,7 @@ Legacy stream with class-level generics and Future-based API. Use `ZerobusProtoS
 ```java
 CompletableFuture<Void> ingestRecord(RecordType record) throws ZerobusException
 ```
-Ingests a record and returns a Future that completes on acknowledgment.
+Ingests a record and returns a Future that completes on acknowledgment. It waits for queue space before it returns, but not for the acknowledgment.
 
 **Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`
 
@@ -2280,11 +2294,14 @@ thread must not call the stream concurrently with others: queue the work for the
 that owns the stream, or guard every call with your own lock. A callback must not call
 stream or SDK methods that block on native work: `ingestRecordOffset`,
 `ingestRecordsOffset`, the deprecated `ZerobusStream.ingestRecord`, `ingestBatch` (Arrow),
-`waitForOffset`, `flush`, `close`, `isClosed`, `getUnackedRecords`, `getUnackedBatches`,
+`waitForOffset`, `flush`, `close`, `getUnackedRecords`, `getUnackedBatches`,
 `ZerobusSdk.recreateStream`, and `recreateArrowStream`. Called from a callback, these
 throw `IllegalStateException`. A callback should not throw; if it does, the exception is
 normally logged at ERROR level through SLF4J (if logging itself fails, it is dropped) and
-later callbacks are still delivered.
+later callbacks are still delivered. You may call `isClosed()` from a callback; it returns
+without waiting and returns `true` while the stream is closing. It can return `true` before
+`close()` returns. Wait for `close()` to return before recreating the stream or calling
+`getUnacked*()`.
 
 ## Best Practices
 
@@ -2301,7 +2318,7 @@ later callbacks are still delivered.
     - `ingestRecordOffset()` + final `flush()` / `waitForOffset(lastOffset)` → High throughput (recommended)
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
-11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance.
+11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance. `isClosed()` is safe to call concurrently with another stream operation.
 12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing

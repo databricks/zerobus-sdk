@@ -50,6 +50,16 @@
 
 ### Bug Fixes
 
+- Creating a stream or a unary client with a custom `headersProvider` no longer
+  leaks memory for its header names on every create. Each distinct header name is
+  now stored once for the life of the process
+  ([#1392](https://github.com/databricks/zerobus-sdk/issues/1392)).
+- Behavior change (no API change): stream creation now rejects with a non-retryable
+  error when `StreamConfigurationOptions` sets `maxInflightRequests: 0` or
+  `serverLackOfAckTimeoutMs: 0`, or when `ArrowStreamConfigurationOptions` sets
+  `serverLackOfAckTimeoutMs: 0`. Before, a zero in-flight limit made the first ingest
+  wait until the stream closed, and a zero timeout failed every attempt. Migration:
+  use a value of at least 1.
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`
@@ -86,6 +96,10 @@
   type — `5` for `int`, `5n` for `long`; otherwise the wrapped form applies to every branch,
   though a logical branch isn't counted in that decision and can force an `ambiguous conversion`),
   in `examples/avro/README.md`. The pre-encoded datum contract was already documented there.
+- Documented the `applicationName` option of the `ZerobusSdk` constructor in a README section,
+  and `examples/json/single.ts` now sets it: the SDK appends it to the `user-agent` header, for
+  example `zerobus-sdk-ts/<version> my-app/1.0`. A test checks the header the server receives
+  ([#383](https://github.com/databricks/zerobus-sdk/issues/383)).
 
 ### Internal Changes
 

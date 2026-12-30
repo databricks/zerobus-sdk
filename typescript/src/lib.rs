@@ -27,8 +27,8 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusStream as RustZerobusStream,
 };
 use prost_types;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::Mutex;
 
 /// User-Agent header value for TypeScript SDK requests.
@@ -57,7 +57,8 @@ macro_rules! define_stream_configuration_options {
         #[derive(Default)]
         pub struct StreamConfigurationOptions {
             /// Maximum number of unacknowledged requests that can be in flight.
-            /// Default: 1,000,000. On 32-bit targets, a value above 268,435,455 makes stream creation
+            /// Default: 1,000,000. Minimum 1: 0 makes stream creation reject with a non-retryable
+            /// error. On 32-bit targets, a value above 268,435,455 makes stream creation
             /// reject with a non-retryable error. On any target, so does a value whose memory
             /// cannot be reserved. On Linux, the OS can still kill the process later if it
             /// overcommits memory.
@@ -110,7 +111,8 @@ macro_rules! define_stream_configuration_options {
             pub flush_timeout_ms: Option<u32>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
@@ -275,12 +277,13 @@ const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_U32: f64 = 4_294_967_295.0;
 
 /// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
-/// attempt at once; the core accepts it, so the binding rejects it instead.
+/// attempt at once. The core rejects it too; the binding checks first so that the
+/// error names the TS option.
 const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
 
 /// Minimum request body limit in bytes. A value of 0 would reject every batch
-/// (the JSON array brackets alone exceed it); the core accepts it, so the
-/// binding rejects it instead.
+/// (the JSON array brackets alone exceed it). The core rejects it too; the
+/// binding checks first so that the error names the TS option.
 const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
 
 /// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
@@ -1229,14 +1232,30 @@ struct StaticHeadersProvider {
     headers: HashMap<&'static str, String>,
 }
 
+/// Returns a `&'static str` for a header name, which the core's
+/// `HeadersProvider` needs. Each distinct name is leaked once for the life of
+/// the process, so repeated stream and unary-client creates with the same
+/// names do not grow memory.
+fn intern_header_name(name: String) -> &'static str {
+    static NAMES: OnceLock<StdMutex<HashSet<&'static str>>> = OnceLock::new();
+    // A poisoned lock still holds valid names, so keep using it.
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&existing) = names.get(name.as_str()) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
 impl StaticHeadersProvider {
     fn new(headers: Vec<(String, String)>) -> RustZerobusResult<Self> {
-        // Convert Vec<(String, String)> to HashMap<&'static str, String>
-        // We need to leak strings to get 'static lifetime for keys
         let mut map = HashMap::new();
         for (k, v) in headers {
-            let static_key: &'static str = Box::leak(k.into_boxed_str());
-            map.insert(static_key, v);
+            map.insert(intern_header_name(k), v);
         }
 
         if !map.contains_key("authorization") {
@@ -1258,6 +1277,50 @@ impl StaticHeadersProvider {
 impl RustHeadersProvider for StaticHeadersProvider {
     async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
         Ok(self.headers.clone())
+    }
+}
+
+#[cfg(test)]
+mod header_name_tests {
+    use super::{intern_header_name, StaticHeadersProvider};
+
+    #[test]
+    fn interns_each_header_name_once() {
+        let first = intern_header_name("x-test-intern-header".to_string());
+        let second = intern_header_name("x-test-intern-header".to_string());
+        assert_eq!(first, "x-test-intern-header");
+        assert!(std::ptr::eq(first, second));
+
+        let other = intern_header_name("x-test-intern-other".to_string());
+        assert_eq!(other, "x-test-intern-other");
+        assert!(!std::ptr::eq(first, other));
+    }
+
+    fn provider(token: &str) -> StaticHeadersProvider {
+        StaticHeadersProvider::new(vec![
+            ("authorization".to_string(), format!("Bearer {token}")),
+            (
+                "x-databricks-zerobus-table-name".to_string(),
+                "main.default.t".to_string(),
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn name_key(provider: &StaticHeadersProvider, name: &str) -> &'static str {
+        *provider.headers.keys().find(|key| **key == name).unwrap()
+    }
+
+    #[test]
+    fn providers_with_the_same_names_share_them() {
+        let first = provider("first");
+        let first_key = name_key(&first, "authorization");
+        drop(first);
+
+        let second = provider("second");
+
+        assert!(std::ptr::eq(first_key, name_key(&second, "authorization")));
+        assert_eq!(second.headers["authorization"], "Bearer second");
     }
 }
 
@@ -2257,7 +2320,8 @@ macro_rules! define_arrow_stream_configuration_options {
             pub create_retries: Option<f64>,
 
             /// Timeout waiting for server acknowledgments in milliseconds.
-            /// Default: 60,000 (1 minute)
+            /// Default: 60,000 (1 minute). Minimum 1: 0 makes stream creation reject with a
+            /// non-retryable error.
             pub server_lack_of_ack_timeout_ms: Option<u32>,
 
             /// Timeout for flush operations in milliseconds.

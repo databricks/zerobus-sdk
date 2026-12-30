@@ -275,7 +275,8 @@ public class StreamConfigurationOptions {
      * Sets the maximum number of records that can be in flight.
      *
      * <p>This controls how many records the SDK can accept and send to the server before waiting
-     * for acknowledgments. Higher values improve throughput but use more memory.
+     * for acknowledgments. Higher values improve throughput but use more memory. The minimum is 1:
+     * 0 makes stream creation fail with a non-retryable exception.
      *
      * @param maxInflightRecords the maximum number of in-flight records
      * @return this builder for method chaining
@@ -393,7 +394,8 @@ public class StreamConfigurationOptions {
      * Sets the timeout for server acknowledgment.
      *
      * <p>This is the maximum time to wait for the server to acknowledge records before considering
-     * the server unresponsive.
+     * the server unresponsive. The minimum is 1: 0 makes stream creation fail with a non-retryable
+     * exception.
      *
      * @param serverLackOfAckTimeoutMs the server acknowledgment timeout in milliseconds
      * @return this builder for method chaining

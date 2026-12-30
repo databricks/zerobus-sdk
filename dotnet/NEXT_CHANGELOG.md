@@ -202,8 +202,11 @@
   errors after export starts do not set it.
   If the SDK cannot read the stream schema, it skips the schema check, and the native ingest
   rejects a mismatch after export, which consumes the batch.
-  Recreate the stream by manually replaying `GetUnackedIpcBatches()` results; direct
-  `RecreateStream` is not supported for C Data batches yet.
+  `RecreateStream` and `RecreateStreamAsync` replay a stream that imported C Data batches,
+  even one whose ingest then failed: they first copy every unacknowledged batch into SDK-owned
+  buffers, IPC batches included, and a copy failure fails with `InvalidArgument` and sends
+  nothing. The copy needs memory for the unacknowledged data and temporary IPC buffers, and
+  more when batches share a dictionary.
 
 - Added TLS settings to `ZerobusSdkBuilder`: `TlsCaCertificatePem`,
   `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`,
@@ -462,6 +465,13 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): stream creation now fails with a
+  non-retryable `ZerobusException` when `MaxInflightRequests` is 0 or
+  `ServerLackOfAckTimeout` is shorter than 1 ms (including `TimeSpan.Zero`), for
+  JSON, protobuf and Arrow streams. Before, with `MaxInflightRequests` 0 the
+  first ingest waited until the stream closed, and a zero timeout failed every
+  attempt. Migration: set `MaxInflightRequests` to at least 1 and
+  `ServerLackOfAckTimeout` to at least 1 ms.
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async
