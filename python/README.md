@@ -779,9 +779,11 @@ every prior record. In async code, an [`AckCallback`](#ackcallback) tracks durab
 without blocking. Calling `wait_for_offset()` after every record in a tight loop limits
 throughput to one record per round-trip, so save it for confirming a specific record.
 
-`ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks and discard
-enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are
-not a safe durability path. Prefer the offset APIs.
+`ingest_record_nowait()` and `ingest_records_nowait()` check the input at the call, as
+the offset APIs do: a closed or failed stream, and a record or batch over the payload
+limit, raise there. They then queue the records in detached tasks and discard enqueue
+errors. `flush()` can complete before those tasks allocate offsets, so they are not a
+safe durability path. Prefer the offset APIs.
 
 | Method                     | Throughput | Use case                                                                                          |
 | -------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |
@@ -965,8 +967,9 @@ To write records from a callback, hand them to the thread that owns the stream, 
 example through a `queue.Queue`. In async code, hand them to the event loop with
 `loop.call_soon_threadsafe()` or `asyncio.run_coroutine_threadsafe()`. Getters such
 as `is_closed` and `stream_id` work from a callback. `ingest_record_nowait()` and
-`ingest_records_nowait()` also work, but they drop enqueue errors, and `flush()` can
-return before they queue the record, so a record can be lost with no error.
+`ingest_records_nowait()` also work. They raise input errors at the call, but they
+drop enqueue errors, and `flush()` can return before they queue the record, so a record
+can be lost with no error.
 
 ```python
 from zerobus.sdk.shared import AckCallback

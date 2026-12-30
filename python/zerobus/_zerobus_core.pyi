@@ -81,9 +81,9 @@ class AckCallback:
     ``queue.Queue``. In async code, hand them to the event loop with
     ``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
     Getters such as ``is_closed`` and ``stream_id`` work. ``ingest_record_nowait()``
-    and ``ingest_records_nowait()`` also work, but they drop enqueue errors, and
-    ``flush()`` can return before they queue the record, so a record can be lost
-    with no error.
+    and ``ingest_records_nowait()`` also work. They raise input errors at the call,
+    but they drop enqueue errors, and ``flush()`` can return before they queue the
+    record, so a record can be lost with no error.
 
     Example:
         class MyCallback(AckCallback):
@@ -507,6 +507,15 @@ class sync:
 
             Args:
                 payload: bytes (for Proto) or str (for Json)
+
+            Raises:
+                NonRetriableException: The record is over the payload limit, or the
+                    stream was closed
+                ZerobusException: The stream failed; the error is the one the offset
+                    call raises
+
+            The call checks the record before it returns. Only the enqueue runs in a
+            detached task, which drops its error.
             """
             ...
 
@@ -528,6 +537,15 @@ class sync:
 
             Args:
                 payloads: List of bytes (for Proto) or list of str (for Json)
+
+            Raises:
+                NonRetriableException: The batch is over the payload limit (the error
+                    names the record that takes it over), or the stream was closed
+                ZerobusException: The stream failed; the error is the one the offset
+                    call raises
+
+            The call checks the batch before it returns. Only the enqueue runs in a
+            detached task, which drops its error. An empty list does nothing.
             """
             ...
 
@@ -892,6 +910,15 @@ class aio:
 
             Args:
                 payload: bytes (for Proto) or str (for Json)
+
+            Raises:
+                NonRetriableException: The record is over the payload limit, or the
+                    stream was closed
+                ZerobusException: The stream failed; the error is the one the offset
+                    call raises
+
+            The call checks the record before it returns. Only the enqueue runs in a
+            detached task, which drops its error.
             """
             ...
 
@@ -913,6 +940,15 @@ class aio:
 
             Args:
                 payloads: List of bytes (for Proto) or list of str (for Json)
+
+            Raises:
+                NonRetriableException: The batch is over the payload limit (the error
+                    names the record that takes it over), or the stream was closed
+                ZerobusException: The stream failed; the error is the one the offset
+                    call raises
+
+            The call checks the batch before it returns. Only the enqueue runs in a
+            detached task, which drops its error. An empty list does nothing.
             """
             ...
 

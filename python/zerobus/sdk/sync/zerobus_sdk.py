@@ -96,7 +96,9 @@ class ZerobusStream:
     def ingest_record_nowait(self, payload):
         """Submit record without waiting (fire-and-forget).
 
-        Spawns a detached task and discards enqueue errors. ``flush()`` can complete
+        Checks the record at the call, as ``ingest_record_offset()`` does: a closed
+        or failed stream, or a record over the payload limit, raises here. Then it
+        spawns a detached task and discards enqueue errors. ``flush()`` can complete
         before the task allocates an offset, so this is not a safe durability path.
         Prefer ``ingest_record_offset()`` or ``ingest_records_offset()``.
         """
@@ -111,7 +113,8 @@ class ZerobusStream:
     def ingest_records_nowait(self, payloads):
         """Submit batch of records without waiting.
 
-        Same detached-task caveats as ``ingest_record_nowait()``. Prefer
+        Checks the batch at the call, as ``ingest_records_offset()`` does, and has
+        the same detached-task caveats as ``ingest_record_nowait()``. Prefer
         ``ingest_records_offset()``.
         """
         payloads = self._encode_payloads(payloads)

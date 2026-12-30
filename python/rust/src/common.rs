@@ -790,3 +790,62 @@ pub fn map_error(err: ZerobusError) -> PyErr {
         NonRetriableException::new_err(msg)
     }
 }
+
+/// What a nowait call ingests.
+pub(crate) enum NowaitInput {
+    Record(EncodedRecord),
+    Records(Vec<EncodedRecord>),
+}
+
+impl NowaitInput {
+    #[allow(clippy::result_large_err)]
+    fn prepare(
+        self,
+        stream: &databricks_zerobus_ingest_sdk::ZerobusStream,
+    ) -> Result<databricks_zerobus_ingest_sdk::EncodedBatch, ZerobusError> {
+        use databricks_zerobus_ingest_sdk::internal::{prepare_grpc_record, prepare_grpc_records};
+        match self {
+            NowaitInput::Record(record) => prepare_grpc_record(stream, record),
+            NowaitInput::Records(records) => prepare_grpc_records(stream, records),
+        }
+    }
+}
+
+/// Runs a nowait ingest on `stream`.
+///
+/// The call checks the input as the offset call does: a closed or failed stream,
+/// a record type that does not match the stream, and a record or batch over the
+/// payload limit raise the core's error here. Only the enqueue runs in the
+/// detached task, which drops its error. An empty batch does nothing, as in the
+/// offset call. While `close()` holds or waits for the stream lock, the call
+/// cannot read the stream, so the task checks the input after the lock is free,
+/// as before.
+pub(crate) fn ingest_nowait(
+    runtime: &tokio::runtime::Handle,
+    stream: &Arc<tokio::sync::RwLock<databricks_zerobus_ingest_sdk::ZerobusStream>>,
+    input: NowaitInput,
+) -> PyResult<()> {
+    use databricks_zerobus_ingest_sdk::internal::enqueue_prepared_grpc_batch;
+
+    if matches!(&input, NowaitInput::Records(records) if records.is_empty()) {
+        return Ok(());
+    }
+    // `Ok` holds the checked batch; `Err` the input that the task must check.
+    let work = match stream.try_read() {
+        Ok(guard) => Ok(input.prepare(&guard).map_err(map_error)?),
+        Err(_) => Err(input),
+    };
+    let stream = stream.clone();
+    runtime.spawn(async move {
+        let guard = stream.read().await;
+        let batch = match work {
+            Ok(batch) => batch,
+            Err(input) => match input.prepare(&guard) {
+                Ok(batch) => batch,
+                Err(_) => return,
+            },
+        };
+        let _ = enqueue_prepared_grpc_batch(&guard, batch).await;
+    });
+    Ok(())
+}

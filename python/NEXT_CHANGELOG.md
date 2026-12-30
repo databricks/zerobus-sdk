@@ -18,6 +18,15 @@
 
 ### Breaking Changes
 
+- `ingest_record_nowait()` and `ingest_records_nowait()` (sync and async streams) now
+  check the input at the call and raise the error that `ingest_record_offset()` and
+  `ingest_records_offset()` raise for it: a record or batch over the payload limit, or
+  a closed or failed stream. Before, the call returned and the detached task dropped
+  the record with no error
+  ([#1653](https://github.com/databricks/zerobus-sdk/issues/1653)).
+  Migration: catch `ZerobusException` around a nowait call, as around the offset
+  calls. Split a batch that raises the size error, or send a smaller record.
+
 ### Deprecations
 
 ### API Changes
