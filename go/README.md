@@ -1979,7 +1979,7 @@ built with `--features eos` alone still links untagged builds, but a build with
 `zerobus_sdk_create_stream_with_pat` is undefined. `go generate` checks the archive
 for that symbol and rebuilds it if the symbol is missing.
 
-Archives built locally keep their LLVM bitcode sections, and Go 1.27.4 refuses to link them. To strip one, run `rustup component add llvm-tools`, then `bash ../.github/scripts/strip-llvm-bitcode.sh lib/<os>_<arch>/libzerobus_ffi.a` from `go/` before `go build`.
+Archives built locally keep their LLVM bitcode sections, and Go 1.27.4 refuses to link them. To strip one, run `rustup component add llvm-tools` once, then from `go/` run `make build-rust`, `bash ../.github/scripts/strip-llvm-bitcode.sh "lib/$(go env GOOS)_$(go env GOARCH)/libzerobus_ffi.a"`, and then `go build` or `make test`. `make build`, `make build-go` and `make examples` copy an unstripped archive again.
 
 ### Build Specific Components
 
