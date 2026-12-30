@@ -288,6 +288,14 @@ async fn build_mux_from_parts(
     options: Option<CStreamConfigurationOptions>,
     mut ack_callback: MultiplexedCallbackAckCallback,
 ) -> ZerobusResult<*mut CZerobusMultiplexedStream> {
+    // Test-only hook: a create for this table name panics inside the guarded
+    // future, so a test can prove the completion callback still runs. Keyed to
+    // the table name so concurrent tests' creates cannot trigger it.
+    #[cfg(test)]
+    if table_name == "panic.test.create" {
+        panic!("test-injected async create panic");
+    }
+
     reject_options_ack_value(options.as_ref())?;
     let record_type = match options.as_ref() {
         Some(options) => c_record_type(options.record_type)?,
@@ -539,8 +547,8 @@ pub type CreateMultiplexedStreamAsyncCallback = Option<
 ///
 /// The SDK handle must be valid during this call; free must not race its
 /// start. Free does not cancel pending creates, which may still return a
-/// stream. Non-null input pointers must be valid until this call returns;
-/// `callback_user_data` must stay valid until `callback` runs.
+/// stream. Non-null input pointers must be valid until this call returns. The
+/// callback and its user data must remain valid until the callback runs.
 /// `auth->free_user_data` and `free_ack_user_data` follow the free-hook rule of
 /// the sync create and can run before or after `callback`, so do not share
 /// `callback_user_data` with `auth->user_data` or `ack_user_data`. See
@@ -1390,6 +1398,109 @@ mod multiplexed_tests {
         assert!(flushed && success, "flush failed: {message}");
         assert_eq!(code, ZEROBUS_ERROR_NONE);
         assert_eq!(stream_weak.strong_count(), 0, "flush released its mux Arc");
+        crate::zerobus_sdk_free(sdk);
+    }
+
+    static PANIC_AUTH_FREES: AtomicUsize = AtomicUsize::new(0);
+    static PANIC_ACK_FREES: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn count_panic_auth_free(_user_data: *mut c_void) {
+        PANIC_AUTH_FREES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    extern "C" fn count_panic_ack_free(_user_data: *mut c_void) {
+        PANIC_ACK_FREES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `(mux_is_null, success, retryable, error_code, message)`.
+    type PanicOutcome = (bool, bool, bool, i32, String);
+
+    extern "C" fn send_panic_outcome(
+        mux: *mut CZerobusMultiplexedStream,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        // The callback owns the boxed sender, so it never touches memory the
+        // test thread dropped after giving up on the receive.
+        let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<PanicOutcome>) };
+        let result = unsafe { &*result };
+        let message = if result.error_message.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let _ = sender.send((
+            mux.is_null(),
+            result.success,
+            result.is_retryable,
+            result.error_code,
+            message,
+        ));
+        if !mux.is_null() {
+            zerobus_multiplexed_stream_free(mux);
+        }
+    }
+
+    /// A panic inside the async create task must not leave the completion
+    /// callback unsignaled: the panic guard reports a non-retryable
+    /// `ZEROBUS_ERROR_PANIC` failure with a NULL handle, and both FFI-owned
+    /// free hooks run exactly once. The create for the hook's table name
+    /// panics at the top of `build_mux_from_parts`, before any connect; no
+    /// other test uses that name.
+    #[test]
+    fn async_create_calls_back_on_task_panic() {
+        let endpoint = std::ffi::CString::new("http://127.0.0.1:1").unwrap();
+        let builder = crate::zerobus_sdk_builder_new();
+        crate::zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        crate::zerobus_sdk_builder_disable_tls(builder);
+        let mut result = CResult::success();
+        let sdk = crate::zerobus_sdk_builder_build(builder, &mut result);
+        assert!(result.success && !sdk.is_null());
+
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+        auth.headers_callback = Some(empty_headers);
+        auth.free_user_data = Some(count_panic_auth_free);
+        let mut options = crate::common::default_stream_configuration_options();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        let table = std::ffi::CString::new("panic.test.create").unwrap();
+        let (sender, receiver) = mpsc::channel::<PanicOutcome>();
+        let callback_user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
+
+        let started = zerobus_sdk_create_multiplexed_stream_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            1,
+            &options,
+            None,
+            None,
+            ptr::null_mut(),
+            Some(count_panic_ack_free),
+            Some(send_panic_outcome),
+            callback_user_data,
+            &mut result,
+        );
+        let (success, _, code, message) = take_full(&mut result);
+        assert!(started && success, "create must be scheduled: {message}");
+        assert_eq!(code, ZEROBUS_ERROR_NONE);
+
+        let (mux_is_null, success, retryable, code, message) = receiver
+            .recv_timeout(Duration::from_secs(120))
+            .expect("callback must run despite the create task panicking");
+        assert!(mux_is_null && !success && !retryable, "{message}");
+        assert_eq!(code, ZEROBUS_ERROR_PANIC);
+        assert!(
+            message.contains("test-injected async create panic"),
+            "{message}"
+        );
+        assert_eq!(PANIC_AUTH_FREES.load(Ordering::SeqCst), 1);
+        assert_eq!(PANIC_ACK_FREES.load(Ordering::SeqCst), 1);
         crate::zerobus_sdk_free(sdk);
     }
 }

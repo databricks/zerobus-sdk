@@ -3552,8 +3552,8 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
  *
  * The SDK handle must be valid during this call; free must not race its
  * start. Free does not cancel pending creates, which may still return a
- * stream. Non-null input pointers must be valid until this call returns;
- * `callback_user_data` must stay valid until `callback` runs.
+ * stream. Non-null input pointers must be valid until this call returns. The
+ * callback and its user data must remain valid until the callback runs.
  * `auth->free_user_data` and `free_ack_user_data` follow the free-hook rule of
  * the sync create and can run before or after `callback`, so do not share
  * `callback_user_data` with `auth->user_data` or `ack_user_data`. See

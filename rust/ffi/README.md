@@ -1226,9 +1226,9 @@ zerobus_multiplexed_stream_free(mux);
   can make late sub-streams time out and fail the whole create, so keep it
   fast. Auth callbacks must not call `zerobus_multiplexed_stream_*` functions.
 - `zerobus_sdk_create_multiplexed_stream_async` takes the sync create inputs,
-  plus a `CreateMultiplexedStreamAsyncCallback` and `callback_user_data`. Keep
-  `callback_user_data` valid until the callback runs. Auth errors take
-  precedence over all other errors. With a NULL auth, or an
+  plus a `CreateMultiplexedStreamAsyncCallback` and `callback_user_data`. The
+  callback and its user data must remain valid until the callback runs. Auth
+  errors take precedence over all other errors. With a NULL auth, or an
   `auth->struct_size` below the minimum or above 4096, the FFI does not take
   `auth->user_data`; otherwise it takes it, also when `callback` is NULL or
   another check fails.

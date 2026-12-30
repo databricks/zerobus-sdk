@@ -1518,16 +1518,10 @@ struct BlockingHeaders {
 extern "C" fn blocking_headers(user_data: *mut c_void, out: *mut CHeaders) {
     let provider = unsafe { &*(user_data as *const BlockingHeaders) };
     if provider.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-        provider
-            .entered
-            .send(())
-            .expect("test waits for the headers callback");
-        provider
-            .release
-            .lock()
-            .unwrap()
-            .recv()
-            .expect("test releases the headers callback");
+        // No panic may unwind out of an `extern "C"` callback, so a dropped
+        // test channel is ignored here; the test's own waits report it.
+        let _ = provider.entered.send(());
+        let _ = provider.release.lock().unwrap().recv();
     }
     empty_headers(user_data, out);
 }
