@@ -317,7 +317,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 	if s.isClosed() {
 		return nil, &Error{
 			Op:        "FetchProtoDescriptorFromUC",
-			cause:     errUnarySDKClosed,
+			cause:     errSDKClosed,
 			retryable: false,
 		}
 	}
@@ -426,7 +426,7 @@ func (s *SDK) createStreamConfigured(
 		s.mu.Unlock()
 		// Stop the stream created before Close won the race.
 		_ = st.terminate()
-		return nil, &Error{Op: op, cause: errUnarySDKClosed, retryable: false}
+		return nil, &Error{Op: op, cause: errSDKClosed, retryable: false}
 	}
 	s.streams[st] = struct{}{}
 	s.mu.Unlock()
@@ -446,7 +446,7 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, false, errUnarySDKClosed
+		return nil, false, errSDKClosed
 	}
 	if !s.connectionPerStream {
 		return s.conn, false, nil

@@ -22,14 +22,14 @@ var errClosedBeforeReady = sdkerrors.Mark(errors.New("stream: closed before firs
 
 // ErrPayloadTooLarge marks an ingest call whose encoded request exceeds the
 // configured per-message limit.
-var ErrPayloadTooLarge error = sdkerrors.Permanent("stream: ingest payload too large")
+var ErrPayloadTooLarge = errors.New("stream: ingest payload too large")
 
 // ErrStreamStillActive is returned by GetUnacked when called before the stream
 // reaches a terminal/closed state.
-var ErrStreamStillActive error = sdkerrors.Permanent("stream: cannot get unacked records from an active stream")
+var ErrStreamStillActive = errors.New("stream: cannot get unacked records from an active stream")
 
 // ErrOffsetExhausted marks a stream that assigned every logical offset.
-var ErrOffsetExhausted error = sdkerrors.Permanent("stream: logical offset space exhausted")
+var ErrOffsetExhausted = errors.New("stream: logical offset space exhausted")
 
 // errUnsupportedRecordType is returned when no encoder/ackModel exists for a
 // record type (e.g. RECORD_TYPE_UNSPECIFIED).

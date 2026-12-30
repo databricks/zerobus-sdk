@@ -217,7 +217,7 @@ func (s *SDK) unaryConnection() (*transport.Conn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, errUnarySDKClosed
+		return nil, errSDKClosed
 	}
 	if s.unaryConn != nil {
 		return s.unaryConn, nil

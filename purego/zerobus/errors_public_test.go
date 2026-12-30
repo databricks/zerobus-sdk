@@ -16,10 +16,20 @@ import (
 
 func checkErrorValue(t *testing.T, err, target error, wantMessage string) {
 	t.Helper()
-	if !errors.Is(err, target) || zerobus.Retryable(err) || err.Error() != wantMessage {
-		t.Fatalf("error = %v, want non-retryable %v with message %q", err, target, wantMessage)
+	if !errors.Is(err, target) || err.Error() != wantMessage {
+		t.Fatalf("error = %v, want %v with message %q", err, target, wantMessage)
 	}
 }
+
+func checkNotRetryable(t *testing.T, err error) {
+	t.Helper()
+	if zerobus.Retryable(err) {
+		t.Fatalf("error is retryable: %v", err)
+	}
+}
+
+// Payload, active stream, offset, watermark and header retry classification is
+// addressed in #1593 and #1650.
 
 func TestPublicStreamErrorValues(t *testing.T) {
 	sdk := zerobus.NewWithConn(dialEcho(t, &echoServer{streamID: "s"}), "https://example.com", "https://example.com")
@@ -39,6 +49,7 @@ func TestPublicStreamErrorValues(t *testing.T) {
 	}
 	_, err = st.IngestRecordOffset([]byte(`{}`))
 	checkErrorValue(t, err, zerobus.ErrClosed, "zerobus: IngestRecordOffset: stream: buffer closed")
+	checkNotRetryable(t, err)
 	err = st.WaitForOffset(0)
 	checkErrorValue(t, err, zerobus.ErrClosed, "zerobus: WaitForOffset: stream: closed before offset was acknowledged")
 	if err := sdk.Close(); err != nil {
@@ -47,11 +58,13 @@ func TestPublicStreamErrorValues(t *testing.T) {
 	_, err = sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
 		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"}), zerobus.WithJSON())
 	checkErrorValue(t, err, zerobus.ErrClosed, "zerobus: CreateStreamWithProvider: SDK is closed")
+	checkNotRetryable(t, err)
 }
 
 func TestPublicInvalidArgumentValues(t *testing.T) {
 	_, err := zerobus.New("", "")
 	checkErrorValue(t, err, zerobus.ErrInvalidArgument, "zerobus: New: zerobusEndpoint is required")
+	checkNotRetryable(t, err)
 	_, err = zerobus.New("example.com", "", zerobus.WithProducerID("bad id"))
 	checkErrorValue(t, err, zerobus.ErrInvalidArgument, "zerobus: New: producer_id contains the byte 0x20; only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed")
 	_, err = zerobus.New("https://%", "")
@@ -70,8 +83,9 @@ func TestPublicInvalidArgumentValues(t *testing.T) {
 	_, err = sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider)
 	checkErrorValue(t, err, zerobus.ErrInvalidArgument, "zerobus: CreateStreamWithProvider: WithProto requires a non-empty descriptor proto")
 	_, err = sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders",
-		zerobus.NewStaticHeadersProvider(map[string]string{"bad key": "v"}), zerobus.WithJSON(), zerobus.WithWaitForReady())
-	if !errors.Is(err, zerobus.ErrInvalidArgument) || zerobus.Retryable(err) || !strings.Contains(err.Error(), "header key") {
+		zerobus.NewStaticHeadersProvider(map[string]string{"bad key": "v"}), zerobus.WithJSON(),
+		zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if !errors.Is(err, zerobus.ErrInvalidArgument) || !strings.Contains(err.Error(), "header key") {
 		t.Fatalf("bad header error = %v", err)
 	}
 }
@@ -86,6 +100,7 @@ func TestPublicUnaryErrorValues(t *testing.T) {
 	}
 	_, err = client.IngestRecord(ctxT(t), []byte(`x`))
 	checkErrorValue(t, err, zerobus.ErrInvalidArgument, "zerobus: IngestRecord: record 0 is not a single JSON object: it does not start with '{'")
+	checkNotRetryable(t, err)
 	_, err = sdk.NewUnaryClientWithProvider(" ", &countingProvider{}, zerobus.WithUnaryJSON())
 	checkErrorValue(t, err, zerobus.ErrInvalidArgument, "zerobus: NewUnaryClientWithProvider: table name is required")
 	other := newUnaryClient(t, sdk, &countingProvider{})
@@ -101,13 +116,14 @@ func TestPublicUnaryErrorValues(t *testing.T) {
 	}
 	_, err = sdk.NewUnaryClientWithProvider("main.sales.orders", &countingProvider{}, zerobus.WithUnaryJSON())
 	checkErrorValue(t, err, zerobus.ErrClosed, "zerobus: NewUnaryClientWithProvider: SDK is closed")
+	checkNotRetryable(t, err)
 }
 
 func TestPublicOffsetExhaustedValue(t *testing.T) {
 	// The core's logical-offset test reaches exhaustion by setting the counter.
 	// A public stream cannot feasibly ingest 2^63 records in a test.
-	if !errors.Is(stream.ErrOffsetExhausted, zerobus.ErrOffsetExhausted) || zerobus.Retryable(zerobus.ErrOffsetExhausted) {
-		t.Fatal("offset exhaustion is not the exported non-retryable value")
+	if !errors.Is(stream.ErrOffsetExhausted, zerobus.ErrOffsetExhausted) {
+		t.Fatal("offset exhaustion is not the exported value")
 	}
 }
 

@@ -24,6 +24,8 @@ var ErrOffsetExhausted = stream.ErrOffsetExhausted
 // match a server gRPC InvalidArgument status.
 var ErrInvalidArgument = sdkerrors.ErrInvalidArgument
 
+var errSDKClosed = sdkerrors.Mark(errors.New("SDK is closed"), sdkerrors.ErrClosed)
+
 // Error is the error type returned by SDK, Stream and UnaryClient operations.
 // It wraps the underlying cause and reports whether reconnecting or retrying
 // the operation could succeed.
