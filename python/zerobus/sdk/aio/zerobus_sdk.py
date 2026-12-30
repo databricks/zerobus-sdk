@@ -42,7 +42,7 @@ Example:
     >>> asyncio.run(main())
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, Iterable, Optional, Union
 
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
@@ -143,15 +143,22 @@ class ZerobusStream:
         return self._inner.ingest_record_nowait(payload)
 
     async def ingest_records_offset(self, payloads):
-        """Submit batch of records and return final offset."""
+        """Submit batch of records and return final offset.
+
+        ``payloads`` may be any iterable. A batch over the payload limit raises
+        ``NonRetriableException``, and nothing is queued.
+        """
         payloads = self._encode_payloads(payloads)
         return await self._inner.ingest_records_offset(payloads)
 
     def ingest_records_nowait(self, payloads):
         """Submit batch of records without waiting.
 
-        Same detached-task caveats as ``ingest_record_nowait()``. Prefer
-        ``ingest_records_offset()``.
+        A record that can't be converted, or a batch over the payload limit
+        (``NonRetriableException``), raises at the call, and nothing is queued.
+        Errors in the detached task are discarded and its records are dropped, for
+        example on a closed or failed stream. Same detached-task caveats as
+        ``ingest_record_nowait()``. Prefer ``ingest_records_offset()``.
         """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_nowait(payloads)
@@ -287,11 +294,12 @@ class UnaryClient:
     def __init__(self, rust_client: _core.aio.UnaryClient):
         self._inner = rust_client
 
-    async def ingest_records(self, records: Union[List[str], List[Any]]) -> "UnaryIngestResult":
+    async def ingest_records(self, records: Union[Iterable[str], Iterable[Any]]) -> "UnaryIngestResult":
         """Send a batch of JSON records and wait until they are durable.
 
-        Each record is JSON text or a JSON-serializable value. An empty batch
-        sends nothing. A retry can write the batch more than once. If the call is
+        Each record is JSON text or a JSON-serializable value, from any iterable.
+        An empty batch sends nothing. Conversion stops at the first record over
+        ``max_ingest_payload_bytes``. A retry can write the batch more than once. If the call is
         cancelled, it is unknown whether the batch was written; sending it again
         can write it twice, even with ``recovery=False``. Don't change the batch
         until the call finishes.
@@ -352,7 +360,11 @@ class PersistentStream:
         return await self._inner.ingest_record_offset(payload)
 
     async def ingest_records_offset(self, payloads) -> Optional[int]:
-        """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+        ``payloads`` may be any iterable. A batch over ``max_ingest_payload_bytes``
+        raises ``NonRetriableException``, and nothing is queued.
+        """
         return await self._inner.ingest_records_offset(payloads)
 
     async def wait_for_offset(self, offset: int) -> None:

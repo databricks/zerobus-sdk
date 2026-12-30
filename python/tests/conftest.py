@@ -34,3 +34,22 @@ def raises(msg):
         return wrapper
 
     return inner
+
+
+def counting_records(record, most):
+    """Yield `record` without end, counting how many the caller pulls.
+
+    Returns the generator and the list that grows by one per pull. Pulling more
+    than `most` raises `AssertionError`, so a batch call that reads on past its
+    limit fails the test instead of hanging it.
+    """
+    pulled = []
+
+    def gen():
+        while True:
+            if len(pulled) == most:
+                raise AssertionError(f"pulled more than {most} records")
+            pulled.append(None)
+            yield record
+
+    return gen(), pulled

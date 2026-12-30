@@ -779,9 +779,28 @@ every prior record. In async code, an [`AckCallback`](#ackcallback) tracks durab
 without blocking. Calling `wait_for_offset()` after every record in a tight loop limits
 throughput to one record per round-trip, so save it for confirming a specific record.
 
-`ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks and discard
-enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are
-not a safe durability path. Prefer the offset APIs.
+A batch call takes a list or any other iterable, including a generator. The encoded
+records of one batch must fit in the client's payload limit:
+
+- A stream: 10 MiB minus 64 KiB, the SDK default. You can't change it.
+- A persistent stream: its `max_ingest_payload_bytes`.
+- A unary client: `UnaryClientOptions.max_ingest_payload_bytes`. The brackets and commas
+  of the JSON array count toward it.
+
+The call converts the records in order and stops at the first record that takes the
+batch over the limit, so it reads no further from the iterable. It then raises
+`NonRetriableException` and queues nothing, not even the records it already read from
+the iterable. On a closed or failed stream, `ingest_records_offset()` raises the
+stream's error instead. So for a one-pass source, such as a generator, first put its records into
+lists under the limit, then ingest each list.
+
+`ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks. A record
+that can't be converted raises at the call, and so does a batch over the payload limit
+for `ingest_records_nowait()`. Errors in the detached task are discarded and its
+records are dropped, for example on a closed or failed stream (and, for
+`ingest_record_nowait()`, a record over the limit). `flush()` can
+complete before those tasks allocate offsets, so they are not a safe durability path.
+Prefer the offset APIs.
 
 | Method                     | Throughput | Use case                                                                                          |
 | -------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |

@@ -18,7 +18,8 @@ use crate::arrow::{ArrowStreamConfigurationOptions, AsyncZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
+    map_error, OverLimit, PayloadLimit, RecordFormat, StreamConfigurationOptions, TableProperties,
+    SDK_IDENTIFIER_PREFIX, STREAM_MAX_INGEST_PAYLOAD_BYTES,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client_async, UnaryAuthArgs, UnaryClientOptions};
@@ -209,7 +210,12 @@ impl ZerobusStream {
         py: Python<'py>,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+            OverLimit::PassToCore,
+        )?;
         let stream = self.inner.clone();
 
         future_into_py(py, async move {
@@ -227,7 +233,13 @@ impl ZerobusStream {
 
     /// Ingest a batch of records without waiting (async)
     fn ingest_records_nowait(&self, payloads: &Bound<'_, PyAny>) -> PyResult<()> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        // The task drops the core's error, so a batch over the limit raises here.
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(STREAM_MAX_INGEST_PAYLOAD_BYTES),
+            OverLimit::Raise,
+        )?;
         let stream = self.inner.clone();
 
         pyo3_async_runtimes::tokio::get_runtime().spawn(async move {
@@ -320,6 +332,7 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    max_ingest_payload_bytes: usize,
 }
 
 #[pymethods]
@@ -373,7 +386,12 @@ impl PersistentStream {
         py: Python<'py>,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let record_payloads = extract_record_payloads(payloads, self.format)?;
+        let record_payloads = extract_record_payloads(
+            payloads,
+            self.format,
+            PayloadLimit::Records(self.max_ingest_payload_bytes),
+            OverLimit::PassToCore,
+        )?;
         let stream = self.inner.clone();
 
         future_into_py(py, async move {
@@ -660,6 +678,7 @@ impl ZerobusSdk {
         let sdk = self.inner.clone();
         let config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let max_ingest_payload_bytes = config.max_ingest_payload_bytes();
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -672,6 +691,7 @@ impl ZerobusSdk {
                 resume_watermark: stream.resume_watermark(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
+                max_ingest_payload_bytes,
             })
         })
     }

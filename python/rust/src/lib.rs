@@ -52,6 +52,8 @@ fn _zerobus_core(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<auth::HeadersProvider>()?;
     m.add_class::<auth::IdpSupplier>()?;
     m.add_function(wrap_pyfunction!(token::get_token, m)?)?;
+    #[cfg(feature = "testing")]
+    m.add_function(wrap_pyfunction!(common::_extract_record_payloads, m)?)?;
 
     let sys_modules = py.import("sys")?.getattr("modules")?;
 

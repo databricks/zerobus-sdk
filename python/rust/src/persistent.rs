@@ -9,6 +9,7 @@ use std::sync::Arc;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use databricks_zerobus_ingest_sdk::stream_options::defaults;
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, OffsetId,
     PersistentStream, PersistentStreamBuilder, ZerobusSdk as RustSdk,
@@ -199,6 +200,12 @@ impl PersistentConfig {
 
     pub(crate) fn format(&self) -> RecordFormat {
         self.format
+    }
+
+    /// The batch limit the stream opens with: the setting, or the core's default.
+    pub(crate) fn max_ingest_payload_bytes(&self) -> usize {
+        self.max_ingest_payload_bytes
+            .unwrap_or(defaults::MAX_INGEST_PAYLOAD_BYTES)
     }
 
     fn apply<'a>(self, sdk: &'a RustSdk) -> PersistentStreamBuilder<'a> {

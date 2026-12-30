@@ -6,6 +6,7 @@ use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 
+use databricks_zerobus_ingest_sdk::stream_options::defaults;
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
 };
@@ -665,16 +666,124 @@ fn is_single_record(payloads: &Bound<'_, PyAny>) -> PyResult<bool> {
     payloads.is_instance(&mapping)
 }
 
+/// The batch limit of a stream. `StreamConfigurationOptions` has no
+/// `max_ingest_payload_bytes`, so streams keep the core's default; a stream that
+/// gets the option must store its own value instead.
+pub(crate) const STREAM_MAX_INGEST_PAYLOAD_BYTES: usize = defaults::MAX_INGEST_PAYLOAD_BYTES;
+
+/// How a batch counts against `max_ingest_payload_bytes`. It counts the same bytes
+/// and gives the same error as the Rust core. The core checks the same limit, but
+/// only after this wrapper has built the whole `Vec`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PayloadLimit {
+    /// A stream batch: the encoded records added up.
+    Records(usize),
+    /// A unary request: the records joined into a JSON array, so the brackets and
+    /// commas count too.
+    JsonArray(usize),
+}
+
+impl PayloadLimit {
+    fn max_bytes(self) -> usize {
+        match self {
+            PayloadLimit::Records(max) | PayloadLimit::JsonArray(max) => max,
+        }
+    }
+
+    /// The size of an empty batch.
+    fn initial_bytes(self) -> usize {
+        match self {
+            PayloadLimit::Records(_) => 0,
+            PayloadLimit::JsonArray(_) => 2,
+        }
+    }
+
+    /// Adds record `index` (`bytes` long) to `total`, or fails if the batch is now
+    /// over the limit.
+    fn add(self, total: &mut usize, index: usize, bytes: usize) -> PyResult<()> {
+        let separator = match self {
+            PayloadLimit::Records(_) => 0,
+            PayloadLimit::JsonArray(_) => usize::from(index > 0),
+        };
+        *total = total.saturating_add(bytes).saturating_add(separator);
+        let max = self.max_bytes();
+        if *total <= max {
+            return Ok(());
+        }
+        let message = match self {
+            PayloadLimit::Records(_) => format!(
+                "Ingest payload too large: {total} bytes after record {index} exceeds the configured limit of {max} bytes"
+            ),
+            PayloadLimit::JsonArray(_) => format!(
+                "Ingest payload too large: {total} bytes (the records joined into a JSON array) after record {index} exceeds the configured limit of {max} bytes"
+            ),
+        };
+        Err(map_error(ZerobusError::InvalidArgument(message)))
+    }
+
+    /// How many records to reserve room for up front, capped as the core caps it,
+    /// so a long list does not reserve memory for records past the limit.
+    fn reserve_for(self, len: usize) -> usize {
+        let cap = (self.max_bytes() / std::mem::size_of::<EncodedRecord>()).clamp(1024, 1 << 20);
+        len.min(cap)
+    }
+}
+
+/// What a batch call does with the first record that takes the batch over its
+/// limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverLimit {
+    /// Raise the size error here. For calls whose core error would be lost, such as
+    /// a nowait call, whose task drops it, and for unary calls.
+    Raise,
+    /// Stop reading and return the records so far plus that record. The core then
+    /// checks the stream first, so a failed or closed stream raises its own error;
+    /// an open stream raises the same size error at the same record.
+    PassToCore,
+}
+
+fn encoded_len(record: &EncodedRecord) -> usize {
+    match record {
+        EncodedRecord::Proto(bytes) | EncodedRecord::Avro(bytes) => bytes.len(),
+        EncodedRecord::Json(json) => json.len(),
+        _ => 0,
+    }
+}
+
+/// Converts a batch of records and stops at the first record that takes it over
+/// `limit`, so an oversized or endless iterable is not read to its end.
+/// `over_limit` says whether that record raises here or goes to the core.
 pub(crate) fn extract_record_payloads(
     payloads: &Bound<'_, PyAny>,
     format: RecordFormat,
+    limit: PayloadLimit,
+    over_limit: OverLimit,
 ) -> PyResult<Vec<EncodedRecord>> {
     let mut out = Vec::new();
+    let mut total = limit.initial_bytes();
+    // Returns false once the batch is over the limit and the rest is not read.
+    let mut push = |out: &mut Vec<EncodedRecord>, item: &Bound<'_, PyAny>| -> PyResult<bool> {
+        let record = extract_record_payload(item, format)?;
+        let within = limit.add(&mut total, out.len(), encoded_len(&record));
+        match (within, over_limit) {
+            (Ok(()), _) => {
+                out.push(record);
+                Ok(true)
+            }
+            (Err(_), OverLimit::PassToCore) => {
+                out.push(record);
+                Ok(false)
+            }
+            (Err(err), OverLimit::Raise) => Err(err),
+        }
+    };
 
     if let Ok(list) = payloads.cast::<PyList>() {
-        out.reserve(list.len());
+        out.reserve(limit.reserve_for(list.len()));
         for item in list.iter() {
-            out.push(extract_record_payload(&item, format)?);
+            if !push(&mut out, &item)? {
+                break;
+            }
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -684,11 +793,50 @@ pub(crate) fn extract_record_payloads(
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
         for item in payloads.try_iter()? {
-            out.push(extract_record_payload(&item?, format)?);
+            if !push(&mut out, &item?)? {
+                break;
+            }
         }
     }
 
     Ok(out)
+}
+
+/// TESTING ONLY: converts `payloads` as a stream batch call does, with
+/// `max_ingest_payload_bytes` as the limit, and returns the record count. A
+/// nowait call raises at the limit; an offset call (`pass_to_core`) returns the
+/// records up to and including the one over it. Lets Python tests check the
+/// limit without a server.
+#[cfg(feature = "testing")]
+#[pyfunction]
+#[pyo3(signature = (payloads, record_format, max_ingest_payload_bytes, pass_to_core = false))]
+pub(crate) fn _extract_record_payloads(
+    payloads: &Bound<'_, PyAny>,
+    record_format: &str,
+    max_ingest_payload_bytes: usize,
+    pass_to_core: bool,
+) -> PyResult<usize> {
+    let format = match record_format {
+        "proto" => RecordFormat::Proto,
+        "json" => RecordFormat::Json,
+        "avro" => RecordFormat::Avro,
+        _ => {
+            return Err(PyValueError::new_err(
+                "record_format must be proto, json or avro",
+            ))
+        }
+    };
+    extract_record_payloads(
+        payloads,
+        format,
+        PayloadLimit::Records(max_ingest_payload_bytes),
+        if pass_to_core {
+            OverLimit::PassToCore
+        } else {
+            OverLimit::Raise
+        },
+    )
+    .map(|records| records.len())
 }
 
 pub(crate) fn encoded_record_to_pybytes(py: Python, record: EncodedRecord) -> PyResult<Py<PyAny>> {

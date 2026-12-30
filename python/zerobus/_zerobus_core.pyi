@@ -1,6 +1,6 @@
 """Type stubs for _zerobus_core Rust module."""
 
-from typing import Any, Awaitable, Callable, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Iterable, List, Optional, Tuple, Union
 
 from typing_extensions import Self
 
@@ -361,6 +361,15 @@ def get_token(
     """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
     ...
 
+def _extract_record_payloads(
+    payloads: Any, record_format: str, max_ingest_payload_bytes: int, pass_to_core: bool = False
+) -> int:
+    """TESTING ONLY: converts ``payloads`` as a stream batch call does and returns the
+    record count. A nowait call raises at the limit; an offset call (``pass_to_core``)
+    returns the records up to and including the one over it, for the core to check.
+    Present only in a wheel built with ``--features testing``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================
@@ -400,16 +409,17 @@ class sync:
         call raises NonRetriableException.
         """
 
-        def ingest_records(self, records: List[str] | List[Any]) -> UnaryIngestResult:
+        def ingest_records(self, records: Iterable[str] | Iterable[Any]) -> UnaryIngestResult:
             """
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once); see UnaryClientOptions.recovery.
-            An empty list sends nothing.
+            An empty batch sends nothing. Conversion stops at the first record over
+            max_ingest_payload_bytes.
 
             Args:
-                records: A list of records
+                records: An iterable of records
 
             Raises:
                 ValueError: A value has a circular reference (from json.dumps)
@@ -481,24 +491,35 @@ class sync:
             """
             ...
 
-        def ingest_records_offset(self, payloads: List[bytes] | List[str]) -> Optional[int]:
+        def ingest_records_offset(self, payloads: Iterable[bytes] | Iterable[str]) -> Optional[int]:
             """
             Ingest multiple records and return one offset for the whole batch (batch API).
 
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
 
             Returns:
-                The offset ID for the batch, or None if empty list
+                The offset ID for the batch, or None for an empty batch
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
-        def ingest_records_nowait(self, payloads: List[bytes] | List[str]) -> None:
+        def ingest_records_nowait(self, payloads: Iterable[bytes] | Iterable[str]) -> None:
             """
             Ingest multiple records without waiting (batch fire-and-forget).
 
+            A record that can't be converted, or a batch over the payload limit,
+            raises at the call, and nothing is queued. Errors in the detached task
+            are discarded and its records are dropped, for example on a closed or
+            failed stream.
+
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
@@ -552,8 +573,12 @@ class sync:
             """Queue a record and return its offset. Does not wait for the acknowledgment."""
             ...
 
-        def ingest_records_offset(self, payloads: Any) -> Optional[int]:
-            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        def ingest_records_offset(self, payloads: Iterable[Any]) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+            Raises:
+                NonRetriableException: If the batch is over ``max_ingest_payload_bytes``.
+            """
             ...
 
         def wait_for_offset(self, offset: int) -> None:
@@ -800,18 +825,19 @@ class aio:
         call raises NonRetriableException.
         """
 
-        def ingest_records(self, records: List[str] | List[Any]) -> Awaitable[UnaryIngestResult]:
+        def ingest_records(self, records: Iterable[str] | Iterable[Any]) -> Awaitable[UnaryIngestResult]:
             """
             Send the records in one call and return once they are durable.
 
             Each record is JSON text or a JSON-serializable value. A retried batch can
             be written more than once (at-least-once); see UnaryClientOptions.recovery.
-            An empty list sends nothing.
+            An empty batch sends nothing. Conversion stops at the first record over
+            max_ingest_payload_bytes.
             This native method converts records when called. The public async wrapper
             converts records when its coroutine runs.
 
             Args:
-                records: A list of records
+                records: An iterable of records
 
             Raises:
                 ValueError: A value has a circular reference (from json.dumps)
@@ -866,24 +892,35 @@ class aio:
             """
             ...
 
-        async def ingest_records_offset(self, payloads: List[bytes] | List[str]) -> Optional[int]:
+        async def ingest_records_offset(self, payloads: Iterable[bytes] | Iterable[str]) -> Optional[int]:
             """
             Ingest multiple records and return one offset for the whole batch.
 
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
 
             Returns:
-                The offset ID for the batch, or None if empty list
+                The offset ID for the batch, or None for an empty batch
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
-        def ingest_records_nowait(self, payloads: List[bytes] | List[str]) -> None:
+        def ingest_records_nowait(self, payloads: Iterable[bytes] | Iterable[str]) -> None:
             """
             Ingest multiple records without waiting (batch fire-and-forget).
 
+            A record that can't be converted, or a batch over the payload limit,
+            raises at the call, and nothing is queued. Errors in the detached task
+            are discarded and its records are dropped, for example on a closed or
+            failed stream.
+
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
@@ -937,8 +974,12 @@ class aio:
             """Queue a record and return its offset. Does not wait for the acknowledgment."""
             ...
 
-        async def ingest_records_offset(self, payloads: Any) -> Optional[int]:
-            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        async def ingest_records_offset(self, payloads: Iterable[Any]) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+            Raises:
+                NonRetriableException: If the batch is over ``max_ingest_payload_bytes``.
+            """
             ...
 
         async def wait_for_offset(self, offset: int) -> None:

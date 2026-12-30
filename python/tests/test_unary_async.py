@@ -9,6 +9,7 @@ import weakref
 
 import pytest
 
+from tests.conftest import counting_records
 from tests.retry_helpers import Headers, RefusingEndpoint
 from tests.test_federated_exchange import CountingSupplier, MockTokenEndpoint
 from zerobus import FederatedToken, OAuthCredentials, PersonalAccessToken, RecordType
@@ -138,6 +139,16 @@ async def test_record_validation_and_payload_limit_before_send():
         with pytest.raises(TypeError):
             await client.ingest_record(object())
         assert endpoint.attempts == 0
+
+
+async def test_ingest_records_stops_an_endless_batch_at_the_limit():
+    records, pulled = counting_records("{}", most=4)
+    with RefusingEndpoint() as endpoint:
+        client = await make_client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
+        with pytest.raises(NonRetriableException, match="13 bytes .* after record 3"):
+            await client.ingest_records(records)
+        assert endpoint.attempts == 0
+    assert len(pulled) == 4
 
 
 async def test_empty_batch():

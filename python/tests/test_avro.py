@@ -122,7 +122,7 @@ class TestAvroEncodingFlow:
         schema_json = json.dumps({"type": "record", "name": "V", "fields": [{"name": "value", "type": "int"}]})
         enc = AvroEncoder(schema_json)
         pre_encoded = enc.encode({"value": 1})
-        out = enc.encode_batch([{"value": 2}, pre_encoded])
+        out = list(enc.encode_batch([{"value": 2}, pre_encoded]))
         assert out[1] == pre_encoded
         assert isinstance(out[0], bytes) and out[0] != pre_encoded
 
