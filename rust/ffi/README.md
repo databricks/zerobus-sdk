@@ -627,6 +627,10 @@ has only a synchronous one; for async federated auth, use
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 | Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
+The headers provider callback must not be NULL: a NULL one fails the create
+with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data`
+is still called when set.
+
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
 that size. Set `struct_size` to the size written, at most the supplied size;
@@ -722,12 +726,14 @@ callback authenticates: they can wait for a recovery that is waiting for the cal
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
-`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. Its token
-callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
-buffer size. Write only complete
-fields that fit, and set `struct_size` to the size written, at most the supplied
-size; leaving it unchanged means the full buffer was written. The minimum is the
-end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
+`zerobus_sdk_create_arrow_stream_with_auth`, or its `_async` variant. The token
+callback must not be NULL: a NULL one fails the create with a non-retryable
+`ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called when
+set. The callback fills a zeroed `CIdpToken` output buffer. The SDK sets
+`struct_size` to the buffer size. Write only complete fields that fit, and set
+`struct_size` to the size written, at most the supplied size; leaving it
+unchanged means the full buffer was written. The minimum is the end of
+`is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
 byte within the returned size fails the call. An invalid returned size fails
 with a non-retryable error; cleanup uses only complete fields covered by the
 returned size, capped at the supplied size.
