@@ -14,8 +14,11 @@ import (
 // codes.DeadlineExceeded: a stream open or reconnect attempt past
 // WithRecoveryTimeout, a unary attempt past WithUnaryLackOfAckTimeout, no
 // acknowledgment within WithLackOfAckTimeout (all retryable), and Flush,
-// WaitForOffset or Close past WithFlushTimeout (not retryable). An error from a
-// caller context that ended first keeps that context's error instead. Use
+// WaitForOffset or Close past WithFlushTimeout (not retryable). On a stream, an
+// error from a caller context that ended first keeps that context's error
+// instead. A unary call also wraps its last attempt's error, so status.Code can
+// report that attempt's code, codes.DeadlineExceeded included; use
+// errors.Is(err, ctx.Err()) to detect your own deadline. Use
 // status.Code, not errors.Is(err, context.DeadlineExceeded), to detect these
 // timeouts: the lack-of-acknowledgment error does not wrap
 // context.DeadlineExceeded. When the server's own status arrives as an open

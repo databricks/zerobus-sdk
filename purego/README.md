@@ -375,8 +375,11 @@ When one of the SDK's own timeouts expires, `status.Code(err)` reports
 - A stream gets no acknowledgment within `WithLackOfAckTimeout` (retryable).
 - `Flush`, `WaitForOffset` or `Close` waits past `WithFlushTimeout` (not retryable).
 
-When your own context ends first, the error keeps your context's error and is not
-reported as `codes.DeadlineExceeded`. Use `status.Code`, not
+When your own context ends first on a stream call, the error keeps your context's
+error and is not reported as `codes.DeadlineExceeded`. A unary call also wraps its
+last attempt's error, so `status.Code` can report that attempt's code,
+`codes.DeadlineExceeded` included; use `errors.Is(err, ctx.Err())` to detect your own
+deadline. Use `status.Code`, not
 `errors.Is(err, context.DeadlineExceeded)`, to detect these timeouts: the
 lack-of-acknowledgment error does not wrap `context.DeadlineExceeded`. When the
 server's own status arrives as an open attempt times out, `status.Code` reports

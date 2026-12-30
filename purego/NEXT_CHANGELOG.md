@@ -10,8 +10,8 @@
   `codes.DeadlineExceeded` through `status.Code`. They reported `codes.Unknown`, or
   for a unary attempt the inner RPC status, for example `codes.Canceled`.
   Lack-of-ack errors and the `WithFlushTimeout` deadline of `Flush`, `WaitForOffset`
-  and `Close` report the same code. A caller's context that ends first keeps its own
-  error, and a server status that arrives as an open attempt times out keeps its
+  and `Close` report the same code. On a stream, a caller's context that ends first
+  keeps its own error, and a server status that arrives as an open attempt times out keeps its
   code. Error messages and retryability are unchanged. Code that retries on
   `codes.DeadlineExceeded` should check `Retryable(err)`: the flush, wait and close
   deadline errors are not retryable
