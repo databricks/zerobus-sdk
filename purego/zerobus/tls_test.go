@@ -347,6 +347,47 @@ func TestTLSFilesFailAfterNewUntilFixed(t *testing.T) {
 	}
 }
 
+// Files often hold text around the PEM blocks, such as a curl cacert.pem
+// header, or a certificate and its key in one file. Both are accepted.
+func TestTLSHelpersAcceptPEMBundleAndCombinedFile(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	other := newTestCA(t, "other-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "client", false)
+	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	dir := t.TempDir()
+	bundle := "# Issuer: test\n" + string(other.certPEM) + "\nBag Attributes\n" + string(ca.certPEM) + "# trailing text\n"
+	caPath := filepath.Join(dir, "bundle.pem")
+	writeTLSFile(t, caPath, []byte(bundle))
+	combined := append(append([]byte(nil), clientCert.certPEM...), clientCert.keyPEM...)
+	combinedPath := filepath.Join(dir, "combined.pem")
+	writeTLSFile(t, combinedPath, combined)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		zerobus.WithCACertificateFile(caPath),
+		zerobus.WithClientIdentityFiles(combinedPath, combinedPath))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+	_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+}
+
+// New copies PEM bytes when the option is built, so later changes by the
+// caller do not reach the SDK.
+func TestPEMOptionCopiesBytesWhenBuilt(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	data := append([]byte(nil), ca.certPEM...)
+	opt := zerobus.WithCACertificatePEM(data)
+	for i := range data {
+		data[i] = 'x'
+	}
+	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example", opt)
+	if err != nil {
+		t.Fatalf("New after the caller changed its PEM bytes: %v", err)
+	}
+	_ = sdk.Close()
+}
+
 func TestTLSHelpersRejectMissingClientCertificate(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	serverCert := ca.issue(t, "server", true)
