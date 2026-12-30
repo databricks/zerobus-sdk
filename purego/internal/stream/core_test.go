@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -2097,29 +2098,32 @@ func TestWatermarkAlreadyCancelledContextReturnsImmediately(t *testing.T) {
 }
 
 func TestWatermarkTargetReachedAsContextEndsReturnsNil(t *testing.T) {
-	w := newWatermark()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	synctest.Test(t, func(t *testing.T) {
+		w := newWatermark()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	done := make(chan error, 1)
-	go func() { done <- w.waitFor(ctx, 5) }()
-	// Let the waiter block, then move the watermark to the target and end the
-	// context before the waiter can take the lock back.
-	time.Sleep(20 * time.Millisecond)
-	w.mu.Lock()
-	w.offset = 5
-	cancel()
-	w.mu.Unlock()
-	w.cond.Broadcast()
+		done := make(chan error, 1)
+		go func() { done <- w.waitFor(ctx, 5) }()
+		// Wait until the waiter blocks in cond.Wait, then move the watermark to
+		// the target and end the context before the waiter can take the lock
+		// back. The waiter must re-check the offset after it wakes up.
+		synctest.Wait()
+		w.mu.Lock()
+		w.offset = 5
+		cancel()
+		w.mu.Unlock()
+		w.cond.Broadcast()
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitFor did not return")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("waitFor did not return")
-	}
+	})
 }
 
 func TestWatermarkEndedContextWithReachedTargetReturnsNil(t *testing.T) {
