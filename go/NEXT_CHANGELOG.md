@@ -17,6 +17,9 @@
   returns nil at once.
   Without an `AckCallback`, the new default changes nothing: before, non-nil options waited
   without a limit, but there were no callbacks to wait for.
+- Persistent streams take the ack callback too. `CreatePersistentStream`, `ResumePersistentStream`
+  and their `WithHeadersProvider` variants call `StreamConfigurationOptions.AckCallback`, and
+  `ZerobusPersistentStream.Close` waits for and frees after callbacks as `ZerobusStream.Close` does.
 
 ### Deprecations
 
