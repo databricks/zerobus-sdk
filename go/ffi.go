@@ -121,6 +121,37 @@ extern CZerobusStream* zerobus_sdk_create_stream_with_headers_provider(
     const CStreamConfigurationOptions* options,
     CResult* result);
 
+typedef struct CZerobusMultiplexedStream CZerobusMultiplexedStream;
+typedef uint32_t CStreamAuthKind;
+struct CIdpToken;
+typedef struct CStreamAuth {
+    uintptr_t struct_size;
+    CStreamAuthKind kind;
+    HeadersProviderCallback headers_callback;
+    void *user_data;
+    HeadersProviderFreeCallback free_user_data;
+    const char *client_id;
+    const char *client_secret;
+    const char *token;
+    void (*idp_token_callback)(void* user_data, struct CIdpToken *out);
+    const char *cache_identity;
+} CStreamAuth;
+typedef void (*MessageIdAsyncCallback)(int64_t, const CResult *, void *);
+extern CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(
+    CZerobusSdk *, const char *, const uint8_t *, uintptr_t, const CStreamAuth *,
+    uintptr_t, const CStreamConfigurationOptions *, AckOnAckCallback,
+    AckOnErrorCallback, void *, void (*)(void *), CResult *);
+extern void zerobus_multiplexed_stream_free(CZerobusMultiplexedStream *);
+extern bool zerobus_multiplexed_stream_is_closed(CZerobusMultiplexedStream *);
+extern int64_t zerobus_multiplexed_stream_ingest_proto_record(CZerobusMultiplexedStream *, const uint8_t *, uintptr_t, CResult *);
+extern int64_t zerobus_multiplexed_stream_ingest_json_record(CZerobusMultiplexedStream *, const char *, CResult *);
+extern int64_t zerobus_multiplexed_stream_ingest_proto_records(CZerobusMultiplexedStream *, const uint8_t *const *, const uintptr_t *, uintptr_t, CResult *);
+extern int64_t zerobus_multiplexed_stream_ingest_json_records(CZerobusMultiplexedStream *, const char *const *, uintptr_t, CResult *);
+extern bool zerobus_multiplexed_stream_wait_for_message_id(CZerobusMultiplexedStream *, int64_t, CResult *);
+extern bool zerobus_multiplexed_stream_flush(CZerobusMultiplexedStream *, CResult *);
+extern bool zerobus_multiplexed_stream_close(CZerobusMultiplexedStream *, CResult *);
+extern CRecordArray zerobus_multiplexed_stream_get_unacked_records(CZerobusMultiplexedStream *, CResult *);
+
 // External-IdP token federation. The callback returns the current IdP token or
 // an error, each allocated with zerobus_alloc_cstring; the FFI takes ownership of
 // both strings and frees them.
@@ -240,6 +271,20 @@ static CZerobusStream* createStreamWithHeadersProvider(
     return zerobus_sdk_create_stream_with_headers_provider(
         sdk, table_name, descriptor_proto_bytes, descriptor_proto_len,
         cHeadersCallback, (void*)handle, cFreeHeadersProvider, options, result);
+}
+
+static CZerobusMultiplexedStream* createMultiplexed(
+    CZerobusSdk *sdk, const char *table, const uint8_t *desc, uintptr_t desc_len,
+    CStreamAuth *auth, uintptr_t provider_handle, uintptr_t count,
+    const CStreamConfigurationOptions *options, CResult *result) {
+    CStreamAuth local_auth = *auth;
+    if (provider_handle != 0) {
+        local_auth.headers_callback = cHeadersCallback;
+        local_auth.user_data = (void *)provider_handle;
+        local_auth.free_user_data = cFreeHeadersProvider;
+    }
+    return zerobus_sdk_create_multiplexed_stream(sdk, table, desc, desc_len,
+        &local_auth, count, options, NULL, NULL, NULL, NULL, result);
 }
 
 extern void goGetIdpToken(uintptr_t handle, char** token, char** error, bool* isRetryable);
@@ -1731,6 +1776,42 @@ func protoSchemaFromUCJSON(ucTableJSON string) (unsafe.Pointer, error) {
 	return unsafe.Pointer(ptr), nil
 }
 
+func sdkCreateMultiplexedStream(sdkPtr unsafe.Pointer, table TableProperties, auth Auth, count int, options *StreamConfigurationOptions) (unsafe.Pointer, error) {
+	cTable := C.CString(table.TableName)
+	defer C.free(unsafe.Pointer(cTable))
+	var desc *C.uint8_t
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	if len(table.DescriptorProto) != 0 {
+		desc = (*C.uint8_t)(unsafe.SliceData(table.DescriptorProto))
+		pin.Pin(desc)
+	}
+	opts := convertConfigToC(options)
+	setMuxCallbackWait(&opts)
+	var ca C.CStreamAuth
+	ca.struct_size = C.size_t(unsafe.Sizeof(ca))
+	var handle C.uintptr_t
+	switch a := auth.(type) {
+	case oauthAuth:
+		ca.kind = 2
+		id := C.CString(a.clientID)
+		secret := C.CString(a.clientSecret)
+		defer C.free(unsafe.Pointer(id))
+		defer C.free(unsafe.Pointer(secret))
+		ca.client_id, ca.client_secret = id, secret
+	case headersAuth:
+		ca.kind = 1
+		handle = newHeadersProviderHandle(a.provider)
+	}
+	result := newCResult()
+	ptr := C.createMultiplexed((*C.CZerobusSdk)(sdkPtr), cTable, desc,
+		C.size_t(len(table.DescriptorProto)), &ca, handle, C.size_t(count), &opts, &result)
+	if ptr == nil {
+		return nil, ffiResult(result)
+	}
+	return unsafe.Pointer(ptr), nil
+}
+
 // protoSchemaDescriptorBytes copies the serialized DescriptorProto out of the
 // native schema, which owns the original.
 func protoSchemaDescriptorBytes(schemaPtr unsafe.Pointer) []byte {
@@ -1780,4 +1861,217 @@ func cStringNoNUL(s, what string) (*C.char, error) {
 		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
 	}
 	return C.CString(s), nil
+}
+
+func mux(ptr unsafe.Pointer) *C.CZerobusMultiplexedStream {
+	return (*C.CZerobusMultiplexedStream)(ptr)
+}
+
+func muxFree(ptr unsafe.Pointer) {
+	C.zerobus_multiplexed_stream_free(mux(ptr))
+}
+
+func muxIsClosed(ptr unsafe.Pointer) bool {
+	return bool(C.zerobus_multiplexed_stream_is_closed(mux(ptr)))
+}
+
+// muxCheck turns a CResult into an error. Success comes from the CResult only:
+// valid message IDs can be negative.
+func muxCheck(cres C.CResult) error {
+	if cres.success {
+		return nil
+	}
+	return ffiResult(cres)
+}
+
+// withProtoData pins a record for the native call.
+func withProtoData(data []byte, call func(p *C.uint8_t, n C.size_t)) {
+	if len(data) == 0 {
+		var placeholder C.uint8_t
+		call(&placeholder, 0)
+		return
+	}
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	p := (*C.uint8_t)(unsafe.SliceData(data))
+	pinner.Pin(p)
+	call(p, C.size_t(len(data)))
+}
+
+// withProtoBatch keeps pointers in C memory and pins the Go record data.
+func withProtoBatch(records [][]byte, call func(ptrs **C.uint8_t, lens *C.size_t, n C.size_t)) error {
+	slots := C.size_t(len(records))
+	if slots == 0 {
+		slots = 1
+	}
+	cPtrArray := C.calloc(slots, C.size_t(unsafe.Sizeof((*C.uint8_t)(nil))))
+	if cPtrArray == nil {
+		return &ZerobusError{Message: "out of memory allocating record pointer array", IsRetryable: false}
+	}
+	defer C.free(cPtrArray)
+	cLenArray := C.calloc(slots, C.size_t(unsafe.Sizeof(C.size_t(0))))
+	if cLenArray == nil {
+		return &ZerobusError{Message: "out of memory allocating record length array", IsRetryable: false}
+	}
+	defer C.free(cLenArray)
+
+	recordPtrs := unsafe.Slice((**C.uint8_t)(cPtrArray), int(slots))
+	recordLens := unsafe.Slice((*C.size_t)(cLenArray), int(slots))
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	for i, record := range records {
+		if len(record) > 0 {
+			p := (*C.uint8_t)(unsafe.SliceData(record))
+			pinner.Pin(p)
+			recordPtrs[i] = p
+			recordLens[i] = C.size_t(len(record))
+		}
+	}
+	call((**C.uint8_t)(cPtrArray), (*C.size_t)(cLenArray), C.size_t(len(records)))
+	return nil
+}
+
+// withJSONBatch allocates the strings and pointer array in C memory.
+func withJSONBatch(records []string, call func(ptrs **C.char, n C.size_t)) error {
+	slots := C.size_t(len(records))
+	if slots == 0 {
+		slots = 1
+	}
+	cPtrArray := C.calloc(slots, C.size_t(unsafe.Sizeof((*C.char)(nil))))
+	if cPtrArray == nil {
+		return &ZerobusError{Message: "out of memory allocating C string array", IsRetryable: false}
+	}
+	defer C.free(cPtrArray)
+	cStrings := unsafe.Slice((**C.char)(cPtrArray), int(slots))
+	for i, record := range records {
+		cStrings[i] = C.CString(record)
+	}
+	defer func() {
+		for _, cStr := range cStrings {
+			if cStr != nil {
+				C.free(unsafe.Pointer(cStr))
+			}
+		}
+	}()
+	call((**C.char)(cPtrArray), C.size_t(len(records)))
+	return nil
+}
+
+func muxIngestProtoRecord(ptr unsafe.Pointer, data []byte) (int64, error) {
+	cres := newCResult()
+	var id C.int64_t
+	withProtoData(data, func(p *C.uint8_t, n C.size_t) {
+		id = C.zerobus_multiplexed_stream_ingest_proto_record(mux(ptr), p, n, &cres)
+	})
+	return int64(id), muxCheck(cres)
+}
+
+func muxIngestJSONRecord(ptr unsafe.Pointer, jsonData string) (int64, error) {
+	cJSON := C.CString(jsonData)
+	defer C.free(unsafe.Pointer(cJSON))
+	cres := newCResult()
+	id := C.zerobus_multiplexed_stream_ingest_json_record(mux(ptr), cJSON, &cres)
+	return int64(id), muxCheck(cres)
+}
+
+// muxEmptyBatch is the FFI's return value for an empty batch (success set).
+const muxEmptyBatch = -2
+
+func muxBatchResult(id C.int64_t, cres C.CResult) (int64, bool, error) {
+	if err := muxCheck(cres); err != nil {
+		return 0, false, err
+	}
+	if id == muxEmptyBatch {
+		return 0, false, nil
+	}
+	return int64(id), true, nil
+}
+
+func muxIngestProtoRecords(ptr unsafe.Pointer, records [][]byte) (int64, bool, error) {
+	cres := newCResult()
+	var id C.int64_t
+	if err := withProtoBatch(records, func(ptrs **C.uint8_t, lens *C.size_t, n C.size_t) {
+		id = C.zerobus_multiplexed_stream_ingest_proto_records(mux(ptr), ptrs, lens, n, &cres)
+	}); err != nil {
+		return 0, false, err
+	}
+	return muxBatchResult(id, cres)
+}
+
+func muxIngestJSONRecords(ptr unsafe.Pointer, records []string) (int64, bool, error) {
+	cres := newCResult()
+	var id C.int64_t
+	if err := withJSONBatch(records, func(ptrs **C.char, n C.size_t) {
+		id = C.zerobus_multiplexed_stream_ingest_json_records(mux(ptr), ptrs, n, &cres)
+	}); err != nil {
+		return 0, false, err
+	}
+	return muxBatchResult(id, cres)
+}
+
+func muxWaitForMessageID(ptr unsafe.Pointer, id int64) error {
+	cres := newCResult()
+	C.zerobus_multiplexed_stream_wait_for_message_id(mux(ptr), C.int64_t(id), &cres)
+	return muxCheck(cres)
+}
+
+func muxFlush(ptr unsafe.Pointer) error {
+	cres := newCResult()
+	C.zerobus_multiplexed_stream_flush(mux(ptr), &cres)
+	return muxCheck(cres)
+}
+
+func muxClose(ptr unsafe.Pointer) error {
+	cres := newCResult()
+	C.zerobus_multiplexed_stream_close(mux(ptr), &cres)
+	return muxCheck(cres)
+}
+
+func muxGetUnackedRecords(ptr unsafe.Pointer) ([]interface{}, error) {
+	cres := newCResult()
+	cArray := C.zerobus_multiplexed_stream_get_unacked_records(mux(ptr), &cres)
+	if err := muxCheck(cres); err != nil {
+		return nil, err
+	}
+	return takeRecordArray(cArray), nil
+}
+
+// takeRecordArray copies an FFI record array into Go values ([]byte for
+// protobuf, string for JSON) and frees it.
+func takeRecordArray(cArray C.CRecordArray) []interface{} {
+	defer C.zerobus_free_record_array(cArray)
+	if cArray.records == nil || cArray.len == 0 {
+		return []interface{}{}
+	}
+	records := make([]interface{}, cArray.len)
+	for i, cRecord := range unsafe.Slice(cArray.records, cArray.len) {
+		data := C.GoBytes(unsafe.Pointer(cRecord.data), C.int(cRecord.data_len))
+		if cRecord.is_json {
+			records[i] = string(data)
+		} else {
+			records[i] = data
+		}
+	}
+	return records
+}
+
+func streamAuthLayout() [11]uintptr {
+	var auth C.CStreamAuth
+	return [11]uintptr{unsafe.Sizeof(auth), unsafe.Offsetof(auth.struct_size),
+		unsafe.Offsetof(auth.kind), unsafe.Offsetof(auth.headers_callback),
+		unsafe.Offsetof(auth.user_data), unsafe.Offsetof(auth.free_user_data),
+		unsafe.Offsetof(auth.client_id), unsafe.Offsetof(auth.client_secret),
+		unsafe.Offsetof(auth.token), unsafe.Offsetof(auth.idp_token_callback),
+		unsafe.Offsetof(auth.cache_identity)}
+}
+
+func setMuxCallbackWait(config *C.CStreamConfigurationOptions) {
+	config.callback_max_wait_time_ms = 5000
+	config.has_callback_max_wait_time_ms = true
+}
+
+func muxCallbackWait(options *StreamConfigurationOptions) (uint64, bool) {
+	config := convertConfigToC(options)
+	setMuxCallbackWait(&config)
+	return uint64(config.callback_max_wait_time_ms), bool(config.has_callback_max_wait_time_ms)
 }

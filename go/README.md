@@ -24,6 +24,7 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview)
   - [Custom Authentication](#custom-authentication)
   - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+- [Multiplexed Streams (Beta)](#multiplexed-streams-beta)
 - [Persistent Streams (Beta)](#persistent-streams-beta)
   - [Create, save the stream ID, and resume](#create-save-the-stream-id-and-resume)
 - [Usage Guide](#usage-guide)
@@ -531,6 +532,8 @@ For advanced use cases, you can implement the `HeadersProvider` interface to sup
 > Arrow Flight streams the SDK sets that header itself and ignores the provider's value. The
 > default OAuth implementation is the reference for the built-in OAuth flow.
 
+A synchronous stream create or blocking multiplexed call from `GetHeaders` fails at once.
+
 **Example:**
 
 ```go
@@ -629,6 +632,42 @@ if err := stream.Flush(); err != nil {
 - Arrow Flight streams use `CreateArrowStreamWithFederatedToken`.
 
 See [`examples/json/federated`](examples/json/federated) for a runnable example.
+
+## Multiplexed Streams (Beta)
+
+A multiplexed stream sends records over 1 to 64 sub-streams to one table. Use it when one stream limits throughput. Order is preserved within a sub-stream, but not across sub-streams. Message IDs are opaque, can be negative, and must only be used with the stream that returned them.
+
+```go
+options := zerobus.DefaultStreamConfigurationOptions()
+options.RecordType = zerobus.RecordTypeJson
+stream, err := sdk.CreateMultiplexedStream(
+    zerobus.TableProperties{TableName: tableName},
+    zerobus.OAuth(clientID, clientSecret), 4,
+    &zerobus.MultiplexedStreamOptions{Options: options},
+)
+if err != nil {
+    log.Fatal(err)
+}
+for _, record := range records {
+    if _, err := stream.IngestRecord(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+if err := stream.Close(); err != nil {
+    log.Fatal(err)
+}
+```
+
+Use `Headers(provider)` for custom authentication. A provider is shared across sub-streams and called serially; keep it fast because its work counts against each open timeout. The provider must not call methods of the multiplexed stream. PAT authentication is not offered for multiplexed streams. The `MaxInflightRequests` budget is shared and must be at least the sub-stream count.
+
+Unlike the deprecated `ZerobusStream.IngestRecord`, `ZerobusMultiplexedStream.IngestRecord` returns a message ID, not a `RecordAck`. It returns once the record is queued and does not wait for the acknowledgment. `IngestRecords` queues one batch on one sub-stream. For bulk ingestion, queue records in a loop and call `Flush` once. Use `WaitForMessageID` only when a specific record needs confirmation.
+
+See [`examples/json/multiplexed`](examples/json/multiplexed) for a runnable example.
+
+After a failure, call `GetUnackedRecords` and re-send the records it returns on a new stream. Each call returns the same snapshot, so re-send it only once from one caller. A failed ingest queues nothing and is not in that snapshot; re-send it separately if the stream is closed. A failed `Close` keeps the native handle for recovery. Call `Close` after `GetUnackedRecords` to free the handle. After the handle is freed, `GetUnackedRecords` returns a closed error. Calls started while `Close` is in progress return a closed error.
 
 ## Persistent Streams (Beta)
 
@@ -1781,6 +1820,26 @@ Constructors on `ZerobusSdk`:
 | `CreatePersistentStreamWithHeadersProvider(tableProps, headersProvider, options)` | Opens a new stream with a custom `HeadersProvider`. |
 | `ResumePersistentStreamWithHeadersProvider(tableProps, streamID, headersProvider, options)` | Reconnects to a stream by ID with a custom `HeadersProvider`. |
 
+### `ZerobusMultiplexedStream`
+
+A multiplexed stream (Beta) sends records over 1 to 64 sub-streams to one table. Open one with `ZerobusSdk.CreateMultiplexedStream`. Order is preserved within a sub-stream, not across sub-streams.
+
+| Method | Description |
+|--------|-------------|
+| `IngestRecord(payload interface{}) (MessageID, error)` | Queues one record on the next sub-stream, round-robin, and returns its message ID. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
+| `IngestRecords(records []interface{}) (MessageID, bool, error)` | Queues a batch on one sub-stream and returns one message ID for it. All records must have the same type. An empty batch returns `false` and queues nothing. |
+| `WaitForMessageID(id MessageID) error` | Blocks until the server acknowledges the record or batch behind the ID. A failure on another sub-stream does not fail the wait. |
+| `Flush() error` | Blocks until every queued record is acknowledged. Fails on a timeout or once any sub-stream has failed. |
+| `IsClosed() bool` | Reports whether the stream is closed. A close that has started or a sub-stream failure counts as closed. |
+| `GetUnackedRecords() ([]interface{}, error)` | Returns records not acknowledged, for re-sending on a new stream. It closes the stream if open and works after a failed Close. |
+| `Close() error` | Flushes and closes all sub-streams. After a failed Close or `GetUnackedRecords`, Close frees the stream and returns `nil`. |
+
+Constructor on `ZerobusSdk`:
+
+| Method | Description |
+|--------|-------------|
+| `CreateMultiplexedStream(tableProps, auth, streamCount, options)` | Opens 1 to 64 sub-streams. `auth` is `OAuth(clientID, clientSecret)` or `Headers(provider)`. The `MaxInflightRequests` budget is shared and must be at least `streamCount`. |
+
 ### `RecordAck` (Deprecated)
 
 **Deprecated:** This type is maintained for backwards compatibility only. Use `IngestRecordOffset()` instead of `IngestRecord()` to get the offset directly.
@@ -1822,6 +1881,8 @@ type HeadersProvider interface {
 ```
 
 `GetHeaders` may be called from an internal SDK thread. One call runs at a time per stream; the SDK cannot interrupt it, so put a timeout inside it. A call can still be running after a failed create returns; state it uses must stay valid until it returns. A call from a failed create can still be running when a later create calls the same provider, so calls can overlap; make the provider safe for concurrent calls. A provider shared by several streams can also get concurrent calls. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
+
+A synchronous stream create or blocking multiplexed call from `GetHeaders` fails at once.
 
 **Example implementation:**
 ```go

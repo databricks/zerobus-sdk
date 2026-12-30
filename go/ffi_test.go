@@ -339,3 +339,98 @@ func TestConvertConfigToCMapsOffsetIDSeedPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiplexedAuthLayout(t *testing.T) {
+	word := unsafe.Sizeof(uintptr(0))
+	want := [11]uintptr{10 * word, 0, word, 2 * word, 3 * word, 4 * word, 5 * word, 6 * word, 7 * word, 8 * word, 9 * word}
+	if got := streamAuthLayout(); got != want {
+		t.Fatalf("CStreamAuth layout = %v, want %v", got, want)
+	}
+}
+
+func TestMultiplexedCallbackWaitDefault(t *testing.T) {
+	for _, options := range []*StreamConfigurationOptions{nil, DefaultStreamConfigurationOptions()} {
+		if wait, has := muxCallbackWait(options); wait != 5000 || !has {
+			t.Fatalf("callback wait = %d, %t; want 5000, true", wait, has)
+		}
+	}
+}
+
+func TestMultiplexedCreateValidation(t *testing.T) {
+	var nilProvider *mockHeadersProvider
+	cases := []struct {
+		name    string
+		auth    Auth
+		count   int
+		options *MultiplexedStreamOptions
+		message string
+	}{
+		{"zero", OAuth("id", "secret"), 0, nil, "streamCount must be between 1 and 64, got 0"},
+		{"large", OAuth("id", "secret"), 65, nil, "streamCount must be between 1 and 64, got 65"},
+		{"budget", OAuth("id", "secret"), 2, &MultiplexedStreamOptions{Options: &StreamConfigurationOptions{MaxInflightRequests: 1}}, "Options.MaxInflightRequests (1) must be at least streamCount (2): each sub-stream gets MaxInflightRequests / streamCount"},
+		{"nil auth", nil, 1, nil, "auth must be OAuth or Headers"},
+		{"nil provider", Headers(nil), 1, nil, "Headers provider must not be nil"},
+		{"typed nil provider", Headers(nilProvider), 1, nil, "Headers provider must not be nil"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := (&ZerobusSdk{}).CreateMultiplexedStream(TableProperties{}, tc.auth, tc.count, tc.options)
+			zerr, ok := err.(*ZerobusError)
+			if !ok || zerr.Message != tc.message || zerr.IsRetryable {
+				t.Fatalf("error = %#v, want non-retryable %q", err, tc.message)
+			}
+		})
+	}
+}
+
+func TestMultiplexedCallsWhileClosing(t *testing.T) {
+	var placeholder byte
+	stream := &ZerobusMultiplexedStream{ptr: unsafe.Pointer(&placeholder), closing: true}
+	if !stream.IsClosed() {
+		t.Fatal("IsClosed = false while closing")
+	}
+	calls := []func() error{
+		func() error { _, err := stream.IngestRecord("{}"); return err },
+		func() error { _, _, err := stream.IngestRecords(nil); return err },
+		func() error { return stream.WaitForMessageID(0) },
+		stream.Flush,
+		func() error { _, err := stream.GetUnackedRecords(); return err },
+		stream.Close,
+	}
+	for _, call := range calls {
+		err, ok := call().(*ZerobusError)
+		if !ok || err.Message != "ZerobusMultiplexedStream has been closed" || err.IsRetryable {
+			t.Fatalf("error = %#v, want closed", err)
+		}
+	}
+}
+
+func TestMultiplexedRecordCountBound(t *testing.T) {
+	limit := int(^uint(0)>>1) / int(unsafe.Sizeof(uintptr(0)))
+	if err := validateMuxRecordCount(limit); err != nil {
+		t.Fatalf("limit rejected: %v", err)
+	}
+	err, ok := validateMuxRecordCount(limit + 1).(*ZerobusError)
+	if !ok || err.Message != "Invalid record count" || err.IsRetryable {
+		t.Fatalf("error = %#v", err)
+	}
+}
+
+func TestMultiplexedCreateRejectsInvalidDescriptor(t *testing.T) {
+	sdk, err := NewZerobusSdk("http://127.0.0.1:1", "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Free()
+	for _, auth := range []Auth{OAuth("id", "secret"), Headers(&mockHeadersProvider{})} {
+		stream, err := sdk.CreateMultiplexedStream(TableProperties{TableName: "catalog.schema.table", DescriptorProto: []byte{0xff}}, auth, 1, nil)
+		if stream != nil {
+			t.Fatal("unexpected stream")
+		}
+		zerr, ok := err.(*ZerobusError)
+		const message = "Invalid argument: failed to decode Protobuf message: invalid varint."
+		if !ok || zerr.Message != message || zerr.IsRetryable {
+			t.Fatalf("error = %#v, want non-retryable %q", err, message)
+		}
+	}
+}

@@ -11,6 +11,7 @@ Examples are organized by data format and ingestion pattern:
 | JSON Single  | JSON             | Single-record       | `examples/json/single/main.go`  |
 | JSON Batch   | JSON             | Batch               | `examples/json/batch/main.go`   |
 | JSON PAT     | JSON             | Single-record       | `examples/json/pat/main.go`     |
+| JSON Multiplexed | JSON             | Sub-streams         | `examples/json/multiplexed/main.go` |
 | Proto Single | Protocol Buffers | Single-record       | `examples/proto/single/main.go` |
 | Proto Batch  | Protocol Buffers | Batch               | `examples/proto/batch/main.go`  |
 | Arrow Flight | Arrow IPC        | Batch (RecordBatch) | `examples/arrow/main.go`        |
@@ -77,6 +78,10 @@ go run main.go
 # Personal access token (Private Preview; needs DATABRICKS_TOKEN and the build tag)
 cd examples/json/pat
 go run -tags zerobus_pat .
+
+# Multiplexed
+cd examples/json/multiplexed
+go run main.go
 ```
 
 ## Running Protocol Buffers Examples
