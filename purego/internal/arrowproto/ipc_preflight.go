@@ -413,7 +413,9 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 		return 0, fmt.Errorf("arrow protocol: invalid IPC buffer vector bounds")
 	}
 
-	var total int64
+	// compressedCharge sums the decoded sizes of compressed buffers. The
+	// uncompressed sum counts wire lengths, which the body already holds.
+	var compressedCharge, uncompressedDeclared int64
 	for index := uint64(0); index < buffersLength; index++ {
 		bufferPosition := buffersStart + index*16
 		offset := int64(binary.LittleEndian.Uint64(
@@ -433,7 +435,6 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			)
 		}
 
-		charge := length
 		if compressed && length > 0 {
 			if length < 8 {
 				return 0, fmt.Errorf(
@@ -445,27 +446,43 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (int64, err
 			prefix := int64(binary.LittleEndian.Uint64(
 				body[int(offset) : int(offset)+8],
 			))
-			if prefix == -1 {
-				// This buffer is not compressed, so charge its wire length.
-				charge = length
-			} else if prefix < 0 {
+			switch {
+			case prefix == -1:
+				// Stored uncompressed: the wire length is the decoded size.
+				err = addDeclaredBufferBytes(&uncompressedDeclared, length)
+			case prefix < 0:
 				return 0, fmt.Errorf(
 					"arrow protocol: compressed IPC buffer %d declares invalid uncompressed size %d",
 					index,
 					prefix,
 				)
-			} else {
-				charge = prefix
+			default:
+				err = addDeclaredBufferBytes(&compressedCharge, prefix)
 			}
+		} else {
+			err = addDeclaredBufferBytes(&uncompressedDeclared, length)
 		}
-		var addErr error
-		total, addErr = addInt64Saturating(total, charge)
-		if addErr != nil {
-			return math.MaxInt64, fmt.Errorf(
-				"arrow protocol: declared IPC buffer sizes overflow: %w",
-				addErr,
-			)
+		if err != nil {
+			return 0, err
 		}
 	}
+	// Uncompressed bytes already count once in the wire input. Only the part of
+	// their declared sizes that the body does not hold is extra. An alias of one
+	// body range is charged per entry this way. Compressed buffers add their
+	// decoded size in full.
+	extra := max(uncompressedDeclared-int64(len(body)), 0)
+	total, err := addInt64Saturating(compressedCharge, extra)
+	if err != nil {
+		return 0, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	}
 	return total, nil
+}
+
+func addDeclaredBufferBytes(sum *int64, value int64) error {
+	total, err := addInt64Saturating(*sum, value)
+	if err != nil {
+		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	}
+	*sum = total
+	return nil
 }

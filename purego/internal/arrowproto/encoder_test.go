@@ -716,6 +716,44 @@ func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
 	}
 }
 
+// TestUncompressedIPCAdmitsLargeBatch pins that an uncompressed batch is
+// charged about twice its wire size. The 20 MiB values buffer is already in
+// the wire body, so counting it again pushed the estimate past the 64 MiB
+// default admission limit.
+func TestUncompressedIPCAdmitsLargeBatch(t *testing.T) {
+	const (
+		rows         = 5 << 20
+		defaultLimit = int64(64 << 20)
+	)
+	schema := idSchema(nil)
+	record := idBatch(t, memory.DefaultAllocator, schema, make([]int32, rows))
+	defer record.Release()
+	input := serializeRecords(t, schema, record)
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	estimate, err := protocol.EstimateIPCRetainedSize(input)
+	if err != nil {
+		t.Fatalf("EstimateIPCRetainedSize: %v", err)
+	}
+	if estimate > defaultLimit {
+		t.Fatalf("estimate %d for %d-byte input exceeds limit %d",
+			estimate, len(input), defaultLimit)
+	}
+	payload, err := protocol.EncodeIPC(input)
+	if err != nil {
+		t.Fatalf("EncodeIPC: %v", err)
+	}
+	if estimate < payload.RetainedSize() {
+		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
+	}
+	if got := payload.UnitCount(); got != rows {
+		t.Fatalf("UnitCount = %d, want %d", got, rows)
+	}
+}
+
 func TestIPCBufferAliasIsChargedPerEntry(t *testing.T) {
 	schema := idSchema(nil)
 	record := idBatch(t, memory.DefaultAllocator, schema, []int32{11, 22})
