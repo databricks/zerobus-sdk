@@ -284,22 +284,42 @@ func sharedViewColumn(rows, valueBytes int) *array.BinaryView {
 	return column
 }
 
-// TestFlightSliceKeepsSharedViewBuffer pins that a small slice keeps the
-// parent's views, since a rebuilt copy would send more bytes.
+type countingAllocator struct {
+	memory.Allocator
+	calls int
+}
+
+func (a *countingAllocator) Allocate(n int) []byte { a.calls++; return a.Allocator.Allocate(n) }
+func (a *countingAllocator) Reallocate(n int, b []byte) []byte {
+	a.calls++
+	return a.Allocator.Reallocate(n, b)
+}
+
 func TestFlightSliceKeepsSharedViewBuffer(t *testing.T) {
-	parent := sharedViewColumn(1<<16, 16)
+	parent := sharedViewColumn(64, 512*1024)
 	defer parent.Release()
-	slice := array.NewSlice(parent, 0, 1024).(*array.BinaryView)
+	slice := array.NewSlice(parent, 0, 32).(*array.BinaryView)
 	defer slice.Release()
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.BinaryView}}, nil)
-	protocol, err := New(schema, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rebuilt := protocol.compactBinaryViews(slice); rebuilt != nil {
+	allocator := &countingAllocator{Allocator: memory.DefaultAllocator}
+	protocol := &Protocol{allocator: allocator}
+	if rebuilt := protocol.compactView(slice); rebuilt != nil {
 		rebuilt.Release()
 		t.Fatal("slice of a shared view buffer was rebuilt, want the shared slice kept")
 	}
+	if allocator.calls != 0 {
+		t.Fatalf("shared slice made %d allocator calls, want none", allocator.calls)
+	}
+}
+
+func TestFlightViewCompactionChargesBufferFraming(t *testing.T) {
+	_, record := variadicBinaryViewBatch(20_000, 13)
+	defer record.Release()
+	protocol := &Protocol{allocator: memory.DefaultAllocator}
+	rebuilt := protocol.compactView(record.Column(0))
+	if rebuilt == nil {
+		t.Fatal("many small buffers were kept instead of compacted")
+	}
+	rebuilt.Release()
 }
 
 func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
