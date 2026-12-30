@@ -153,6 +153,37 @@ func (*discardFlightRPC) Recv() (*flight.PutResult, error) { return nil, io.EOF 
 func (*discardFlightRPC) CloseSend() error                 { return nil }
 func (*discardFlightRPC) Close()                           {}
 
+// aliasFlightRPC keeps each frame as sent, without cloning it.
+type aliasFlightRPC struct {
+	discardFlightRPC
+	frames []*flight.FlightData
+}
+
+func (r *aliasFlightRPC) Send(frame *flight.FlightData) error {
+	r.frames = append(r.frames, frame)
+	return nil
+}
+
+func TestFlightWireOneChunkBodyAliasesPayload(t *testing.T) {
+	p, payload := wirePayload(t, []int32{1, 2, 3, 4}, 4)
+	rpc := &aliasFlightRPC{}
+	w := &flightWire{rpc: rpc, protocol: p}
+	if _, err := w.SendWithReceipt(payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(rpc.frames) != 1 || len(rpc.frames[0].DataBody) == 0 {
+		t.Fatalf("frames = %d, want one frame with a body", len(rpc.frames))
+	}
+	body := rpc.frames[0].DataBody
+	// A sub-slice of ipcBytes has the same backing array, so its offset is
+	// the difference of the capacities.
+	full := payload.ipcBytes[:cap(payload.ipcBytes)]
+	offset := cap(payload.ipcBytes) - cap(body)
+	if offset < 0 || offset+len(body) > len(full) || &full[offset] != &body[0] {
+		t.Fatal("sent DataBody does not alias payload.ipcBytes")
+	}
+}
+
 func BenchmarkFlightWireOneChunkSend(b *testing.B) {
 	for _, tc := range []struct {
 		name        string
