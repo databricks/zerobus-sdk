@@ -29,31 +29,47 @@ stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 if err != nil {
     log.Fatal(err)
 }
-defer stream.Close()
+defer stream.CloseContext(ctx)
 ```
 
 ## Ingesting data
 
-Ingestion is asynchronous. `IngestRecordOffset` queues records and returns quickly.
-Use **loop-then-`Flush()`**; avoid per-record waits in hot paths.
+Ingestion is asynchronous. `IngestRecordOffsetContext` queues records and returns quickly.
+Use **loop-then-`FlushContext()`**; avoid per-record waits in hot paths.
 
 ```go
 for _, rec := range records {
-    if _, err := stream.IngestRecordOffset(rec); err != nil { // queue only
+    if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil { // queue only
         log.Fatal(err)
     }
 }
-if err := stream.Flush(); err != nil { // wait once for all pending acks
+if err := stream.FlushContext(ctx); err != nil { // wait once for all pending acks
     log.Fatal(err)
 }
 ```
 
 For continuous streams, flush periodically or use `WithAckCallback`.
-Prefer `IngestRecordsOffset` in hot paths.
+Prefer `IngestRecordsOffsetContext` in hot paths. It queues the batch as one
+offset and returns `(offset, ok, err)`. `ok` is false for an empty batch, which
+has no offset, and `err` is non-nil when the batch was not queued:
 
-Use per-record `WaitForOffset` only for low-volume strict confirmation flows.
+```go
+offset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
+if err != nil {
+    log.Fatal(err)
+}
+if ok {
+    err = stream.WaitForOffsetContext(ctx, offset) // confirms the batch and all earlier offsets
+}
+```
+
+Use per-record `WaitForOffsetContext` only for low-volume strict confirmation flows.
+`WaitForOffsetContext` returns a non-retryable error for a negative offset, such as
+`-1`, which is never a valid offset.
 
 Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admission wait time.
+Each `*Context` method takes a `context.Context` first. The method without
+`Context` runs with a background context.
 
 ## Multiple streams and connections
 
@@ -147,7 +163,7 @@ permits it, because a PAT cannot be refreshed. Only the SDK's own PAT provider
 skips that retry; a provider you implement keeps it, with or without the tag. With
 `WithWaitForReady()`, the rejection at creation is returned by
 `CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
-surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+surfaces on `FlushContext`, `WaitForOffsetContext`, or the ack callbacks.
 
 ```go
 token := os.Getenv("DATABRICKS_TOKEN")
@@ -156,7 +172,7 @@ stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "catalog.schema.tabl
 if err != nil {
     log.Fatal(err)
 }
-defer stream.Close()
+defer stream.CloseContext(ctx)
 ```
 
 An empty or whitespace-only token, or one containing control or non-ASCII
@@ -179,7 +195,7 @@ See `examples/json/pat/main.go` for a complete example; run it with
 
 By default, stream open is asynchronous: `CreateStream` returns after argument
 validation while first-open runs in the background, and terminal open failures
-surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the creation
+surface on `FlushContext`/`WaitForOffsetContext`/ack callbacks. Values from the creation
 context propagate to the connection and later reconnects, but cancellation and
 deadlines are detached because first-open outlives the call.
 
@@ -242,7 +258,7 @@ for the rest of the producer setup.
 - **Protocol Buffers** (default): `WithProto(descriptorProto)`.
 - **JSON**: `WithJSON()`.
 
-`IngestJSONOffset` and `IngestJSONRecordsOffset` queue JSON directly on JSON
+`IngestJSONOffsetContext` and `IngestJSONRecordsOffsetContext` queue JSON directly on JSON
 streams and convert it to protobuf on proto streams.
 
 ## Dynamic proto with UC schema fetch
@@ -283,14 +299,14 @@ stream, err := sdk.CreateStream(
 if err != nil {
     log.Fatal(err)
 }
-defer stream.Close()
+defer stream.CloseContext(ctx)
 
 for _, rec := range records {
-    if _, err := stream.IngestJSONOffset([]byte(rec)); err != nil { // queue only
+    if _, err := stream.IngestJSONOffsetContext(ctx, []byte(rec)); err != nil { // queue only
         log.Fatal(err)
     }
 }
-if err := stream.Flush(); err != nil { // wait once at the end
+if err := stream.FlushContext(ctx); err != nil { // wait once at the end
     log.Fatal(err)
 }
 ```
@@ -327,11 +343,11 @@ for _, id := range ids {
     if err != nil {
         log.Fatal(err)
     }
-    if _, err := stream.IngestRecordOffset(record); err != nil {
+    if _, err := stream.IngestRecordOffsetContext(ctx, record); err != nil {
         log.Fatal(err)
     }
 }
-if err := stream.Flush(); err != nil {
+if err := stream.FlushContext(ctx); err != nil {
     log.Fatal(err)
 }
 ```
@@ -358,7 +374,7 @@ Dynamic JSON follows protobuf JSON value rules:
 Operations return `*Error`. Use `Retryable(err)` to check retryability:
 
 ```go
-if _, err := stream.IngestRecordOffset(rec); err != nil {
+if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil {
     if zerobus.Retryable(err) {
         // retryable
     } else {
@@ -373,8 +389,8 @@ Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
 After close/failure, use `GetUnackedRecords` / `GetUnackedBatches` to replay.
 For proto streams, records queued through `IngestJSON*` are returned as
-converted protobuf bytes. Replay them through `IngestRecordOffset` /
-`IngestRecordsOffset`, not through the `IngestJSON*` methods.
+converted protobuf bytes. Replay them through `IngestRecordOffsetContext` /
+`IngestRecordsOffsetContext`, not through the `IngestJSON*` methods.
 
 The first-open retry limit and reconnect limit can be set separately. By default
 both follow the recovery setting: a retryable first-open failure is retried up
@@ -406,7 +422,7 @@ before its one retry.
 
 Without `WithWaitForReady()`, the first open runs asynchronously and its
 failure is not returned by `CreateStream`. Once the stream has failed, it can
-surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
+surface through `IngestRecordOffsetContext`, `FlushContext`, or `WaitForOffsetContext`, or through
 the ack callback for queued records. A `Flush` with no queued records can
 return before the background open completes.
 
