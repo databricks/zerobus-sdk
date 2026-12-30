@@ -179,6 +179,9 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 				t.Fatalf("next offset = %d, want %d", nextOffset, 7+len(frames))
 			}
 			for index, frame := range frames {
+				if size := proto.Size(frame); size > payload.maxWireBytes {
+					t.Fatalf("frame %d size = %d, bound = %d", index, size, payload.maxWireBytes)
+				}
 				if size := proto.Size(frame); size > TargetFlightDataBytes {
 					t.Fatalf("frame %d size = %d, exceeds %d", index, size, TargetFlightDataBytes)
 				}
@@ -445,6 +448,9 @@ func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 	if len(frames) != 1 || nextOffset != 13 {
 		t.Fatalf("frames=%d nextOffset=%d, want one record and offset 13", len(frames), nextOffset)
 	}
+	if size := proto.Size(frames[0]); size > payload.maxWireBytes {
+		t.Fatalf("oversized row frame = %d, bound = %d", size, payload.maxWireBytes)
+	}
 	if size := proto.Size(frames[0]); size <= TargetFlightDataBytes {
 		t.Fatalf("frame size = %d, want one oversized row above target %d",
 			size, TargetFlightDataBytes)
@@ -586,7 +592,7 @@ func TestFlightChunkPlannerRejectsEmptyPayload(t *testing.T) {
 	}
 	empty := idBatch(t, memory.DefaultAllocator, protocol.schema, nil)
 	defer empty.Release()
-	if _, err := protocol.planChunks(empty, 0); err == nil ||
+	if _, _, err := protocol.planChunks(empty, 0); err == nil ||
 		err.Error() != "arrow protocol: Flight chunk input must contain at least one row" {
 		t.Fatalf("empty batch chunk error = %v", err)
 	}

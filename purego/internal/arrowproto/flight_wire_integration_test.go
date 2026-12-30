@@ -22,10 +22,14 @@ import (
 
 type wireFlightServer struct {
 	flightpb.UnimplementedFlightServiceServer
-	frames chan *flight.FlightData
+	frames  chan *flight.FlightData
+	control *coreFlightServer
 }
 
 func (s *wireFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
+	if s.control != nil {
+		return s.control.doPut(rpc)
+	}
 	schema, err := rpc.Recv()
 	if err != nil {
 		return err

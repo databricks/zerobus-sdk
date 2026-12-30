@@ -296,6 +296,11 @@ func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 			want:     "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup",
 		},
 		{
+			name:     "rotation ack beyond submitted rows",
+			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":6,"close_stream_duration_ms":0}`)},
+			want:     "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted",
+		},
+		{
 			name: "nil response",
 			want: "stream: invalid acknowledgment: arrow protocol: Flight ack PutResult is nil",
 		},

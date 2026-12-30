@@ -213,11 +213,12 @@ func (p *Protocol) emitPayload(
 
 type chunkSearch struct {
 	priorRows int64
+	maxBytes  int
 }
 
-func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, error) {
+func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
 	if len(data) == 0 || rows <= 0 {
-		return nil, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
+		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
 	if len(data) <= TargetFlightDataBytes-1024 {
 		views := false
@@ -225,12 +226,13 @@ func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, error)
 			views = views || field.Type.ID() == arrow.STRING_VIEW || field.Type.ID() == arrow.BINARY_VIEW
 		}
 		if !views {
-			return []int64{rows}, nil
+			// IPC includes the schema and framing; allow extra Flight protobuf metadata.
+			return []int64{rows}, len(data) + 128, nil
 		}
 	}
 	batch, err := p.decodeCanonicalIPC(data)
 	if err != nil {
-		return nil, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
+		return nil, 0, fmt.Errorf("arrow protocol: decode canonical IPC for Flight planning: %w", err)
 	}
 	defer batch.Release()
 	return p.planChunks(batch, len(data))
@@ -239,21 +241,21 @@ func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, error)
 func (p *Protocol) planChunks(
 	batch arrow.RecordBatch,
 	canonicalIPCBytes int,
-) ([]int64, error) {
+) ([]int64, int, error) {
 	if batch == nil || batch.NumRows() <= 0 {
-		return nil, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
+		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
 	search := chunkSearch{priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		chunks = append(chunks, rowCount)
 		rowStart += rowCount
 	}
-	return chunks, nil
+	return chunks, search.maxBytes, nil
 }
 
 func initialChunkRows(rows int64, canonicalBytes, schemaBytes int) int64 {
@@ -295,6 +297,7 @@ func searchChunkRows(
 		}
 		if size <= TargetFlightDataBytes || candidate == 1 {
 			bestFit = max(bestFit, candidate)
+			search.maxBytes = max(search.maxBytes, size)
 			search.priorRows = bestFit
 			if candidate == remaining || size >= TargetFlightDataBytes*9/10 || probe >= 2 {
 				return bestFit, nil

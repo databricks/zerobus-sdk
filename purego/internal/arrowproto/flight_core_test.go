@@ -1,0 +1,437 @@
+//go:build zerobus_arrow
+
+package arrowproto
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/flight"
+	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
+	"github.com/databricks/zerobus-sdk/purego/internal/transport"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
+)
+
+type coreFlightEvent struct {
+	frame *flight.FlightData
+	err   error
+}
+type coreFlightCommand struct {
+	ack    string
+	err    error
+	finish bool
+}
+type coreFlightConnection struct {
+	schema   *flight.FlightData
+	events   chan coreFlightEvent
+	commands chan coreFlightCommand
+}
+type coreFlightServer struct {
+	connections chan *coreFlightConnection
+	holdEOF     bool
+}
+
+func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
+	schema, err := rpc.Recv()
+	if err != nil {
+		return err
+	}
+	c := &coreFlightConnection{schema: schema, events: make(chan coreFlightEvent, 8), commands: make(chan coreFlightCommand, 8)}
+	select {
+	case s.connections <- c:
+	case <-rpc.Context().Done():
+		return rpc.Context().Err()
+	}
+	if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}); err != nil {
+		return err
+	}
+	reads := make(chan coreFlightEvent)
+	go func() {
+		for {
+			frame, err := rpc.Recv()
+			select {
+			case reads <- coreFlightEvent{frame: frame, err: err}:
+			case <-rpc.Context().Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case event := <-reads:
+			c.events <- event
+			if event.err != nil && !s.holdEOF {
+				if errors.Is(event.err, io.EOF) {
+					return nil
+				}
+				return event.err
+			}
+		case cmd := <-c.commands:
+			if cmd.err != nil {
+				return cmd.err
+			}
+			if cmd.finish {
+				return nil
+			}
+			if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(cmd.ack)}); err != nil {
+				return err
+			}
+		case <-rpc.Context().Done():
+			return rpc.Context().Err()
+		}
+	}
+}
+
+func coreFlightSetup(t *testing.T, cfg stream.Config, holdEOF bool, options ...Options) (context.Context, *FlightCore, *coreFlightServer) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	listener := bufconn.Listen(1 << 20)
+	server := grpc.NewServer()
+	fake := &coreFlightServer{connections: make(chan *coreFlightConnection, 8), holdEOF: holdEOF}
+	flight.RegisterFlightServiceServer(server, &wireFlightServer{control: fake})
+	done := make(chan struct{})
+	go func() { defer close(done); _ = server.Serve(listener) }()
+	t.Cleanup(func() { server.Stop(); <-done })
+	conn, err := transport.Dial("passthrough:///bufnet", transport.WithGRPCDialOptions(
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) })))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	var opts Options
+	if len(options) > 0 {
+		opts = options[0]
+	}
+	core, err := NewFlightCore(ctx, conn, stream.StreamParams{TableName: "c.s.t"}, cfg, idSchema(nil), opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = core.Terminate() })
+	if err := core.WaitReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return ctx, core, fake
+}
+
+func coreConnection(t *testing.T, ctx context.Context, s *coreFlightServer) *coreFlightConnection {
+	t.Helper()
+	select {
+	case c := <-s.connections:
+		return c
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for connection")
+		return nil
+	}
+}
+func coreEvent(t *testing.T, ctx context.Context, c *coreFlightConnection) coreFlightEvent {
+	t.Helper()
+	select {
+	case e := <-c.events:
+		return e
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for frame or half-close")
+		return coreFlightEvent{}
+	}
+}
+func coreRows(t *testing.T, c *coreFlightConnection, frame *flight.FlightData) []int32 {
+	t.Helper()
+	reader, err := flight.NewRecordReader(&flightFrameReader{frames: []*flight.FlightData{c.schema, frame}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Release()
+	var rows []int32
+	for reader.Next() {
+		col := reader.RecordBatch().Column(0).(*array.Int32)
+		for i := 0; i < col.Len(); i++ {
+			rows = append(rows, col.Value(i))
+		}
+	}
+	if err := reader.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+func coreBatch(t *testing.T, s *FlightCore, ctx context.Context, rows ...int32) int64 {
+	t.Helper()
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), rows)
+	defer batch.Release()
+	offset, err := s.IngestRecordBatch(ctx, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return offset
+}
+func coreAck(c *coreFlightConnection, offset int, rows int) {
+	c.commands <- coreFlightCommand{ack: fmt.Sprintf(`{"ack_up_to_offset":%d,"ack_up_to_records":%d}`, offset, rows)}
+}
+func coreConfig() stream.Config {
+	cfg := stream.DefaultConfig()
+	cfg.RecoveryBackoff = time.Millisecond
+	cfg.DrainTimeout = 3 * time.Second
+	return cfg
+}
+
+func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
+	ctx, s, fake := coreFlightSetup(t, coreConfig(), true)
+	c := coreConnection(t, ctx, fake)
+	first := coreBatch(t, s, ctx, 1, 2)
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{3, 4, 5})
+	payload, err := s.protocol.EncodeRecordBatch(batch)
+	batch.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.IngestIPC(ctx, payload.IPCBytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range [][]int32{{1, 2}, {3, 4, 5}} {
+		event := coreEvent(t, ctx, c)
+		if event.err != nil || !reflect.DeepEqual(coreRows(t, c, event.frame), want) {
+			t.Fatalf("frame = %+v, want %v", event, want)
+		}
+	}
+	coreAck(c, 0, 2)
+	if err := s.WaitForOffset(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- s.Flush(ctx) }()
+	select {
+	case err := <-flushDone:
+		t.Fatalf("Flush returned before second ack: %v", err)
+	default:
+	}
+	coreAck(c, 1, 5)
+	select {
+	case err := <-flushDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Flush blocked")
+	}
+	if err := s.WaitForOffset(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	if event := coreEvent(t, ctx, c); !errors.Is(event.err, io.EOF) {
+		t.Fatalf("half-close = %v, want EOF", event.err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before EOF: %v", err)
+	default:
+	}
+	c.commands <- coreFlightCommand{finish: true}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Close did not drain")
+	}
+}
+
+func TestFlightCoreRotationReplaysOnlyUnackedSuffix(t *testing.T) {
+	for _, inlineAck := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inline ack=%t", inlineAck), func(t *testing.T) {
+			ctx, s, fake := coreFlightSetup(t, coreConfig(), false)
+			first := coreConnection(t, ctx, fake)
+			completed := coreBatch(t, s, ctx, 0, 1)
+			offset := coreBatch(t, s, ctx, 2, 3, 4, 5)
+			for _, want := range [][]int32{{0, 1}, {2, 3, 4, 5}} {
+				if got := coreRows(t, first, coreEvent(t, ctx, first).frame); !reflect.DeepEqual(got, want) {
+					t.Fatalf("initial rows = %v, want %v", got, want)
+				}
+			}
+			acked := 4
+			if inlineAck {
+				acked = 2
+			}
+			coreAck(first, 1, acked)
+			if err := s.WaitForOffset(ctx, completed); err != nil {
+				t.Fatal(err)
+			}
+			rotationRows := 0
+			if inlineAck {
+				rotationRows = 4
+			}
+			first.commands <- coreFlightCommand{ack: fmt.Sprintf(`{"ack_up_to_offset":-1,"ack_up_to_records":%d,"close_stream_duration_ms":0}`, rotationRows)}
+			second := coreConnection(t, ctx, fake)
+			if got := coreRows(t, second, coreEvent(t, ctx, second).frame); !reflect.DeepEqual(got, []int32{4, 5}) {
+				t.Fatalf("replayed rows = %v, want [4 5]", got)
+			}
+			coreAck(second, 0, 2)
+			if err := s.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WaitForOffset(ctx, offset); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestFlightCoreFailureRecoveryAndTerminalStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    codes.Code
+		recover bool
+	}{
+		{"unavailable", codes.Unavailable, true}, {"permission denied", codes.PermissionDenied, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, s, fake := coreFlightSetup(t, coreConfig(), false)
+			first := coreConnection(t, ctx, fake)
+			coreBatch(t, s, ctx, 9)
+			if got := coreRows(t, first, coreEvent(t, ctx, first).frame); !reflect.DeepEqual(got, []int32{9}) {
+				t.Fatalf("initial rows = %v", got)
+			}
+			first.commands <- coreFlightCommand{err: status.Error(tc.code, "test failure")}
+			if tc.recover {
+				second := coreConnection(t, ctx, fake)
+				if got := coreRows(t, second, coreEvent(t, ctx, second).frame); !reflect.DeepEqual(got, []int32{9}) {
+					t.Fatalf("replay = %v", got)
+				}
+				coreAck(second, 0, 1)
+				if err := s.Flush(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				err := s.Flush(ctx)
+				want := "stream: recv: transport: recv on stream flight-stream: rpc error: code = PermissionDenied desc = test failure"
+				if err == nil || err.Error() != want || stream.IsRetryable(err) {
+					t.Fatalf("Flush = %v, want %q non-retryable", err, want)
+				}
+				_ = s.Terminate()
+				unacked, err := s.GetUnackedIPC()
+				if err != nil || len(unacked) != 1 {
+					t.Fatalf("unacked = %d, error = %v", len(unacked), err)
+				}
+				batch, err := s.protocol.decodeIPC(unacked[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer batch.Release()
+				if got := batch.Column(0).(*array.Int32).Value(0); got != 9 {
+					t.Fatalf("unacked row = %d", got)
+				}
+			}
+		})
+	}
+}
+
+func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
+	cfg := coreConfig()
+	cfg.MaxBufferedPayloadBytes = 1024
+	ctx, s, _ := coreFlightSetup(t, cfg, false, Options{MaxBufferedPayloadBytes: 8})
+	if s.protocol.maxBodyBytes != 1024 {
+		t.Fatalf("encoder limit = %d", s.protocol.maxBodyBytes)
+	}
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
+	defer batch.Release()
+	_, err := s.IngestRecordBatch(ctx, batch)
+	want := "stream: ingest payload too large: buffered payload weight 65950 exceeds limit 1024"
+	if err == nil || err.Error() != want {
+		t.Fatalf("IngestRecordBatch = %v, want %q", err, want)
+	}
+	p, err := New(idSchema(nil), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := p.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := payload.IPCBytes()
+	_, err = s.IngestIPC(ctx, data)
+	want = "stream: ingest payload too large: buffered payload weight 66420 exceeds limit 1024"
+	if err == nil || err.Error() != want {
+		t.Fatalf("IngestIPC = %v, want %q", err, want)
+	}
+	largeBatch := idBatch(t, memory.DefaultAllocator, idSchema(nil), make([]int32, 512))
+	defer largeBatch.Release()
+	largePayload, err := p.EncodeRecordBatch(largeBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.protocol.EncodeIPC(largePayload.IPCBytes())
+	want = "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 2048 exceeds limit 1024"
+	if err == nil || err.Error() != want || stream.IsRetryable(err) {
+		t.Fatalf("encoder = %v, want %q non-retryable", err, want)
+	}
+}
+
+func TestFlightCoreRejectsOversizeFrameBeforeEnqueue(t *testing.T) {
+	cfg := coreConfig()
+	cfg.MaxPayloadBytes = 200
+	ctx, s, _ := coreFlightSetup(t, cfg, false)
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
+	defer batch.Release()
+	_, err := s.IngestRecordBatch(ctx, batch)
+	want := "stream: ingest payload too large: encoded size 416 exceeds MaxPayloadBytes=200"
+	if err == nil || err.Error() != want {
+		t.Fatalf("ingest = %v, want %q", err, want)
+	}
+}
+
+func TestFlightPayloadBoundsIncludeReplayAndWire(t *testing.T) {
+	for _, compression := range []Compression{CompressionNone, CompressionLZ4, CompressionZstd} {
+		t.Run(fmt.Sprint(compression), func(t *testing.T) {
+			p, err := New(idSchema(nil), Options{Compression: compression})
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1, 2, 3, 4})
+			defer batch.Release()
+			estimate, err := p.EstimateRecordBatchRetainedSize(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := p.EncodeRecordBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			suffix, err := p.Slice(payload, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range []*Payload{payload, suffix} {
+				if item.RetainedSize() > estimate {
+					t.Fatalf("retained = %d, estimate = %d", item.RetainedSize(), estimate)
+				}
+				frames, _, err := p.EncodeFlightData(item, 9223372036854775807)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, frame := range frames {
+					if size := proto.Size(frame); size > item.maxWireBytes {
+						t.Fatalf("wire size = %d, bound = %d", size, item.maxWireBytes)
+					}
+				}
+			}
+		})
+	}
+}
