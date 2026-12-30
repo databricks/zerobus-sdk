@@ -2547,21 +2547,30 @@ impl ZerobusArrowStream {
     }
 
     /// Flushes all pending batches and waits for acknowledgments.
-    #[napi]
-    pub async fn flush(&self) -> Result<()> {
-        // `close()` sets the flag before its future waits for the mutex.
-        if self.closing.load(Ordering::Acquire) {
-            return Err(Error::from_reason("Arrow stream has been closed"));
-        }
-        let guard = self.inner.lock().await;
-        let stream = guard
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn flush(&self, env: Env) -> Result<JsObject> {
+        let stream = self.inner.clone();
+        // Read in the call, as `ingest_batch` does: a flush called before
+        // `close()` must not see the flag that `close()` sets later.
+        let closing = self.closing.load(Ordering::Acquire);
 
-        stream
-            .flush()
-            .await
-            .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+        env.execute_tokio_future(
+            async move {
+                if closing {
+                    return Err(Error::from_reason("Arrow stream has been closed"));
+                }
+                let guard = stream.lock().await;
+                let stream_ref = guard
+                    .as_ref()
+                    .ok_or_else(|| Error::from_reason("Arrow stream has been closed"))?;
+
+                stream_ref
+                    .flush()
+                    .await
+                    .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
+            },
+            |_env, _| Ok(()),
+        )
     }
 
     /// Closes the stream gracefully.
