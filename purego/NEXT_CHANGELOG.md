@@ -32,5 +32,5 @@
   `ArrowStream` API behind the `zerobus_arrow` build tag. It uses arrow-go v18
   `*arrow.Schema` and `arrow.RecordBatch` types and supports replay with
   `GetUnackedBatches`. `ArrowStream.CloseContext` bounds the final flush wait.
-  Configure streams with `StreamOption` values, including
-  `WithArrowCompression` and `ArrowCompression`.
+  Configure streams with `StreamOption` values, including `WithArrowCompression`
+  and `ArrowCompression`.

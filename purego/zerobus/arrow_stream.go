@@ -215,9 +215,10 @@ func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) er
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
-// GetUnackedBatches returns standalone IPC streams for batches not yet durable.
+// GetUnackedBatches returns standalone IPC streams for batches not acknowledged.
 // Call after Close, Abort, or terminal failure. Partial batches contain only the
 // unacknowledged rows. Repeated calls return independent copies for replay.
+// Replay can duplicate a batch whose ack was lost.
 func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
 	batches, err := s.core.GetUnackedBatches()
 	if errors.Is(err, stream.ErrStreamStillActive) {
@@ -239,8 +240,9 @@ func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()
 
 // CloseContext bounds the final flush wait with ctx, then tears down the stream.
 // If ctx ends first, it returns the context error unless all batches become
-// durable during teardown. GetUnackedBatches returns batches not made durable.
-// Later Close or CloseContext calls return the first close result.
+// durable during teardown. GetUnackedBatches returns batches not acknowledged.
+// Replay can duplicate a batch whose ack was lost. Later Close or CloseContext
+// calls return the first close result.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	err := errors.Join(s.core.CloseContext(ctx), s.closeConn())
 	s.sdk.forget(s)
