@@ -79,12 +79,18 @@
 
 ### Bug Fixes
 
+- Each OAuth token request now times out after 30 seconds with a retryable
+  `ZerobusException` (`is_retryable()` true); before, a token endpoint that never
+  answered held stream creation or recovery until its own timeout
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+
 - Behavior change (no API change): stream creation now throws a non-retryable
   `ZerobusException` when `StreamOptions::max_inflight_requests` is 0, or when
   `StreamOptions::server_lack_of_ack_timeout_ms` or
   `ArrowStreamOptions::server_lack_of_ack_timeout_ms` is 0. Before, a zero in-flight
   limit made the first ingest wait until the stream closed, and a zero timeout failed
   every attempt. Migration: use a value of at least 1.
+
 - A slow `HeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for
@@ -180,6 +186,14 @@
 
 ### Breaking Changes
 
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with a non-retryable `ZerobusException`
+  (`is_retryable()` false) that names the redirect target
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, check that the target is your workspace
+  URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+  in the top-level README), then set the workspace URL to its base URL (without
+  `/oidc/v1/token`).
 - A custom `HeadersProvider` can now report a temporary failure. Throw
   `ZerobusException` with `is_retryable` set to true from `get_headers()` and
   the SDK retries it when `recovery` is enabled and retry attempts remain

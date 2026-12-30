@@ -301,6 +301,37 @@ mod wire_contract_tests {
             "each stream must use its own grant's token"
         );
     }
+
+    #[tokio::test]
+    async fn exchange_redirect_is_not_followed() {
+        setup_tracing();
+        let (_grpc, grpc_url) = start_mock_server().await.unwrap();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        let (target, target_url) = start_mock_oauth_server().await;
+        let location = format!("{target_url}/oidc/v1/token");
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(307, "").with_header("Location", &location)
+            ])
+            .await;
+        let sdk = build_sdk(grpc_url, uc_url);
+        let supplier = CountingSupplier::jwts("redirect");
+
+        let err = federated_stream(&sdk, TABLE_NAME, &supplier.supplier, None)
+            .await
+            .expect_err("a redirect must fail the exchange");
+        assert!(
+            matches!(err, ZerobusError::InvalidUCEndpointError(ref msg)
+                if msg.contains("redirected (307)") && msg.contains(&location)),
+            "got {err:?}"
+        );
+        assert_eq!(oauth.mint_count(), 1);
+        assert_eq!(
+            target.mint_count(),
+            0,
+            "the subject token must not reach the redirect target"
+        );
+    }
 }
 
 /// When the supplier is called and which exchanged token each stream gets.

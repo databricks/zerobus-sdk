@@ -2847,7 +2847,8 @@ struct CZerobusProtoSchema *zerobus_proto_schema_from_uc_json(const char *uc_tab
  * table_name is catalog.schema.table, and ZEROBUS_ERROR_INVALID_UC_ENDPOINT
  * for a malformed or non-https workspace_url. A failed token request gives
  * ZEROBUS_ERROR_TOKEN_FETCH or ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
- * (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN. A
+ * (both retryable) or a non-retryable ZEROBUS_ERROR_INVALID_UC_TOKEN, or
+ * ZEROBUS_ERROR_INVALID_UC_ENDPOINT for a redirect. A
  * failed table request gives ZEROBUS_ERROR_SCHEMA_FETCH, retryable for
  * network errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501; a
  * malformed response or a table without columns is a non-retryable

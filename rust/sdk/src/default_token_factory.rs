@@ -1,3 +1,5 @@
+use std::error::Error as _;
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
@@ -48,6 +50,35 @@ impl MintReason {
 /// Bounds `get_token`; stream creation is bounded by its recovery timeout.
 const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Bounds one token request of a stream's OAuth or federated provider, so a
+/// token endpoint that never answers fails the mint with a retryable error
+/// instead of holding it until the caller's own timeout, if it has one.
+const TOKEN_REQUEST_TIMEOUT: Duration = DIRECT_TOKEN_TIMEOUT;
+
+/// Builds an HTTP client for a request that carries credentials: bounded by
+/// `timeout` and not following redirects, so the credentials are never re-sent
+/// to another URL. Building it, unlike `reqwest::Client::new()`, returns an
+/// error when the TLS backend fails to start instead of panicking. Each caller
+/// maps the error to its own variant.
+pub(crate) fn no_redirect_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+/// The error followed by its causes, which carry the actual reason (e.g.
+/// "connection refused") that reqwest's own message leaves out.
+pub(crate) fn describe(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let _ = write!(message, ": {cause}");
+        source = cause.source();
+    }
+    message
+}
+
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
 /// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
 /// dropped, so a server asking for hours still limits one retry to at most
@@ -86,6 +117,9 @@ pub struct DefaultTokenFactory {}
 impl DefaultTokenFactory {
     /// Obtains an OAuth 2.0 access token for Zerobus API access.
     ///
+    /// The request doesn't follow redirects, so the client secret is never
+    /// re-sent to another URL.
+    ///
     /// # Arguments
     ///
     /// * `uc_endpoint` - Unity Catalog endpoint URL
@@ -102,6 +136,8 @@ impl DefaultTokenFactory {
     ///
     /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
     /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `InvalidUCEndpointError` - If the token endpoint redirects the request
+    /// * `InvalidStateError` - If the HTTP client for the request can't be built
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -144,7 +180,8 @@ impl DefaultTokenFactory {
     ///
     /// Unlike [`get_token`](Self::get_token), `workspace_url` must use `https`
     /// (`http` is accepted only for a loopback IP address, for local testing),
-    /// the request doesn't follow redirects, and `options.timeout` bounds it.
+    /// and `options.timeout` bounds the request. Like `get_token`, the request
+    /// doesn't follow redirects.
     ///
     /// # Arguments
     ///
@@ -164,6 +201,7 @@ impl DefaultTokenFactory {
     /// timeout. Otherwise:
     ///
     /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `InvalidUCEndpointError` - If the token endpoint redirects the request
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -548,13 +586,25 @@ impl DefaultTokenFactory {
     /// Posts a token request to the UC OIDC endpoint and parses the response.
     /// Shared by every grant: `basic_auth` carries the client-credentials
     /// Basic header when present, and is `None` for the token-exchange grant.
+    ///
+    /// The request doesn't follow redirects, so the client secret or subject
+    /// token is never re-sent to another URL, and [`TOKEN_REQUEST_TIMEOUT`]
+    /// bounds it.
     async fn post_token_request(
         uc_endpoint: &str,
         params: &[(&str, String)],
         basic_auth: Option<(&str, &str)>,
     ) -> ZerobusResult<FetchedToken> {
         let token_endpoint = format!("{}/oidc/v1/token", uc_endpoint);
-        Self::send_token_request(&reqwest::Client::new(), &token_endpoint, params, basic_auth).await
+        // A client that can't be built is a local fault, not a credential
+        // one, and retrying doesn't fix it.
+        let client = no_redirect_client(TOKEN_REQUEST_TIMEOUT).map_err(|e| {
+            ZerobusError::InvalidStateError(format!(
+                "Failed to build the HTTP client for the token request: {}",
+                describe(&e)
+            ))
+        })?;
+        Self::send_token_request(&client, &token_endpoint, params, basic_auth).await
     }
 
     /// Posts `params` to the full `token_endpoint` URL with `client` and parses
@@ -591,6 +641,19 @@ impl DefaultTokenFactory {
                     status: status_code,
                     retry_after,
                 });
+            }
+            // The client doesn't follow redirects, so name the target: a
+            // redirect usually means a wrong workspace URL.
+            if resp.status().is_redirection() {
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("no Location header");
+                return Err(ZerobusError::InvalidUCEndpointError(format!(
+                    "Token endpoint redirected ({}) to {}; the SDK doesn't follow redirects, so check the workspace URL",
+                    status_code, location
+                )));
             }
             let error_body = resp
                 .text()

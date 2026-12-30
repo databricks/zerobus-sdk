@@ -1160,7 +1160,8 @@ not the return value:
   and `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` for a malformed or non-`https` URL.
 - A failed token request: `ZEROBUS_ERROR_TOKEN_FETCH` or
   `ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE` (both retryable), or
-  a non-retryable `ZEROBUS_ERROR_INVALID_UC_TOKEN`.
+  a non-retryable `ZEROBUS_ERROR_INVALID_UC_TOKEN`, or
+  `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` for a redirect.
 - A failed table request: `ZEROBUS_ERROR_SCHEMA_FETCH`, retryable for network
   errors, timeouts, HTTP 408 and 429, and HTTP 5xx except 501. A malformed
   response or a table without columns is a non-retryable

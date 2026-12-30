@@ -91,7 +91,10 @@ pub struct ArrowStreamConfigurationOptions {
     /// proactive token refresh at half its value, but only when the cached token
     /// has more life left than that cap, so a stalled endpoint falls back to the
     /// cached token before the attempt deadline. When too little of the token's
-    /// life remains, the refresh runs unbounded, like a cold miss.
+    /// life remains, the refresh has no such cap: the attempt deadline (this
+    /// value) still bounds it, and each token request also times out after 30
+    /// seconds, like a cold miss. With federated auth, that 30-second timeout
+    /// does not cover the call to the IdP token supplier.
     ///
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: u64,

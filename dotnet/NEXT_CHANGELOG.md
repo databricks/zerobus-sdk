@@ -4,6 +4,16 @@
 
 ### Breaking Changes
 
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with a non-retryable `ZerobusException`
+  (`IsRetryable` false) that names the redirect target. For a redirect,
+  `ZerobusSdk.GetToken` and `ProtoSchema.FetchAsync` now report
+  `ZerobusErrorCode.InvalidUcEndpoint`; before, they reported
+  `ZerobusErrorCode.InvalidUcToken` ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, check that the target is your workspace
+  URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+  in the top-level README), then set the workspace URL to its base URL (without
+  `/oidc/v1/token`).
 - `TableProperties.DescriptorProto` is now `ReadOnlyMemory<byte>?`, not `byte[]?`.
   Migration: a `byte[]` converts when passed to the constructor. Code that reads
   an array must use `DescriptorProto.Value.ToArray()` or use `.Value.Span` without
@@ -465,6 +475,11 @@
 
 ### Bug Fixes
 
+- Each OAuth token request now times out after 30 seconds with a retryable
+  `ZerobusException` (`IsRetryable` true); before, a token endpoint that never
+  answered held stream creation or recovery until its own timeout
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+
 - Behavior change (no API change): stream creation now fails with a
   non-retryable `ZerobusException` when `MaxInflightRequests` is 0 or
   `ServerLackOfAckTimeout` is shorter than 1 ms (including `TimeSpan.Zero`), for
@@ -472,6 +487,7 @@
   first ingest waited until the stream closed, and a zero timeout failed every
   attempt. Migration: set `MaxInflightRequests` to at least 1 and
   `ServerLackOfAckTimeout` to at least 1 ms.
+
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async

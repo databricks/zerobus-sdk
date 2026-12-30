@@ -484,7 +484,7 @@ let sdk = ZerobusSdk::builder()
 # Ok::<(), databricks_zerobus_ingest_sdk::ZerobusError>(())
 ```
 
-When a proactive refresh fails, the SDK keeps serving the still-valid cached token rather than failing stream creation, including on non-retryable failures such as revoked credentials. The cached token is served until it actually expires, after which the next call mints a fresh one and any failure then surfaces. A proactive refresh is also capped at half the stream's [`recovery_timeout_ms`](#configuration-options), but only when the cached token has more life left than that cap, so a stalled endpoint falls back to the cached token in time. When too little of the token's life remains, the refresh runs unbounded instead, like a cold miss.
+When a proactive refresh fails, the SDK keeps serving the still-valid cached token rather than failing stream creation, including on non-retryable failures such as revoked credentials. The cached token is served until it actually expires, after which the next call mints a fresh one and any failure then surfaces. A proactive refresh is also capped at half the stream's [`recovery_timeout_ms`](#configuration-options), but only when the cached token has more life left than that cap, so a stalled endpoint falls back to the cached token in time. When too little of the token's life remains, the refresh has no such cap: the attempt deadline (`recovery_timeout_ms`) still bounds it, and each token request also times out after 30 seconds, like a cold miss. With federated auth, that 30-second timeout does not cover the call to the IdP token supplier.
 
 ### Custom Authentication
 
@@ -1556,8 +1556,9 @@ Require manual intervention:
 - `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
+- `InvalidUCEndpointError` - The workspace URL isn't valid, or its token endpoint redirected the request (the SDK doesn't follow redirects)
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
-- `InvalidStateError` - Ingest attempted after the caller started closing the stream
+- `InvalidStateError` - Ingest attempted after the caller started closing the stream, or the HTTP client for a token request couldn't be built
 - `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions

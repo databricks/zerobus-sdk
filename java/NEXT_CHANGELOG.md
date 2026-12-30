@@ -12,6 +12,9 @@
 
 - The deprecated `ZerobusStream.ingestRecord()` waits for queue space before returning and no longer waits for the previous record's acknowledgment ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
 
+- Each OAuth token request now times out after 30 seconds with `ZerobusException`; before,
+  a token endpoint that never answered held stream creation or recovery until its
+  own timeout ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
 - Behavior change (no API change): stream creation now fails with a non-retryable
   exception when `StreamConfigurationOptions` sets `setMaxInflightRecords(0)` or
   `setServerLackOfAckTimeoutMs(0)`, or when `ArrowStreamConfigurationOptions` sets
@@ -36,6 +39,14 @@
   library built for 1.12.0 or earlier (ABI 9) fails to load with this release.
 
 ### Breaking Changes
+
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with `NonRetriableException` and names
+  the redirect target ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, check that the target is your workspace
+  URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+  in the top-level README), then set the workspace URL to its base URL (without
+  `/oidc/v1/token`).
 
 ### Deprecations
 

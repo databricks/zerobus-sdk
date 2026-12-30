@@ -1,8 +1,6 @@
 //! Fetching a table's schema, and a token to read it, from the Unity Catalog
 //! REST API.
 
-use std::error::Error as _;
-use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -10,7 +8,7 @@ use reqwest::header::ACCEPT;
 use reqwest::{StatusCode, Url};
 
 use super::UcTableSchema;
-use crate::default_token_factory::FetchedToken;
+use crate::default_token_factory::{describe, no_redirect_client, FetchedToken};
 use crate::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -177,7 +175,8 @@ pub async fn fetch_uc_table_schema(
 /// failed token request returns [`ZerobusError::TokenFetchError`] (retryable),
 /// [`ZerobusError::TokenTemporarilyUnavailable`] (retryable, carries a
 /// `Retry-After` hint for a 408 or 429), or
-/// [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do.
+/// [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do. A
+/// redirect returns [`ZerobusError::InvalidUCEndpointError`].
 /// This function performs one attempt; it never retries.
 pub async fn fetch_uc_read_token(
     workspace_url: &str,
@@ -244,17 +243,13 @@ fn http_client(options: &SchemaFetchOptions) -> ZerobusResult<reqwest::Client> {
             "timeout must be greater than zero".into(),
         ));
     }
-    reqwest::Client::builder()
-        .timeout(options.timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| {
-            fetch_error(
-                format!("failed to build HTTP client: {}", describe(&e)),
-                None,
-                false,
-            )
-        })
+    no_redirect_client(options.timeout).map_err(|e| {
+        fetch_error(
+            format!("failed to build HTTP client: {}", describe(&e)),
+            None,
+            false,
+        )
+    })
 }
 
 fn fetch_error(message: String, status: Option<u16>, retryable: bool) -> ZerobusError {
@@ -269,18 +264,6 @@ fn fetch_error(message: String, status: Option<u16>, retryable: bool) -> Zerobus
 /// request itself was malformed (e.g. a token that isn't a valid header value).
 fn transport_error(error: reqwest::Error) -> ZerobusError {
     fetch_error(describe(&error), None, !error.is_builder())
-}
-
-/// The error followed by its causes, which carry the actual reason (e.g.
-/// "connection refused") that reqwest's own message leaves out.
-fn describe(error: &reqwest::Error) -> String {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let _ = write!(message, ": {cause}");
-        source = cause.source();
-    }
-    message
 }
 
 /// 5xx (except 501 Not Implemented), 408 Request Timeout, and 429 Too Many

@@ -50,6 +50,11 @@
 
 ### Bug Fixes
 
+- Each OAuth token request now times out after 30 seconds with a `ZerobusSdkError`
+  with `isRetryable: true`; before, a token endpoint that never answered held stream
+  creation or recovery until its own timeout
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+
 - Creating a stream or a unary client with a custom `headersProvider` no longer
   leaks memory for its header names on every create. Each distinct header name is
   now stored once for the life of the process
@@ -60,6 +65,7 @@
   `serverLackOfAckTimeoutMs: 0`. Before, a zero in-flight limit made the first ingest
   wait until the stream closed, and a zero timeout failed every attempt. Migration:
   use a value of at least 1.
+
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`
@@ -111,6 +117,14 @@
 
 ### Breaking Changes
 
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with a `ZerobusSdkError` with
+  `isRetryable: false` that names the redirect target
+  ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, check that the target is your workspace
+  URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+  in the top-level README), then set the workspace URL to its base URL (without
+  `/oidc/v1/token`).
 - A source build with the `avro` feature (`npm run build:avro` or `npm run build:all`) now needs
   Rust 1.89 (was 1.88), because `avro` pulls `apache-avro` 0.23 (edition 2024, Rust 1.89). The
   published packages and a default `npm run build` (no `avro`) are unchanged.
