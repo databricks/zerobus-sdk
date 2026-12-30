@@ -21,7 +21,7 @@ namespace Databricks.Zerobus;
 /// </para>
 /// </remarks>
 /// <example>
-/// OAuth credentials:
+/// OAuth client credentials or federated authentication:
 /// <code>
 /// using var sdk = ZerobusSdk.CreateBuilder()
 ///     .Endpoint(serverEndpoint)
@@ -78,11 +78,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Sets the Databricks workspace URL, used for Unity Catalog and OAuth token acquisition.
-    /// Required when using OAuth credentials; optional with a custom headers provider or a
-    /// personal access token.
+    /// Sets the Databricks workspace URL for OAuth client credentials or federated token exchange.
+    /// Custom headers providers and personal access tokens can omit it.
     /// </summary>
-    /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
+    /// <param name="unityCatalogUrl">The Databricks workspace URL.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unityCatalogUrl"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown if <paramref name="unityCatalogUrl"/> contains a NUL character.</exception>
@@ -178,7 +177,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
-    /// Controls whether every JSON/protobuf stream receives a dedicated gRPC
+    /// Controls whether each JSON, protobuf, or Avro stream receives a dedicated gRPC
     /// connection. This is enabled by default. Pass <see langword="false"/> to
     /// share one HTTP/2 connection across streams.
     /// </summary>

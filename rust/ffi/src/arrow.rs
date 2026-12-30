@@ -819,6 +819,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 /// create returns. The caller must never free `user_data` itself. A null hook
 /// gives no signal that the last callback has returned, so `user_data` and the
 /// callback must then stay valid for the life of the process.
+///
+/// `headers_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -840,6 +844,15 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(headers_callback) = require_callback(
+            headers_callback,
+            "headers_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: construct the provider Arc *before* any fallible work (see
         // the proto path in stream.rs). It owns `user_data`, so its Drop invokes
         // `free_user_data` exactly once on every path — the free-once contract
@@ -913,6 +926,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 /// `user_data` / `free_user_data`: once called the FFI owns `user_data` and
 /// invokes `free_user_data` exactly once on every path, possibly just after a
 /// failed create returns. The caller must never free `user_data` itself.
+///
+/// `idp_token_callback` must not be NULL: a NULL one fails the create with a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error, and `free_user_data` is still called
+/// when set.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -935,6 +952,15 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         return ptr::null_mut();
     }
     ffi_guard(result, ptr::null_mut(), move || {
+        let Some(idp_token_callback) = require_callback(
+            idp_token_callback,
+            "idp_token_callback must not be NULL",
+            user_data,
+            free_user_data,
+            result,
+        ) else {
+            return ptr::null_mut();
+        };
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
