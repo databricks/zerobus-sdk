@@ -1265,14 +1265,16 @@ func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
 	sdk, _ := newUnarySDK(t, srv)
 	provider := &countingProvider{invalidHeader: true}
 	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
-	// Invalid headers have the wrong retry classification; see databricks/zerobus-sdk#1150.
-	// The SDK's own check must reject the header, not gRPC.
-	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err == nil ||
-		!strings.Contains(err.Error(), "contains invalid value characters") {
+	// The SDK's own check must reject the header, not gRPC, and must not retry it.
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "contains invalid value characters") {
 		t.Fatalf("got %v, want the SDK's invalid-header rejection", err)
 	}
-	if srv.callCount() != 0 || provider.gets.Load() < 1 {
-		t.Fatalf("calls = %d, want 0; fetches = %d, want at least 1", srv.callCount(), provider.gets.Load())
+	if zerobus.Retryable(err) {
+		t.Errorf("invalid-header error %v is retryable, want permanent", err)
+	}
+	if srv.callCount() != 0 || provider.gets.Load() != 1 {
+		t.Fatalf("calls = %d, want 0; fetches = %d, want 1", srv.callCount(), provider.gets.Load())
 	}
 }
 
