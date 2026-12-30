@@ -569,6 +569,27 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 	}
 }
 
+func TestEncodeIPCClassifiesCanonicalizationErrors(t *testing.T) {
+	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	schema := idSchema(nil)
+	protocol, err := New(schema, Options{Allocator: allocator})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{7})
+	defer record.Release()
+	input := serializeRecords(t, schema, record)
+
+	protocol.compression = Compression(99)
+	_, err = protocol.EncodeIPC(input)
+	assertInvalidIPC(
+		t,
+		err,
+		"arrow protocol: canonicalize IPC RecordBatch: arrow protocol: unsupported IPC compression 99",
+	)
+	allocator.AssertSize(t, 0)
+}
+
 func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 	for _, test := range []struct {
 		name   string
