@@ -615,6 +615,15 @@ fn oauth_create_mints_token_and_opens_mux() {
 
 extern "C" fn federated_token(user_data: *mut c_void, out: *mut CIdpToken) {
     let counter = unsafe { &(*user_data.cast::<SpoiledInputs>()).counter };
+    write_federated_token(counter, out);
+}
+
+extern "C" fn counting_federated_token(user_data: *mut c_void, out: *mut CIdpToken) {
+    let counter = unsafe { &*user_data.cast::<FreeCounter>() };
+    write_federated_token(counter, out);
+}
+
+fn write_federated_token(counter: &FreeCounter, out: *mut CIdpToken) {
     counter.calls.fetch_add(1, Ordering::SeqCst);
     let token = b"idp-jwt-token";
     unsafe {
@@ -769,7 +778,7 @@ fn sync_create_failures_report_and_free_once() {
                     let a = a.as_mut().unwrap();
                     a.kind = CStreamAuthKind::FEDERATED;
                     a.headers_callback = None;
-                    a.idp_token_callback = Some(federated_token);
+                    a.idp_token_callback = Some(counting_federated_token);
                 }
             },
             false,
