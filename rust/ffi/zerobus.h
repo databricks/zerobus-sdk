@@ -3514,8 +3514,10 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
  * closes the ack callback gates and waits for callbacks already running. A
  * callback that starts after its gate closes is skipped. Callbacks must not
  * call `zerobus_multiplexed_stream_*` functions except `_free`. A free called
- * from a callback returns before that callback ends. The free hook runs once
- * after the last callback returns.
+ * from a callback returns before that callback ends. The ack free hook runs
+ * once after the last ack callback returns. Free does not wait for a
+ * headers-provider or IdP token callback: one can still be running when free
+ * returns, and `free_user_data` runs after it returns.
  */
 void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
 

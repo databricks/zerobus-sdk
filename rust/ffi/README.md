@@ -724,9 +724,8 @@ External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 `zerobus_sdk_create_stream_with_auth`, its `_async` variant,
 `zerobus_sdk_create_arrow_stream_with_auth`, its `_async` variant, or
 `zerobus_sdk_create_multiplexed_stream`. A federation policy must already be
-configured in Databricks. Its token
-callback fills a zeroed `CIdpToken` output buffer. The SDK sets `struct_size` to the
-buffer size. Write only complete
+configured in Databricks. The IdP token callback fills a zeroed `CIdpToken`
+output buffer. The SDK sets `struct_size` to the buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
 end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
@@ -1147,7 +1146,9 @@ zerobus_multiplexed_stream_free(mux);
   blocking `zerobus_*` function.
   Callbacks must not call `zerobus_multiplexed_stream_*` functions except
   `_free`, or block on a thread that waits for callbacks to drain. A free called
-  from a callback returns before that callback ends.
+  from a callback returns before that callback ends. Free does not wait for a
+  headers-provider or IdP token callback: one can still be running when free
+  returns, and `free_user_data` runs after it returns.
 - `CStreamAuth` selects the authentication. Zero it with `memset` (padding
   too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
   that kind uses. The mux create accepts `CStreamAuthKind_HEADERS_PROVIDER`,
