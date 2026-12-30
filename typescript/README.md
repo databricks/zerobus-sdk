@@ -1209,8 +1209,8 @@ on the first call, so creating the client sends nothing; wrong credentials rejec
 call.
 
 **Rejects at once** for an empty table name, an auth object that does not set exactly one
-variant, an empty `clientId`, `clientSecret` or token, an option out of range (the
-message names the option), or a headers callback that throws or does not return
+variant, an empty or non-string `clientId`, `clientSecret` or token, an option out of range
+(the message names the option), or a headers callback that throws or does not return
 `[name, value]` string pairs that include `authorization` and
 `x-databricks-zerobus-table-name`.
 

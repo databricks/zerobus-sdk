@@ -227,6 +227,14 @@ class OAuthToken {
 }
 
 async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
+  // Match the message and code in secret_string_from_js in src/lib.rs; never echo the value.
+  for (const [name, value] of [['clientId', clientId], ['clientSecret', clientSecret]]) {
+    if (typeof value !== 'string') {
+      const error = new Error(`${name} must be a string`);
+      error.code = 'StringExpected';
+      throw error;
+    }
+  }
   let raw;
   try {
     raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
