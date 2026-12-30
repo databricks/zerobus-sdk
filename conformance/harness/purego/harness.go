@@ -256,8 +256,8 @@ func (h *harnessService) IngestRecords(_ context.Context, req *pb.IngestRecordsR
 		return nil, err
 	}
 
-	// The SDK answers an empty batch with offset -1 and no error. That sentinel is not
-	// an offset, so the harness rejects the request rather than returning it.
+	// An empty batch returns no offset (ok == false) and no error. The harness
+	// rejects empty requests above instead of accepting that result.
 	var payloads [][]byte
 	if e.format == pb.RecordFormat_RECORD_FORMAT_JSON {
 		if len(req.GetRecordJson()) == 0 {
