@@ -38,7 +38,11 @@ import (
 // parallel. It has no Close: the SDK owns the connection and SDK.Close releases
 // it.
 type UnaryClient struct {
-	sdk       *SDK
+	sdk *SDK
+	// conn is the fixed connection when no TLS file option is set, so an
+	// attempt takes no lease. Otherwise it is nil and each attempt takes a
+	// lease from conns, which replaces the connection when the files changed.
+	conn      *transport.Conn
 	conns     *transport.Shared
 	tableName string
 	provider  HeadersProvider
@@ -206,7 +210,17 @@ func (s *SDK) newUnaryClient(op, tableName string, provider HeadersProvider, opt
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	return &UnaryClient{sdk: s, conns: conns, tableName: tableName, provider: provider, cfg: cfg}, nil
+	client := &UnaryClient{sdk: s, conns: conns, tableName: tableName, provider: provider, cfg: cfg}
+	if s.tlsFiles == nil {
+		// Without a stale check the connection is never replaced.
+		lease, err := conns.Acquire()
+		if err != nil {
+			return nil, &Error{Op: op, cause: err, retryable: false}
+		}
+		client.conn = lease.Conn
+		lease.Release()
+	}
+	return client, nil
 }
 
 // unaryConnection returns the connection shared by every unary client of this
@@ -399,12 +413,16 @@ func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 	defer stopOnClose()
 	attemptDeadline, _ := attemptCtx.Deadline()
 	provider := auth.ForAttempt(c.provider)
-	lease, err := c.conns.Acquire()
-	if err != nil {
-		return err
+	conn := c.conn
+	if conn == nil {
+		lease, err := c.conns.Acquire()
+		if err != nil {
+			return err
+		}
+		defer lease.Release()
+		conn = lease.Conn
 	}
-	defer lease.Release()
-	err = lease.Conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
+	err := conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
 	if err == nil {
 		return nil
 	}
