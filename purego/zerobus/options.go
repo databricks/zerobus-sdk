@@ -108,18 +108,22 @@ const (
 type AckCallback = stream.AckCallback
 
 // StreamOption configures a stream created with CreateStream,
-// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
-// CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
-// and the ack callback are all set through these options; unset options take
-// their defaults.
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag),
+// CreateStreamWithProvider, or (with zerobus_arrow) CreateArrowStream and
+// CreateArrowStreamWithProvider. Record type, recovery behavior, buffering
+// limits, and the ack callback are set through these options; unset options
+// take their defaults.
 type StreamOption func(*streamConfig)
 
 type streamConfig struct {
-	recordType zerobuspb.RecordType
-	descriptor []byte
-	callback   AckCallback
-	waitReady  bool
-	cfg        stream.Config
+	recordType              zerobuspb.RecordType
+	descriptor              []byte
+	callback                AckCallback
+	waitReady               bool
+	cfg                     stream.Config
+	unsupportedArrowOptions []string
+	arrowCompression        uint8
+	arrowCompressionSet     bool
 }
 
 func defaultStreamConfig() streamConfig {
@@ -134,6 +138,7 @@ func WithJSON() StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_JSON
 		c.descriptor = nil
+		c.unsupportedArrowOptions = append(c.unsupportedArrowOptions, "WithJSON")
 	}
 }
 
@@ -143,6 +148,7 @@ func WithProto(descriptorProto []byte) StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_PROTO
 		c.descriptor = descriptorProto
+		c.unsupportedArrowOptions = append(c.unsupportedArrowOptions, "WithProto")
 	}
 }
 
@@ -153,16 +159,18 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
-// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
-// stream open to succeed (or fail terminally) before returning. The creation
-// context directly bounds token resolution, handshake, retry backoff, and every
-// attempt before first-open succeeds. Its cancellation is detached after
-// success, so it does not own the live stream.
+// WithWaitForReady makes a stream constructor wait for the first stream open to
+// succeed (or fail terminally) before returning. This includes CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag),
+// CreateStreamWithProvider, CreateArrowStream, and CreateArrowStreamWithProvider
+// (the Arrow constructors require zerobus_arrow). The creation context directly
+// bounds header resolution, handshake, retry backoff, and every attempt before
+// first-open succeeds. Its cancellation is detached after success, so it does
+// not own the live stream. See the Stream open section in README.md.
 //
 // Without this option, stream open remains asynchronous: context values
 // propagate to the stream, but cancellation and deadlines are detached because
-// first-open outlives the CreateStream call. Failures surface on the first
+// first-open outlives the constructor call. Failures surface on the first
 // Flush, WaitForOffset, or ack callback.
 func WithWaitForReady() StreamOption {
 	return func(c *streamConfig) { c.waitReady = true }
@@ -173,22 +181,26 @@ func WithWaitForReady() StreamOption {
 // was established and, when WithCreateRetries is not set, the retries of the
 // first open: with recovery disabled and no explicit WithCreateRetries, a
 // failed first open is not retried. Use WithWaitForReady to report that failure
-// from CreateStream; otherwise it surfaces asynchronously.
+// from CreateStream or CreateArrowStream; otherwise it surfaces asynchronously.
 func WithRecovery(r RecoverySetting) StreamOption {
 	return func(c *streamConfig) { c.cfg.Recovery = r }
 }
 
 // WithMaxInflight caps the number of unacknowledged ingest calls buffered before
-// IngestRecordOffset / IngestRecordsOffset block for backpressure. One call
-// occupies one slot regardless of how many records it carries. A non-positive
-// value keeps the default.
+// IngestRecordOffset / IngestRecordsOffset (or Arrow IngestBatchOffset /
+// IngestIPCOffset) block for backpressure. One call occupies one slot regardless
+// of how many records it carries. A non-positive value keeps the default. For
+// Arrow streams, the default is 1,000 batches; the
+// proto and JSON stream default is 1,000,000 calls.
 func WithMaxInflight(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxInflight = n }
 }
 
 // WithMaxBufferedPayloadBytes caps the estimated encoded memory retained by
 // queued and in-flight payloads. Whichever of this and WithMaxInflight binds
-// first applies backpressure. A non-positive value keeps the default.
+// first applies backpressure. For Arrow streams, it also limits individual
+// decoded IPC bodies and a positive value must be at least 65,600 bytes. A
+// non-positive value keeps the default.
 func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxBufferedPayloadBytes = n }
 }
@@ -225,7 +237,8 @@ func WithRecoveryRetries(n int) StreamOption {
 // bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
 // the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
 //
-// With WithWaitForReady, CreateStream returns a terminal first-open error.
+// With WithWaitForReady, CreateStream or CreateArrowStream returns a terminal
+// first-open error.
 // Otherwise first-open runs asynchronously; after a failure it can surface on
 // an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
 // records.
@@ -269,8 +282,11 @@ func WithFlushTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.FlushTimeout = d }
 }
 
-// WithMaxPayloadBytes caps the encoded size of a single ingest request. A
-// non-positive value keeps the default (just under the 10 MiB service limit).
+// WithMaxPayloadBytes caps the encoded size of a single proto/JSON ingest
+// request. For Arrow streams, it caps each Flight message and a batch is split
+// by rows to fit. A positive Arrow value must be at least 129 bytes. If one row
+// alone exceeds the limit, ingest returns a payload-too-large error. A
+// non-positive value keeps the default (10 MiB - 64 KiB).
 func WithMaxPayloadBytes(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.MaxPayloadBytes = n }
 }
@@ -278,7 +294,10 @@ func WithMaxPayloadBytes(n int) StreamOption {
 // WithMaxBatchRecords caps the number of records accepted by one
 // IngestRecordsOffset call. A non-positive value keeps the default (100,000).
 func WithMaxBatchRecords(n int) StreamOption {
-	return func(c *streamConfig) { c.cfg.MaxBatchRecords = n }
+	return func(c *streamConfig) {
+		c.cfg.MaxBatchRecords = n
+		c.unsupportedArrowOptions = append(c.unsupportedArrowOptions, "WithMaxBatchRecords")
+	}
 }
 
 // WithStreamPausedMaxWait caps how long the client honors a server-requested

@@ -9,7 +9,6 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/databricks/zerobus-sdk/purego/internal/arrowproto"
@@ -17,7 +16,7 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
-// ArrowCompression selects the compression used for Arrow IPC buffers.
+// ArrowCompression selects Arrow IPC buffer compression. It is a Beta API.
 type ArrowCompression uint8
 
 const (
@@ -29,110 +28,59 @@ const (
 	ArrowCompressionNone
 )
 
-// ArrowStreamOptions configures an Arrow stream. Its zero value uses the
-// defaults. It applies only to Arrow streams.
-//
-// MaxInflightBatches defaults to 1,000. MaxBufferedPayloadBytes defaults to
-// 64 MiB and also limits individual decoded IPC bodies. Either limit can apply
-// backpressure first. A single estimated batch larger than the byte limit fails.
-// A positive buffer limit must be at least 65,600 bytes; schema and batch data
-// need additional space. MaxPayloadBytes defaults to just under 10 MiB; its
-// minimum is 129 bytes.
-// Non-positive numeric limits and durations use the default, except a negative
-// MaxPayloadBytes is rejected. CreateRetries nil follows Recovery; a pointer to
-// zero disables first-open retries. StreamPausedMaxWait nil uses the server wait;
-// a pointer to zero skips the ack wait.
-//
-// The recovery timeout is 15 seconds, recovery backoff is 2 seconds plus up to
-// 2 seconds of jitter, recovery retries are 4, the lack-of-ack timeout is 60
-// seconds, and the flush timeout is 5 minutes. Recovery is enabled by default.
-type ArrowStreamOptions struct {
-	Compression             ArrowCompression
-	MaxInflightBatches      int
-	MaxBufferedPayloadBytes int64
-	MaxPayloadBytes         int
-	Recovery                RecoverySetting
-	RecoveryRetries         int
-	CreateRetries           *int
-	RecoveryTimeout         time.Duration
-	RecoveryBackoff         time.Duration
-	LackOfAckTimeout        time.Duration
-	FlushTimeout            time.Duration
-	StreamPausedMaxWait     *time.Duration
-	WaitForReady            bool
-	AckCallback             AckCallback
+// WithArrowCompression selects Arrow IPC buffer compression. It is Beta and
+// applies only to CreateArrowStream and CreateArrowStreamWithProvider.
+func WithArrowCompression(compression ArrowCompression) StreamOption {
+	return func(c *streamConfig) {
+		c.arrowCompression = uint8(compression)
+		c.arrowCompressionSet = true
+	}
 }
 
-func (o *ArrowStreamOptions) config() (stream.Config, arrowproto.Options, error) {
-	cfg := stream.DefaultConfig()
-	cfg.MaxInflight = 1000
+func arrowStreamConfig(opts []StreamOption) (stream.Config, arrowproto.Options, bool, AckCallback, error) {
+	sc := defaultStreamConfig()
+	sc.cfg.MaxInflight = 1000
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&sc)
+		}
+	}
+	if len(sc.unsupportedArrowOptions) > 0 {
+		name := sc.unsupportedArrowOptions[0]
+		return sc.cfg, arrowproto.Options{}, false, nil,
+			fmt.Errorf("%s is not supported for Arrow streams", name)
+	}
+	if sc.cfg.MaxInflight <= 0 {
+		sc.cfg.MaxInflight = 1000
+	}
+	if sc.cfg.MaxPayloadBytes > 0 && sc.cfg.MaxPayloadBytes < 129 {
+		return sc.cfg, arrowproto.Options{}, false, nil,
+			fmt.Errorf("WithMaxPayloadBytes must be at least 129 for Arrow streams")
+	}
+	if sc.cfg.MaxBufferedPayloadBytes > 0 && sc.cfg.MaxBufferedPayloadBytes < arrowproto.MinimumBufferedPayloadBytes {
+		return sc.cfg, arrowproto.Options{}, false, nil,
+			fmt.Errorf("WithMaxBufferedPayloadBytes must be at least %d for Arrow streams", arrowproto.MinimumBufferedPayloadBytes)
+	}
+
 	options := arrowproto.Options{Compression: arrowproto.CompressionZstd}
-	if o == nil {
-		return cfg, options, nil
+	if sc.arrowCompressionSet {
+		switch ArrowCompression(sc.arrowCompression) {
+		case ArrowCompressionZstd:
+		case ArrowCompressionLZ4:
+			options.Compression = arrowproto.CompressionLZ4
+		case ArrowCompressionNone:
+			options.Compression = arrowproto.CompressionNone
+		default:
+			return sc.cfg, options, false, nil,
+				fmt.Errorf("WithArrowCompression value is invalid")
+		}
 	}
-	switch o.Compression {
-	case ArrowCompressionZstd:
-	case ArrowCompressionLZ4:
-		options.Compression = arrowproto.CompressionLZ4
-	case ArrowCompressionNone:
-		options.Compression = arrowproto.CompressionNone
-	default:
-		return cfg, options, fmt.Errorf("Compression is invalid")
-	}
-	if o.MaxPayloadBytes < 0 || (o.MaxPayloadBytes > 0 && o.MaxPayloadBytes < 129) {
-		return cfg, options, fmt.Errorf("MaxPayloadBytes must be zero or at least 129")
-	}
-	if o.MaxBufferedPayloadBytes > 0 && o.MaxBufferedPayloadBytes < arrowproto.MinimumBufferedPayloadBytes {
-		return cfg, options, fmt.Errorf("MaxBufferedPayloadBytes must be at least %d when set", arrowproto.MinimumBufferedPayloadBytes)
-	}
-	if o.Recovery != RecoveryEnabled && o.Recovery != RecoveryDisabled {
-		return cfg, options, fmt.Errorf("Recovery is invalid")
-	}
-	if o.CreateRetries != nil && *o.CreateRetries < 0 {
-		return cfg, options, fmt.Errorf("CreateRetries must be non-negative")
-	}
-	if o.StreamPausedMaxWait != nil && *o.StreamPausedMaxWait < 0 {
-		return cfg, options, fmt.Errorf("StreamPausedMaxWait must be non-negative")
-	}
-	if o.MaxInflightBatches > 0 {
-		cfg.MaxInflight = o.MaxInflightBatches
-	}
-	if o.MaxBufferedPayloadBytes > 0 {
-		cfg.MaxBufferedPayloadBytes = o.MaxBufferedPayloadBytes
-	}
-	if o.MaxPayloadBytes > 0 {
-		cfg.MaxPayloadBytes = o.MaxPayloadBytes
-	}
-	cfg.Recovery = o.Recovery
-	if o.RecoveryRetries > 0 {
-		cfg.RecoveryRetries = o.RecoveryRetries
-	}
-	if o.CreateRetries != nil {
-		value := *o.CreateRetries
-		cfg.CreateRetries = &value
-	}
-	if o.RecoveryTimeout > 0 {
-		cfg.RecoveryTimeout = o.RecoveryTimeout
-	}
-	if o.RecoveryBackoff > 0 {
-		cfg.RecoveryBackoff = o.RecoveryBackoff
-	}
-	if o.LackOfAckTimeout > 0 {
-		cfg.LackOfAckTimeout = o.LackOfAckTimeout
-	}
-	if o.FlushTimeout > 0 {
-		cfg.FlushTimeout = o.FlushTimeout
-	}
-	if o.StreamPausedMaxWait != nil {
-		value := *o.StreamPausedMaxWait
-		cfg.StreamPausedMaxWait = &value
-	}
-	return cfg, options, nil
+	return sc.cfg, options, sc.waitReady, sc.callback, nil
 }
 
 // ArrowStream is a Beta Arrow Flight stream, available with zerobus_arrow.
-// Its public API intentionally uses arrow-go's Schema and RecordBatch types.
-// Queue batches in a loop, then call Flush. Close releases the stream.
+// Its public API uses arrow-go v18 Schema and RecordBatch types. Queue batches
+// in a loop, then call Flush. Close releases the stream.
 type ArrowStream struct {
 	core     *arrowproto.FlightCore
 	sdk      *SDK
@@ -141,10 +89,10 @@ type ArrowStream struct {
 	connErr  error
 }
 
-// CreateArrowStream opens an OAuth-authenticated Arrow stream. A nil options
-// value uses the defaults. Creation runs in the background unless WaitForReady
-// is set. schema must match every submitted batch.
-func (s *SDK) CreateArrowStream(ctx context.Context, tableName, clientID, clientSecret string, schema *arrow.Schema, options *ArrowStreamOptions) (*ArrowStream, error) {
+// CreateArrowStream opens a Beta OAuth-authenticated Arrow stream. Creation
+// runs in the background unless WithWaitForReady is set. The schema must match
+// every submitted batch. See the Stream open section in README.md for details.
+func (s *SDK) CreateArrowStream(ctx context.Context, tableName, clientID, clientSecret string, schema *arrow.Schema, opts ...StreamOption) (*ArrowStream, error) {
 	const op = "CreateArrowStream"
 	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
 	if s.httpClient != nil {
@@ -154,33 +102,29 @@ func (s *SDK) CreateArrowStream(ctx context.Context, tableName, clientID, client
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	return s.createArrowStream(ctx, op, tableName, provider, schema, options)
+	return s.createArrowStream(ctx, op, tableName, provider, schema, opts...)
 }
 
 // CreateArrowStreamWithProvider opens a Beta Arrow stream with custom headers.
-func (s *SDK) CreateArrowStreamWithProvider(ctx context.Context, tableName string, provider HeadersProvider, schema *arrow.Schema, options *ArrowStreamOptions) (*ArrowStream, error) {
+// See the Stream open section in README.md for creation context behavior.
+func (s *SDK) CreateArrowStreamWithProvider(ctx context.Context, tableName string, provider HeadersProvider, schema *arrow.Schema, opts ...StreamOption) (*ArrowStream, error) {
 	const op = "CreateArrowStreamWithProvider"
 	if provider == nil {
 		return nil, &Error{Op: op, cause: fmt.Errorf("headers provider is required"), retryable: false}
 	}
-	return s.createArrowStream(ctx, op, tableName, provider, schema, options)
+	return s.createArrowStream(ctx, op, tableName, provider, schema, opts...)
 }
 
-func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provider HeadersProvider, schema *arrow.Schema, options *ArrowStreamOptions) (*ArrowStream, error) {
+func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provider HeadersProvider, schema *arrow.Schema, opts ...StreamOption) (*ArrowStream, error) {
 	if strings.TrimSpace(tableName) == "" {
 		return nil, &Error{Op: op, cause: fmt.Errorf("table name is required"), retryable: false}
 	}
-	cfg, arrowOpts, err := options.config()
+	cfg, arrowOpts, wait, callback, err := arrowStreamConfig(opts)
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
 	if schema == nil {
 		return nil, &Error{Op: op, cause: fmt.Errorf("schema is required"), retryable: false}
-	}
-	var wait bool
-	var callback AckCallback
-	if options != nil {
-		wait, callback = options.WaitForReady, options.AckCallback
 	}
 	openingCtx := context.WithoutCancel(ctx)
 	if wait {
@@ -224,7 +168,8 @@ func (s *SDK) createArrowStream(ctx context.Context, op, tableName string, provi
 }
 
 // IngestBatchOffset queues a non-empty batch and returns its logical offset.
-// Queue batches in a loop, then call Flush. The caller retains the batch.
+// An empty batch returns an error. Queue batches in a loop, then call Flush.
+// The caller retains the batch.
 func (s *ArrowStream) IngestBatchOffset(batch arrow.RecordBatch) (int64, error) {
 	return s.IngestBatchOffsetContext(context.Background(), batch)
 }
@@ -265,15 +210,15 @@ func (s *ArrowStream) WaitForOffsetContext(ctx context.Context, offset int64) er
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
-// GetUnackedIPC returns standalone IPC streams for batches not yet durable.
+// GetUnackedBatches returns standalone IPC streams for batches not yet durable.
 // Call after Close, Abort, or terminal failure. Partial batches contain only the
 // unacknowledged rows. Repeated calls return independent copies for replay.
-func (s *ArrowStream) GetUnackedIPC() ([][]byte, error) {
-	batches, err := s.core.GetUnackedIPC()
+func (s *ArrowStream) GetUnackedBatches() ([][]byte, error) {
+	batches, err := s.core.GetUnackedBatches()
 	if errors.Is(err, stream.ErrStreamStillActive) {
-		return nil, &Error{Op: "GetUnackedIPC", cause: err, retryable: false}
+		return nil, &Error{Op: "GetUnackedBatches", cause: err, retryable: false}
 	}
-	return batches, wrapErr("GetUnackedIPC", err)
+	return batches, wrapErr("GetUnackedBatches", err)
 }
 
 func (s *ArrowStream) closeConn() error {
@@ -292,7 +237,7 @@ func (s *ArrowStream) Close() error {
 }
 
 // Abort closes without waiting for durability. Retrieve remaining rows with
-// GetUnackedIPC. It is idempotent and shares its result with Close.
+// GetUnackedBatches. It is idempotent and shares its result with Close.
 func (s *ArrowStream) Abort() error {
 	err := s.terminate()
 	s.sdk.forget(s)

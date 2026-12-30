@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/databricks/zerobus-sdk/purego/internal/arrowproto"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -44,10 +46,16 @@ func (r *arrowFrames) Recv() (*flight.FlightData, error) {
 
 type publicFlightServer struct {
 	flightpb.UnimplementedFlightServiceServer
-	ack      bool
-	partial  bool
-	received chan int64
-	headers  chan string
+	ack        bool
+	partial    bool
+	rejectOpen bool
+	received   chan int64
+	headers    chan string
+}
+
+type publicDialObservation struct {
+	dials  atomic.Int32
+	closes atomic.Int32
 }
 
 func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
@@ -56,6 +64,9 @@ func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
 	schema, err := rpc.Recv()
 	if err != nil {
 		return err
+	}
+	if s.rejectOpen {
+		return status.Error(codes.PermissionDenied, "test open rejection")
 	}
 	if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}); err != nil {
 		return err
@@ -97,7 +108,7 @@ func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
 	}
 }
 
-func publicArrowSetup(t *testing.T, ack bool) (*SDK, *publicFlightServer, *arrow.Schema) {
+func publicArrowSetup(t *testing.T, ack bool, observe ...*publicDialObservation) (*SDK, *publicFlightServer, *arrow.Schema) {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
@@ -107,9 +118,22 @@ func publicArrowSetup(t *testing.T, ack bool) (*SDK, *publicFlightServer, *arrow
 	go func() { defer close(done); _ = server.Serve(lis) }()
 	t.Cleanup(func() { server.Stop(); <-done })
 	dial := func() (*transport.Conn, error) {
-		return transport.Dial("passthrough:///bufnet", transport.WithGRPCDialOptions(
+		options := []transport.DialOption{transport.WithGRPCDialOptions(
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) })))
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		)}
+		var observation *publicDialObservation
+		if len(observe) > 0 {
+			observation = observe[0]
+		}
+		if observation != nil {
+			options = append(options, transport.WithCloseHookForTesting(func() { observation.closes.Add(1) }))
+		}
+		conn, err := transport.Dial("passthrough:///bufnet", options...)
+		if err == nil && observation != nil {
+			observation.dials.Add(1)
+		}
+		return conn, err
 	}
 	sdk := newSDK(nil, "https://example.test", "https://workspace.test", defaultSDKConfig())
 	sdk.dialConn = dial
@@ -144,11 +168,65 @@ func publicArrowCreate(t *testing.T, sdk *SDK, schema *arrow.Schema) *ArrowStrea
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, &ArrowStreamOptions{WaitForReady: true})
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func assertArrowConnClosedOnce(t *testing.T, observation *publicDialObservation) {
+	t.Helper()
+	if got := observation.dials.Load(); got != 1 {
+		t.Fatalf("dedicated connection dials = %d, want 1", got)
+	}
+	if got := observation.closes.Load(); got != 1 {
+		t.Fatalf("dedicated connection Close calls = %d, want 1", got)
+	}
+}
+
+func TestArrowStreamDedicatedConnectionRelease(t *testing.T) {
+	tests := []struct {
+		name       string
+		failCreate bool
+		action     func(*SDK, *ArrowStream) error
+	}{
+		{"Close", false, func(_ *SDK, st *ArrowStream) error { return st.Close() }},
+		{"Abort", false, func(_ *SDK, st *ArrowStream) error { return st.Abort() }},
+		{"SDK.Close", false, func(sdk *SDK, _ *ArrowStream) error { return sdk.Close() }},
+		{"WaitForReady failure", true, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			observation := &publicDialObservation{}
+			sdk, fake, schema := publicArrowSetup(t, true, observation)
+			provider := NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+			if tc.failCreate {
+				fake.rejectOpen = true
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", provider, schema, WithWaitForReady())
+				if err == nil || Retryable(err) {
+					t.Fatalf("failed WaitForReady create = %v", err)
+				}
+				sdk.mu.Lock()
+				remaining := len(sdk.streams)
+				sdk.mu.Unlock()
+				if remaining != 0 {
+					t.Fatalf("SDK stream registry has %d entries after failed create", remaining)
+				}
+			} else {
+				st := publicArrowCreate(t, sdk, schema)
+				if err := tc.action(sdk, st); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := sdk.Close(); err != nil {
+				t.Fatal(err)
+			}
+			assertArrowConnClosedOnce(t, observation)
+		})
+	}
 }
 
 func TestArrowStreamIngestFlushClose(t *testing.T) {
@@ -178,8 +256,13 @@ func TestArrowStreamIngestFlushClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if n := <-fake.received; n != 2 {
-			t.Fatalf("rows = %d", n)
+		select {
+		case n := <-fake.received:
+			if n != 2 {
+				t.Fatalf("rows = %d", n)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for Arrow batch")
 		}
 	}
 	if err := st.Close(); err != nil {
@@ -191,8 +274,38 @@ func TestArrowStreamIngestFlushClose(t *testing.T) {
 	if _, err := st.IngestBatchOffset(batch); err == nil || Retryable(err) {
 		t.Fatalf("closed ingest: %v", err)
 	}
-	if unacked, err := st.GetUnackedIPC(); err != nil || len(unacked) != 0 {
+	if unacked, err := st.GetUnackedBatches(); err != nil || len(unacked) != 0 {
 		t.Fatalf("unacked = %d, %v", len(unacked), err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArrowStreamDefaultCreateDetachesContext(t *testing.T) {
+	sdk, fake, schema := publicArrowSetup(t, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cancel()
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	if _, err := st.IngestBatchOffset(batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-fake.received:
+		if got != 2 {
+			t.Fatalf("server received %d rows, want 2", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the asynchronously opened stream")
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
@@ -241,19 +354,23 @@ func TestArrowStreamAbortAndReplay(t *testing.T) {
 		}
 	}
 	for i := 0; i < 2; i++ {
-		<-fake.received
+		select {
+		case <-fake.received:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for Arrow batch")
+		}
 	}
-	if _, err := st.GetUnackedIPC(); err == nil || Retryable(err) {
+	if _, err := st.GetUnackedBatches(); err == nil || Retryable(err) {
 		t.Fatalf("active unacked: %v", err)
 	}
 	if err := st.Abort(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := st.GetUnackedIPC()
+	first, err := st.GetUnackedBatches()
 	if err != nil || len(first) != 2 {
 		t.Fatalf("unacked = %d, %v", len(first), err)
 	}
-	second, err := st.GetUnackedIPC()
+	second, err := st.GetUnackedBatches()
 	if err != nil || len(second) != 2 {
 		t.Fatalf("unacked again = %d, %v", len(second), err)
 	}
@@ -281,7 +398,7 @@ func TestArrowStreamPartialAckUnackedSuffix(t *testing.T) {
 	fake.partial = true
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, &ArrowStreamOptions{WaitForReady: true, Recovery: RecoveryDisabled})
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithRecovery(RecoveryDisabled))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +412,7 @@ func TestArrowStreamPartialAckUnackedSuffix(t *testing.T) {
 	if err := st.Flush(); err == nil {
 		t.Fatal("flush succeeded after terminal error")
 	}
-	unacked, err := st.GetUnackedIPC()
+	unacked, err := st.GetUnackedBatches()
 	if err != nil || len(unacked) != 1 {
 		t.Fatalf("unacked = %d, %v", len(unacked), err)
 	}
@@ -336,33 +453,187 @@ func TestArrowStreamPartialAckUnackedSuffix(t *testing.T) {
 	}
 }
 
-func TestArrowStreamInvalidOptions(t *testing.T) {
-	sdk, _, schema := publicArrowSetup(t, true)
-	provider := NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
-	negative := -1
-	pause := -time.Second
+func TestArrowStreamOptionMapping(t *testing.T) {
+	callback := &arrowAckObserver{offsets: make(chan int64, 1)}
+	paused := 11 * time.Second
+	retries := 3
 	tests := []struct {
-		name    string
-		schema  *arrow.Schema
-		options *ArrowStreamOptions
-		want    string
+		name   string
+		option StreamOption
+		check  func(*testing.T, stream.Config)
 	}{
-		{"schema", nil, nil, "schema is required"},
-		{"compression", schema, &ArrowStreamOptions{Compression: 99}, "Compression is invalid"},
-		{"payload", schema, &ArrowStreamOptions{MaxPayloadBytes: 128}, "MaxPayloadBytes must be zero or at least 129"},
-		{"buffer", schema, &ArrowStreamOptions{MaxBufferedPayloadBytes: 65599}, "MaxBufferedPayloadBytes must be at least 65600 when set"},
-		{"recovery", schema, &ArrowStreamOptions{Recovery: 99}, "Recovery is invalid"},
-		{"retries", schema, &ArrowStreamOptions{CreateRetries: &negative}, "CreateRetries must be non-negative"},
-		{"pause", schema, &ArrowStreamOptions{StreamPausedMaxWait: &pause}, "StreamPausedMaxWait must be non-negative"},
+		{"WithRecovery", WithRecovery(RecoveryDisabled), func(t *testing.T, cfg stream.Config) {
+			if cfg.Recovery != RecoveryDisabled {
+				t.Fatalf("Recovery = %v", cfg.Recovery)
+			}
+		}},
+		{"WithMaxInflight", WithMaxInflight(17), func(t *testing.T, cfg stream.Config) {
+			if cfg.MaxInflight != 17 {
+				t.Fatalf("MaxInflight = %d", cfg.MaxInflight)
+			}
+		}},
+		{"WithMaxBufferedPayloadBytes", WithMaxBufferedPayloadBytes(70 * 1024 * 1024), func(t *testing.T, cfg stream.Config) {
+			if cfg.MaxBufferedPayloadBytes != 70*1024*1024 {
+				t.Fatalf("MaxBufferedPayloadBytes = %d", cfg.MaxBufferedPayloadBytes)
+			}
+		}},
+		{"WithRecoveryRetries", WithRecoveryRetries(8), func(t *testing.T, cfg stream.Config) {
+			if cfg.RecoveryRetries != 8 {
+				t.Fatalf("RecoveryRetries = %d", cfg.RecoveryRetries)
+			}
+		}},
+		{"WithCreateRetries", WithCreateRetries(retries), func(t *testing.T, cfg stream.Config) {
+			if cfg.CreateRetries == nil || *cfg.CreateRetries != retries {
+				t.Fatalf("CreateRetries = %v", cfg.CreateRetries)
+			}
+		}},
+		{"WithRecoveryTimeout", WithRecoveryTimeout(19 * time.Second), func(t *testing.T, cfg stream.Config) {
+			if cfg.RecoveryTimeout != 19*time.Second {
+				t.Fatalf("RecoveryTimeout = %v", cfg.RecoveryTimeout)
+			}
+		}},
+		{"WithRecoveryBackoff", WithRecoveryBackoff(3 * time.Second), func(t *testing.T, cfg stream.Config) {
+			if cfg.RecoveryBackoff != 3*time.Second {
+				t.Fatalf("RecoveryBackoff = %v", cfg.RecoveryBackoff)
+			}
+		}},
+		{"WithLackOfAckTimeout", WithLackOfAckTimeout(43 * time.Second), func(t *testing.T, cfg stream.Config) {
+			if cfg.LackOfAckTimeout != 43*time.Second {
+				t.Fatalf("LackOfAckTimeout = %v", cfg.LackOfAckTimeout)
+			}
+		}},
+		{"WithFlushTimeout", WithFlushTimeout(9 * time.Minute), func(t *testing.T, cfg stream.Config) {
+			if cfg.FlushTimeout != 9*time.Minute {
+				t.Fatalf("FlushTimeout = %v", cfg.FlushTimeout)
+			}
+		}},
+		{"WithMaxPayloadBytes", WithMaxPayloadBytes(200_000), func(t *testing.T, cfg stream.Config) {
+			if cfg.MaxPayloadBytes != 200_000 {
+				t.Fatalf("MaxPayloadBytes = %d", cfg.MaxPayloadBytes)
+			}
+		}},
+		{"WithStreamPausedMaxWait", WithStreamPausedMaxWait(paused), func(t *testing.T, cfg stream.Config) {
+			if cfg.StreamPausedMaxWait == nil || *cfg.StreamPausedMaxWait != paused {
+				t.Fatalf("StreamPausedMaxWait = %v", cfg.StreamPausedMaxWait)
+			}
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t", provider, tc.schema, tc.options)
+			cfg, _, _, _, err := arrowStreamConfig([]StreamOption{tc.option})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, cfg)
+		})
+	}
+
+	cfg, codec, _, _, err := arrowStreamConfig(nil)
+	if err != nil || cfg.MaxInflight != 1000 || cfg.MaxBufferedPayloadBytes != 64*1024*1024 || cfg.MaxPayloadBytes != 10*1024*1024-64*1024 || cfg.MaxBatchRecords != 100_000 || cfg.Recovery != RecoveryEnabled || cfg.RecoveryRetries != 4 || cfg.RecoveryTimeout != 15*time.Second || cfg.RecoveryBackoff != 2*time.Second || cfg.LackOfAckTimeout != time.Minute || cfg.FlushTimeout != 5*time.Minute || codec.Compression != arrowproto.CompressionZstd {
+		t.Fatalf("defaults = %+v, %+v, %v", cfg, codec, err)
+	}
+	cfg, _, _, _, err = arrowStreamConfig([]StreamOption{WithMaxInflight(0)})
+	if err != nil || cfg.MaxInflight != 1000 {
+		t.Fatalf("non-positive Arrow MaxInflight = %d, %v; want 1000", cfg.MaxInflight, err)
+	}
+	cfg, _, _, _, err = arrowStreamConfig([]StreamOption{WithCreateRetries(2), WithCreateRetries(-1)})
+	if err != nil || cfg.CreateRetries != nil {
+		t.Fatalf("negative WithCreateRetries did not clear the override: %+v, %v", cfg.CreateRetries, err)
+	}
+	cfg, _, _, _, err = arrowStreamConfig([]StreamOption{WithMaxPayloadBytes(-1)})
+	if err != nil || cfg.MaxPayloadBytes >= 0 {
+		t.Fatalf("negative WithMaxPayloadBytes should keep the default: %d, %v", cfg.MaxPayloadBytes, err)
+	}
+	waitCfg, _, wait, gotCallback, err := arrowStreamConfig([]StreamOption{WithWaitForReady(), WithAckCallback(callback)})
+	if err != nil || !wait || gotCallback != callback {
+		t.Fatalf("wait/callback = %t, %p, %v (config %+v)", wait, gotCallback, err, waitCfg)
+	}
+
+	for _, tc := range []struct {
+		compression ArrowCompression
+		want        arrowproto.Compression
+	}{{ArrowCompressionLZ4, arrowproto.CompressionLZ4}, {ArrowCompressionNone, arrowproto.CompressionNone}} {
+		_, got, _, _, err := arrowStreamConfig([]StreamOption{WithArrowCompression(tc.compression)})
+		if err != nil || got.Compression != tc.want {
+			t.Fatalf("compression %d = %v, %v; want %v", tc.compression, got.Compression, err, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		opt  StreamOption
+		want string
+	}{{"WithJSON", WithJSON(), "WithJSON"}, {"WithProto", WithProto(nil), "WithProto"}, {"WithMaxBatchRecords", WithMaxBatchRecords(7), "WithMaxBatchRecords"}} {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			_, _, _, _, err := arrowStreamConfig([]StreamOption{tc.opt})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want option name %q", err, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		opt  StreamOption
+		want string
+	}{{"payload-below-minimum", WithMaxPayloadBytes(128), "at least 129"}, {"buffer-below-minimum", WithMaxBufferedPayloadBytes(65_599), "at least 65600"}} {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			_, _, _, _, err := arrowStreamConfig([]StreamOption{tc.opt})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		opt  StreamOption
+		want int
+	}{{"payload-minimum", WithMaxPayloadBytes(129), 129}, {"buffer-minimum", WithMaxBufferedPayloadBytes(65_600), 65_600}} {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			cfg, _, _, _, err := arrowStreamConfig([]StreamOption{tc.opt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "payload-minimum" && cfg.MaxPayloadBytes != tc.want {
+				t.Fatalf("MaxPayloadBytes = %d", cfg.MaxPayloadBytes)
+			}
+			if tc.name == "buffer-minimum" && cfg.MaxBufferedPayloadBytes != int64(tc.want) {
+				t.Fatalf("MaxBufferedPayloadBytes = %d", cfg.MaxBufferedPayloadBytes)
+			}
+		})
+	}
+}
+
+func TestArrowStreamInvalidOptions(t *testing.T) {
+	sdk, _, schema := publicArrowSetup(t, true)
+	provider := NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+	tests := []struct {
+		name    string
+		schema  *arrow.Schema
+		options []StreamOption
+		want    string
+	}{
+		{"schema", nil, nil, "schema is required"},
+		{"compression", schema, []StreamOption{WithArrowCompression(99)}, "WithArrowCompression value is invalid"},
+		{"payload", schema, []StreamOption{WithMaxPayloadBytes(128)}, "WithMaxPayloadBytes must be at least 129 for Arrow streams"},
+		{"buffer", schema, []StreamOption{WithMaxBufferedPayloadBytes(65_599)}, "WithMaxBufferedPayloadBytes must be at least 65600 for Arrow streams"},
+		{"WithJSON", schema, []StreamOption{WithJSON()}, "WithJSON is not supported for Arrow streams"},
+		{"WithProto", schema, []StreamOption{WithProto(nil)}, "WithProto is not supported for Arrow streams"},
+		{"WithMaxBatchRecords", schema, []StreamOption{WithMaxBatchRecords(4)}, "WithMaxBatchRecords is not supported for Arrow streams"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t", provider, tc.schema, tc.options...)
 			want := "zerobus: CreateArrowStreamWithProvider: " + tc.want
 			if err == nil || err.Error() != want || Retryable(err) {
 				t.Fatalf("error = %v, want non-retryable %q", err, want)
 			}
 		})
+	}
+	for _, option := range []StreamOption{WithJSON(), WithProto(nil)} {
+		_, err := sdk.CreateStreamWithProvider(context.Background(), "c.s.t", provider, option, WithArrowCompression(ArrowCompressionLZ4))
+		if err == nil || !strings.Contains(err.Error(), "WithArrowCompression is only supported for Arrow streams") || Retryable(err) {
+			t.Fatalf("proto/JSON create with Arrow option = %v", err)
+		}
 	}
 	st := publicArrowCreate(t, sdk, schema)
 	if _, err := st.IngestBatchOffset(nil); err == nil || Retryable(err) || !strings.Contains(err.Error(), "RecordBatch is required") {
@@ -385,16 +656,11 @@ func (o *arrowAckObserver) OnAck(offset int64)       { o.offsets <- offset }
 func (o *arrowAckObserver) OnError(_ int64, _ error) { o.offsets <- -1 }
 
 func TestArrowStreamCallbackAndDefaults(t *testing.T) {
-	var options *ArrowStreamOptions
-	cfg, codec, err := options.config()
-	if err != nil || cfg.MaxInflight != 1000 || cfg.MaxBufferedPayloadBytes != 64*1024*1024 || cfg.Recovery != RecoveryEnabled || cfg.RecoveryRetries != 4 || cfg.RecoveryTimeout != 15*time.Second || cfg.RecoveryBackoff != 2*time.Second || cfg.LackOfAckTimeout != time.Minute || cfg.FlushTimeout != 5*time.Minute || codec.Compression != arrowproto.CompressionZstd {
-		t.Fatalf("defaults = %+v, %+v, %v", cfg, codec, err)
-	}
 	sdk, _, schema := publicArrowSetup(t, true)
 	obs := &arrowAckObserver{offsets: make(chan int64, 2)}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, &ArrowStreamOptions{WaitForReady: true, AckCallback: obs})
+	st, err := sdk.CreateArrowStreamWithProvider(ctx, "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, WithWaitForReady(), WithAckCallback(obs))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +731,7 @@ func TestArrowStreamOAuth(t *testing.T) {
 	sdk.httpClient = tokenServer.Client()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := sdk.CreateArrowStream(ctx, "c.s.t", "client", "secret", schema, &ArrowStreamOptions{WaitForReady: true})
+	st, err := sdk.CreateArrowStream(ctx, "c.s.t", "client", "secret", schema, WithWaitForReady())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +762,7 @@ func TestArrowStreamSDKClose(t *testing.T) {
 	if !st.IsClosed() {
 		t.Fatal("SDK.Close left Arrow stream open")
 	}
-	if _, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema, nil); err == nil || Retryable(err) {
+	if _, err := sdk.CreateArrowStreamWithProvider(context.Background(), "c.s.t", NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}), schema); err == nil || Retryable(err) {
 		t.Fatalf("create after close: %v", err)
 	}
 }

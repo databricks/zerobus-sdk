@@ -28,7 +28,7 @@ func run() error {
 	}
 	defer sdk.Close()
 	schema := arrow.NewSchema([]arrow.Field{{Name: "id", Type: arrow.PrimitiveTypes.Int64}}, nil)
-	stream, err := sdk.CreateArrowStream(context.Background(), cfg.TableName, cfg.ClientID, cfg.ClientSecret, schema, nil)
+	stream, err := sdk.CreateArrowStream(context.Background(), cfg.TableName, cfg.ClientID, cfg.ClientSecret, schema)
 	if err != nil {
 		return err
 	}

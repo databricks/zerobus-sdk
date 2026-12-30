@@ -442,7 +442,7 @@ func TestFlightCoreFailureRecoveryAndTerminalStatus(t *testing.T) {
 					t.Fatalf("Flush = %v, want %q non-retryable", err, want)
 				}
 				_ = s.Terminate()
-				unacked, err := s.GetUnackedIPC()
+				unacked, err := s.GetUnackedBatches()
 				if err != nil || len(unacked) != 1 {
 					t.Fatalf("unacked = %d, error = %v", len(unacked), err)
 				}
@@ -845,7 +845,7 @@ func TestFlightCoreReingestsUnackedDictionaryIPC(t *testing.T) {
 	if err := first.Terminate(); err != nil {
 		t.Fatal(err)
 	}
-	unacked, err := first.GetUnackedIPC()
+	unacked, err := first.GetUnackedBatches()
 	if err != nil || len(unacked) != 1 {
 		t.Fatalf("unacked = %d, error = %v", len(unacked), err)
 	}

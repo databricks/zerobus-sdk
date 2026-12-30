@@ -21,8 +21,9 @@ import (
 // Conn is a connection to the Zerobus service. A single Conn is safe for
 // concurrent use and may back many streams; callers must Close it when done.
 type Conn struct {
-	cc     *grpc.ClientConn
-	client zerobuspb.ZerobusClient
+	cc        *grpc.ClientConn
+	client    zerobuspb.ZerobusClient
+	closeHook func()
 }
 
 // Dial connects to the Zerobus gRPC service at endpoint.
@@ -46,7 +47,7 @@ func Dial(endpoint string, opts ...DialOption) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transport: dial %q: %w", endpoint, err)
 	}
-	return &Conn{cc: cc, client: zerobuspb.NewZerobusClient(cc)}, nil
+	return &Conn{cc: cc, client: zerobuspb.NewZerobusClient(cc), closeHook: cfg.closeHook}, nil
 }
 
 // Ready reports whether the underlying connection is up. It is false while the
@@ -57,6 +58,9 @@ func (c *Conn) Ready() bool {
 
 // Close releases the underlying connection. In-flight streams are terminated.
 func (c *Conn) Close() error {
+	if c.closeHook != nil {
+		c.closeHook()
+	}
 	if err := c.cc.Close(); err != nil {
 		return fmt.Errorf("transport: close: %w", err)
 	}
@@ -65,8 +69,9 @@ func (c *Conn) Close() error {
 
 // dialConfig is the resolved set of dial options.
 type dialConfig struct {
-	creds    credentials.TransportCredentials
-	grpcOpts []grpc.DialOption
+	creds     credentials.TransportCredentials
+	grpcOpts  []grpc.DialOption
+	closeHook func()
 }
 
 // A DialOption configures how Dial connects to the service.
@@ -83,4 +88,9 @@ func WithTLSConfig(tc *tls.Config) DialOption {
 // in-memory listener in tests.
 func WithGRPCDialOptions(opts ...grpc.DialOption) DialOption {
 	return func(cfg *dialConfig) { cfg.grpcOpts = append(cfg.grpcOpts, opts...) }
+}
+
+// WithCloseHookForTesting observes calls to Conn.Close in tests.
+func WithCloseHookForTesting(hook func()) DialOption {
+	return func(cfg *dialConfig) { cfg.closeHook = hook }
 }

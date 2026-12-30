@@ -27,7 +27,7 @@ const (
 	DefaultRecoveryResetAfter = 15 * time.Second
 	DefaultFlushTimeout       = 5 * time.Minute
 	DefaultLackOfAckTimeout   = 60 * time.Second
-	// DefaultMaxPayloadBytes leaves room below the 10 MiB service limit.
+	// DefaultMaxPayloadBytes is 10 MiB - 64 KiB.
 	DefaultMaxPayloadBytes = 10*1024*1024 - 64*1024
 	// DefaultMaxBufferedPayloadBytes bounds estimated encoded memory retained by
 	// queued and in-flight payloads.
