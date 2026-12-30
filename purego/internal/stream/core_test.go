@@ -3151,8 +3151,8 @@ func TestCoreStreamLogicalOffsetExhaustion(t *testing.T) {
 	if offset != math.MaxInt64 {
 		t.Fatalf("last offset = %d, want MaxInt64", offset)
 	}
-	if _, err := cs.Ingest(context.Background(), []byte(`{"overflow":true}`)); !errors.Is(err, ErrOffsetExhausted) {
-		t.Fatalf("post-exhaustion Ingest error = %v, want ErrOffsetExhausted", err)
+	if _, err := cs.Ingest(context.Background(), []byte(`{"overflow":true}`)); !errors.Is(err, ErrOffsetExhausted) || IsRetryable(err) {
+		t.Fatalf("post-exhaustion Ingest error = %v, want non-retryable ErrOffsetExhausted", err)
 	}
 	if got := cs.lastEnqueued.Load(); got != math.MaxInt64 {
 		t.Fatalf("lastEnqueued = %d, want MaxInt64", got)

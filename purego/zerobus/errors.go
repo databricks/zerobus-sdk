@@ -3,8 +3,26 @@ package zerobus
 import (
 	"errors"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
+
+// ErrClosed matches operations rejected because the stream or SDK was closed.
+var ErrClosed = sdkerrors.ErrClosed
+
+// ErrPayloadTooLarge matches a stream or unary request that exceeds a limit.
+var ErrPayloadTooLarge = stream.ErrPayloadTooLarge
+
+// ErrStreamStillActive matches a request for unacknowledged records on an
+// active stream.
+var ErrStreamStillActive = stream.ErrStreamStillActive
+
+// ErrOffsetExhausted matches an ingest after the logical offset space is full.
+var ErrOffsetExhausted = stream.ErrOffsetExhausted
+
+// ErrInvalidArgument matches input rejected by SDK validation. It does not
+// match a server gRPC InvalidArgument status.
+var ErrInvalidArgument = sdkerrors.ErrInvalidArgument
 
 // Error is the error type returned by SDK, Stream and UnaryClient operations.
 // It wraps the underlying cause and reports whether reconnecting or retrying
@@ -12,7 +30,9 @@ import (
 //
 // Not every error returned by the SDK is an *Error; wrapped standard-library
 // and context errors also flow through. Use errors.As to test for it, or the
-// package-level Retryable helper, which handles both cases:
+// package-level Retryable helper, which handles both cases. If the cause is a
+// server gRPC status, grpc-go's status.FromError and status.Code can read it
+// through the error chain.
 //
 //	if _, err := stream.IngestRecordOffset(rec); err != nil {
 //	    if zerobus.Retryable(err) {
@@ -45,6 +65,8 @@ func (e *Error) Unwrap() error { return e.cause }
 // stream) may succeed. A non-retryable error indicates a permanent condition —
 // invalid configuration, bad input, or a rejected credential — that a retry
 // cannot fix.
+//
+// Deprecated: use Retryable(err). It will be removed in v1.0.0.
 func (e *Error) Retryable() bool { return e.retryable }
 
 // wrapErr wraps a core/transport error as an *Error tagged with the operation

@@ -16,6 +16,7 @@ import (
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -152,7 +153,7 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "NewUnaryClient", cause: err, retryable: false}
+		return nil, &Error{Op: "NewUnaryClient", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	return s.newUnaryClient("NewUnaryClient", tableName, provider, opts)
 }
@@ -167,7 +168,7 @@ func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvi
 	if provider == nil {
 		return nil, &Error{
 			Op:        "NewUnaryClientWithProvider",
-			cause:     fmt.Errorf("headers provider is required"),
+			cause:     sdkerrors.Mark(fmt.Errorf("headers provider is required"), sdkerrors.ErrInvalidArgument),
 			retryable: false,
 		}
 	}
@@ -190,15 +191,15 @@ func (s *SDK) newUnaryClient(op, tableName string, provider HeadersProvider, opt
 	cfg := resolveUnaryConfig(opts)
 	tableName = strings.TrimSpace(tableName)
 	if tableName == "" {
-		return nil, &Error{Op: op, cause: fmt.Errorf("table name is required"), retryable: false}
+		return nil, &Error{Op: op, cause: sdkerrors.Mark(fmt.Errorf("table name is required"), sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	if err := auth.ValidateTableName(tableName); err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
+		return nil, &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	if !cfg.json {
 		return nil, &Error{
 			Op:        op,
-			cause:     fmt.Errorf("record format is required: pass WithUnaryJSON"),
+			cause:     sdkerrors.Mark(fmt.Errorf("record format is required: pass WithUnaryJSON"), sdkerrors.ErrInvalidArgument),
 			retryable: false,
 		}
 	}
@@ -216,7 +217,7 @@ func (s *SDK) unaryConnection() (*transport.Conn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, fmt.Errorf("SDK is closed")
+		return nil, errUnarySDKClosed
 	}
 	if s.unaryConn != nil {
 		return s.unaryConn, nil
@@ -297,8 +298,9 @@ func (c *UnaryClient) ingest(ctx context.Context, op string, records [][]byte) (
 // is not retryable.
 type unaryClosedError struct{}
 
-func (unaryClosedError) Error() string     { return "SDK is closed" }
-func (unaryClosedError) IsRetryable() bool { return false }
+func (unaryClosedError) Error() string        { return "SDK is closed" }
+func (unaryClosedError) IsRetryable() bool    { return false }
+func (unaryClosedError) Is(target error) bool { return target == sdkerrors.ErrClosed }
 
 var errUnarySDKClosed error = unaryClosedError{}
 
@@ -503,6 +505,14 @@ type ValidationError struct {
 	// not one JSON object for ValidationNotJSONObject.
 	bodyLen, limit int
 	problem        string
+}
+
+// Is reports whether the validation failure matches a public error value.
+func (e *ValidationError) Is(target error) bool {
+	if e.Kind == ValidationPayloadTooLarge {
+		return target == ErrPayloadTooLarge
+	}
+	return target == ErrInvalidArgument && (e.Kind == ValidationInvalidUTF8 || e.Kind == ValidationNotJSONObject)
 }
 
 // IsRetryable reports false: the same input fails the same check again.

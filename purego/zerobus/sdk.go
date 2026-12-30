@@ -23,6 +23,7 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/ucschema"
@@ -140,12 +141,12 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 	target, err := grpcTarget(zerobusEndpoint)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: err, retryable: false}
+		return nil, &Error{Op: "New", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 
 	ua, err := userAgent(cfg)
 	if err != nil {
-		return nil, &Error{Op: "New", cause: err, retryable: false}
+		return nil, &Error{Op: "New", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 
 	dialOpts := []transport.DialOption{
@@ -242,7 +243,7 @@ func (s *SDK) CreateStream(
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
+		return nil, &Error{Op: "CreateStream", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
 }
@@ -257,7 +258,7 @@ func (s *SDK) CreateStreamWithProvider(
 	if provider == nil {
 		return nil, &Error{
 			Op:        "CreateStreamWithProvider",
-			cause:     fmt.Errorf("headers provider is required"),
+			cause:     sdkerrors.Mark(fmt.Errorf("headers provider is required"), sdkerrors.ErrInvalidArgument),
 			retryable: false,
 		}
 	}
@@ -283,7 +284,7 @@ func (s *SDK) CreateStreamWithProvider(
 func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) {
 	const op = "RecreateStream"
 	if old == nil || old.core == nil {
-		return nil, &Error{Op: op, cause: fmt.Errorf("stream is required"), retryable: false}
+		return nil, &Error{Op: op, cause: sdkerrors.Mark(fmt.Errorf("stream is required"), sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	batches, err := old.core.GetUnackedBatches()
 	if err != nil {
@@ -316,7 +317,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 	if s.isClosed() {
 		return nil, &Error{
 			Op:        "FetchProtoDescriptorFromUC",
-			cause:     fmt.Errorf("SDK is closed"),
+			cause:     errUnarySDKClosed,
 			retryable: false,
 		}
 	}
@@ -371,7 +372,7 @@ func (s *SDK) createStreamConfigured(
 	sc streamConfig,
 ) (*Stream, error) {
 	if err := validateStreamArgs(tableName, sc); err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
+		return nil, &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 
 	params := stream.StreamParams{
@@ -425,7 +426,7 @@ func (s *SDK) createStreamConfigured(
 		s.mu.Unlock()
 		// Stop the stream created before Close won the race.
 		_ = st.terminate()
-		return nil, &Error{Op: op, cause: fmt.Errorf("SDK is closed"), retryable: false}
+		return nil, &Error{Op: op, cause: errUnarySDKClosed, retryable: false}
 	}
 	s.streams[st] = struct{}{}
 	s.mu.Unlock()
@@ -445,7 +446,7 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, false, fmt.Errorf("SDK is closed")
+		return nil, false, errUnarySDKClosed
 	}
 	if !s.connectionPerStream {
 		return s.conn, false, nil
@@ -474,13 +475,13 @@ func (s *SDK) fetchProtoDescriptor(
 ) ([]byte, error) {
 	tableName = strings.TrimSpace(tableName)
 	if tableName == "" {
-		return nil, fmt.Errorf("table name is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("table name is required"), sdkerrors.ErrInvalidArgument)
 	}
 	if strings.TrimSpace(clientID) == "" {
-		return nil, fmt.Errorf("clientID is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("clientID is required"), sdkerrors.ErrInvalidArgument)
 	}
 	if strings.TrimSpace(clientSecret) == "" {
-		return nil, fmt.Errorf("clientSecret is required")
+		return nil, sdkerrors.Mark(fmt.Errorf("clientSecret is required"), sdkerrors.ErrInvalidArgument)
 	}
 
 	fetcher, err := ucschema.New(ucschema.Config{

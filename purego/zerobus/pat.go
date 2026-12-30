@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 )
 
 // NewPersonalAccessTokenHeadersProvider returns a HeadersProvider that
@@ -23,7 +24,7 @@ import (
 func NewPersonalAccessTokenHeadersProvider(token string) (HeadersProvider, error) {
 	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
 	if err != nil {
-		return nil, &Error{Op: "NewPersonalAccessTokenHeadersProvider", cause: err, retryable: false}
+		return nil, &Error{Op: "NewPersonalAccessTokenHeadersProvider", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	return provider, nil
 }
@@ -55,7 +56,7 @@ func (s *SDK) CreateStreamWithPersonalAccessToken(
 	const op = "CreateStreamWithPersonalAccessToken"
 	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
 	if err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
+		return nil, &Error{Op: op, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	return s.createStream(ctx, op, tableName, provider, opts...)
 }
