@@ -20,6 +20,11 @@
   URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
   in the top-level README), then set the workspace URL to its base URL (without
   `/oidc/v1/token`).
+- The prebuilt libraries in `lib/` no longer carry LLVM bitcode sections (`.llvmbc`
+  and `.llvmcmd` on Linux and Windows, `__LLVM,__bitcode` and `__LLVM,__cmdline` on
+  macOS). Go 1.27.4 refuses to link an archive with them, so `go build` failed with
+  `disallowed LTO section ".llvmbc" in #cgo LDFLAGS`
+  ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
 - The JSON ingest calls now reject a record that contains a NUL byte with a
   non-retryable `ZerobusError`. Before, the record was cut at the NUL, only the part
   before it was sent, and the call reported success. This applies to `string`

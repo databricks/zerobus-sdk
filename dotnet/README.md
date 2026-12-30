@@ -1182,13 +1182,13 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control; maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; minimum 1 (0 fails stream creation with a non-retryable `ZerobusException`); maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455 on a 32-bit process (a larger value fails stream creation with a non-retryable `ZerobusException`, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory); on a 32-bit process a value above 4,294,967,295 throws `ArgumentOutOfRangeException` instead |
 | `Recovery` | `true` | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
-| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout; for `FlushAsync` it also covers the wait for earlier async calls |
 | `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
@@ -1198,8 +1198,10 @@ var options = StreamConfigurationOptions.Default with
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
 non-negative, except `CallbackMaxWaitTime` also accepts `Timeout.InfiniteTimeSpan`
 for no limit. Values are truncated to whole milliseconds. A positive value below
-one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
-time to wait. An operation that completes without waiting can still succeed.
+one millisecond becomes zero. `ServerLackOfAckTimeout` must be at least 1 ms:
+zero fails stream creation. For the other durations, zero gives creation,
+recovery, or flush no time to wait. An operation that completes without waiting
+can still succeed.
 The `*Ms` properties from v0.1, such as `RecoveryTimeoutMs`, still work as
 deprecated aliases until 2.0.0. To migrate, replace `RecoveryTimeoutMs = x`
 with `RecoveryTimeout = TimeSpan.FromMilliseconds(x)`, and likewise for the others.
@@ -1398,8 +1400,11 @@ replacement.Flush();
 ```
 
 Then resume at the `IngestBatch` or `IngestIpcBatch` call that threw: that batch was never
-queued, so `RecreateStream` does not replay it. After a failed `Flush()`, every batch is
-already queued, so resend none. Batches that reached the server before the failure can be
+queued, so `RecreateStream` does not replay it. For C Data, a `ZerobusException` from the native
+ingest (for example, a closed or failed stream) consumes the batch, which was not queued.
+Rebuild it from your source data and send it on the new stream after the replayed batches. See
+[Arrow C Data batch ingestion](#arrow-c-data-batch-ingestion-beta). After a failed `Flush()`, every
+batch is already queued, so resend none. Batches that reached the server before the failure can be
 written twice by the replay. A non-retryable error needs a fix to the input or the
 configuration first.
 
@@ -1417,11 +1422,11 @@ lock wait finish.
 - `ZerobusArrowStream` is thread-safe.
 - Personal access token auth (`StreamAuth.PersonalAccessToken`) is rejected for Arrow streams.
   Use OAuth, a headers provider or federated auth.
-- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`
-  or `IngestIpcBatchAsync` task has completed; a pending task may not be included. Await the
+- A flush is sure to include only ingest calls that have returned, or whose `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` task has completed; a pending task may not be included. Await the
   ingest tasks before you flush.
-- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync` or
-  `IngestIpcBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
+- `MaxInflightBatches` bounds admitted batches, not pending `IngestBatchAsync`,
+  `IngestIpcBatchAsync` or `IngestCDataBatchAsync` calls. Each pending call keeps its decoded batch in memory, so await
   each group of N ingest tasks, then flush. Offsets can be assigned in a different order than
   the calls.
 - `Dispose` waits for pending operations, closes the stream, then frees it. If the close fails,
@@ -1437,13 +1442,91 @@ lock wait finish.
 - Unlike JSON, protobuf and Avro streams, an Arrow ingest that starts during a close waits
   for it to finish.
 
+#### Arrow C Data batch ingestion (Beta)
+
+Ingest in a loop, then call `Flush()` once. `IngestCDataBatch` and `IngestCDataBatchAsync` pass a
+`RecordBatch` through Apache.Arrow's C Data exporter.
+
+```csharp
+for (var i = 0; i < 10; i++)
+{
+    using var batch = new RecordBatch.Builder() // Builds a batch that matches the stream schema.
+        .Append("id", false, col => col.Int64(b => b.AppendRange([1L, 2L])))
+        .Append("name", true, col => col.String(b => b.Append("a").Append("b")))
+        .Build();
+    stream.IngestCDataBatch(batch); // Queues the batch. Do not wait per batch.
+}
+stream.Flush(); // One flush for all queued batches.
+```
+
+Build the batch with Apache.Arrow builders, such as `RecordBatch.Builder` or `Int64Array.Builder`.
+They use the default native allocator, which the SDK requires. Every non-empty buffer must have
+exclusive ownership from that allocator. Do not use managed buffers (for example `new ArrowBuffer`
+over a `byte[]`), do not share a buffer between arrays or batches, and do not slice a buffer into
+another array. Before export, the SDK checks that the batch has rows and that its schema equals the
+stream schema (names, types, nullability, metadata), then the column types, lengths and every
+buffer's ownership and size. Column lengths must equal the batch length. Buffers and child arrays
+must cover each array's offset and length, including the last string or list offset. The first
+string or list offset must be between 0 and the last offset, and no offset may be less than the
+one before it. Each non-null dictionary key must be at least 0 and less than the dictionary length.
+String values must be valid UTF-8, and no string offset may point inside a character. A
+non-nullable field must have no nulls, except in a struct or fixed-size list child under a null
+parent row. These checks make one pass over each offsets, dictionary-key and UTF-8 value buffer,
+and over the validity bitmap of each non-nullable field, per batch. C Data currently rejects
+unions, list views and binary/string views. Use `IngestBatch` for those types. A batch that fails
+a check throws, and it stays usable. A pre-export
+`ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
+(`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
+key. If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
+rejects a mismatch after export, which consumes the batch. The ownership check reads
+Apache.Arrow internals tested with 18.x; if a version does not expose them, the call throws
+`NotSupportedException` without moving any buffers (or the async task reports it after a close
+wait), so use `IngestBatch` instead.
+
+When export starts, the call moves the buffers. The stream owns them until acknowledgment, recovery
+finalization, or stream disposal. Do not read or reuse the batch after export starts. You may
+dispose it after the call returns. For async ingest, wait until the task completes before disposing it,
+including when the task fails or is canceled. Buffer release can run on an SDK thread, not only on the
+thread that called ingest.
+
+C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
+
+- A `ZerobusException` from the native ingest (for example, a closed or failed stream) consumes
+  the batch, which was not queued. Rebuild it from your source data and send it on the new stream
+  after the replayed batches. `GetUnackedIpcBatches()` and replay omit this batch.
+- After an `OperationCanceledException`, treat the batch as consumed unless the token was already
+  canceled when you called. A cancel before export leaves the batch usable. A canceled async ingest
+  may or may not be queued, so resending it can write it twice and skipping it can lose it.
+- A batch rejected before export stays usable: an empty batch, a schema that differs from the
+  stream schema, a column type, length, ownership, size or layout (offsets, dictionary keys,
+  UTF-8, nulls in non-nullable fields) check (all `InvalidArgument`), or a recreate claim
+  (`InvalidState`). If the SDK cannot read the stream schema, it skips the schema check, and the
+  native ingest rejects a mismatch after export.
+- Any error after export starts consumes the batch, including an `InvalidArgument` from the native
+  import.
+
+For async ingest, await each task before calling `FlushAsync`. Cancellation after export starts stops
+the wait only. A canceled async ingest may or may not be queued, so resending it can write it twice
+and skipping it can lose it. The limits of `IngestIpcBatchAsync` apply: each pending call keeps its
+imported buffers while it waits for capacity, and `MaxInflightBatches` does not bound pending calls.
+Await each group of N ingest tasks, then flush.
+
+`RecreateStream` rejects a stream that imported C Data batches. For recovery, read
+`GetUnackedIpcBatches()` from the closed or failed stream before disposing it, then send each
+returned byte array to `IngestIpcBatch` on a new stream. Choose one manual replay path. Do not send
+both the IPC and `GetUnackedBatches()` results, or records can be duplicated.
+
+Dispose a stream that ingested C Data batches. Freeing it waits for native shutdown with no timeout,
+and a stream that is only garbage collected can block the finalizer thread for that wait.
+
 See [`examples/ArrowBatch`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ArrowBatch)
 for a runnable version.
 
 #### `ArrowStreamConfigurationOptions`
 
 A `null` field keeps the native default. Durations must be non-negative. They are truncated to
-whole milliseconds; a positive value below 1 ms becomes zero.
+whole milliseconds; a positive value below 1 ms becomes zero. `ServerLackOfAckTimeout` must be
+at least 1 ms: zero fails stream creation.
 
 | Property | Default | Description |
 | --- | --- | --- |
@@ -1453,7 +1536,7 @@ whole milliseconds; a positive value below 1 ms becomes zero.
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount, so each wait is 1–2× this value. A longer server or token endpoint delay replaces it |
 | `RecoveryRetries` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
 | `CreateRetries` | `null` | First-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast |
-| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout |
+| `ServerLackOfAckTimeout` | 60 seconds | Server acknowledgment timeout; must be at least 1 ms (a shorter one fails stream creation with a non-retryable `ZerobusException`) |
 | `FlushTimeout` | 5 minutes | Flush timeout |
 | `ConnectionTimeout` | 30 seconds | Connection timeout |
 | `StreamPausedMaxWaitTime` | `null` | Acknowledgment wait during server rotation; null uses the server grace period, zero skips the wait |

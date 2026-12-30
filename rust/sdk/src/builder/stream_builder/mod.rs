@@ -382,6 +382,8 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Set the timeout in milliseconds for server acknowledgement.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn server_lack_of_ack_timeout_ms(mut self, ms: u64) -> Self {
         self.core.server_lack_of_ack_timeout_ms = ms;
         self
@@ -399,12 +401,12 @@ impl<'a> StreamBuilder<'a> {
     /// receives `n / stream_count` capacity; any remainder is unused. The
     /// budget must be at least the number of sub-streams.
     ///
-    /// The maximum is 576,460,752,303,423,487 on 64-bit targets and lower on
-    /// 32-bit targets. A larger value fails with a non-retryable error when
-    /// the stream is built, and so does a value below the maximum whose memory
-    /// cannot be reserved: the landing zone reserves about 32 bytes per
-    /// in-flight request. On Linux, the OS can still kill the process later if
-    /// it overcommits memory.
+    /// The minimum is 1. The maximum is 576,460,752,303,423,487 on 64-bit
+    /// targets and lower on 32-bit targets. A value of 0 or above the maximum
+    /// fails with a non-retryable error when the stream is built, and so does
+    /// a value below the maximum whose memory cannot be reserved: the landing
+    /// zone reserves about 32 bytes per in-flight request. On Linux, the OS can
+    /// still kill the process later if it overcommits memory.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -417,7 +419,8 @@ impl<'a> StreamBuilder<'a> {
     /// Calls exceeding this limit fail fast with
     /// [`ZerobusError::InvalidArgument`] before any network I/O.
     ///
-    /// Defaults to slightly below the 10 MiB server limit.
+    /// Defaults to slightly below the 10 MiB server limit. Must be greater
+    /// than 0: `build()` and `validate()` reject 0.
     ///
     /// This setting applies to gRPC streams, including multiplexed streams.
     /// Arrow Flight streams (built with `build_arrow()`) do not read this value
@@ -580,9 +583,11 @@ impl<'a> StreamBuilder<'a> {
 
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are all set — useful
-    /// for fail-fast validation during startup or config parsing. This is a required-fields
-    /// check, not a guarantee that `build()` succeeds: the Avro writer schema is parsed in
+    /// Returns `Ok(())` if table name, authentication, and format are all set, and the
+    /// limits are in range (`server_lack_of_ack_timeout_ms` above 0; for gRPC streams
+    /// also `max_ingest_payload_bytes` above 0 and `max_inflight_requests` from 1 to the
+    /// maximum) — useful for fail-fast validation during startup or config parsing. This
+    /// is not a guarantee that `build()` succeeds: the Avro writer schema is parsed in
     /// `build()` (before any connection), so a malformed schema surfaces there, not here.
     ///
     /// # Examples
@@ -615,25 +620,24 @@ impl<'a> StreamBuilder<'a> {
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),
             ));
         }
+        #[cfg(feature = "arrow-flight")]
+        let grpc = !matches!(self.core.format, Some(FormatConfig::Arrow(_)));
+        #[cfg(not(feature = "arrow-flight"))]
+        let grpc = true;
+        // Arrow streams enforce no payload limit.
+        self.core.validate_limits(grpc)?;
         // gRPC streams reserve the landing zone from `max_inflight_requests`
-        // at build; reject a value above the maximum in validate(), before any
-        // setup work. Arrow streams use `max_inflight_batches` instead:
+        // at build; reject 0 or a value above the maximum in validate(), before
+        // any setup work. Arrow streams use `max_inflight_batches` instead:
         // `validate_arrow` rejects 0, and `build_arrow` and each stream check the
         // maximum (a mux checks each lane's share in its `validate`).
-        #[cfg(not(feature = "arrow-flight"))]
-        crate::stream_options::check_max_inflight_requests(
-            self.settings.max_inflight_requests as u64,
-        )?;
-        #[cfg(feature = "arrow-flight")]
-        if !matches!(self.core.format, Some(FormatConfig::Arrow(_))) {
+        if grpc {
             crate::stream_options::check_max_inflight_requests(
                 self.settings.max_inflight_requests as u64,
             )?;
         }
         #[cfg(feature = "arrow-flight")]
-        if self.stats_exporter.is_some()
-            && !matches!(self.core.format, Some(FormatConfig::Arrow(_)))
-        {
+        if self.stats_exporter.is_some() && grpc {
             return Err(ZerobusError::InvalidArgument(
                 "stats_exporter is only supported for Arrow Flight streams; use .arrow()".into(),
             ));
@@ -693,7 +697,8 @@ impl<'a> StreamBuilder<'a> {
     /// Build and open an Arrow Flight ingestion stream.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// if a non-Arrow format was selected (use `build()` instead), if
+    /// if a limit fails the [`validate`](Self::validate) checks, if a non-Arrow
+    /// format was selected (use `build()` instead), if
     /// [`ack_callback`](Self::ack_callback) or
     /// [`multiplexed_ack_callback`](Self::multiplexed_ack_callback) was
     /// configured (callbacks are unsupported for Arrow Flight streams), or, with

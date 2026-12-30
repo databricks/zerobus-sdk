@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -345,6 +346,27 @@ func (fo *fakeOpener) Open(_ context.Context, _ transport.StreamParams) (wireStr
 		wireStream: transport.NewFakeStreamForTesting(rpc),
 		serverID:   serverID,
 	}, nil
+}
+
+// paramsRecordingOpener fails every Open with err and records the
+// HeadersProvider each Open received.
+type paramsRecordingOpener struct {
+	mu        sync.Mutex
+	err       error
+	providers []transport.HeadersProvider
+}
+
+func (o *paramsRecordingOpener) Open(_ context.Context, p transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.providers = append(o.providers, p.HeadersProvider)
+	return nil, o.err
+}
+
+func (o *paramsRecordingOpener) openedProviders() []transport.HeadersProvider {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.providers)
 }
 
 type serverIDStream struct {

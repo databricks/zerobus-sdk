@@ -344,6 +344,19 @@ Recovery reconnects and replays only unacknowledged batch suffixes. After a fail
 `close()`, call `get_unacked_batches()` to inspect the retained work; the returned
 set can be empty when every record was already durable.
 
+With `arrow-flight`, the crate re-exports the Arrow crates it is built against:
+`databricks_zerobus_ingest_sdk::arrow_array` (array builders and `RecordBatch`),
+`arrow_schema` (`Schema`, `Field`, `DataType`) and `arrow_ipc`. For compression, use
+`ArrowCompression`; `arrow_ipc::CompressionType` is only for the deprecated
+`ipc_compression` setter and option field. The root `ArrowSchema`, `Field`, `DataType`, `TimeUnit` and
+`RecordBatch` are the same types as these module paths. Import Arrow types from these
+paths and you don't need an Arrow dependency of your own, so an SDK upgrade to a new
+Arrow major doesn't make you upgrade Arrow by hand, though a new major can still need
+code changes. The re-exports carry only the Arrow crates and features the SDK uses.
+Any Arrow crate you depend on yourself (`arrow`, `arrow-array`, `arrow-json`,
+`parquet`, ...) must use the SDK's Arrow major, or the compiler reports errors such as
+"expected `RecordBatch`, found `RecordBatch`".
+
 #### Telemetry *(Beta)*
 
 Arrow Flight streams do not support `ack_callback`, but you can register a
@@ -1360,9 +1373,9 @@ How a call behaves:
 
 - **All-or-nothing:** one invalid record rejects the whole batch.
 - **Validation:** every record must be exactly one JSON object. Otherwise the call fails with `InvalidArgument`, names the 0-based index of a bad record, and sends nothing. Field names and types are checked by the server.
-- **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. A larger batch fails with `InvalidArgument` before any network I/O.
+- **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. It must be at least 1. A larger batch fails with `InvalidArgument` before any network I/O.
 - **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection, or at least a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s; at the cap, with the default 2 s backoff, a retry waits 60 to 120 s). A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
-- **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch.
+- **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch. It must be at least 1.
 - **Errors:** a failed call returns `ZerobusError::UnaryIngestError` with the gRPC status. An attempt that timed out has `GrpcCode::DeadlineExceeded`. If getting the headers fails, the call returns the headers provider's error instead, such as `TokenFetchError`, after retrying it if it is retryable. A server that can't be reached, for example after a DNS, connection or TLS handshake failure, returns `UnaryIngestError` with `GrpcCode::Unavailable`, which is retried. TLS file content that the SDK can't use, such as a certificate that doesn't match the key during a rotation, or a proxy connector that can't be set up returns `ChannelCreationError`, which is retried. Settings the SDK can't use return `InvalidArgument`, are not retried and send nothing: a missing or unreadable TLS file, unusable TLS material passed as PEM data, or an unparsable proxy URL (on the first call), or a custom header with an invalid name or value. A table name or `authorization` value from the headers provider that isn't a valid HTTP header value returns `InvalidTableName` or `InvalidUCTokenError`, which is not retried.
 - **Records:** the same JSON record types as streams: `JsonValue`, `JsonString`, or `String`.
 
@@ -1410,13 +1423,13 @@ shared multiplexing is recommended there to reduce connection overhead.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built, and so does a value below the maximum whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory. |
+| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. Minimum 1: 0 fails with a non-retryable `InvalidArgument` when the stream is built. For a mux, this is divided evenly across sub-streams using integer division. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails with a non-retryable `InvalidArgument` when the stream is built, and so does a value below the maximum whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory. |
 | `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts. Reconnects after a lost stream always use it. The first open uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build()`, `recreate_stream()`, or `resume()` on a persistent stream). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
-| `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
+| `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms). Minimum 1: 0 fails with a non-retryable `InvalidArgument` when the stream is built. |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for flush operations (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Record serialization format (`Proto`, `Json`, or `Avro` with the `avro` feature); set by the stream builder |
 | `stream_paused_max_wait_time_ms` | `Option<u64>` | `None` | Max time to wait for outstanding acknowledgments after the server signals close (`None` = the full server duration, `Some(0)` = do not wait, `Some(x)` = the smaller of `x` and the server duration). A bounded request/response drain still runs after the ACK wait. |
@@ -1433,7 +1446,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
 | `recovery_retries` | `u32` | 4 | Maximum recovery attempts. Reconnects after a lost stream always use it. The first open (`build_arrow()`) uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build_arrow()` or `recreate_arrow_stream()`). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
-| `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
+| `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection. Minimum 1: 0 fails with a non-retryable `InvalidArgument` when the stream is built. |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for `flush()`, `wait_for_offset()`, and the explicit-close acknowledgment wait |
 | `connection_timeout_ms` | `u64` | 30,000 | Timeout for Flight connection establishment |
 | `compression` | `ArrowCompression` | `FallbackToLegacy` (uses `ipc_compression`) | Payload compression, set with `StreamBuilder::compression`: `IpcZstd`, `IpcLz4`, `GrpcZstd`, or `Uncompressed`. `GrpcZstd` compresses each whole gRPC request message, which is often smaller than IPC compression for wide or sparse schemas but can use more client CPU, especially on narrow, dense schemas. See the [Arrow example](examples/arrow/README.md#compression) |

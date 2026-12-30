@@ -458,6 +458,10 @@ typedef struct CArrowStreamConfigurationOptions {
    * and recovery is enabled. Default: 4.
    */
   uint32_t recovery_retries;
+  /**
+   * Must be greater than 0: 0 fails with a non-retryable
+   * `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
+   */
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
@@ -812,6 +816,9 @@ typedef struct CStreamConfigurationOptions {
    * Maximum number of requests that can be sending or pending
    * acknowledgement at any given time. Default 1,000,000.
    *
+   * Minimum 1: 0 fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`
+   * error before any connection is opened.
+   *
    * Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
    * targets: a larger value fails with a non-retryable error before any
    * connection is opened, and so does a value below the maximum whose
@@ -832,6 +839,10 @@ typedef struct CStreamConfigurationOptions {
    * unset and recovery is enabled. Default: 4.
    */
   uint32_t recovery_retries;
+  /**
+   * Must be greater than 0: 0 fails with a non-retryable
+   * `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
+   */
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
   /**
