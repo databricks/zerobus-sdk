@@ -724,6 +724,8 @@ A seed of 0 numbers the stream as nil does: no watermark, and the first record g
 
 A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
 
+An `AckCallback` in the options works on a persistent stream as on `ZerobusStream`, for create and resume. See [Ack callback](#ack-callback-beta).
+
 See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
 
 ## Usage Guide

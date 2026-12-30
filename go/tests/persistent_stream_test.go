@@ -2,7 +2,10 @@ package tests
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	zerobus "github.com/databricks/zerobus-sdk/go"
 )
@@ -439,5 +442,143 @@ func TestPersistentOffsetIDSeedSurvivesCrashBeforeFirstCommit(t *testing.T) {
 	offset, err := resumed.IngestRecordOffset(`{"id":1}`)
 	if err != nil || offset != 5 {
 		t.Fatalf("first ingest after resume: offset=%d err=%v; want 5", offset, err)
+	}
+}
+
+// TestPersistentStreamDeliversAcks verifies that a persistent stream created with
+// an AckCallback delivers each OnAck, in offset order.
+func TestPersistentStreamDeliversAcks(t *testing.T) {
+	env := newPersistentEnv(t)
+	cb := newAckChannelCallback()
+	opts := persistentJSONOpts()
+	opts.AckCallback = cb
+
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("create persistent stream: %v", err)
+	}
+	if _, err := stream.IngestRecordOffset(`{"id":1}`); err != nil {
+		t.Fatalf("single ingest: %v", err)
+	}
+	if _, err := stream.IngestRecordsOffset([]interface{}{`{"id":2}`, `{"id":3}`}); err != nil {
+		t.Fatalf("batch ingest: %v", err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	acks := receiveN(t, cb.acks, 2, "OnAck calls")
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	acks = append(acks, drain(cb.acks)...)
+	if want := []int64{0, 1}; len(acks) != len(want) || acks[0] != want[0] || acks[1] != want[1] {
+		t.Fatalf("OnAck offsets = %v, want %v", acks, want)
+	}
+}
+
+// TestPersistentCloseWhileCallbackBlocked: with an OnAck blocked past
+// CallbackMaxWaitTimeMs, Close returns, a second Close returns nil at once, and
+// no OnAck starts after Close returns.
+func TestPersistentCloseWhileCallbackBlocked(t *testing.T) {
+	env := newPersistentEnv(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCallback()
+	var closeReturned atomic.Bool
+	var lateCalls atomic.Int32
+	var first atomic.Bool
+	cb := &nowaitLoopCallback{onAck: func(int64) {
+		if closeReturned.Load() {
+			lateCalls.Add(1)
+		}
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}}
+	opts := persistentJSONOpts()
+	opts.AckCallback = cb
+	wait := uint64(200)
+	opts.CallbackMaxWaitTimeMs = &wait
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("create persistent stream: %v", err)
+	}
+	if _, err := stream.IngestRecordOffset(`{"id":1}`); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the OnAck did not start")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- stream.Close() }()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return while the OnAck was blocked past its budget")
+	}
+	closeReturned.Store(true)
+	if err := stream.Close(); err != nil {
+		t.Fatalf("second Close = %v, want nil", err)
+	}
+	releaseCallback()
+	time.Sleep(300 * time.Millisecond)
+	if n := lateCalls.Load(); n != 0 {
+		t.Fatalf("%d OnAck calls started after Close returned", n)
+	}
+}
+
+// TestPersistentResumeDeliversAcks verifies that a persistent stream resumed with
+// an AckCallback delivers OnAck for the records it ingests after the resume.
+func TestPersistentResumeDeliversAcks(t *testing.T) {
+	env := newPersistentEnv(t)
+	opts := persistentJSONOpts()
+	first := createPersistent(t, env, opts)
+	id := first.StreamID()
+	if _, err := first.IngestRecordOffset(`{"id":1}`); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if err := first.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	cb := newAckChannelCallback()
+	opts = persistentJSONOpts()
+	opts.AckCallback = cb
+	resumed, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+		persistentTableProps(), id, &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	watermark, ok := resumed.ResumeWatermark()
+	if !ok {
+		t.Fatal("resumed stream has no watermark")
+	}
+	offset, err := resumed.IngestRecordOffset(`{"id":2}`)
+	if err != nil || offset != watermark+1 {
+		t.Fatalf("resumed ingest: offset=%d err=%v; want %d", offset, err, watermark+1)
+	}
+	if err := resumed.Flush(); err != nil {
+		t.Fatalf("flush resumed: %v", err)
+	}
+	acks := receiveN(t, cb.acks, 1, "OnAck calls")
+	if err := resumed.Close(); err != nil {
+		t.Fatalf("close resumed: %v", err)
+	}
+	acks = append(acks, drain(cb.acks)...)
+	if len(acks) != 1 || acks[0] != offset {
+		t.Fatalf("OnAck offsets = %v, want [%d]", acks, offset)
 	}
 }
