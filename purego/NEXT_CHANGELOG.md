@@ -17,6 +17,12 @@
   deadline errors are not retryable
   ([#1215](https://github.com/databricks/zerobus-sdk/issues/1215)).
 
+- `Flush`, `WaitForOffset` and `Close` no longer fail with a timeout or context error
+  when the records they wait for are already acknowledged. Before, an ack that reached
+  the target just as `WithFlushTimeout` or the caller's context ran out could still fail
+  the wait, so an application that replays after a failed `Flush` wrote those records
+  twice.
+
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
