@@ -3543,8 +3543,10 @@ mod multiplexed_tests {
         assert!(first_ok && second_ok);
         assert_eq!(MessageId::from_raw(first_id).sub_offset(), 1);
         assert_eq!(MessageId::from_raw(second_id).sub_offset(), 2);
-        // The close may start before flush acquires its read guard.
-        let _ = flush_rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        // The flush takes its lane tickets before return. Close waits for its read guard.
+        assert!(flush_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("ordered flush callback"));
         assert!(close_rx.recv_timeout(Duration::from_secs(120)).unwrap());
         zerobus_multiplexed_stream_free(mux);
         crate::zerobus_sdk_free(sdk);
