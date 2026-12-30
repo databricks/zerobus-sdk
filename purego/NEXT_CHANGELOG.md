@@ -4,8 +4,14 @@
 
 ### New Features and Improvements
 
+- Add CA certificate and mutual-TLS client certificate options for PEM bytes or
+  files. The options configure gRPC and SDK-managed HTTP requests, and file
+  contents are read again for later TLS connections.
+
 ### Bug Fixes
 
+- Send custom gRPC metadata keys ending in `-bin` as binary metadata. The SDK
+  preserves their raw bytes instead of applying the printable-ASCII check.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had

@@ -73,6 +73,40 @@ connection that was up at that moment makes the stream dial a new one.
 Unacknowledged records are resent in order either way, so ordering within the
 stream is unchanged.
 
+## TLS
+
+The SDK trusts the system root certificates by default. Add a CA certificate
+for a private server with `WithCACertificatePEM` or `WithCACertificateFile`.
+These options keep system roots and add the supplied CA. For mutual TLS, also
+set the client certificate and key with `WithClientCertificatePEM` or
+`WithClientCertificateFiles`:
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithCACertificateFile("/etc/zerobus/ca.pem"),
+    zerobus.WithClientCertificateFiles(
+        "/etc/zerobus/client.crt",
+        "/etc/zerobus/client.key",
+    ),
+)
+```
+
+PEM options are checked by `New`. A bad certificate, unreadable file, or
+certificate/key mismatch returns a non-retryable error. The SDK reads file
+options for each new TLS connection. It uses the latest contents for later
+connections, including new gRPC connections and SDK-managed HTTP connections.
+An existing connection keeps the TLS session that it already opened. Replace a
+client certificate and key as one pair, such as by switching a symlink after
+writing both files.
+
+The CA and client-certificate helpers apply to both gRPC and the HTTP client
+that the SDK creates for OAuth and Unity Catalog schema requests. A client passed
+to `WithHTTPClient` keeps its own TLS settings; the SDK does not modify it.
+`WithTLSConfig` remains a gRPC-only override. If you use it with TLS helpers,
+the last call between `WithTLSConfig` and a helper wins. A later
+`WithTLSConfig` clears earlier helpers. A helper after `WithTLSConfig` replaces
+that config; later helper calls compose with it.
+
 ## Producer id
 
 To send a producer id, the name of the application or component that writes
@@ -107,6 +141,15 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 ```
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
+A metadata key that ends in `-bin` carries raw bytes in its string value. The SDK
+passes those bytes to gRPC, which encodes them for the wire. Values for other
+metadata keys must use printable ASCII.
+
+```go
+headers := zerobus.NewStaticHeadersProvider(map[string]string{
+    "x-trace-bin": string([]byte{0x00, 0xff, 0x01}),
+})
+```
 
 For every `HeadersProvider`, on streams and unary calls, give the value of a key
 that ends in `-bin` (in any case) as standard base64, padded or unpadded, with no
