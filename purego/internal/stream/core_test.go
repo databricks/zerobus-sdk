@@ -3726,7 +3726,9 @@ func TestCoreStreamCountersTrackRecordsAndAcks(t *testing.T) {
 	}
 }
 
-func TestCoreStreamCountersCountReconnectsNotRoutineEOF(t *testing.T) {
+// A bare server EOF — a close without a close signal — is recorded as the
+// last error, as a retryable server close.
+func TestCoreStreamCountersRecordBareServerEOF(t *testing.T) {
 	first, second := newFakeRPC(), newFakeRPC()
 	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(first, second), nil)
 	defer cs.Close()
@@ -3738,16 +3740,32 @@ func TestCoreStreamCountersCountReconnectsNotRoutineEOF(t *testing.T) {
 	}
 	first.close()
 	waitCondition(t, func() bool { return cs.Counters().Reconnects == 1 }, time.Second)
-	// A bare server EOF carries no close signal, so like the Rust core it is
-	// recorded as the last error, as a retryable server close.
 	got := cs.Counters().LastError
 	if got == nil || !errors.Is(got, errServerClosedStream) {
 		t.Fatalf("LastError after a bare server EOF = %v, want the server-closed error", got)
 	}
 }
 
+// A server pause — a close signal, then EOF — is routine, so it is not
+// recorded: LastError stays nil while Reconnects advances.
+func TestCoreStreamCountersSkipServerPause(t *testing.T) {
+	first, second := newFakeRPC(), newFakeRPC()
+	cfg := testConfig()
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(first, second), nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first.closeSignalWithDuration(time.Hour)
+	waitCondition(t, func() bool { return cs.Counters().Reconnects == 1 }, time.Second)
+	if got := cs.Counters().LastError; got != nil {
+		t.Fatalf("LastError after a server pause = %v, want nil", got)
+	}
+}
+
 // A failed open that a later attempt fixes is not recorded: Stats().LastError
-// stays nil, like the Rust core. The terminal path still records its cause.
+// stays nil. The terminal path still records its cause.
 func TestCoreStreamCountersSkipRecoveredOpenFailure(t *testing.T) {
 	rpc := newFakeRPC()
 	opener := &failFirstOpen{fakeOpener: newFakeOpener(rpc)}

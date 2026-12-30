@@ -440,9 +440,9 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 
 ## Stream stats
 
-`Stream.Stats()` returns a `StreamStats` snapshot. It does not wait for I/O
-or teardown, and does not consume records; it holds a short internal lock
-briefly. Use it to watch progress and recovery:
+`Stream.Stats()` returns a `StreamStats` snapshot. It takes no lock that
+ingest or acknowledgment holds, does not wait for I/O or teardown, and does
+not consume records. Use it to watch progress and recovery:
 
 ```go
 s := stream.Stats()

@@ -83,8 +83,11 @@ func main() {
 		return
 	}
 	stats := stream.Stats()
-	log.Printf("Stream stats: %d records in flight, %d reconnects, last acked offset: %d",
-		stats.RecordsInFlight, stats.Reconnects, *stats.LastAckedOffset)
+	log.Printf("Stream stats: %d records in flight, %d reconnects",
+		stats.RecordsInFlight, stats.Reconnects)
+	if stats.LastAckedOffset != nil {
+		log.Printf("Last acked offset: %d", *stats.LastAckedOffset)
+	}
 	if err := stream.Close(); err != nil {
 		log.Fatalf("close: %v", err)
 	}

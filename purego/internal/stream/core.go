@@ -349,10 +349,9 @@ type CoreStream[Req, Resp any] struct {
 	opens atomic.Uint64
 	// lastErr is the most recent error recorded for Stats. Only the supervisor
 	// writes it, on failure paths; Stats reads it under statsMu.
-	statsMu       sync.Mutex
-	lastErr       error
-	lastErrAt     time.Time
-	lastErrSealed bool
+	statsMu   sync.Mutex
+	lastErr   error
+	lastErrAt time.Time
 
 	// done is closed when the supervisor exits (terminal state).
 	done chan struct{}
@@ -419,23 +418,19 @@ func nonNegative(v int64) uint64 {
 	return uint64(v)
 }
 
-// recordError stores err as the last error for Stats. Once a terminal error is
-// stored, later records are ignored. Routine server pauses are not recorded;
-// a server close without a close signal is; a failed open is not, while a
-// later attempt can still fix it. Every other failure is recorded, recovered
-// or terminal.
-func (cs *CoreStream[Req, Resp]) recordError(err error, terminal bool) {
+// recordError stores err as the last error for Stats. Routine server pauses
+// are not recorded; a server close without a close signal is; a failed open is
+// not, while a later attempt can still fix it. Every other failure is
+// recorded, recovered or terminal. The supervisor calls this once per failure
+// on its own goroutine, with the terminal cause last.
+func (cs *CoreStream[Req, Resp]) recordError(err error) {
 	if err == nil {
 		return
 	}
 	cs.statsMu.Lock()
 	defer cs.statsMu.Unlock()
-	if cs.lastErrSealed {
-		return
-	}
 	cs.lastErr = err
 	cs.lastErrAt = time.Now()
-	cs.lastErrSealed = terminal
 }
 
 // newClientStreamID mints the client-side stream identifier sent at handshake.

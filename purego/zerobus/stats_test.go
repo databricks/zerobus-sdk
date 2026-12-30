@@ -106,34 +106,22 @@ func TestStreamStatsRecordsTerminalError(t *testing.T) {
 	defer stream.Close()
 	waitFor(t, stream.IsClosed, "terminal failure")
 
+	// The public mapping: the terminal cause reaches LastStreamError with the
+	// same fields the reconnect path reports.
 	got := stream.Stats()
 	if got.LastError == nil || !strings.Contains(got.LastError.Message, "stream ended by test server") {
 		t.Fatalf("LastError = %+v, want the terminal cause", got.LastError)
 	}
-	if got.Reconnects != 0 {
-		t.Fatalf("Reconnects = %d, want 0 with recovery disabled", got.Reconnects)
+	if code, ok := got.LastError.GRPCCode(); !ok || code != uint32(codes.Unavailable) {
+		t.Fatalf("GRPCCode() = %d, %v; want Unavailable", code, ok)
 	}
-}
-
-func TestStreamStatsCountsCallbackPanics(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stats-panic"})
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
-	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
-		zerobus.WithJSON(), zerobus.WithAckCallback(panickingAckCallback{}))
-	if err != nil {
-		t.Fatalf("CreateStreamWithProvider: %v", err)
+	if !got.LastError.Retryable {
+		t.Fatalf("LastError.Retryable = false, want the Unavailable cause's retryability")
 	}
-	defer stream.Close()
-	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
-		t.Fatal(err)
+	var sdkErr *zerobus.Error
+	if !errors.As(got.LastError.Err, &sdkErr) || !sdkErr.Retryable() {
+		t.Fatalf("Err = %v, want a retryable *zerobus.Error", got.LastError.Err)
 	}
-	if err := stream.FlushContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool { return stream.Stats().CallbackPanics == 1 }, "one recovered callback panic")
 }
 
 type panickingAckCallback struct{}

@@ -24,8 +24,12 @@ func RetryDelay(base time.Duration, err error) time.Duration {
 // gives zero.
 func retryDelay(base time.Duration, err error) time.Duration {
 	floor := base
-	if server, ok := backoffRetryDelay(err); ok && server > floor {
-		floor = server
+	// ResourceExhausted is the only code whose hint the SDK applies to its own
+	// wait.
+	if st, ok := status.FromError(err); ok && st.Code() == codes.ResourceExhausted {
+		if server, ok := retryInfoDelay(st); ok && server > floor {
+			floor = server
+		}
 	}
 	if floor <= 0 {
 		return 0
@@ -57,17 +61,6 @@ func StatusCode(err error) (uint32, bool) {
 		return 0, false
 	}
 	return uint32(st.Code()), true
-}
-
-// backoffRetryDelay returns the RetryInfo delay for a ResourceExhausted
-// status, the only code whose hint the SDK applies to its own wait. It reports
-// false otherwise.
-func backoffRetryDelay(err error) (time.Duration, bool) {
-	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.ResourceExhausted {
-		return 0, false
-	}
-	return retryInfoDelay(st)
 }
 
 // retryInfoDelay returns the delay in the first google.rpc.RetryInfo detail of

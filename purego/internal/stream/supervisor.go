@@ -193,6 +193,7 @@ superviseLoop:
 		// Pauses do not consume the retry budget.
 		var ps pauseSignal
 		if errors.As(runErr, &ps) {
+			// A server pause is routine, so it is not recorded for Stats.
 			cs.cfg.Logger.InfoContext(lifecycleCtx, "server requested stream reconnect",
 				"table", cs.params.TableName, "stream_id", cs.clientID)
 			// With an explicit create budget, failed first opens must not count
@@ -228,20 +229,20 @@ superviseLoop:
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
 			// after a clean end of stream, this waits the retry delay first.
-			// The close carries no close signal, so like the Rust core it is
-			// recorded for Stats; a rotation (close signal, then EOF) is the
-			// pause path above and stays unrecorded.
+			// The close carries no close signal, so it is recorded for Stats;
+			// a rotation (close signal, then EOF) is the pause path above and
+			// stays unrecorded.
 			runErr = errServerClosedStream
 		}
 
 		var openErr *openFailure
 		isOpenFailure := errors.As(runErr, &openErr)
-		// A failed open is not recorded while a later attempt can still fix it,
-		// matching the Rust core: Stats().LastError keeps the stream's real
-		// failure instead of a rejection the next open recovers from. The
-		// terminal path below still records the final cause.
+		// A failed open is not recorded while a later attempt can still fix it:
+		// Stats().LastError keeps the stream's real failure instead of a
+		// rejection the next open recovers from. The terminal path below still
+		// records the final cause.
 		if !isOpenFailure {
-			cs.recordError(runErr, false)
+			cs.recordError(runErr)
 		}
 		// The one-shot credential refresh belongs to the first open: it is
 		// available only while a first-open retry remains, under the same
@@ -294,7 +295,7 @@ superviseLoop:
 			"reason", logReason(err), "retryable", isRetryable(err))
 	}
 	cs.signalReady(err)
-	cs.recordError(err, true)
+	cs.recordError(err)
 	cs.wm.fail(err)
 	cs.setTerminalErr(err)
 

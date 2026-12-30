@@ -51,7 +51,8 @@ type LastStreamError struct {
 
 // GRPCCode returns the numeric gRPC status code, the value of a
 // google.golang.org/grpc/codes.Code, and reports false when the error carries
-// no gRPC status.
+// no gRPC status. A clean server close (a close without a close signal)
+// carries no gRPC status, so GRPCCode reports false for it.
 func (e *LastStreamError) GRPCCode() (uint32, bool) {
 	return e.grpcCode, e.hasGRPCCode
 }
@@ -65,9 +66,10 @@ func (e *LastStreamError) RetryDelay() (time.Duration, bool) {
 	return e.retryDelay, e.hasRetryDelay
 }
 
-// Stats returns a snapshot of the stream's counters. It reads atomic counters
-// and does not wait for the stream's goroutines, so it is cheap to call from a
-// monitoring loop. It is safe to call after the stream is closed.
+// Stats returns a snapshot of the stream's counters. It takes no lock that
+// ingest or acknowledgment holds, and does not wait for the stream's
+// goroutines, so it is cheap to call from a monitoring loop. It is safe to
+// call after the stream is closed.
 func (s *Stream) Stats() StreamStats {
 	c := s.core.Counters()
 	st := StreamStats{
