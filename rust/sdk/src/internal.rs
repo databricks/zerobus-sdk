@@ -295,8 +295,9 @@ where
 }
 
 /// Queues a batch from [`prepare_grpc_record`] or [`prepare_grpc_records`].
-/// Returns `None` for an empty batch, like `ingest_records_offset`. It still
-/// reserves capacity and fails if the stream closed after the prepare.
+/// Returns `None` for an empty batch, like `ingest_records_offset`, without reserving
+/// capacity or checking the stream. A non-empty batch reserves capacity and fails if
+/// the stream closed after the prepare.
 #[doc(hidden)]
 pub async fn enqueue_prepared_grpc_batch(
     stream: &crate::ZerobusStream,

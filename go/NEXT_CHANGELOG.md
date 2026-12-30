@@ -16,9 +16,10 @@
   Before, the call returned `nil` and the background task dropped the records with
   no error, so they were lost and `Flush()` still succeeded
   ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)).
-  Migration: check the error of the nowait calls. For a size error, split the batch
-  and send the parts again; don't resend only the records from the index the error
-  names.
+  Migration: check the error of the nowait calls. For a size error from
+  `IngestRecordsNowait`, split the batch and send the parts again; don't resend only
+  the records from the index the error names. A single record over the limit can't
+  be sent.
 - The prebuilt libraries in `lib/` no longer carry LLVM bitcode sections (`.llvmbc`
   and `.llvmcmd` on Linux and Windows, `__LLVM,__bitcode` and `__LLVM,__cmdline` on
   macOS). Go 1.27.4 refuses to link an archive with them, so `go build` failed with

@@ -2415,13 +2415,13 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
 /**
  * Ingest a batch of protobuf records without waiting (fire-and-forget).
  *
- * Checks the batch at the call, as `zerobus_stream_ingest_proto_records` does,
- * then spawns a background task to queue it and returns. The result reports the
- * argument checks, records that do not match the stream's record type, and a
- * batch over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`;
- * nothing is queued). On a closed or failed stream it reports the same error as
- * the blocking ingest. Errors after that are dropped. Copies all record data before it returns, so the
- * caller's memory is safe to release immediately after this function returns.
+ * Checks the batch at the call, as `zerobus_stream_ingest_proto_records` does, then spawns a
+ * background task to queue it and returns. The result reports the argument checks, records that do
+ * not match the stream's record type, and a batch over the payload limit (non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued). On a closed or failed stream it reports
+ * the same error as the blocking ingest. Errors after that are dropped. Copies all record data
+ * before it returns, so the caller's memory is safe to release immediately after this function
+ * returns.
  *
  * # Safety
  * Keep the handle valid until this call returns. The task retains its own
@@ -2436,13 +2436,12 @@ void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
 /**
  * Ingest a batch of JSON records without waiting (fire-and-forget).
  *
- * Checks the batch at the call, as `zerobus_stream_ingest_json_records` does,
- * then spawns a background task to queue it and returns. The result reports the
- * argument checks, records that do not match the stream's record type, and a
- * batch over the payload limit (non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`;
- * nothing is queued). On a closed or failed stream it reports the same error as
- * the blocking ingest. Errors after that are dropped. Copies all strings before it returns, so the caller's
- * memory is safe to release immediately after this function returns.
+ * Checks the batch at the call, as `zerobus_stream_ingest_json_records` does, then spawns a
+ * background task to queue it and returns. The result reports the argument checks, records that do
+ * not match the stream's record type, and a batch over the payload limit (non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; nothing is queued). On a closed or failed stream it reports
+ * the same error as the blocking ingest. Errors after that are dropped. Copies all strings before
+ * it returns, so the caller's memory is safe to release immediately after this function returns.
  *
  * # Safety
  * Keep the handle valid until this call returns. The task retains its own

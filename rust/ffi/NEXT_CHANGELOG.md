@@ -347,9 +347,10 @@
   error ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)). The record
   encoding and size check now run on the calling thread, as in the blocking ingest.
   `zerobus.h` doc text only; no ABI change.
-  Migration: check `CResult.success` after a `_nowait` call. For a size error, split
-  the batch and send the parts again; don't resend only the records from the index
-  the error names.
+  Migration: check `CResult.success` after a `_nowait` call. For a size error from a
+  `_records_nowait` call, split the batch and send the parts again; don't resend only
+  the records from the index the error names. A single record over the limit can't
+  be sent.
 - A stream create with `max_inflight_requests` or `server_lack_of_ack_timeout_ms`
   set to 0 now fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT` error
   that names the field ([#1514](https://github.com/databricks/zerobus-sdk/issues/1514),

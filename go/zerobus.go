@@ -692,8 +692,9 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 // stream's record type, or a record over the payload limit (10,420,224 bytes). On a
 // closed or failed stream it returns the same error as IngestRecordOffset().
 //
-// If the stream closes after this call returns and before the background task
-// queues the record, the record is dropped and nothing reports it.
+// The call checks the stream once. If the stream fails or Close() runs after that
+// check and before the background task queues the record, the call still returns
+// nil, the record is dropped, and nothing reports it.
 //
 // Example:
 //
@@ -746,8 +747,9 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 // index on. On a closed or failed stream it returns the same error as
 // IngestRecordsOffset().
 //
-// If the stream closes after this call returns and before the background task
-// queues the batch, the batch is dropped and nothing reports it.
+// The call checks the stream once. If the stream fails or Close() runs after that
+// check and before the background task queues the batch, the call still returns
+// nil, the batch is dropped, and nothing reports it.
 //
 // Example:
 //
