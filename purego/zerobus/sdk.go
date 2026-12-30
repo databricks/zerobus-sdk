@@ -40,7 +40,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // unary call. Implement it to plug in custom authentication with
 // CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
 // path (CreateStream, NewUnaryClient) provides one for you.
-// A user-agent value returned by a HeadersProvider is not sent.
+// A user-agent value returned by a HeadersProvider is not sent. Values for
+// keys ending in -bin (in any case) must use standard base64, padded or
+// unpadded, with no surrounding spaces. The SDK decodes them before sending.
+// Invalid base64 fails without retry.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
@@ -282,6 +285,10 @@ func (s *SDK) Close() error {
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
 // By default it returns quickly and first-open runs in the background.
 // Use WithWaitForReady to block until first-open succeeds or fails.
+//
+// It returns a non-retryable *Error before it connects if tableName is not
+// catalog.schema.table (unquoted, three non-empty parts; no part can contain a
+// dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -302,6 +309,10 @@ func (s *SDK) CreateStream(
 }
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
+//
+// It returns a non-retryable *Error before it connects if provider is nil,
+// tableName is not catalog.schema.table (unquoted, three non-empty parts; no
+// part can contain a dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
@@ -383,6 +394,7 @@ func (s *SDK) createStreamConfigured(
 	provider HeadersProvider,
 	sc streamConfig,
 ) (*Stream, error) {
+	tableName = strings.TrimSpace(tableName)
 	if err := validateStreamArgs(tableName, sc); err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
@@ -467,13 +479,26 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	return conn, true, err
 }
 
-// validateStreamArgs fails fast on invalid stream arguments.
+// validateStreamArgs fails fast on invalid stream arguments. tableName must
+// already be trimmed.
 func validateStreamArgs(tableName string, sc streamConfig) error {
-	if strings.TrimSpace(tableName) == "" {
+	if tableName == "" {
 		return fmt.Errorf("table name is required")
 	}
-	if sc.recordType == zerobuspb.RecordType_PROTO && len(sc.descriptor) == 0 {
-		return fmt.Errorf("WithProto requires a non-empty descriptor proto")
+	// Token minting checks the same rule, but only after the open started, where a
+	// failure is retried; a name that can never work fails here instead.
+	if err := auth.ValidateTableName(tableName); err != nil {
+		return err
+	}
+	if sc.recordType == zerobuspb.RecordType_PROTO {
+		if len(sc.descriptor) == 0 {
+			return fmt.Errorf("WithProto requires a non-empty descriptor proto")
+		}
+		// Bytes the server cannot read as a DescriptorProto would only fail after the
+		// SDK connected.
+		if err := proto.Unmarshal(sc.descriptor, &descriptorpb.DescriptorProto{}); err != nil {
+			return fmt.Errorf("WithProto descriptor is not a valid DescriptorProto: %w", err)
+		}
 	}
 	return nil
 }

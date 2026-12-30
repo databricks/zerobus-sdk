@@ -15,6 +15,19 @@
   attempt, keeps the connection, so the retry reuses it or continues the dial.
 - OAuth streams and OAuth unary clients now derive the workspace ID from the
   host in a `dns:///` Zerobus endpoint.
+- A late auth rejection of an OAuth stream no longer drops a newer token that another
+  stream or unary client of the same SDK already fetched. The rejected attempt now
+  invalidates only the token it sent, so the next attempt reuses the newer token instead
+  of fetching another one ([#1332](https://github.com/databricks/zerobus-sdk/issues/1332)).
+- Stream creation rejects a table name that is not `catalog.schema.table` with a
+  non-retryable error before it connects, with any headers provider. Before, an OAuth
+  stream failed only when it minted a token, and the error was retryable, so stream
+  creation retried until its retries ran out
+  ([#1331](https://github.com/databricks/zerobus-sdk/issues/1331)).
+- Stream creation with `WithProto` rejects descriptor bytes that do not parse as a
+  `DescriptorProto` with a non-retryable error before it connects. Before, the SDK sent
+  them to the server, and the error came from the server or from the first JSON ingest
+  ([#1281](https://github.com/databricks/zerobus-sdk/issues/1281)).
 
 ### Documentation
 
@@ -42,6 +55,14 @@
   grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds, so data without an
   acknowledgment for that long closes the connection.
   Migration: allow this ping interval and timeout on the gRPC server.
+- A `HeadersProvider` value for a `-bin` key is now decoded from standard base64 (padded
+  or unpadded) before it is sent, so the server gets the original bytes. Before, the
+  base64 text itself was sent as the binary value. A value that is not valid base64 fails
+  stream creation, a stream reconnect, or the unary call with a non-retryable error
+  ([#1299](https://github.com/databricks/zerobus-sdk/issues/1299)). Migration:
+  base64-encode the value your provider returned to send the same bytes as before.
+  Trim surrounding spaces from it first: before, the SDK trimmed them from `-bin` values
+  too.
 
 ### Deprecations
 

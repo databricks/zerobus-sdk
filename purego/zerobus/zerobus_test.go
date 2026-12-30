@@ -731,6 +731,9 @@ type echoServer struct {
 	rejectCode codes.Code
 	// createCount counts create-stream requests received, including rejected ones.
 	createCount atomic.Int64
+	// createHook, when set, runs for create-stream request N after its
+	// authorization is recorded; a non-nil result fails that open.
+	createHook func(n int64) error
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -756,6 +759,11 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	}
 	if s.openErr != nil {
 		return s.openErr
+	}
+	if s.createHook != nil {
+		if err := s.createHook(createNumber); err != nil {
+			return err
+		}
 	}
 	if s.rejectCode != codes.OK {
 		return status.Error(s.rejectCode, "credentials rejected")
@@ -1683,24 +1691,125 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 	}
 }
 
+// A late rejection of a token that another stream already replaced must not
+// drop the newer cached token.
+func TestCreateStreamLateAuthRejectionKeepsNewerToken(t *testing.T) {
+	uc, mints := newTokenEndpoint(t, http.StatusOK, 3600)
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCreate := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseCreate)
+	rejected := status.Error(codes.Unauthenticated, "credentials rejected")
+	// Create 1 (the older stream) is held, then rejected. Create 2 (the newer
+	// stream) is rejected, its retry (create 3) opens, and the older stream's
+	// retry (create 4) opens.
+	srv := &echoServer{
+		streamID:       "stream-late-rejection",
+		authorizations: make(chan []string, 8),
+		createHook: func(n int64) error {
+			switch n {
+			case 1:
+				close(arrived)
+				<-release
+				return rejected
+			case 2:
+				return rejected
+			}
+			return nil
+		},
+	}
+	sdk := zerobus.NewWithConn(dialEcho(t, srv), "https://ws.zerobus.databricks.com", uc.URL)
+	t.Cleanup(func() { _ = sdk.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	create := func() (*zerobus.Stream, error) {
+		return sdk.CreateStream(ctx, "main.sales.orders", "client-id", "client-secret",
+			zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithRecoveryBackoff(time.Millisecond))
+	}
+
+	older := make(chan error, 1)
+	go func() {
+		st, err := create()
+		if err == nil {
+			err = st.Close()
+		}
+		older <- err
+	}()
+	select {
+	case <-arrived:
+	case <-ctx.Done():
+		t.Fatal("the older stream's create never reached the server")
+	}
+
+	st, err := create()
+	if err != nil {
+		t.Fatalf("newer stream: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("newer stream close: %v", err)
+	}
+	releaseCreate()
+	if err := <-older; err != nil {
+		t.Fatalf("older stream: %v", err)
+	}
+
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("token mints = %d, want 2", n)
+	}
+	want := []string{"Bearer tok-1", "Bearer tok-1", "Bearer tok-2", "Bearer tok-2"}
+	for i, w := range want {
+		got := <-srv.authorizations
+		if len(got) != 1 || got[0] != w {
+			t.Errorf("create %d authorization = %v, want %q", i+1, got, w)
+		}
+	}
+}
+
 func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
-	conn := dialEcho(t, &echoServer{streamID: "stream-invalid"})
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	var dials atomic.Int64
+	dial := func() (*transport.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	if err != nil {
+		t.Fatalf("NewWithDial: %v", err)
+	}
 	defer sdk.Close()
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
 
+	jsonOpts := []zerobus.StreamOption{zerobus.WithJSON()}
 	tests := []struct {
 		name  string
 		table string
 		opts  []zerobus.StreamOption
+		want  string
 	}{
-		{name: "empty table name", table: ""},
-		{name: "blank table name", table: "   "},
-		{name: "default proto without descriptor", table: "main.sales.orders"},
+		{name: "empty table name", table: "", want: "table name is required"},
+		{name: "blank table name", table: "   ", want: "table name is required"},
+		{
+			name:  "one-part table name",
+			table: "orders",
+			opts:  jsonOpts,
+			want:  `table name must be catalog.schema.table, got "orders"`,
+		},
+		{
+			name:  "default proto without descriptor",
+			table: "main.sales.orders",
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
 		{
 			name:  "proto without descriptor",
 			table: "main.sales.orders",
 			opts:  []zerobus.StreamOption{zerobus.WithProto(nil)},
+			want:  "WithProto requires a non-empty descriptor proto",
+		},
+		{
+			name:  "malformed descriptor",
+			table: "main.sales.orders",
+			opts:  []zerobus.StreamOption{zerobus.WithProto([]byte("bad descriptor"))},
+			want:  "CreateStreamWithProvider: WithProto descriptor is not a valid DescriptorProto: ",
 		},
 	}
 	for _, tc := range tests {
@@ -1713,10 +1822,26 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			if zerobus.Retryable(err) {
 				t.Errorf("error %v is retryable, want permanent", err)
 			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
 		})
+	}
+	// The OAuth entry point shares the check and rejects before any mint.
+	st, err := sdk.CreateStream(context.Background(), "orders", "client-id", "client-secret", jsonOpts...)
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("CreateStream succeeded, want a validation error")
+	}
+	const wantTable = `table name must be catalog.schema.table, got "orders"`
+	if zerobus.Retryable(err) || !strings.Contains(err.Error(), wantTable) {
+		t.Errorf("CreateStream error = %v, want a permanent %q", err, wantTable)
 	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+	if n := dials.Load(); n != 0 {
+		t.Errorf("SDK dialed %d times, want 0 after rejected creates", n)
 	}
 }
 

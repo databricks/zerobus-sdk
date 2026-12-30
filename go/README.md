@@ -1135,6 +1135,7 @@ Require manual intervention. Correct the condition before reopening or retrying:
 - Schema mismatch
 - Authentication failure
 - Permission denied
+- A JSON record that contains a NUL byte
 - `FailedPrecondition` - The server is not in the state the operation requires, for example ingestion blocked for the workspace. Reconnecting cannot change that state
 
 **Check if an error is retryable:**
@@ -1571,7 +1572,7 @@ Sends a record to the Zerobus server for ingestion. This method queues the recor
 4. Use `WaitForOffset()` when you need to confirm the server has durably stored the record
 
 Accepts either:
-- `string` for JSON-encoded records
+- `string` for JSON-encoded records. A string that contains a NUL byte fails with a non-retryable error. To send a NUL character, write the escape `\u0000` in the JSON text: as is in a raw string literal, or as `\\u0000` in a double-quoted one (there, `\u0000` is itself a NUL byte). `encoding/json` writes the escape for you.
 - `[]byte` for Protocol Buffer-encoded records
 
 **Example:**
@@ -1603,7 +1604,7 @@ Sends multiple records to the server in a single batch operation. This is more e
 4. Use `WaitForOffset()` with that offset to confirm the entire batch is durable
 
 Accepts a slice where each element is either:
-- `string` for JSON-encoded records
+- `string` for JSON-encoded records. If one contains a NUL byte, the whole batch fails with a non-retryable error and nothing is queued.
 - `[]byte` for Protocol Buffer-encoded records
 
 All records in the batch must be of the same type. Returns one offset for the batch, or `-1` if the batch is empty.
@@ -1640,7 +1641,7 @@ Waits for the server to acknowledge that a specific record has been durably writ
 - To implement checkpoint-based processing (wait for batches at certain intervals)
 - When you need explicit confirmation before marking work as complete
 
-Unlike `Flush()` which waits for all pending records, this waits only for a specific offset, allowing more granular control.
+Unlike `Flush()`, which waits for every queued record, this waits only for a specific offset, allowing more granular control.
 
 > Use `WaitForOffset()` when a specific record must be confirmed before
 > continuing; acks are ordered, so waiting on the last offset of a group confirms
@@ -1721,7 +1722,7 @@ offset, err := ack.Await()  // Blocks until the server acknowledges
 func (st *ZerobusStream) Flush() error
 ```
 
-Waits for the server to acknowledge all records that have been sent. This ensures that all pending records are durably written before continuing. Blocks until all in-flight records receive confirmation from the server.
+Waits for the server to acknowledge every record that is already queued. This ensures that those records are durably written before continuing. A record from `IngestRecordNowait` or `IngestRecordsNowait` is covered only if its background task has already queued it, and nothing reports when that happens.
 
 **When to use:**
 - Before closing a stream to ensure no data is lost
@@ -1748,10 +1749,10 @@ log.Println("All 1000 records confirmed by server")
 func (st *ZerobusStream) Close() error
 ```
 
-Gracefully shuts down the stream, first waiting for all pending records to be acknowledged, then releasing resources. Always call this when done with a stream to avoid data loss.
+Gracefully shuts down the stream, first waiting for every record that is already queued to be acknowledged, then releasing resources. Always call this when done with a stream to avoid data loss. Like `Flush()`, it can miss a record from `IngestRecordNowait` or `IngestRecordsNowait` that its background task has not queued yet.
 
 **What happens:**
-1. Waits for all pending records to be acknowledged (like calling `Flush()`)
+1. Waits for every record that is already queued to be acknowledged (like calling `Flush()`)
 2. Closes the connection to the server
 3. Frees SDK resources
 
@@ -1765,8 +1766,8 @@ A durable stream (Eos). Beta: the API can change in a minor release. Open one wi
 |--------|-------------|
 | `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
 | `ResumeWatermark() (int64, bool)` | On a resume, returns the committed offset captured when the stream opened. On a create with `OffsetIDSeed` above 0, returns the seed minus one, also on a resume before the first commit. Otherwise returns `false`. A stream with watermark W numbers its offsets from W+1. |
-| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
-| `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. An empty batch returns `-1` and no error. |
+| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). A JSON string that contains a NUL byte fails with a non-retryable error; write `\u0000` in the JSON text instead (`\\u0000` in a double-quoted Go string). Does not wait for the acknowledgment. |
+| `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. A JSON string that contains a NUL byte fails the batch with a non-retryable error. An empty batch returns `-1` and no error. |
 | `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
 | `Flush() error` | Blocks until every pending record is acknowledged. |
 | `IsClosed() bool` | Reports whether the stream is closed. A close that has started counts as closed. |
@@ -1977,6 +1978,8 @@ built with `--features eos` alone still links untagged builds, but a build with
 `-tags zerobus_pat` then fails at link time because
 `zerobus_sdk_create_stream_with_pat` is undefined. `go generate` checks the archive
 for that symbol and rebuilds it if the symbol is missing.
+
+Archives built locally keep their LLVM bitcode sections, and Go 1.27.4 refuses to link them. To strip one, run `rustup component add llvm-tools` once, then from `go/` run `make build-rust`, `bash ../.github/scripts/strip-llvm-bitcode.sh "lib/$(go env GOOS)_$(go env GOARCH)/libzerobus_ffi.a"`, and then `go build` or `make test`. `make build`, `make build-go` and `make examples` copy an unstripped archive again.
 
 ### Build Specific Components
 

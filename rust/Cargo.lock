@@ -1032,7 +1032,6 @@ dependencies = [
 name = "example_arrow"
 version = "0.1.0"
 dependencies = [
- "arrow-array",
  "chrono",
  "databricks-zerobus-ingest-sdk",
  "tokio",
@@ -4389,6 +4388,7 @@ dependencies = [
  "arrow-schema",
  "async-trait",
  "databricks-zerobus-ingest-sdk",
+ "futures",
  "jni",
  "prost",
  "prost-types",

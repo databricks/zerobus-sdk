@@ -228,6 +228,29 @@ func TestPersistentInvalidPayloadsAreRejected(t *testing.T) {
 	}
 }
 
+func TestPersistentJSONWithNULIsRejected(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+	defer stream.Close()
+
+	_, err := stream.IngestRecordOffset("{\"id\":1}\x00{\"id\":2}")
+	requireNULRejected(t, err, "JSON record contains a NUL byte")
+	_, err = stream.IngestRecordsOffset([]interface{}{"\x00{\"id\":3}", `{"id":4}`})
+	requireNULRejected(t, err, "JSON record 0 contains a NUL byte")
+
+	// The rejected calls queued nothing, so the first valid record gets offset 0.
+	offset, err := stream.IngestRecordOffset(`{"id":1}`)
+	if err != nil || offset != 0 {
+		t.Fatalf("valid record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if got, ok := env.grpc.PersistentCommittedOffset(stream.StreamID()); !ok || got != 0 {
+		t.Fatalf("committed offset = %d (ok=%v); want 0", got, ok)
+	}
+}
+
 func TestPersistentOperationsAfterCloseFail(t *testing.T) {
 	env := newPersistentEnv(t)
 	stream := createPersistent(t, env, persistentJSONOpts())

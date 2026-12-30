@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -17,8 +18,8 @@ public class CancellationTests : IntegrationTestBase
 {
     private const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo DisposedField = typeof(StreamLifetime).GetField("_disposed", Private)!;
-    private static object Lifetime(ZerobusStream stream) =>
-        typeof(ZerobusStream).GetField("_lifetime", Private)!.GetValue(stream)!;
+    private static StreamLifetime Lifetime(ZerobusStream stream) =>
+        (StreamLifetime)typeof(ZerobusStream).GetField("_lifetime", Private)!.GetValue(stream)!;
 
     private static StreamAuth HeadersAuth() => StreamAuth.Headers(new TestHeadersProvider());
 
@@ -367,12 +368,12 @@ public class CancellationTests : IntegrationTestBase
         Task[] syncCalls = [Task.Run(stream.IsClosed), Task.Run(stream.Flush), Task.Run(stream.GetStats)];
         await Task.Delay(300);
         Assert.That(join.IsCompleted, Is.False, "async close must join the sync close");
-        Assert.That(ingest.IsCompleted, Is.False, "ingest must wait for the sync close");
+        Assert.That(ingest.IsCompleted, Is.True, "ingest must be rejected before the sync close completes");
         Assert.That(syncCalls.Any(t => t.IsCompleted), Is.False, "sync calls must wait for the sync close");
         await close.WaitAsync(TimeSpan.FromSeconds(10));
         await join.WaitAsync(TimeSpan.FromSeconds(10));
-        try { await ingest.WaitAsync(TimeSpan.FromSeconds(10)); }
-        catch (ZerobusException) { /* A closed stream rejects ingestion. */ }
+        var rejected = Assert.ThrowsAsync<ZerobusException>(async () => await ingest.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.That(rejected!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
         Assert.That(SpinWait.SpinUntil(() => syncCalls.All(t => t.IsCompleted), TimeSpan.FromSeconds(10)), Is.True);
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
     }
@@ -394,7 +395,35 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task Dispose_LateWaiterOfFailedClose_StillReportsRetryFailure()
+    public async Task Close_RetryAfterFailureOnFailedStream_ReportsUnackedRecords()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.CreateStreamResponse("failed_target"),
+             MockResponses.ErrorResponse(Grpc.Core.StatusCode.Internal, "record rejected")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await using var caller = await sdk.CreateStreamAsync(
+            CreateTableProperties() with { TableName = "test_catalog.test_schema.close_caller" },
+            HeadersAuth(), CreateDefaultOptions());
+        await target.IngestRecordAsync("record"u8.ToArray());
+        var flushError = Assert.ThrowsAsync<ZerobusException>(async () =>
+            await target.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)))!;
+        var error = await CloseOnNativeWorkerAsync(caller, target);
+        Assert.That((error as ZerobusException)?.ErrorCode, Is.EqualTo(ZerobusErrorCode.Panic), $"{error}");
+
+        var closeError = Assert.ThrowsAsync<ZerobusException>(async () =>
+            await Task.Run(target.Close).WaitAsync(TimeSpan.FromSeconds(10)))!;
+        Assert.That(closeError.ErrorCode, Is.EqualTo(flushError.ErrorCode));
+        Assert.That(closeError.GrpcCode, Is.EqualTo(flushError.GrpcCode));
+        Assert.That(target.GetUnackedRecords(), Has.Length.EqualTo(1));
+        Assert.DoesNotThrowAsync(async () =>
+            await Task.Run(target.Close).WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_LateWaiterOfFailedClose_LogsUnobservedRetryFailure()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -404,9 +433,9 @@ public class CancellationTests : IntegrationTestBase
         var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
         await using var target = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
         await using var caller = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await target.IngestRecordAsync("record"u8.ToArray());
         Assert.That(await CloseOnNativeWorkerAsync(caller, target), Is.InstanceOf<ZerobusException>());
         var failed = (Task)typeof(StreamLifetime).GetField("_pendingClose", Private)!.GetValue(Lifetime(target))!;
-        await target.IngestRecordAsync("record"u8.ToArray());
         using var cts = new CancellationTokenSource();
         var retry = target.CloseAsync(cts.Token);
         cts.Cancel();
@@ -414,11 +443,15 @@ public class CancellationTests : IntegrationTestBase
         // A waiter of the failed close that resumes only now must not mark the retry as observed.
         var late = (Task)typeof(StreamLifetime).GetMethod("ObserveCloseAsync", Private)!.Invoke(Lifetime(target), [failed, CancellationToken.None])!;
         Assert.CatchAsync<ZerobusException>(async () => await late);
-        Assert.Throws<ZerobusException>(target.Dispose, "the retry failed and no wait observed it");
+        using var listener = new DisposeFailureListener();
+        Assert.DoesNotThrow(target.Dispose);
+        target.Dispose();
+        Assert.That(listener.Count, Is.EqualTo(1), "the unobserved retry failure must be logged once");
     }
 
-    [Test]
-    public async Task CanceledIngest_AfterFailedCloseWait_DoesNotWrite()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CanceledCall_AfterFailedCloseWait_DoesNotStartNativeCall(bool rejectDuringClose)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("cancel_after_close"), MockResponses.RecordAckResponse(0)]);
@@ -429,17 +462,47 @@ public class CancellationTests : IntegrationTestBase
         typeof(StreamLifetime).GetField("_pendingClose", Private)!.SetValue(Lifetime(stream), close.Task);
         var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime).GetField("_lifetimeLock", Private)!.GetValue(Lifetime(stream))!;
         using var cts = new CancellationTokenSource();
-        var canceled = stream.IngestRecordAsync("canceled"u8.ToArray(), cts.Token);
-        lifetimeLock.EnterWriteLock();
-        // A close that fails before the native close leaves the stream open; the call resumes and waits for the lock.
-        close.SetException(new InvalidOperationException("close failed"));
-        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount > 0, TimeSpan.FromSeconds(10)), Is.True);
-        cts.Cancel();
-        lifetimeLock.ExitWriteLock();
-        Assert.CatchAsync<OperationCanceledException>(async () => await canceled.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount == 0 && lifetimeLock.CurrentReadCount == 0,
-            TimeSpan.FromSeconds(10)), Is.True);
-        Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0), "the canceled record must not be queued");
+        // The shared body of the cancelable async methods, with a call that counts native starts.
+        var calls = 0;
+        Func<IntPtr, Task<int>> call = _ => { Interlocked.Increment(ref calls); return Task.FromResult(0); };
+        try
+        {
+            if (rejectDuringClose)
+            {
+                // Ingest calls reject at once while a close is pending, so they never reach the lock wait.
+                var rejected = Lifetime(stream).RunCancelableAsync(call, cts.Token, rejectDuringClose: true);
+                AssertClosingRejection(Assert.ThrowsAsync<ZerobusException>(
+                    async () => await rejected.WaitAsync(TimeSpan.FromSeconds(1))));
+                close.TrySetException(new InvalidOperationException("close failed"));
+                Assert.That(Volatile.Read(ref calls), Is.Zero, "a rejected ingest must start no native call");
+                Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0));
+                return;
+            }
+            var canceled = Lifetime(stream).RunCancelableAsync(call, cts.Token);
+            lifetimeLock.EnterWriteLock();
+            try
+            {
+                // A close that fails before native close leaves the stream open; the call waits for the lock.
+                close.SetException(new InvalidOperationException("close failed"));
+                Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount > 0, TimeSpan.FromSeconds(10)), Is.True);
+                cts.Cancel();
+            }
+            finally { lifetimeLock.ExitWriteLock(); }
+            Assert.CatchAsync<OperationCanceledException>(async () => await canceled.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingReadCount == 0 && lifetimeLock.CurrentReadCount == 0,
+                TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(Volatile.Read(ref calls), Is.Zero, "a cancel during the close wait must start no native call");
+            Assert.That(await stream.IngestRecordAsync("next"u8.ToArray()), Is.EqualTo(0));
+        }
+        finally { close.TrySetException(new InvalidOperationException("close failed")); }
+    }
+
+    // The message is pinned because wrappers surface it.
+    private static void AssertClosingRejection(ZerobusException? error)
+    {
+        Assert.That(error, Is.Not.Null);
+        Assert.That(error!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(error.RawMessage, Is.EqualTo("The stream is closing or closed."));
     }
 
     // Closes target inside a native async callback of caller. That callback runs on a native
@@ -499,12 +562,65 @@ public class CancellationTests : IntegrationTestBase
         await stream.IngestRecordAsync("record"u8.ToArray());
         var close = stream.CloseAsync();
         using var cts = new CancellationTokenSource();
-        Task[] behind = [stream.IngestRecordAsync("behind"u8.ToArray(), cts.Token), stream.FlushAsync(cts.Token)];
+        var rejected = new Task[]
+        {
+            stream.IngestRecordAsync("behind"u8.ToArray()),
+            stream.IngestRecordAsync("{}"),
+            stream.IngestRecordsAsync(new byte[][] { [1] }),
+            stream.IngestRecordsAsync(new[] { "{}" }),
+            stream.IngestAvroRecordAsync([1]),
+            stream.IngestAvroRecordsAsync([[1]]),
+        };
+        foreach (var call in rejected)
+        {
+            AssertClosingRejection(Assert.ThrowsAsync<ZerobusException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(1))));
+        }
+        await Task.Run(() =>
+        {
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestRecord("{}")));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestRecord(new byte[] { 1 })));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestRecord(new ReadOnlySpan<byte>(new byte[] { 1 }))));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestRecords(new[] { "{}" })));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestRecords(new byte[][] { [1] })));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestAvroRecord(new byte[] { 1 })));
+            AssertClosingRejection(Assert.Throws<ZerobusException>(() => stream.IngestAvroRecords([[1]])));
+        }).WaitAsync(TimeSpan.FromSeconds(1));
+        Task[] behind = [stream.GetUnackedRecordsAsync(cts.Token), stream.FlushAsync(cts.Token), stream.WaitForOffsetAsync(0, cts.Token)];
         Assert.That(behind.Any(t => t.IsCompleted), Is.False, "the calls must wait for the pending close");
         cts.Cancel();
         foreach (var call in behind)
             Assert.CatchAsync<OperationCanceledException>(async () => await call.WaitAsync(TimeSpan.FromSeconds(1)));
         Assert.That(close.IsCompleted, Is.False, "cancellation must not wait for the close");
+        await close.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Ingest_WhileCloseWaitsForWriteLock_FailsAtOnce(bool dispose)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("close_admission")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var lifetimeLock = (ReaderWriterLockSlim)typeof(StreamLifetime).GetField("_lifetimeLock", Private)!.GetValue(Lifetime(stream))!;
+        // Hold the read lock so the close or dispose queues behind it; the ingests below run while it waits.
+        lifetimeLock.EnterReadLock();
+        Task close;
+        try
+        {
+            close = Task.Run(() => { if (dispose) stream.Dispose(); else stream.Close(); });
+            Assert.That(SpinWait.SpinUntil(() => lifetimeLock.WaitingWriteCount > 0, TimeSpan.FromSeconds(3)), Is.True,
+                "close or dispose must wait for the write lock");
+            // Bounded waits: an ingest that queues behind the waiting close fails the test instead of hanging it.
+            AssertClosingRejection(Assert.ThrowsAsync<ZerobusException>(
+                async () => await Task.Run(() => stream.IngestRecord("sync"u8.ToArray())).WaitAsync(TimeSpan.FromSeconds(1))));
+            AssertClosingRejection(Assert.ThrowsAsync<ZerobusException>(
+                async () => await stream.IngestRecordAsync("async"u8.ToArray()).WaitAsync(TimeSpan.FromSeconds(1))));
+        }
+        finally
+        {
+            lifetimeLock.ExitReadLock();
+        }
         await close.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
@@ -550,10 +666,10 @@ public class CancellationTests : IntegrationTestBase
         var ingest = stream.IngestRecordAsync("after-close"u8.ToArray());
         var join = stream.CloseAsync();
         await Task.Delay(300);
-        Assert.That(ingest.IsCompleted, Is.False, "ingest must wait for native close");
+        Assert.That(ingest.IsCompleted, Is.True, "ingest must be rejected before the native close completes");
         Assert.That(join.IsCompleted, Is.False, "the second close must join the first");
-        try { await ingest.WaitAsync(TimeSpan.FromSeconds(10)); }
-        catch (ZerobusException) { /* A closed stream rejects ingestion. */ }
+        var rejected = Assert.ThrowsAsync<ZerobusException>(async () => await ingest.WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.That(rejected!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
         await join.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.That(sinceIngest.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(1700)));
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
@@ -584,7 +700,8 @@ public class CancellationTests : IntegrationTestBase
     [TestCase(false, true)]
     [TestCase(true, false)]
     [TestCase(true, true)]
-    public async Task CanceledClose_FailureIsReported(bool observeCloseFirst, bool disposeAsync)
+    [NonParallelizable]
+    public async Task CanceledClose_FailureIsObservedOrLogged(bool observeCloseFirst, bool disposeAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -601,16 +718,80 @@ public class CancellationTests : IntegrationTestBase
         if (observeCloseFirst)
             Assert.ThrowsAsync<ZerobusException>(async () => await stream.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10)));
 
+        using var listener = new DisposeFailureListener();
         var dispose = Task.Run(async () =>
         {
             if (disposeAsync) await stream.DisposeAsync();
             else stream.Dispose();
         });
-        if (observeCloseFirst)
-            Assert.DoesNotThrowAsync(async () => await dispose.WaitAsync(TimeSpan.FromSeconds(10)));
-        else
-            Assert.ThrowsAsync<ZerobusException>(async () => await dispose.WaitAsync(TimeSpan.FromSeconds(10)));
+        await dispose.WaitAsync(TimeSpan.FromSeconds(10));
+        await stream.DisposeAsync();
+        stream.Dispose();
+        Assert.That(listener.Count, Is.EqualTo(observeCloseFirst ? 0 : 1));
         Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    [NonParallelizable]
+    public async Task Dispose_FailedStream_LogsCloseFailure(bool asynchronous)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+            [MockResponses.CreateStreamResponse("dispose_failed"),
+             MockResponses.ErrorResponse(Grpc.Core.StatusCode.Internal, "record rejected")]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync());
+        using var listener = new DisposeFailureListener();
+        if (asynchronous) await stream.DisposeAsync(); else stream.Dispose();
+        await stream.DisposeAsync();
+        Assert.That(listener.Count, Is.EqualTo(1));
+    }
+
+    // Counts disposal failures logged through the SetLoggerFactory logger.
+    private sealed class DisposeFailureListener : IDisposable
+    {
+        private readonly ILoggerFactory _factory;
+        private int _count;
+
+        internal DisposeFailureListener()
+        {
+            _factory = LoggerFactory.Create(b => b.AddProvider(new CountingProvider(this)));
+            ZerobusSdk.SetLoggerFactory(_factory);
+        }
+
+        internal int Count => Volatile.Read(ref _count);
+
+        internal void Record(string message)
+        {
+            if (message.Contains("Zerobus stream close failed during disposal", StringComparison.Ordinal))
+                Interlocked.Increment(ref _count);
+        }
+
+        public void Dispose()
+        {
+            ZerobusSdk.SetLoggerFactory(null);
+            _factory.Dispose();
+        }
+
+        private sealed class CountingProvider(DisposeFailureListener owner) : ILoggerProvider
+        {
+            public ILogger CreateLogger(string categoryName) => new CountingLogger(owner);
+
+            public void Dispose() { }
+
+            private sealed class CountingLogger(DisposeFailureListener owner) : ILogger
+            {
+                public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+                public bool IsEnabled(LogLevel logLevel) => true;
+
+                public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+                    owner.Record(formatter(state, exception));
+            }
+        }
     }
 }
 
