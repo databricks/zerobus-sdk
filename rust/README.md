@@ -348,14 +348,14 @@ With `arrow-flight`, the crate re-exports the Arrow crates it is built against:
 `databricks_zerobus_ingest_sdk::arrow_array` (array builders and `RecordBatch`),
 `arrow_schema` (`Schema`, `Field`, `DataType`) and `arrow_ipc`. For compression, use
 `ArrowCompression`; `arrow_ipc::CompressionType` is only for the deprecated
-`ipc_compression` setter. The root `ArrowSchema`, `Field`, `DataType`, `TimeUnit` and
+`ipc_compression` setter and option field. The root `ArrowSchema`, `Field`, `DataType`, `TimeUnit` and
 `RecordBatch` are the same types as these module paths. Import Arrow types from these
 paths and you don't need an Arrow dependency of your own, so an SDK upgrade to a new
 Arrow major doesn't make you upgrade Arrow by hand, though a new major can still need
-code changes. The re-exports carry only the Arrow features the SDK enables; to use other
-Arrow features, keep your own dependency on the SDK's Arrow major and enable them there.
-If you keep your own `arrow-array` dependency, it must use the SDK's Arrow major, or
-the compiler reports errors such as "expected `RecordBatch`, found `RecordBatch`".
+code changes. The re-exports carry only the Arrow crates and features the SDK uses.
+Any Arrow crate you depend on yourself (`arrow`, `arrow-array`, `arrow-json`,
+`parquet`, ...) must use the SDK's Arrow major, or the compiler reports errors such as
+"expected `RecordBatch`, found `RecordBatch`".
 
 #### Telemetry *(Beta)*
 

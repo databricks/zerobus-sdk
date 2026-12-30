@@ -10,8 +10,8 @@ use pyo3::types::PyBytes;
 use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, StreamBuilder, ZerobusArrowStream as RustZerobusArrowStream,
-    ZerobusError as RustError, ZerobusSdk as RustSdk,
+    arrow_array, arrow_ipc, arrow_schema, ArrowCompression, StreamBuilder,
+    ZerobusArrowStream as RustZerobusArrowStream, ZerobusError as RustError, ZerobusSdk as RustSdk,
 };
 
 use crate::auth::HeadersProviderWrapper;

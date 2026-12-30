@@ -139,7 +139,7 @@ pub use stream::ZerobusStream;
 pub use arrow_array;
 /// `arrow-ipc` at the version the SDK is built against. For compression, use
 /// [`ArrowCompression`]; [`CompressionType`](arrow_ipc::CompressionType) is
-/// only for the deprecated `ipc_compression` setter.
+/// only for the deprecated `ipc_compression` setter and option field.
 #[cfg(feature = "arrow-flight")]
 pub use arrow_ipc;
 /// `arrow-schema` at the version the SDK is built against: `Schema`, `Field`
