@@ -113,7 +113,8 @@ class AvroEncoderTest {
     List<byte[]> datums =
         new AvroEncoder(SCHEMA_JSON)
             .encodeBatch(
-                Arrays.asList(sampleRecord(schema, 1L, "alice"), sampleRecord(schema, 2L, "bob")));
+                Arrays.asList(sampleRecord(schema, 1L, "alice"), sampleRecord(schema, 2L, "bob")),
+                Long.MAX_VALUE);
     assertEquals(2, datums.size());
     GenericRecord first = decode(schema, datums.get(0));
     GenericRecord second = decode(schema, datums.get(1));

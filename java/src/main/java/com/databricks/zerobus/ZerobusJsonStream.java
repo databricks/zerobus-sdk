@@ -215,11 +215,11 @@ public class ZerobusJsonStream extends BaseZerobusStream {
   public <T> Optional<Long> ingestRecordsOffset(Iterable<T> objects, JsonSerializer<T> serializer)
       throws ZerobusException {
     ensureOpen();
-    List<byte[]> payloads = new ArrayList<>();
-    for (T obj : objects) {
-      payloads.add(serializer.serialize(obj).getBytes(StandardCharsets.UTF_8));
-    }
-    return ingestEncoded(payloads);
+    return ingestEncoded(
+        BatchPayloads.encode(
+            objects,
+            obj -> serializer.serialize(obj).getBytes(StandardCharsets.UTF_8),
+            BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
   }
 
   /**
@@ -233,11 +233,11 @@ public class ZerobusJsonStream extends BaseZerobusStream {
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public Optional<Long> ingestRecordsOffset(Iterable<String> jsonStrings) throws ZerobusException {
-    List<byte[]> payloads = new ArrayList<>();
-    for (String json : jsonStrings) {
-      payloads.add(json.getBytes(StandardCharsets.UTF_8));
-    }
-    return ingestEncoded(payloads);
+    return ingestEncoded(
+        BatchPayloads.encode(
+            jsonStrings,
+            json -> json.getBytes(StandardCharsets.UTF_8),
+            BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
   }
 
   // ==================== Unacknowledged Records ====================

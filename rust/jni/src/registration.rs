@@ -219,6 +219,8 @@ type AbiStaticSdk2StringsObject = for<'local> extern "system" fn(
     JString<'local>,
 ) -> JObject<'local>;
 #[cfg(feature = "test-helpers")]
+type AbiStaticLong = for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> jlong;
+#[cfg(feature = "test-helpers")]
 type AbiStaticObjectArray =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> JObject<'local>;
 
@@ -318,6 +320,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestFindClassFromDaemonThreadCached", "(Ljava/lang/String;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestFindClassFromDaemonThreadCached, AbiStaticStringObject),
         static_method!("NativeTestHelper", "nativeTestHeadersProviderCallbacks", "(L$SDK_PACKAGE$/HeadersProvider;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestHeadersProviderSerialization", "(L$SDK_PACKAGE$/HeadersProvider;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderSerialization, AbiStaticObjectObject),
+        static_method!("NativeTestHelper", "nativeTestMaxIngestPayloadBytes", "()J", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestMaxIngestPayloadBytes, AbiStaticLong),
         static_method!("NativeTestHelper", "nativeTestPanic", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestPanic, AbiStaticVoid),
         static_method!("NativeTestHelper", "nativeTestSpawnPanic", "(Z)Ljava/util/concurrent/CompletableFuture;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestSpawnPanic, AbiStaticBoolObject),
         static_method!("NativeTestHelper", "nativeTestCompleteWithPendingException", "(Z)Ljava/util/concurrent/CompletableFuture;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteWithPendingException, AbiStaticBoolObject),

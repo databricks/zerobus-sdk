@@ -1,7 +1,6 @@
 package com.databricks.zerobus;
 
 import com.google.protobuf.Message;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -101,11 +100,9 @@ public class ZerobusPersistentProtoStream extends BasePersistentStream {
    */
   public <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records)
       throws ZerobusException {
-    List<byte[]> payloads = new ArrayList<>();
-    for (T record : records) {
-      payloads.add(record.toByteArray());
-    }
-    return ingestEncoded(payloads);
+    return ingestEncoded(
+        BatchPayloads.encode(
+            records, Message::toByteArray, BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
   }
 
   /**

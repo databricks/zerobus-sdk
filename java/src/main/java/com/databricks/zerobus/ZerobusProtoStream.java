@@ -149,11 +149,9 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    */
   public <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records)
       throws ZerobusException {
-    List<byte[]> payloads = new ArrayList<>();
-    for (T record : records) {
-      payloads.add(record.toByteArray());
-    }
-    return ingestEncoded(payloads);
+    return ingestEncoded(
+        BatchPayloads.encode(
+            records, Message::toByteArray, BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
   }
 
   /**

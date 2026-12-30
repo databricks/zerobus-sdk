@@ -140,7 +140,7 @@ public class ZerobusAvroStream extends BaseZerobusStream {
   public Optional<Long> ingestRecordsOffset(Iterable<? extends GenericRecord> records)
       throws ZerobusException {
     ensureOpen();
-    return ingestEncoded(encoder().encodeBatch(records));
+    return ingestEncoded(encoder().encodeBatch(records, BatchPayloads.MAX_INGEST_PAYLOAD_BYTES));
   }
 
   /**
