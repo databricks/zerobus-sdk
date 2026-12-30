@@ -120,9 +120,10 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
 /// Receives the schema and a result. The result and its error message are
 /// borrowed and valid only during the callback. Copy the message if needed. Do
 /// not free it. The callback runs on an SDK runtime thread and must not unwind.
-/// Blocking FFI calls, such as zerobus_sdk_create_stream, flush, close, or
-/// wait, fail with ZEROBUS_ERROR_PANIC on this thread; use
-/// zerobus_sdk_create_stream_async or hand that work to another thread.
+/// Synchronous stream creates and recreates, and blocking mux calls, fail with
+/// ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK in this callback. Other blocking FFI
+/// calls, such as flush, close, or wait, fail with ZEROBUS_ERROR_PANIC; use an
+/// async call or hand that work to another thread.
 pub type ProtoSchemaFetchAsyncCallback = Option<
     extern "C" fn(schema: *mut CZerobusProtoSchema, result: *const CResult, user_data: *mut c_void),
 >;

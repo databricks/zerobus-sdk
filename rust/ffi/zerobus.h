@@ -124,7 +124,8 @@ namespace zerobus {
 #define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
 
 /**
- * Reserved for blocking calls in multiplexed ack callbacks; unused.
+ * A synchronous stream create or recreate, or a blocking mux call, ran in a
+ * mux ack callback, the mux headers provider callback, or an async completion callback.
  */
 #define ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK 21
 
@@ -567,7 +568,9 @@ typedef struct CResult {
  * running after a failed create returns; state it uses must stay valid until
  * it returns. A call from a failed create can still be running when a later
  * create passes the same `user_data`, so calls can overlap; make the callback
- * safe for concurrent calls.
+ * safe for concurrent calls. Only the mux headers provider callback rejects
+ * synchronous stream creates and recreates, and blocking mux calls, with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`; other blocking calls there still block.
  */
 typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
@@ -737,6 +740,8 @@ typedef struct CStreamStats {
  * any error text during the callback if you need to retain it. Callbacks run on an SDK
  * runtime thread; hand blocking FFI work to another thread. The Arrow stream free
  * function is permitted from a completion callback under its documented restrictions.
+ * Synchronous creates and recreates, and blocking mux calls, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
  */
 typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
 
@@ -751,6 +756,8 @@ typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result
  * any error text during the callback if you need to retain it. Callbacks run on an SDK
  * runtime thread; hand blocking FFI work to another thread. The Arrow stream free
  * function is permitted from a completion callback under its documented restrictions.
+ * Synchronous creates and recreates, and blocking mux calls, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
  */
 typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
 
@@ -760,9 +767,11 @@ typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void
  * On success the recipient owns `batches` and frees it with
  * `zerobus_arrow_free_batch_array`. On failure `batches` is empty. `result` and
  * its error message are valid only during the callback. The callback runs on an
- * SDK runtime thread and must not unwind. Blocking FFI calls, such as flush,
- * close, wait, or synchronous recreate, fail with `ZEROBUS_ERROR_PANIC` on this
- * thread; hand that work to another thread.
+ * SDK runtime thread and must not unwind. Synchronous stream creates and
+ * recreates, and blocking mux calls, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in this callback. Other blocking
+ * FFI calls, such as flush, close, and wait, fail with `ZEROBUS_ERROR_PANIC` on
+ * this runtime thread; hand that work to another thread.
  *
  * The callback must not be NULL. A NULL callback makes the async call return
  * false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
@@ -922,7 +931,9 @@ typedef struct CStreamConfigurationOptions {
  * the callback if you need to retain it.
  *
  * Invoked from a background task, so it must be thread-safe and must not
- * unwind across the FFI boundary.
+ * unwind across the FFI boundary. Synchronous creates and recreates, and
+ * blocking mux calls from this callback, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
  */
 typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
                                           const struct CResult *result,
@@ -1050,7 +1061,9 @@ typedef struct CRecordArray {
  * On success, ownership of `records` transfers to the callback recipient, who
  * must free it with `zerobus_free_record_array`. `result` points to a `CResult`
  * valid only for the duration of the call; copy any error text during the
- * callback if you need to retain it.
+ * callback if you need to retain it. Synchronous creates and recreates, and
+ * blocking mux calls, fail with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from
+ * this callback.
  */
 typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
                                          const struct CResult *result,
@@ -1063,9 +1076,10 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
  * necessarily durable. On success the caller owns the new stream and frees it with
  * `zerobus_arrow_stream_free`. `result` and its error message are valid only
  * during the callback. The callback runs on an SDK runtime thread and must not
- * unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
- * recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
- * another thread.
+ * unwind. Synchronous stream creates and recreates, and blocking mux calls,
+ * fail with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in this callback. Other
+ * blocking FFI calls, such as flush, close, and wait, fail with
+ * `ZEROBUS_ERROR_PANIC` on this runtime thread; hand that work to another thread.
  *
  * The callback must not be NULL. A NULL callback makes the async call return
  * false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and schedules no
@@ -1112,9 +1126,10 @@ typedef struct CSchemaFetchOptions {
  * Receives the schema and a result. The result and its error message are
  * borrowed and valid only during the callback. Copy the message if needed. Do
  * not free it. The callback runs on an SDK runtime thread and must not unwind.
- * Blocking FFI calls, such as zerobus_sdk_create_stream, flush, close, or
- * wait, fail with ZEROBUS_ERROR_PANIC on this thread; use
- * zerobus_sdk_create_stream_async or hand that work to another thread.
+ * Synchronous stream creates and recreates, and blocking mux calls, fail with
+ * ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK in this callback. Other blocking FFI
+ * calls, such as flush, close, or wait, fail with ZEROBUS_ERROR_PANIC; use an
+ * async call or hand that work to another thread.
  */
 typedef void (*ProtoSchemaFetchAsyncCallback)(struct CZerobusProtoSchema *schema,
                                               const struct CResult *result,
@@ -1188,10 +1203,17 @@ typedef void (*CLogCallback)(const struct CLogRecord*, void*);
  * callback can run after free. Free waits for ack callbacks already running;
  * it does not wait for async completion callbacks.
  *
- * Ack and headers callbacks run on internal SDK threads. They must not block
- * on a thread that is inside a call which waits for callbacks to drain. Ack
- * callbacks from different sub-streams can run concurrently; each lane keeps
- * its own callback order.
+ * The blocking-call scope covers mux ack callbacks, the mux headers provider
+ * callback, and every async completion callback. It excludes ordinary ack
+ * callbacks, ordinary/Arrow/persistent headers-provider callbacks, and the C
+ * log callback. IdP, free, and Arrow C Data release callbacks do not set this
+ * scope; if nested in a covered callback, they remain in that callback's scope.
+ * Synchronous stream creates and recreates, and blocking mux operations, fail
+ * with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in a covered callback. Use an
+ * async call or another thread. Blocking non-mux operations other than creates
+ * and recreates are not covered. Callbacks must not block on a thread that
+ * waits for callbacks to drain. Ack callbacks from different sub-streams can
+ * run concurrently; each lane keeps its own callback order.
  */
 typedef struct CZerobusMultiplexedStream {
   uint8_t _private[0];
@@ -1204,7 +1226,9 @@ typedef struct CZerobusMultiplexedStream {
  * `mux` is non-null on success, and the caller then owns it; free it with
  * `zerobus_multiplexed_stream_free`. It is NULL on failure. `result` is valid
  * only during the call: copy the error text to keep it, and do not free
- * `result->error_message`.
+ * `result->error_message`. Synchronous stream creates and recreates, and
+ * blocking mux calls from this callback, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
  *
  * The callback runs exactly once on an SDK runtime thread, possibly before
  * the create call returns, so set up `user_data` before the call. A panic in
@@ -1226,7 +1250,9 @@ typedef void (*CreateMultiplexedStreamAsyncCallback)(struct CZerobusMultiplexedS
  * false with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error and
  * schedules no task. `result` is valid only during the call; copy any error
  * text you need to keep. The callback runs on an SDK runtime thread; hand
- * blocking FFI work to another thread.
+ * blocking FFI work to another thread. Synchronous stream creates and
+ * recreates, and blocking mux calls, fail with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from this callback.
  */
 typedef void (*MessageIdAsyncCallback)(int64_t message_id,
                                        const struct CResult *result,
@@ -1312,6 +1338,8 @@ void zerobus_free_headers(struct CHeaders *headers);
  *
  * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema
  * (write an empty IPC stream with just the schema message).
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
                                                      const char *table_name,
@@ -1334,6 +1362,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * create returns. The caller must never free `user_data` itself. A null hook
  * gives no signal that the last callback has returned, so `user_data` and the
  * callback must then stay valid for the life of the process.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -1355,6 +1385,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
  * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
  * invokes `free_user_data` exactly once on every path, possibly just after a
  * failed create returns. The caller must never free `user_data` itself.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                           const char *table_name,
@@ -1921,6 +1953,8 @@ void zerobus_sdk_set_use_tls(struct CZerobusSdk *_sdk, bool _use_tls);
 /**
  * Create a stream with OAuth authentication
  * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
                                                  const char *table_name,
@@ -1962,6 +1996,8 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * `options` and pass a null descriptor. See `CStreamAuth` for ownership.
  * The SDK handle must be valid during this call; free must not race it.
  * Non-null input pointers must be valid.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *sdk,
                                                            const char *table_name,
@@ -2026,6 +2062,8 @@ bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
  * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
  * writable `CResult` whose `error_message` is NULL (for example
  * `CResult r = { .struct_size = sizeof(CResult) };`).
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
                                                           const char *table_name,
@@ -2113,6 +2151,8 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                        const char *table_name,
@@ -2197,6 +2237,8 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  *
  * The caller must never free `user_data` itself, not even when create fails.
  * `free_user_data` may run on an internal SDK thread.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -2217,6 +2259,8 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
  * not free the handle while this call is starting.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
                                                    struct CZerobusStream *stream,
@@ -2660,6 +2704,8 @@ bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
  *
  * Returns NULL on error; see `result`. Free the handle with
  * `zerobus_arrow_stream_free`.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSdk *sdk,
                                                                const char *table_name,
@@ -2688,6 +2734,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
                                                        struct CArrowStream *stream,
@@ -2755,6 +2803,8 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream_with_copy(struct CZerobusSdk *sdk,
                                                                  struct CArrowStream *stream,
@@ -2977,6 +3027,8 @@ void zerobus_free_token(struct CZerobusToken *token);
  *
  * Returns NULL on error; see `result`. Free the handle with
  * `zerobus_persistent_stream_free`.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(struct CZerobusSdk *sdk,
                                                                                 const char *table_name,
@@ -3010,6 +3062,8 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(
  *
  * Returns NULL on error; see `result`. Free the handle with
  * `zerobus_persistent_stream_free`.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -3033,6 +3087,8 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
  * is set it runs exactly once, on every path, including failure, which can be
  * after this call returns. The caller must not free `user_data` itself.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,
@@ -3245,6 +3301,8 @@ bool zerobus_set_log_callback(CLogCallback callback,
  * Avro datums; the schema is retained across recreation. The stream is always
  * Avro; `options->record_type` is ignored. See `CStreamAuth` for callback
  * ownership. The SDK must remain valid throughout this call.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  *
  * Exported only when the library is built with the `avro` Cargo feature;
  * define `ZEROBUS_AVRO` before including the header.
@@ -3469,12 +3527,11 @@ uintptr_t zerobus_ffi_struct_size(int32_t kind);
  * applies to persistent streams.
  *
  * `auth` selects the authentication and must not be NULL; it is copied
- * before this returns. The multiplexed create accepts
- * `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
- * `CStreamAuthKind_FEDERATED`, with the same fields and ownership as
- * `zerobus_sdk_create_stream_with_auth`. See `CStreamAuth` for field and
- * callback rules. It rejects `CStreamAuthKind_PAT` with
- * `ZEROBUS_ERROR_INVALID_ARGUMENT`. A NULL `auth` or required field is
+ * before this returns. It accepts `CStreamAuthKind_HEADERS_PROVIDER`,
+ * `CStreamAuthKind_OAUTH`, `CStreamAuthKind_FEDERATED`, and
+ * `CStreamAuthKind_PAT` when built with `pat-auth`. They use the same fields
+ * and ownership as `zerobus_sdk_create_stream_with_auth`. See `CStreamAuth`
+ * for field and callback rules. A NULL `auth` or required field is
  * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, unknown fields, unknown kind,
  * or unsupported kind is `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
@@ -3497,8 +3554,8 @@ uintptr_t zerobus_ffi_struct_size(int32_t kind);
  * `auth`, or a size below the minimum or above 4096, the FFI does not take
  * `auth->user_data`. A NULL free hook gives the caller no signal that the last
  * auth callback has returned, so keep that data valid for the life of the
- * process. An auth error is reported before other errors, such as a NULL SDK
- * pointer, so it tells whether the FFI took `auth->user_data`.
+ * process. An auth error is reported before other errors, except inside a
+ * covered callback. Ownership rules still apply when the callback check fails.
  *
  * `ack_on_ack` and `ack_on_error` (either may be NULL) receive message IDs,
  * which are opaque: they can be negative and are not ordered, so do not
@@ -3527,6 +3584,8 @@ uintptr_t zerobus_ffi_struct_size(int32_t kind);
  *
  * Returns NULL on error; see `result` for details. Free the handle with
  * `zerobus_multiplexed_stream_free`.
+ * Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+ * the mux headers provider callback, or an async completion callback.
  */
 struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct CZerobusSdk *sdk,
                                                                         const char *table_name,
@@ -3601,11 +3660,12 @@ bool zerobus_sdk_create_multiplexed_stream_async(struct CZerobusSdk *sdk,
  * call on the handle return. Do not start another call while free runs. Free
  * closes the ack callback gates and waits for ack callbacks already running.
  * It does not wait for async completion callbacks. An ack callback that starts
- * after its gate closes is skipped. Ack callbacks must not call
- * `zerobus_multiplexed_stream_*` functions except `_free`. A free called from
- * an ack callback returns before that callback ends. The free hook runs once
- * after the last ack callback returns. The completion callback of
- * `zerobus_sdk_create_multiplexed_stream_async` may free the handle it gets.
+ * after its gate closes is skipped. A free called from an ack callback returns
+ * before that callback ends, but it waits for ack callbacks running on other
+ * lanes, so that callback must not hold anything those callbacks need. The
+ * free hook runs once after the last ack callback returns. The completion
+ * callback of `zerobus_sdk_create_multiplexed_stream_async` may free the
+ * handle it gets.
  * An async call that returned true keeps the mux alive and still calls back.
  * Free must not race the start of an async call.
  */
@@ -3628,6 +3688,8 @@ void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
  * unacknowledged records, on a new stream. Otherwise retry it only when
  * `result->is_retryable` is set. A terminal lane error describes the stream,
  * not necessarily this record; inspect the error before deciding what to retry.
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means this record was not queued;
+ * send it with an `_async` ingest or from another thread.
  */
 int64_t zerobus_multiplexed_stream_ingest_proto_record(struct CZerobusMultiplexedStream *mux,
                                                        const uint8_t *data,
@@ -3640,6 +3702,8 @@ int64_t zerobus_multiplexed_stream_ingest_proto_record(struct CZerobusMultiplexe
  * `json_data` must be non-NULL, NUL-terminated, and valid UTF-8.
  *
  * Same return contract as `zerobus_multiplexed_stream_ingest_proto_record`.
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means this record was not queued;
+ * send it with an `_async` ingest or from another thread.
  */
 int64_t zerobus_multiplexed_stream_ingest_json_record(struct CZerobusMultiplexedStream *mux,
                                                       const char *json_data,
@@ -3660,7 +3724,8 @@ int64_t zerobus_multiplexed_stream_ingest_json_record(struct CZerobusMultiplexed
  * Valid message IDs can be negative, so check `result->success` rather than
  * the sign. Errors follow
  * `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
- * of the batch.
+ * of the batch. `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` means no record was
+ * queued; send it with an `_async` ingest or from another thread.
  */
 int64_t zerobus_multiplexed_stream_ingest_proto_records(struct CZerobusMultiplexedStream *mux,
                                                         const uint8_t *const *records,
@@ -3672,7 +3737,9 @@ int64_t zerobus_multiplexed_stream_ingest_proto_records(struct CZerobusMultiplex
  * Ingest a batch of JSON records into a single sub-stream (Beta).
  *
  * A JSON record must not be NULL. Same return contract as
- * `zerobus_multiplexed_stream_ingest_proto_records`.
+ * `zerobus_multiplexed_stream_ingest_proto_records`. A
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` result means no record was queued;
+ * send the records with an `_async` ingest or from another thread.
  */
 int64_t zerobus_multiplexed_stream_ingest_json_records(struct CZerobusMultiplexedStream *mux,
                                                        const char *const *json_records,
@@ -3691,7 +3758,8 @@ int64_t zerobus_multiplexed_stream_ingest_json_records(struct CZerobusMultiplexe
  * unrelated record, including the -1 error and -2 empty-batch sentinels.
  *
  * For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
- * ingest loop over waiting on every message ID.
+ * ingest loop over waiting on every message ID. A call from a covered callback
+ * fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
  */
 bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedStream *mux,
                                                     int64_t message_id,
@@ -3715,7 +3783,8 @@ bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedSt
  *
  * A terminal sub-stream failure closes the mux for further ingestion; its
  * unacknowledged records remain available via
- * `zerobus_multiplexed_stream_get_unacked_records`.
+ * `zerobus_multiplexed_stream_get_unacked_records`. A call from a covered
+ * callback fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`.
  */
 bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
                                       struct CResult *result);
@@ -3735,7 +3804,11 @@ bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
  * start a call while free is running. A free racing any other call is not
  * supported.
  *
- * Returns false with `result` set on failure; the mux is closed either way.
+ * Returns false with `result` set on failure; the mux is closed either way,
+ * except that a close called from a mux ack callback, the mux headers provider
+ * callback, or an async completion callback fails at once with
+ * `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` and
+ * leaves the mux open.
  * All ack callbacks have run when close returns, unless close waited longer
  * than `callback_max_wait_time_ms` (default 5 s). With
  * `has_callback_max_wait_time_ms` false there is no limit. After it, queued
@@ -3757,7 +3830,10 @@ bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux)
  * Close the mux and return every record that was not acknowledged (Beta).
  *
  * Errors from the implicit close are ignored so recoverable records are still
- * returned. Free the array with `zerobus_free_record_array`.
+ * returned. Free the array with `zerobus_free_record_array`. Called from a mux
+ * ack callback, the mux headers provider callback, or an async completion
+ * callback, it fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`, returns no
+ * records, and does not close the mux.
  *
  * Each record's `data` holds `data_len` bytes with no NUL terminator. Copy a
  * JSON record (`is_json`) into a NUL-terminated buffer before passing it to

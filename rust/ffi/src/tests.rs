@@ -9696,10 +9696,16 @@ mod stream_auth {
         let mut result = presumed_success_result();
         let owner = unsafe { crate::stream::StreamAuthOwner::read(&auth) };
         let prepared = unsafe {
-            crate::stream::begin_stream_auth(owner, false, &mut result, |auth| {
-                assert_eq!(auth.kind.0, Kind::OAUTH.0);
-                Some("kind is not supported here")
-            })
+            crate::stream::begin_stream_auth(
+                owner,
+                false,
+                &mut result,
+                |auth| {
+                    assert_eq!(auth.kind.0, Kind::OAUTH.0);
+                    Some("kind is not supported here")
+                },
+                false,
+            )
         };
         assert!(prepared.is_none());
         assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);

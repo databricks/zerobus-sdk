@@ -317,6 +317,8 @@ fn finish_open(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
     sdk: *mut CZerobusSdk,
@@ -331,10 +333,17 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let Some((auth_owner, auth)) = (unsafe {
-            begin_stream_auth(auth, auth_is_null, result, |auth| {
-                (auth.kind == CStreamAuthKind::FEDERATED).then_some(FEDERATED_UNSUPPORTED)
-            })
+            begin_stream_auth(
+                auth,
+                auth_is_null,
+                result,
+                |auth| (auth.kind == CStreamAuthKind::FEDERATED).then_some(FEDERATED_UNSUPPORTED),
+                false,
+            )
         }) else {
             return ptr::null_mut();
         };
@@ -404,6 +413,8 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream(
     sdk: *mut CZerobusSdk,
@@ -417,6 +428,9 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
     result: *mut CResult,
 ) -> *mut CZerobusPersistentStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -462,6 +476,8 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
 /// is set it runs exactly once, on every path, including failure, which can be
 /// after this call returns. The caller must not free `user_data` itself.
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -492,6 +508,9 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
             user_data,
             free_user_data,
         ));
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
