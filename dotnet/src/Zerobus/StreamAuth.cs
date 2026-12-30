@@ -6,7 +6,8 @@ namespace Databricks.Zerobus;
 /// <summary>
 /// The authentication value for the stream create functions that take one.
 /// Create it with <see cref="OAuth"/>, <see cref="Headers"/>,
-/// <see cref="PersonalAccessToken"/>, or one of the <c>Federated</c> overloads.
+/// <see cref="PersonalAccessToken"/>, or <see cref="Federated(Func{string})"/>, or with the
+/// asynchronous <see cref="Federated(Func{CancellationToken, Task{string}}, CancellationToken)"/>.
 /// </summary>
 /// <remarks>
 /// The variants are fixed: code outside the SDK cannot add new ones. A value is
@@ -48,13 +49,26 @@ public abstract class StreamAuth
     /// <paramref name="provider"/> on its own threads; see
     /// <see cref="IHeadersProvider"/>. When one value serves several streams,
     /// the SDK can call the provider from several threads at the same time.
+    /// The SDK passes <paramref name="cancellationToken"/> to <see cref="IHeadersProvider.GetHeadersAsync"/>.
+    /// The token is shared by all streams using this value. The SDK does not call
+    /// <paramref name="provider"/> once the token is canceled: each later header request fails
+    /// with a non-retryable <see cref="ZerobusException"/>. A call already running is not
+    /// interrupted; if it then throws <see cref="OperationCanceledException"/>, that is the same
+    /// error. Other exceptions keep the usual classification. Providers that implement only
+    /// <see cref="IHeadersProvider.GetHeaders"/> cannot observe the token, but the SDK still stops
+    /// calling them.
     /// </summary>
-    /// <param name="provider">The headers provider.</param>
+    /// <param name="provider">The headers provider. Bound the duration of each call.</param>
+    /// <param name="cancellationToken">
+    /// Cancel it only after the streams that use this value are closed. After cancellation, if a reconnect
+    /// needs another header fetch, even during a final Flush or Close, it fails rather than calling the
+    /// provider again. The default never cancels.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="provider"/> is null.</exception>
-    public static StreamAuth Headers(IHeadersProvider provider)
+    public static StreamAuth Headers(IHeadersProvider provider, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        return new HeadersProviderAuth(provider);
+        return new HeadersProviderAuth(provider, cancellationToken);
     }
 
     /// <summary>
@@ -143,60 +157,82 @@ public abstract class StreamAuth
     }
 
     /// <summary>
-    /// Federated authentication with account federation and an asynchronous
-    /// token supplier. Like <see cref="Federated(Func{string})"/>, but the
-    /// supplier returns a task. See
-    /// <see cref="Federated(Func{CancellationToken, Task{string}}, string)"/>
-    /// for workload identity.
+    /// Federated authentication with account federation, and an asynchronous supplier. Like
+    /// <see cref="Federated(Func{string})"/>, the SDK exchanges the identity-provider token
+    /// from <paramref name="idpTokenSupplier"/> for a Databricks token at its workspace URL.
     /// </summary>
     /// <param name="idpTokenSupplier">
-    /// Returns a task with an identity-provider token. It must be thread-safe. The SDK calls it on
-    /// native threads with no synchronization context, and blocks that thread until the task ends.
-    /// A call can still be running after a failed or canceled create returns; state it uses must
-    /// stay valid until it returns. The SDK currently passes <see cref="CancellationToken.None"/>,
-    /// so set a timeout on the IdP request. The same rules as for <see
-    /// cref="Federated(Func{string})"/> apply. An exception, or a faulted or canceled task, is
-    /// retryable unless it is a <see cref="ZerobusException"/> with <see
-    /// cref="ZerobusException.IsRetryable"/> false. A null task, a null or empty result, or one
-    /// with a NUL character, is a non-retryable error.
+    /// Returns an identity-provider token. It must be thread-safe. The SDK starts it without a
+    /// synchronization context, blocks a native thread until it ends, and cannot interrupt it.
+    /// A call can continue after a failed or canceled create returns; state it uses must remain valid.
+    /// Bound each call, for example with an IdP request timeout, and do not wait on SDK calls that
+    /// need the token. The rules for calling the stream it authenticates are the same as for
+    /// <see cref="IHeadersProvider"/>. An exception or canceled task is retryable unless the
+    /// supplied cancellation token is canceled or the exception is a <see cref="ZerobusException"/>
+    /// with <see cref="ZerobusException.IsRetryable"/> false. A null task, null or empty result, or
+    /// one with a NUL character, is a non-retryable error. Do not put secrets in exception messages.
     /// </param>
-    /// <example>
-    /// <code>
-    /// var auth = StreamAuth.Federated(async cancellationToken =>
-    ///     (await File.ReadAllTextAsync(tokenFile, cancellationToken)).Trim());
-    /// </code>
-    /// </example>
+    /// <param name="cancellationToken">
+    /// Shared by all streams using this value. Once it is canceled, the SDK does not call
+    /// <paramref name="idpTokenSupplier"/> again, so a create or recovery that needs a new token fails
+    /// with a non-retryable error. A cached token can still serve one until it expires, or longer
+    /// with workload identity while another value with the same client ID refreshes it. With
+    /// <see cref="ZerobusSdkBuilder.TokenCacheEnabled"/> set to false, every create and recovery
+    /// that starts after the cancel fails. Cancel only once the streams that use this value are closed.
+    /// A reconnect that needs a new token, including during a final Flush or Close, fails instead of fetching one.
+    /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="idpTokenSupplier"/> is null.</exception>
-    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier)
+    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(idpTokenSupplier);
-        return new FederatedAuth(IdpTokenBridge.BlockOn(idpTokenSupplier), null);
+        return Federated(IdpTokenBridge.BlockOn(idpTokenSupplier, cancellationToken));
     }
 
     /// <summary>
-    /// Federated authentication with workload identity and an asynchronous
-    /// token supplier. Like <see cref="Federated(Func{string}, string)"/>, but
-    /// the supplier returns a task, with the rules of
-    /// <see cref="Federated(Func{CancellationToken, Task{string}})"/>.
+    /// Federated authentication with workload identity, and an asynchronous supplier. Like
+    /// <see cref="Federated(Func{string}, string)"/>, the token exchange also sends
+    /// <paramref name="clientId"/>.
     /// </summary>
     /// <param name="idpTokenSupplier">
-    /// Returns a task with an identity-provider token. See
-    /// <see cref="Federated(Func{CancellationToken, Task{string}})"/>.
+    /// Returns an identity-provider token. It must be thread-safe. The SDK starts it without a
+    /// synchronization context, blocks a native thread until it ends, and cannot interrupt it.
+    /// A call can continue after a failed or canceled create returns; state it uses must remain valid.
+    /// Bound each call, for example with an IdP request timeout, and do not wait on SDK calls that
+    /// need the token. The rules for calling the stream it authenticates are the same as for
+    /// <see cref="IHeadersProvider"/>. An exception or canceled task is retryable unless the
+    /// supplied cancellation token is canceled or the exception is a <see cref="ZerobusException"/>
+    /// with <see cref="ZerobusException.IsRetryable"/> false. A null task, null or empty result, or
+    /// one with a NUL character, is a non-retryable error. Do not put secrets in exception messages.
     /// </param>
     /// <param name="clientId">The service principal's client ID.</param>
+    /// <param name="cancellationToken">
+    /// Shared by all streams using this value. Once it is canceled, the SDK does not call
+    /// <paramref name="idpTokenSupplier"/> again, so a create or recovery that needs a new token fails
+    /// with a non-retryable error. A cached token can still serve one until it expires, or longer
+    /// with workload identity while another value with the same client ID refreshes it. With
+    /// <see cref="ZerobusSdkBuilder.TokenCacheEnabled"/> set to false, every create and recovery
+    /// that starts after the cancel fails. Cancel only once the streams that use this value are closed.
+    /// A reconnect that needs a new token, including during a final Flush or Close, fails instead of fetching one.
+    /// </param>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="idpTokenSupplier"/> or <paramref name="clientId"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// <paramref name="clientId"/> is empty, only white space, or contains a NUL character.
     /// </exception>
-    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier, string clientId)
+    public static StreamAuth Federated(Func<CancellationToken, Task<string>> idpTokenSupplier, string clientId,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(idpTokenSupplier);
-        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
-        ZerobusSdk.ThrowIfHasNul(clientId, nameof(clientId));
-        return new FederatedAuth(IdpTokenBridge.BlockOn(idpTokenSupplier), clientId);
+        return Federated(IdpTokenBridge.BlockOn(idpTokenSupplier, cancellationToken), clientId);
     }
+
+    // The error for a credential call after its lifetime token is canceled.
+    internal const string CanceledCredentialMessage = "The credential supplier was canceled.";
+
+    internal static ZerobusException CanceledCredentialError() =>
+        new(CanceledCredentialMessage, isRetryable: false);
 
     /// <summary>The <see cref="OAuth"/> variant.</summary>
     internal sealed class OAuthCredentials : StreamAuth
@@ -218,12 +254,15 @@ public abstract class StreamAuth
     /// <summary>The <see cref="Headers"/> variant.</summary>
     internal sealed class HeadersProviderAuth : StreamAuth
     {
-        internal HeadersProviderAuth(IHeadersProvider provider)
+        internal HeadersProviderAuth(IHeadersProvider provider, CancellationToken cancellationToken)
         {
             Provider = provider;
+            CancellationToken = cancellationToken;
         }
 
         internal IHeadersProvider Provider { get; }
+
+        internal CancellationToken CancellationToken { get; }
 
         /// <inheritdoc />
         public override string ToString() => "StreamAuth.Headers";

@@ -158,7 +158,7 @@ fn create_retries_reaches_grpc_builder() {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             &opts,
@@ -296,7 +296,7 @@ fn federated_create_retries_cover_legacy_and_auth_based_entry_points() {
                 table.as_ptr(),
                 ptr::null(),
                 0,
-                temporary_idp_error,
+                Some(temporary_idp_error),
                 user_data,
                 None,
                 ptr::null(),
@@ -441,7 +441,7 @@ mod persistent_create_retries {
             table.as_ptr(),
             ptr::null(),
             0,
-            empty_headers,
+            Some(empty_headers),
             ptr::null_mut(),
             None,
             resume_ptr,
@@ -588,7 +588,7 @@ fn temporary_headers_provider_failures_use_first_open_retry_budget() {
             table.as_ptr(),
             ptr::null(),
             0,
-            temporary_error,
+            Some(temporary_error),
             (counts as *const Counts).cast_mut().cast(),
             Some(free_counts),
             &opts,
@@ -646,7 +646,7 @@ fn create_times_out_while_headers_callback_runs() {
         table.as_ptr(),
         ptr::null(),
         0,
-        slow_headers_callback,
+        Some(slow_headers_callback),
         state.user_data(),
         Some(count_slow_headers_free),
         &opts,
@@ -700,7 +700,7 @@ fn recreate_stream_uses_saved_create_retries() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &opts,
@@ -1520,7 +1520,7 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             table.as_ptr(),
             ptr::null(),
             0,
-            headers_callback,
+            Some(headers_callback),
             ptr::null_mut(),
             Some(free_user_data),
             &options,
@@ -3168,7 +3168,7 @@ fn tls_connect(builder: *mut crate::CZerobusSdkBuilder) -> CResult {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &options,
@@ -3780,7 +3780,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     table.as_ptr(),
                     ptr::null(),
                     0,
-                    headers_callback,
+                    Some(headers_callback),
                     ptr::null_mut(),
                     None,
                     &opts as *const _,
@@ -4053,7 +4053,7 @@ fn test_arrow_create_empty_schema_is_non_retryable() {
                 table.as_ptr(),
                 schema.as_ptr(),
                 0,
-                empty_headers,
+                Some(empty_headers),
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -4167,7 +4167,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         table.as_ptr(),
         ptr::null(),
         0,
-        headers_callback,
+        Some(headers_callback),
         ptr::null_mut(),
         None,
         ptr::null(),
@@ -4767,7 +4767,7 @@ fn test_async_functions_reject_null_callbacks() {
         table.as_ptr(),
         ptr::null(),
         0,
-        headers,
+        Some(headers),
         provider_data,
         Some(free_user_data),
         ptr::null()
@@ -5055,7 +5055,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         table.as_ptr(),
         ptr::null(),
         0,
-        headers_cb,
+        Some(headers_cb),
         ptr::null_mut(),
         None,
         ptr::null(),
@@ -7185,7 +7185,7 @@ fn test_create_stream_with_headers_provider_releases_ack_arc_on_failure() {
         empty_table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         ptr::null_mut(),
         None,
         &options as *const crate::CStreamConfigurationOptions,
@@ -7240,7 +7240,7 @@ fn test_create_stream_with_headers_provider_frees_user_data_on_failure() {
         empty_table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
@@ -7290,7 +7290,7 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
@@ -7344,7 +7344,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -7374,7 +7374,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -7428,7 +7428,7 @@ fn test_create_arrow_stream_with_headers_provider_rejects_zero_struct_size() {
         table.as_ptr(),
         ptr::null(),
         0,
-        empty_headers,
+        Some(empty_headers),
         user_data,
         Some(free_user_data),
         &options,
@@ -8810,13 +8810,13 @@ fn bad_result_size_still_releases_callback_user_data() {
         result.struct_size = 0;
         let r = &mut result;
         let failed = match entry {
-            0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
-            1 => !headers_async(s, t, d, 0, h, u, f, o, Some(no_stream), u, r),
-            2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
-            3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
-            4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
+            0 => headers(s, t, d, 0, Some(h), u, f, o, r).is_null(),
+            1 => !headers_async(s, t, d, 0, Some(h), u, f, o, Some(no_stream), u, r),
+            2 => federated(s, t, d, 0, Some(no_token), u, f, t, t, o, r).is_null(),
+            3 => arrow_headers(s, t, d, 0, Some(h), u, f, ptr::null(), r).is_null(),
+            4 => arrow_federated(s, t, d, 0, Some(no_token), u, f, t, t, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
-            5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
+            5 => persistent(s, t, d, 0, Some(h), u, f, t, o, r).is_null(),
             6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
             7 => !with_auth_async(s, t, d, 0, &stream_auth, o, Some(no_stream), u, r),
             8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
@@ -8831,6 +8831,92 @@ fn bad_result_size_still_releases_callback_user_data() {
         assert!(failed, "entry {entry}");
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
         assert_eq!(result.struct_size, 0, "entry {entry}");
+    }
+}
+
+// A NULL headers or IdP token callback must fail the create, not crash a
+// runtime thread later. The SDK pointer is NULL too, so a callback check that
+// ran after the SDK check would surface as the SDK error instead.
+#[test]
+fn null_auth_callback_fails_create_and_releases_user_data() {
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
+    use crate::{
+        zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
+        zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
+        zerobus_sdk_create_stream_with_federated_token as federated,
+        zerobus_sdk_create_stream_with_headers_provider as headers,
+        zerobus_sdk_create_stream_with_headers_provider_async as headers_async,
+    };
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+    static FREED_POINTER: AtomicUsize = AtomicUsize::new(0);
+    static COMPLETED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn free(user_data: *mut c_void) {
+        FREED.fetch_add(1, Ordering::SeqCst);
+        FREED_POINTER.store(user_data as usize, Ordering::SeqCst);
+    }
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {
+        COMPLETED.fetch_add(1, Ordering::SeqCst);
+    }
+    // Never dereferenced: it only shows that `free_user_data` gets `user_data`.
+    const SENTINEL: usize = 0x5e17;
+    let (s, t, d) = (ptr::null_mut(), ptr::null(), ptr::null());
+    let u = SENTINEL as *mut c_void;
+    let (o, f) = (ptr::null(), Some(free as _));
+    let headers_error = "headers_callback must not be NULL";
+    let idp_error = "idp_token_callback must not be NULL";
+    for entry in 0..6 {
+        let mut result = presumed_success_result();
+        let r = &mut result;
+        let (failed, expected) = match entry {
+            0 => (
+                headers(s, t, d, 0, None, u, f, o, r).is_null(),
+                headers_error,
+            ),
+            1 => (
+                !headers_async(s, t, d, 0, None, u, f, o, Some(no_stream), u, r),
+                headers_error,
+            ),
+            2 => (
+                federated(s, t, d, 0, None, u, f, t, t, o, r).is_null(),
+                idp_error,
+            ),
+            3 => (
+                arrow_headers(s, t, d, 0, None, u, f, ptr::null(), r).is_null(),
+                headers_error,
+            ),
+            4 => (
+                arrow_federated(s, t, d, 0, None, u, f, t, t, ptr::null(), r).is_null(),
+                idp_error,
+            ),
+            #[cfg(feature = "eos")]
+            5 => (
+                persistent(s, t, d, 0, None, u, f, t, o, r).is_null(),
+                headers_error,
+            ),
+            #[cfg(not(feature = "eos"))]
+            5 => continue,
+            _ => unreachable!("entry {entry} has no arm"),
+        };
+        assert!(failed, "entry {entry}");
+        assert_eq!(
+            result.error_code, ZEROBUS_ERROR_INVALID_POINTER,
+            "entry {entry}"
+        );
+        assert_eq!(
+            drain_result(&mut result),
+            (false, false, expected.to_string()),
+            "entry {entry}"
+        );
+        assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(
+            FREED_POINTER.swap(0, Ordering::SeqCst),
+            SENTINEL,
+            "entry {entry}"
+        );
+        assert_eq!(COMPLETED.load(Ordering::SeqCst), 0, "entry {entry}");
     }
 }
 
@@ -9016,7 +9102,7 @@ fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopy
         table_c.as_ptr(),
         schema_bytes.as_ptr(),
         schema_bytes.len(),
-        no_headers,
+        Some(no_headers),
         ptr::null_mut(),
         None,
         &opts,

@@ -1,10 +1,17 @@
 /**
  * Custom headers provider accepted by `createStream()`.
  *
- * The native adapter invokes `getHeadersCallback` synchronously once during
- * stream creation and stores the returned tuples. Returning a Promise, or
- * passing a class with async `getHeaders()`, is not supported and can terminate
- * the process. Token refresh is not currently wired through this callback.
+ * The native adapter calls `getHeadersCallback` once during stream creation,
+ * awaits it if it returns a Promise, and stores the returned tuples. If it
+ * throws, rejects or returns anything other than an array of string arrays,
+ * `createStream()` rejects. In each pair, elements after the first two are
+ * ignored, and a pair with fewer than two elements is skipped. It
+ * waits for the Promise with no time limit, so a callback that fetches a token
+ * over the network needs its own timeout, for example
+ * `fetch(url, { signal: AbortSignal.timeout(10_000) })`. Token refresh is not
+ * currently wired through this callback. This interface types
+ * the synchronous form only, so code that calls `getHeadersCallback()` itself
+ * keeps working; `createStream()` takes either form.
  *
  * With the `pat-auth` Cargo feature, a personal access token (Private Preview) does not
  * need a custom provider: `createStreamWithPersonalAccessToken()` keeps it in the native layer.
