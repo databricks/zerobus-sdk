@@ -278,10 +278,10 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         long count = data.Dictionary.Length;
         var keys = data.Buffers[1].Span;
         var signed = index.IsSigned;
-        var validity = data.Buffers[0].IsEmpty || data.NullCount == 0 ? default : data.Buffers[0].Span;
+        var validity = Validity(data);
         for (var i = (long)data.Offset; i < end; i++)
         {
-            if (!validity.IsEmpty && (validity[(int)(i >> 3)] & (1 << (int)(i & 7))) == 0)
+            if (!validity.IsEmpty && !IsSet(validity, i))
                 continue;
             var bytes = keys.Slice((int)(i * width), width);
             var key = (width, signed) switch
@@ -304,18 +304,26 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     // The native import rejects a null in a non-nullable column only after export, and does not
     // check children. As the IPC reader of IngestBatch does, a struct or fixed-size list child may
     // be null only under a null parent row; list and map items are checked over the rows the
-    // offsets select. Rows [start, end) exclude data.Offset; row / rowsPerParent is the parent's
-    // physical row.
+    // offsets select. The values of a nested dictionary are checked in full, as the IPC reader
+    // does. Rows [start, end) exclude data.Offset; row / rowsPerParent is the parent's physical row.
     private static void RequireNonNullable(
         ArrayData data, Field field, long start, long end, ArrayData? parent, long rowsPerParent, string path)
     {
         if (!field.IsNullable && data.NullCount != 0 && !data.Buffers[0].IsEmpty)
         {
+            var validity = data.Buffers[0].Span;
+            var parentValidity = parent is null ? default : Validity(parent);
             for (var row = start; row < end; row++)
             {
-                if (!IsValid(data, data.Offset + row) && (parent is null || IsValid(parent, row / rowsPerParent)))
+                if (!IsSet(validity, data.Offset + row) && (parentValidity.IsEmpty || IsSet(parentValidity, row / rowsPerParent)))
                     throw InvalidLayout(path, $"non-nullable field '{field.Name}' has a null at index {row}");
             }
+        }
+        if (field.DataType is DictionaryType { ValueType: NestedType } dictionary)
+        {
+            RequireNonNullable(data.Dictionary!, new Field(field.Name, dictionary.ValueType, nullable: true),
+                0, data.Dictionary!.Length, null, 1, $"{path} dictionary");
+            return;
         }
         // Child nullability comes from the schema the export sends; the array's own type may differ.
         if (field.DataType is not NestedType nested)
@@ -340,8 +348,12 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
         }
     }
 
-    private static bool IsValid(ArrayData data, long index) =>
-        data.NullCount == 0 || data.Buffers[0].IsEmpty || (data.Buffers[0].Span[(int)(index >> 3)] & (1 << (int)(index & 7))) != 0;
+    // Empty when every row is valid.
+    private static ReadOnlySpan<byte> Validity(ArrayData data) =>
+        data.NullCount == 0 || data.Buffers[0].IsEmpty ? default : data.Buffers[0].Span;
+
+    private static bool IsSet(ReadOnlySpan<byte> bitmap, long index) =>
+        (bitmap[(int)(index >> 3)] & (1 << (int)(index & 7))) != 0;
 
     private static void RequireBuffer(ArrayData data, int index, long bytes, string path, string kind)
     {
