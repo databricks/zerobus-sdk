@@ -59,6 +59,17 @@ func (e *invalidBinaryHeader) Error() string {
 
 func (*invalidBinaryHeader) IsRetryable() bool { return false }
 
+type invalidHeader struct {
+	tableName string
+	message   string
+}
+
+func (e *invalidHeader) Error() string {
+	return fmt.Sprintf("transport: open %q: %s", e.tableName, e.message)
+}
+
+func (*invalidHeader) IsRetryable() bool { return false }
+
 // resolveHeaders fetches the provider's headers for the open attempt and
 // validates that each key and value is safe to send as gRPC metadata, so a
 // malformed header fails loudly here rather than opaquely inside gRPC. Binary
@@ -86,7 +97,10 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 		// opaquely, and validating first means a doubled invalid key reports as
 		// invalid rather than misleadingly as a duplicate.
 		if !isUsableAsHeaderKey(k) {
-			return nil, fmt.Errorf("transport: open %q: header key %q is not a valid gRPC metadata key", p.TableName, strings.TrimSpace(k))
+			return nil, &invalidHeader{
+				tableName: p.TableName,
+				message:   fmt.Sprintf("header key %q is not a valid gRPC metadata key", strings.TrimSpace(k)),
+			}
 		}
 		normalized := normalizeHeaderKey(k)
 		if strings.HasSuffix(normalized, "-bin") {
@@ -105,10 +119,16 @@ func (p StreamParams) resolveHeaders(ctx context.Context) (map[string]string, er
 			}
 			snapshot[k] = string(decoded)
 		} else if !isUsableAsHeaderValue(v) {
-			return nil, fmt.Errorf("transport: open %q: header %q contains invalid value characters", p.TableName, strings.TrimSpace(k))
+			return nil, &invalidHeader{
+				tableName: p.TableName,
+				message:   fmt.Sprintf("header %q contains invalid value characters", strings.TrimSpace(k)),
+			}
 		}
 		if _, exists := seenNormalizedKeys[normalized]; exists {
-			return nil, fmt.Errorf("transport: open %q: duplicate header key %q after normalization", p.TableName, normalized)
+			return nil, &invalidHeader{
+				tableName: p.TableName,
+				message:   fmt.Sprintf("duplicate header key %q after normalization", normalized),
+			}
 		}
 		seenNormalizedKeys[normalized] = struct{}{}
 	}

@@ -4,6 +4,14 @@
 
 ### New Features and Improvements
 
+- Add TLS helper options for PEM bytes or files. Each CA helper adds its
+  certificates to the same pool; a later client-identity helper replaces the
+  earlier identity. `WithTLSConfig` is gRPC-only; it clears earlier helpers, and
+  a helper after it discards that config. The helpers configure gRPC and
+  SDK-managed HTTP requests. File sources are checked at `New` and read again for
+  later TLS connections. Server certificates are checked against the dialed
+  address, including IPs.
+
 ### Bug Fixes
 
 - An invalid custom header key or value now fails stream creation and unary
@@ -37,15 +45,6 @@
 ### API Changes
 
 - Add `WithCACertificatePEM(pem []byte) Option` and
-  `WithCACertificateFile(path string) Option`. Each adds CA certificates to the
-  system roots for gRPC and SDK-managed HTTP requests.
+  `WithCACertificateFile(path string) Option`.
 - Add `WithClientIdentityPEM(certPEM, keyPEM []byte) Option` and
-  `WithClientIdentityFiles(certPath, keyPath string) Option`. Each sets the
-  client certificate and key for mutual TLS.
-- `WithTLSConfig` and the helpers are ordered. `WithTLSConfig` clears earlier
-  helpers. A helper after `WithTLSConfig` replaces that config. Later CA helpers
-  add to it; a later client-identity helper replaces the earlier identity.
-  `WithTLSConfig` applies to gRPC only.
-- The file options read their files again for each new TLS connection. A bad
-  file fails each new connection until it is fixed. Server certificates are
-  checked against the dialed address, IP addresses included.
+  `WithClientIdentityFiles(certPath, keyPath string) Option`.

@@ -148,11 +148,7 @@ type StaticHeadersProvider struct {
 func NewStaticHeadersProvider(headers map[string]string) *StaticHeadersProvider {
 	cloned := make(map[string]string, len(headers))
 	for k, v := range headers {
-		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(k)), "-bin") {
-			cloned[k] = v
-		} else {
-			cloned[k] = strings.TrimSpace(v)
-		}
+		cloned[k] = strings.TrimSpace(v)
 	}
 	return &StaticHeadersProvider{headers: cloned}
 }

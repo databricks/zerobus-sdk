@@ -112,7 +112,7 @@ that the SDK creates for OAuth and Unity Catalog schema requests. A client passe
 to `WithHTTPClient` keeps its own TLS settings; the SDK does not modify it.
 `WithTLSConfig` remains a gRPC-only override. If you use it with TLS helpers,
 the last call between `WithTLSConfig` and a helper wins. A later
-`WithTLSConfig` clears earlier helpers. A helper after `WithTLSConfig` replaces
+`WithTLSConfig` clears earlier helpers. A helper after `WithTLSConfig` discards
 that config. Each CA helper adds its certificates to the same CA pool. A later
 client-identity helper replaces the earlier identity.
 

@@ -165,7 +165,9 @@ func (m managedTLS) currentRoots() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// clientConfig returns the settings for one gRPC or HTTP handshake. It has no
+// clientConfig returns the settings for one gRPC or direct HTTP handshake. It
+// loads the client identity before the handshake, so a missing or invalid file
+// fails even when the server does not request a client certificate. It has no
 // server name: the caller sets it, so crypto/tls checks the name it dialed.
 func (m managedTLS) clientConfig() (*tls.Config, error) {
 	roots, err := m.currentRoots()
@@ -174,7 +176,11 @@ func (m managedTLS) clientConfig() (*tls.Config, error) {
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	if m.identity != nil {
-		cfg.GetClientCertificate = m.clientCertificate
+		cert, err := m.identity.load()
+		if err != nil {
+			return nil, err
+		}
+		cfg.Certificates = []tls.Certificate{cert}
 	}
 	return cfg, nil
 }

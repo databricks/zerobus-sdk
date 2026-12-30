@@ -229,9 +229,6 @@ func (s *SDK) Close() error {
 	s.conn = nil
 	s.unaryConn = nil
 	s.mu.Unlock()
-	if s.ownsHTTPClient {
-		s.httpClient.CloseIdleConnections()
-	}
 
 	errs := make([]error, len(open)+2)
 	// No stream uses the unary connection, so it need not wait for teardown.
@@ -247,6 +244,9 @@ func (s *SDK) Close() error {
 		}()
 	}
 	wg.Wait()
+	if s.ownsHTTPClient {
+		s.httpClient.CloseIdleConnections()
+	}
 	// Close the shared connection after stream teardown.
 	if conn != nil {
 		errs[len(open)] = conn.Close()
@@ -309,8 +309,14 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 			retryable: false,
 		}
 	}
+	fetchCtx, cancel := context.WithCancel(ctx)
+	stopOnClose := context.AfterFunc(s.closeCtx, cancel)
+	defer func() {
+		stopOnClose()
+		cancel()
+	}()
 	descBytes, err := s.fetchProtoDescriptor(
-		ctx, tableName, clientID, clientSecret,
+		fetchCtx, tableName, clientID, clientSecret,
 	)
 	if err != nil {
 		return nil, &Error{
@@ -359,6 +365,7 @@ func (s *SDK) createStreamConfigured(
 	provider HeadersProvider,
 	sc streamConfig,
 ) (*Stream, error) {
+	tableName = strings.TrimSpace(tableName)
 	if err := validateStreamArgs(tableName, sc); err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
@@ -443,13 +450,26 @@ func (s *SDK) connectionForStream() (*transport.Conn, bool, error) {
 	return conn, true, err
 }
 
-// validateStreamArgs fails fast on invalid stream arguments.
+// validateStreamArgs fails fast on invalid stream arguments. tableName must
+// already be trimmed.
 func validateStreamArgs(tableName string, sc streamConfig) error {
-	if strings.TrimSpace(tableName) == "" {
+	if tableName == "" {
 		return fmt.Errorf("table name is required")
 	}
-	if sc.recordType == zerobuspb.RecordType_PROTO && len(sc.descriptor) == 0 {
-		return fmt.Errorf("WithProto requires a non-empty descriptor proto")
+	// Token minting checks the same rule, but only after the open started, where a
+	// failure is retried; a name that can never work fails here instead.
+	if err := auth.ValidateTableName(tableName); err != nil {
+		return err
+	}
+	if sc.recordType == zerobuspb.RecordType_PROTO {
+		if len(sc.descriptor) == 0 {
+			return fmt.Errorf("WithProto requires a non-empty descriptor proto")
+		}
+		// Bytes the server cannot read as a DescriptorProto would only fail after the
+		// SDK connected.
+		if err := proto.Unmarshal(sc.descriptor, &descriptorpb.DescriptorProto{}); err != nil {
+			return fmt.Errorf("WithProto descriptor is not a valid DescriptorProto: %w", err)
+		}
 	}
 	return nil
 }
