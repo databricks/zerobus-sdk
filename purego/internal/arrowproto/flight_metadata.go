@@ -159,6 +159,7 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			}
 			metadata, err := cache.parse(response)
 			if err != nil {
+				// Defensive: Classify ignores unparsable acks, so the core never resolves one.
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(err)
 			}
 			if metadata.IsStreamReady() {

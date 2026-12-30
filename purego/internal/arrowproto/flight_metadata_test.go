@@ -214,7 +214,7 @@ func TestFlightAckHooksSkipUnparsableMetadata(t *testing.T) {
 	}
 }
 
-func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
+func TestFlightAckResolveErrorsAreTerminal(t *testing.T) {
 	hooks := testAckHooks(t)
 	state := stream.AckState{SubmittedUnits: 5}
 	for _, test := range []struct {
@@ -222,7 +222,6 @@ func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 		response *flight.PutResult
 		want     string
 	}{
-		{name: "malformed metadata", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1}`)}, want: `stream: invalid acknowledgment: arrow protocol: Flight ack metadata is missing required field "ack_up_to_records"`},
 		{name: "ack beyond submitted rows", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1,"ack_up_to_records":6}`)}, want: "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted"},
 		{name: "ready after setup", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}, want: "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup"},
 		{name: "nil response", want: "stream: invalid acknowledgment: arrow protocol: Flight ack PutResult is nil"},

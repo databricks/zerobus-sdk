@@ -396,9 +396,7 @@ func (p *Protocol) flightChunk(
 }
 
 // compactStringViews copies a sliced view column so a chunk carries only the
-// out-of-line data its rows reference. Keeping the shared slice instead sends
-// every data buffer the parent holds, so a copy is kept only when it is
-// smaller than those referenced bytes.
+// out-of-line data its rows reference.
 func (p *Protocol) compactStringViews(view *array.StringView) arrow.Array {
 	builder := array.NewStringViewBuilder(p.allocator)
 	builder.Reserve(view.Len())
@@ -426,27 +424,26 @@ func (p *Protocol) compactBinaryViews(view *array.BinaryView) arrow.Array {
 	return p.compactedView(builder.NewArray(), view.Data())
 }
 
-// compactedView keeps a rebuilt view column only when it holds fewer bytes
-// than the shared buffers it replaces. Otherwise it releases the copy and
-// returns nil so the caller keeps the shared slice.
+// compactedView keeps a rebuilt view column only when the writer would send
+// fewer bytes for it than for the shared slice. Otherwise it releases the copy
+// and returns nil so the caller keeps the shared slice.
 func (p *Protocol) compactedView(rebuilt arrow.Array, shared arrow.ArrayData) arrow.Array {
-	viewCopyBytes, referencedDataBytes := viewBufferBytes(rebuilt.Data()), viewBufferBytes(shared)
-	if viewCopyBytes >= referencedDataBytes {
+	if viewWireBytes(rebuilt.Data()) >= viewWireBytes(shared) {
 		rebuilt.Release()
 		return nil
 	}
 	return rebuilt
 }
 
-// viewBufferBytes sums a view column's views and out-of-line data buffers,
-// the bytes a Flight frame carries for the column.
-func viewBufferBytes(data arrow.ArrayData) int64 {
+// viewWireBytes is what the IPC writer sends for a view column: 16 bytes per
+// row, then every data buffer, which the writer never trims.
+func viewWireBytes(data arrow.ArrayData) int64 {
 	buffers := data.Buffers()
 	if len(buffers) < 2 {
 		return 0
 	}
-	var total int64
-	for _, buffer := range buffers[1:] {
+	total := 16 * int64(data.Len())
+	for _, buffer := range buffers[2:] {
 		if buffer != nil {
 			total += int64(buffer.Len())
 		}

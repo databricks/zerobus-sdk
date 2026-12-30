@@ -240,19 +240,10 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 	}
 }
 
-func TestFlightSharedViewsAreMeasured(t *testing.T) {
+func TestFlightSharedViewBufferSentOnce(t *testing.T) {
 	const rows, valueBytes = 64, 512 * 1024
 	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.BinaryView}}, nil)
-	views, value := make([]byte, rows*16), make([]byte, valueBytes)
-	for row := range rows {
-		binary.LittleEndian.PutUint32(views[row*16:], valueBytes)
-	}
-	headers, data := memory.NewBufferBytes(views), memory.NewBufferBytes(value)
-	input := array.NewData(arrow.BinaryTypes.BinaryView, rows, []*memory.Buffer{nil, headers, data}, nil, 0, 0)
-	headers.Release()
-	data.Release()
-	column := array.NewBinaryViewData(input)
-	input.Release()
+	column := sharedViewColumn(rows, valueBytes)
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
 	column.Release()
 	defer record.Release()
@@ -275,6 +266,39 @@ func TestFlightSharedViewsAreMeasured(t *testing.T) {
 	}
 	if size := proto.Size(frames[0]); size > TargetFlightDataBytes {
 		t.Fatalf("frame size=%d exceeds target", size)
+	}
+}
+
+// sharedViewColumn returns rows that all reference one out-of-line value.
+func sharedViewColumn(rows, valueBytes int) *array.BinaryView {
+	views, value := make([]byte, rows*16), make([]byte, valueBytes)
+	for row := range rows {
+		binary.LittleEndian.PutUint32(views[row*16:], uint32(valueBytes))
+	}
+	headers, data := memory.NewBufferBytes(views), memory.NewBufferBytes(value)
+	input := array.NewData(arrow.BinaryTypes.BinaryView, rows, []*memory.Buffer{nil, headers, data}, nil, 0, 0)
+	headers.Release()
+	data.Release()
+	column := array.NewBinaryViewData(input)
+	input.Release()
+	return column
+}
+
+// TestFlightSliceKeepsSharedViewBuffer pins that a small slice keeps the
+// parent's views, since a rebuilt copy would send more bytes.
+func TestFlightSliceKeepsSharedViewBuffer(t *testing.T) {
+	parent := sharedViewColumn(1<<16, 16)
+	defer parent.Release()
+	slice := array.NewSlice(parent, 0, 1024).(*array.BinaryView)
+	defer slice.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.BinaryView}}, nil)
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt := protocol.compactBinaryViews(slice); rebuilt != nil {
+		rebuilt.Release()
+		t.Fatal("slice of a shared view buffer was rebuilt, want the shared slice kept")
 	}
 }
 
