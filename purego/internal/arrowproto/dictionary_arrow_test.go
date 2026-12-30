@@ -670,13 +670,22 @@ func TestDictionaryTypedExpansionUsesSelectedNestedEntries(t *testing.T) {
 	largest := dictionaryEntryBytes(values.Data(), rowWindow{offset: int64(values.Data().Offset()) + 9, length: 1}, seen)
 	want := saturatingSum(saturatingProduct(rows, selected), saturatingProduct(bufferEntryCount(values.Data()), 32))
 	var calls int
-	got := dictionaryTypedExpansionWithSizer(column.Data(),
-		func(values arrow.ArrayData, window rowWindow, seen map[*memory.Buffer]struct{}) int64 {
-			calls++
-			return dictionaryEntryBytes(values, window, seen)
-		})
+	sizer := func(values arrow.ArrayData, window rowWindow, seen map[*memory.Buffer]struct{}) int64 {
+		calls++
+		return dictionaryEntryBytes(values, window, seen)
+	}
+	got := dictionaryTypedExpansionWithSizer(column.Data(), sizer)
 	if got != want || calls != 10 {
 		t.Fatalf("expansion = %d, entry walks = %d, want %d and 10 walks", got, calls, want)
+	}
+	shortIndices := array.NewSlice(indices, 0, 4)
+	defer shortIndices.Release()
+	shortColumn := newDictionaryColumn(arrow.PrimitiveTypes.Int32, values, shortIndices)
+	defer shortColumn.Release()
+	calls = 0
+	_ = dictionaryTypedExpansionWithSizer(shortColumn.Data(), sizer)
+	if calls != 14 {
+		t.Fatalf("entries > rows: got %d entry walks, want 14", calls)
 	}
 	if got >= saturatingProduct(rows, largest) {
 		t.Fatalf("expansion %d did not beat largest-entry bound %d", got, rows*largest)

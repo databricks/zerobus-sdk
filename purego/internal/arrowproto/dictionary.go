@@ -169,17 +169,20 @@ func dictionaryTypedExpansionWithSizer(
 
 	// A null selection can still create fixed-size children. Include a virtual
 	// entry when the dictionary is empty, then use it as the null-row bound.
-	entrySizes := make([]int64, values.Len())
+	cacheEntrySizes := int64(values.Len()) <= rows
+	var entrySizes []int64
+	if cacheEntrySizes {
+		entrySizes = make([]int64, values.Len())
+	}
 	var largest int64
 	seen := make(map[*memory.Buffer]struct{})
-	for i := range entrySizes {
+	for i := 0; i < max(values.Len(), 1); i++ {
 		window := rowWindow{offset: int64(values.Offset()) + int64(i), length: 1}
-		entrySizes[i] = sizeEntry(values, window, seen)
-		largest = max(largest, entrySizes[i])
-	}
-	if len(entrySizes) == 0 {
-		largest = sizeEntry(values,
-			rowWindow{offset: int64(values.Offset()), length: 1}, seen)
+		entrySize := sizeEntry(values, window, seen)
+		largest = max(largest, entrySize)
+		if i < len(entrySizes) {
+			entrySizes[i] = entrySize
+		}
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
 	if rows == 0 {
@@ -198,7 +201,14 @@ func dictionaryTypedExpansionWithSizer(
 		if index >= uint64(values.Len()) {
 			return -1
 		}
-		total = saturatingSum(total, entrySizes[index])
+		entrySize := int64(0)
+		if cacheEntrySizes {
+			entrySize = entrySizes[index]
+		} else {
+			window := rowWindow{offset: int64(values.Offset()) + int64(index), length: 1}
+			entrySize = sizeEntry(values, window, seen)
+		}
+		total = saturatingSum(total, entrySize)
 	}
 	return total
 }
