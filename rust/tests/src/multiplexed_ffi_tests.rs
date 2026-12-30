@@ -28,9 +28,10 @@ use zerobus_ffi::{
     zerobus_multiplexed_stream_ingest_proto_records, zerobus_multiplexed_stream_is_closed,
     zerobus_multiplexed_stream_wait_for_message_id, zerobus_sdk_builder_build,
     zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_multiplexed_stream, zerobus_sdk_free,
-    CHeaders, CIdpToken, CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions,
-    CZerobusMultiplexedStream, CZerobusSdk, ZEROBUS_ERROR_INVALID_ARGUMENT,
+    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_multiplexed_stream,
+    zerobus_sdk_create_multiplexed_stream_async, zerobus_sdk_free, CHeaders, CIdpToken, CResult,
+    CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusMultiplexedStream,
+    CZerobusSdk, CreateMultiplexedStreamAsyncCallback, ZEROBUS_ERROR_INVALID_ARGUMENT,
     ZEROBUS_ERROR_INVALID_POINTER,
 };
 use zerobus_test_support::grpc::{
@@ -1419,4 +1420,355 @@ fn concurrent_ingest_callers_share_mux() {
     assert!(ok("flush", |r| zerobus_multiplexed_stream_flush(f.mux, r)));
     close_ok(f.mux);
     f.free();
+}
+
+// ---------------------------------------------------------------------------
+// Async create
+// ---------------------------------------------------------------------------
+
+/// One completion of an async create: the handle and the copied result.
+#[derive(Debug)]
+struct Completion {
+    mux: usize,
+    success: bool,
+    retryable: bool,
+    code: i32,
+    message: String,
+}
+
+/// `callback_user_data` of an async create: records every completion.
+#[derive(Default)]
+struct AsyncSink {
+    completions: Mutex<Vec<Completion>>,
+}
+
+impl Leaked for AsyncSink {}
+
+impl AsyncSink {
+    fn count(&self) -> usize {
+        self.completions.lock().unwrap().len()
+    }
+
+    /// Waits for the only completion; a long bound only catches a hang.
+    fn one(&self, what: &str) -> Completion {
+        wait_until_within(Duration::from_secs(120), what, || self.count() >= 1);
+        let mut completions = self.completions.lock().unwrap();
+        assert_eq!(completions.len(), 1, "{what}: the callback runs once");
+        completions.pop().unwrap()
+    }
+
+    fn assert_never_called(&self, what: &str) {
+        assert_eq!(self.count(), 0, "{what}: the callback must not run");
+    }
+}
+
+struct BlockingHeaders {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    calls: AtomicUsize,
+    frees: AtomicUsize,
+}
+
+extern "C" fn blocking_headers(user_data: *mut c_void, out: *mut CHeaders) {
+    let provider = unsafe { &*(user_data as *const BlockingHeaders) };
+    if provider.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        provider
+            .entered
+            .send(())
+            .expect("test waits for the headers callback");
+        provider
+            .release
+            .lock()
+            .unwrap()
+            .recv()
+            .expect("test releases the headers callback");
+    }
+    empty_headers(user_data, out);
+}
+
+extern "C" fn free_blocking_headers(user_data: *mut c_void) {
+    let provider = unsafe { &*(user_data as *const BlockingHeaders) };
+    provider.frees.fetch_add(1, Ordering::SeqCst);
+}
+
+extern "C" fn sink_create(mux: Mux, result: *const CResult, user_data: *mut c_void) {
+    let result = unsafe { &*result };
+    let message = if result.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let sink = unsafe { &*(user_data as *const AsyncSink) };
+    sink.completions.lock().unwrap().push(Completion {
+        mux: mux as usize,
+        success: result.success,
+        retryable: result.is_retryable,
+        code: result.error_code,
+        message,
+    });
+}
+
+/// Frees the new handle inside the callback, which the docs allow.
+extern "C" fn sink_create_and_free(mux: Mux, result: *const CResult, user_data: *mut c_void) {
+    zerobus_multiplexed_stream_free(mux);
+    sink_create(mux, result, user_data);
+}
+
+impl Create {
+    /// The async create; the call's own outcome is in `result`.
+    fn start(
+        &self,
+        ack: MuxAck,
+        callback: CreateMultiplexedStreamAsyncCallback,
+        sink: &'static AsyncSink,
+        result: *mut CResult,
+    ) -> bool {
+        let (descriptor, len) = self.descriptor();
+        let mut c_auth = Some(headers_auth(self.provider));
+        (self.auth_edit)(&mut c_auth);
+        zerobus_sdk_create_multiplexed_stream_async(
+            self.sdk,
+            self.table(),
+            descriptor,
+            len,
+            auth_ptr(&c_auth),
+            self.stream_count,
+            self.options(),
+            ack.on_ack,
+            ack.on_error,
+            ack.user_data,
+            ack.free_user_data,
+            callback,
+            sink.user_data(),
+            result,
+        )
+    }
+}
+
+/// An async create fails at once (false, no callback) on a bad argument it
+/// checks, and through the callback (true, NULL mux) on a build or connect
+/// error. Either way both `user_data` are freed once.
+#[test]
+fn async_create_failures_report_and_free_once() {
+    type Row = (&'static str, fn(&mut Create), bool, i32, &'static str);
+    let at_once: [Row; 8] = [
+        (
+            "sdk=NULL",
+            |c| c.sdk = ptr::null_mut(),
+            true,
+            ZEROBUS_ERROR_INVALID_POINTER,
+            NULL_SDK,
+        ),
+        (
+            "table=NULL",
+            |c| c.table = None,
+            true,
+            ZEROBUS_ERROR_INVALID_POINTER,
+            NULL_ARG,
+        ),
+        (
+            "options->ack_on_ack",
+            |c| c.options.as_mut().unwrap().ack_on_ack = Some(log_ack),
+            true,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            OPTIONS_ACK,
+        ),
+        (
+            "auth=NULL",
+            |c| c.auth_edit = |a| *a = None,
+            true,
+            ZEROBUS_ERROR_INVALID_POINTER,
+            NULL_AUTH,
+        ),
+        (
+            "auth kind=PAT",
+            |c| c.auth_edit = |a| a.as_mut().unwrap().kind = CStreamAuthKind(3),
+            true,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "CStreamAuthKind_PAT is not supported",
+        ),
+        (
+            "descriptor malformed",
+            |c| c.descriptor = Some(vec![0xff]),
+            true,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "invalid varint",
+        ),
+        (
+            "options struct_size=0",
+            |c| c.options.as_mut().unwrap().struct_size = 0,
+            true,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "CStreamConfigurationOptions.struct_size is 0",
+        ),
+        (
+            "callback=NULL",
+            |_| {},
+            false,
+            ZEROBUS_ERROR_INVALID_POINTER,
+            "Callback must not be NULL",
+        ),
+    ];
+    let sdk = unreachable_sdk();
+    for (what, edit, with_callback, expected_code, expected) in at_once {
+        let (create, provider, ack_log, ack) = owned_user_data(failing_create(sdk, edit));
+        let sink = AsyncSink::leaked();
+        let callback = with_callback.then_some(sink_create as _);
+        let mut result = new_result();
+        assert!(!create.start(ack, callback, sink, &mut result), "{what}");
+        assert!(!result.success && !result.is_retryable, "{what}");
+        assert_eq!(result.error_code, expected_code, "{what}");
+        let message = take_message(&mut result);
+        assert!(message.contains(expected), "{what}: {message}");
+        sink.assert_never_called(what);
+        assert_row_freed(&message, provider, ack_log, what);
+    }
+
+    // Auth errors take precedence over a NULL callback. A size-0 auth keeps
+    // its user_data.
+    let bad_auth = failing_create(sdk, |c| {
+        c.auth_edit = |auth| auth.as_mut().unwrap().struct_size = 0;
+    });
+    let (create, provider, ack_log, ack) = owned_user_data(bad_auth);
+    let sink = AsyncSink::leaked();
+    let mut result = new_result();
+    assert!(!create.start(ack, None, sink, &mut result));
+    assert!(!result.success && !result.is_retryable);
+    assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let message = take_message(&mut result);
+    assert!(message.contains("CStreamAuth struct_size"), "{message}");
+    sink.assert_never_called("bad auth and callback=NULL");
+    ack_log.assert_freed_once();
+    assert_eq!(provider.frees(), 0, "size-0 auth keeps user_data");
+
+    let via_callback: [Row; 2] = [
+        (
+            "connect failure",
+            |_| {},
+            true,
+            zerobus_ffi::ZEROBUS_ERROR_CREATE_STREAM,
+            CONNECT_FAILURE,
+        ),
+        (
+            "stream_count=0",
+            |c| c.stream_count = 0,
+            false,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "stream_count",
+        ),
+    ];
+    for (what, edit, retryable, expected_code, expected) in via_callback {
+        let (create, provider, ack_log, ack) = owned_user_data(failing_create(sdk, edit));
+        let sink = AsyncSink::leaked();
+        assert!(ok(what, |r| create.start(ack, Some(sink_create), sink, r)));
+        let done = sink.one(what);
+        assert!(done.mux == 0 && !done.success, "{what}: {done:?}");
+        assert_eq!(done.retryable, retryable, "{what}: {done:?}");
+        assert_eq!(done.code, expected_code, "{what}: {done:?}");
+        assert!(done.message.contains(expected), "{what}: {done:?}");
+        ack_log.assert_freed_once();
+        provider.assert_freed_once(what);
+    }
+
+    // An invalid result size skips the call body; both owners are still freed.
+    let (create, provider, ack_log, ack) = owned_user_data(failing_create(sdk, |_| {}));
+    let sink = AsyncSink::leaked();
+    let mut result = new_result();
+    result.struct_size = 0;
+    assert!(!create.start(ack, Some(sink_create), sink, &mut result));
+    assert_eq!(result.error_code, 0, "an invalid result is not written");
+    sink.assert_never_called("result struct_size=0");
+    assert_eq!(provider.frees(), 1);
+    assert_eq!(ack_log.frees(), 1);
+    zerobus_sdk_free(sdk);
+}
+
+/// An async create brings a working handle, also when the SDK is freed while
+/// the create is pending; a callback may free the handle it gets.
+#[test]
+fn async_create_opens_mux_after_sdk_free() {
+    const TABLE: &str = "ffi.mux.async";
+    let (runtime, server, url) = start_server();
+    runtime.block_on(server.inject_responses(TABLE, vec![ack(0)]));
+
+    let sdk = create_sdk(&url);
+    let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(0);
+    let (release_tx, release_rx) = std::sync::mpsc::sync_channel(0);
+    let provider = Box::leak(Box::new(BlockingHeaders {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        calls: AtomicUsize::new(0),
+        frees: AtomicUsize::new(0),
+    }));
+    let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<CStreamAuth>();
+    auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+    auth.headers_callback = Some(blocking_headers);
+    auth.user_data = provider as *const BlockingHeaders as *mut c_void;
+    auth.free_user_data = Some(free_blocking_headers);
+    let table_name = CString::new(TABLE).unwrap();
+    let options = json_options();
+    let ack_log = AckLog::leaked();
+    let ack = MuxAck::owned(ack_log, true);
+    let sink = AsyncSink::leaked();
+    assert!(ok("async create", |r| {
+        zerobus_sdk_create_multiplexed_stream_async(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            2,
+            &options,
+            ack.on_ack,
+            ack.on_error,
+            ack.user_data,
+            ack.free_user_data,
+            Some(sink_create),
+            sink.user_data(),
+            r,
+        )
+    }));
+    entered_rx
+        .recv_timeout(Duration::from_secs(120))
+        .expect("create reaches the blocking headers callback");
+    sink.assert_never_called("create held in the headers callback");
+    zerobus_sdk_free(sdk);
+    release_tx
+        .send(())
+        .expect("create is still waiting for headers");
+
+    let done = sink.one("async create after SDK free");
+    assert!(done.success && done.mux != 0, "{done:?}");
+    let mux = done.mux as Mux;
+    let json = CString::new("{}").unwrap();
+    let id = ok("ingest", |r| {
+        zerobus_multiplexed_stream_ingest_json_record(mux, json.as_ptr(), r)
+    });
+    assert!(ok("flush", |r| zerobus_multiplexed_stream_flush(mux, r)));
+    close_ok(mux);
+    assert_eq!(*ack_log.acks.lock().unwrap(), vec![id]);
+    zerobus_multiplexed_stream_free(mux);
+    ack_log.assert_freed_once();
+    wait_until("headers user_data is freed", || {
+        provider.frees.load(Ordering::SeqCst) >= 1
+    });
+    assert_eq!(provider.frees.load(Ordering::SeqCst), 1);
+
+    let sdk = create_sdk(&url);
+    let (create, provider, ack_log, ack) = owned_user_data(Create::new(sdk, TABLE, 1));
+    let sink = AsyncSink::leaked();
+    assert!(ok("async create and free", |r| create.start(
+        ack,
+        Some(sink_create_and_free),
+        sink,
+        r
+    )));
+    let done = sink.one("async create and free");
+    assert!(done.success && done.mux != 0, "{done:?}");
+    ack_log.assert_freed_once();
+    provider.assert_freed_once("async create and free");
+    zerobus_sdk_free(sdk);
 }

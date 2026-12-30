@@ -168,6 +168,9 @@
   Free closes the callback gate and waits for running ack callbacks. Mux create
   uses the sized stream options, including create retries, payload limit, and
   in-flight request cap; it rejects the persistent-only offset seed.
+  `zerobus_sdk_create_multiplexed_stream_async` creates the mux on a runtime
+  task and reports the handle through a completion callback; like the other
+  async functions, it rejects a NULL callback.
 
 - Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
   feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
@@ -445,6 +448,8 @@
 ### API Changes
 
 - Added `CZerobusMultiplexedStream`, `zerobus_sdk_create_multiplexed_stream`,
+  `zerobus_sdk_create_multiplexed_stream_async`,
+  `CreateMultiplexedStreamAsyncCallback`,
   `zerobus_multiplexed_stream_ingest_proto_record`,
   `zerobus_multiplexed_stream_ingest_json_record`,
   `zerobus_multiplexed_stream_ingest_proto_records`,

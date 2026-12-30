@@ -7,8 +7,8 @@
 
 use crate::common::*;
 use crate::stream::{
-    apply_c_stream_options, begin_stream_auth, clone_sdk_arc, encoded_records_to_c_array,
-    StreamAuthOwner, StreamCreateAuth,
+    apply_c_stream_options, begin_stream_auth, catch_create_panic, clone_sdk_arc,
+    encoded_records_to_c_array, SendPtr, StreamAuthOwner, StreamCreateAuth,
 };
 use databricks_zerobus_ingest_sdk::{
     AckCallback, EncodedRecord, MessageId, MultiplexedStream, ZerobusError, ZerobusResult,
@@ -24,8 +24,8 @@ const INGEST_ERROR: i64 = -1;
 const EMPTY_BATCH: i64 = -2;
 
 /// Opaque handle for a multiplexed stream (Beta). Created by
-/// `zerobus_sdk_create_multiplexed_stream` and released by
-/// `zerobus_multiplexed_stream_free`.
+/// `zerobus_sdk_create_multiplexed_stream` or its `_async` variant, and
+/// released by `zerobus_multiplexed_stream_free`.
 ///
 /// Calls on one handle are safe from any thread, except `_free`.
 /// Overlapping ingests have no defined order; flush covers every ingest that
@@ -476,6 +476,155 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
     })
 }
 
+/// Completion callback for `zerobus_sdk_create_multiplexed_stream_async`
+/// (Beta).
+///
+/// `mux` is non-null on success, and the caller then owns it; free it with
+/// `zerobus_multiplexed_stream_free`. It is NULL on failure. `result` is valid
+/// only during the call: copy the error text to keep it, and do not free
+/// `result->error_message`.
+///
+/// The callback runs exactly once on an SDK runtime thread, possibly before
+/// the create call returns, so set up `user_data` before the call. A panic in
+/// the create task reaches it as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
+/// The callback must be thread-safe and must not unwind. It may call
+/// `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`
+/// and the async create, but no blocking function; hand slow work to your own
+/// thread.
+pub type CreateMultiplexedStreamAsyncCallback = Option<
+    extern "C" fn(
+        mux: *mut CZerobusMultiplexedStream,
+        result: *const CResult,
+        user_data: *mut std::ffi::c_void,
+    ),
+>;
+
+/// Create a multiplexed stream on a runtime task (Beta).
+///
+/// Takes the arguments of `zerobus_sdk_create_multiplexed_stream`, with the
+/// same ownership of `auth->user_data` and `ack_user_data`. Auth errors take
+/// precedence over other errors. With a NULL `auth`, or an `auth->struct_size`
+/// below the minimum or above 4096, the FFI does not take `auth->user_data`;
+/// otherwise it takes it, also when `callback` is NULL or another check fails.
+///
+/// Before it returns, the function checks `auth`, `callback`, `sdk`, and
+/// `table_name`, decodes `descriptor_proto_bytes`, reads `options`, and rejects
+/// `options->ack_on_ack` or `options->ack_on_error`. A failed check returns
+/// false, sets `result`, and does not call `callback`. These immediate errors
+/// include auth errors, a NULL SDK, a NULL or non-UTF-8 table name, malformed
+/// descriptor bytes, and an invalid options struct. A NULL callback is a
+/// non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error.
+///
+/// If the function returns true, `callback` reports later errors. These include
+/// an empty or invalid table name, an invalid `record_type`, a missing Proto
+/// descriptor, `has_offset_id_seed`, an invalid `stream_count` or inflight
+/// budget, and a failed connect. A failure passes a NULL `mux`.
+///
+/// The SDK handle must be valid during this call; free must not race its
+/// start. Free does not cancel pending creates, which may still return a
+/// stream. Non-null input pointers must be valid until this call returns;
+/// `callback_user_data` must stay valid until `callback` runs.
+/// `auth->free_user_data` and `free_ack_user_data` follow the free-hook rule of
+/// the sync create and can run before or after `callback`, so do not share
+/// `callback_user_data` with `auth->user_data` or `ack_user_data`. See
+/// `CreateMultiplexedStreamAsyncCallback` for the callback rules.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_multiplexed_stream_async(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    stream_count: usize,
+    options: *const CStreamConfigurationOptions,
+    ack_on_ack: Option<extern "C" fn(message_id: i64, user_data: *mut std::ffi::c_void)>,
+    ack_on_error: Option<
+        extern "C" fn(
+            message_id: i64,
+            error_message: *const c_char,
+            user_data: *mut std::ffi::c_void,
+        ),
+    >,
+    ack_user_data: *mut std::ffi::c_void,
+    free_ack_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    callback: CreateMultiplexedStreamAsyncCallback,
+    callback_user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { StreamAuthOwner::read(auth) };
+    // The guard can reject an invalid result size without running its body.
+    let ack_callback = MultiplexedCallbackAckCallback::new(
+        ack_on_ack,
+        ack_on_error,
+        ack_user_data,
+        free_ack_user_data,
+    );
+    ffi_guard(result, false, move || {
+        let Some((auth_owner, auth)) =
+            (unsafe { begin_stream_auth(auth, auth_is_null, result, reject_mux_auth) })
+        else {
+            return false;
+        };
+        let Some(callback) = callback else {
+            write_null_callback(result);
+            return false;
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let parts = (|| {
+            let table_name = unsafe { required_c_str(table_name) }?;
+            let descriptor =
+                unsafe { decode_descriptor(descriptor_proto_bytes, descriptor_proto_len) }?;
+            let options =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
+            reject_options_ack_value(options.as_ref()).map_err(CResult::error)?;
+            Ok((table_name, descriptor, options))
+        })();
+        let (table_name, descriptor, options) = match parts {
+            Ok(parts) => parts,
+            Err(result_value) => {
+                write_result(result, result_value);
+                return false;
+            }
+        };
+        drop(auth_owner);
+        let callback_user_data = SendPtr::new(callback_user_data);
+        // Written before the spawn: the callback can run on a runtime thread
+        // before this function returns, and the caller may release `result` in it.
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let created = catch_create_panic(build_mux_from_parts(
+                &sdk_ref,
+                table_name,
+                descriptor,
+                auth,
+                stream_count,
+                options,
+                ack_callback,
+            ))
+            .await;
+            let (mux, callback_result) = match created {
+                Ok(mux) => (mux, CResult::success()),
+                Err(callback_result) => (ptr::null_mut(), callback_result),
+            };
+            invoke_owned_async_callback(
+                "create_multiplexed_stream",
+                callback,
+                mux,
+                callback_result,
+                callback_user_data.get(),
+            );
+        });
+        true
+    })
+}
+
 fn release_ack_gates(gates: &[Arc<AckGate>]) {
     for gate in gates {
         gate.release_handle_blocking();
@@ -492,6 +641,8 @@ fn release_ack_gates(gates: &[Arc<AckGate>]) {
 /// call `zerobus_multiplexed_stream_*` functions except `_free`. A free called
 /// from a callback returns before that callback ends. The free hook runs once
 /// after the last callback returns.
+/// The completion callback of `zerobus_sdk_create_multiplexed_stream_async` may
+/// free the handle it gets.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_free(mux: *mut CZerobusMultiplexedStream) {
     ffi_guard(ptr::null_mut(), (), move || {
