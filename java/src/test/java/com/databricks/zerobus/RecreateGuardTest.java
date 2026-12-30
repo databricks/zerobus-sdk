@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import org.junit.jupiter.api.Test;
 
 class RecreateGuardTest {
+  private static final String TABLE = "main.default.recreate_guard";
 
   @Test
   void concurrentClaimFailsWithInProgressMessage() {
@@ -157,10 +159,12 @@ class RecreateGuardTest {
 
   @Test
   void replayThatEndsAfterTheCallerGaveUpClosesTheNewStream() throws Exception {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
+        ZerobusSdk.releaseIfAbandoned(claim, TABLE, recreate, FakeStream::discard);
 
     assertTrue(result.cancel(false));
     FakeStream stream = new FakeStream();
@@ -172,10 +176,12 @@ class RecreateGuardTest {
 
   @Test
   void replayThatEndsFirstReturnsTheOpenStream() throws Exception {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
+        ZerobusSdk.releaseIfAbandoned(claim, TABLE, recreate, FakeStream::discard);
 
     FakeStream stream = new FakeStream();
     recreate.complete(stream);
@@ -187,10 +193,14 @@ class RecreateGuardTest {
 
   @Test
   void unreturnedStreamIsDiscardedWhenItsCloseFails() throws Exception {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    List<String> messages = new ArrayList<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
+        ZerobusSdk.releaseIfAbandoned(
+            claim, TABLE, recreate, FakeStream::discard, (message, error) -> messages.add(message));
 
     assertTrue(result.cancel(false));
     FakeStream stream = new FakeStream();
@@ -198,16 +208,29 @@ class RecreateGuardTest {
     recreate.complete(stream);
 
     assertTrue(stream.discarded);
+    assertEquals(1, messages.size());
+    assertTrue(messages.get(0).contains("for table " + TABLE), messages.get(0));
+    assertTrue(messages.get(0).contains("recreate the source stream again"), messages.get(0));
   }
 
   @Test
   void replayFailureAfterTheCallerGaveUpIsLogged() {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
     List<Throwable> warnings = new ArrayList<>();
+    List<String> messages = new ArrayList<>();
     CompletableFuture<FakeStream> result =
         ZerobusSdk.releaseIfAbandoned(
-            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+            claim,
+            TABLE,
+            recreate,
+            FakeStream::discard,
+            (message, error) -> {
+              messages.add(message);
+              warnings.add(error);
+            });
 
     assertTrue(result.cancel(false));
     ZerobusException failure = new ZerobusException("replay failed");
@@ -215,16 +238,20 @@ class RecreateGuardTest {
 
     assertEquals(1, warnings.size());
     assertSame(failure, warnings.get(0));
+    assertTrue(messages.get(0).contains("for table " + TABLE), messages.get(0));
+    assertTrue(messages.get(0).contains("recreate the source stream again"), messages.get(0));
   }
 
   @Test
   void cancelledReplayAfterTheCallerGaveUpIsNotLogged() {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
     List<Throwable> warnings = new ArrayList<>();
     CompletableFuture<FakeStream> result =
         ZerobusSdk.releaseIfAbandoned(
-            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+            claim, TABLE, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
 
     assertTrue(result.cancel(false));
     recreate.completeExceptionally(new CompletionException(new CancellationException()));
@@ -234,12 +261,14 @@ class RecreateGuardTest {
 
   @Test
   void replayFailureTheCallerWaitsForIsNotLogged() {
+    // releaseIfAbandoned lives on ZerobusSdk, whose class loading needs the native library.
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
     List<Throwable> warnings = new ArrayList<>();
     CompletableFuture<FakeStream> result =
         ZerobusSdk.releaseIfAbandoned(
-            claim, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
+            claim, TABLE, recreate, FakeStream::discard, (message, error) -> warnings.add(error));
 
     ZerobusException failure = new ZerobusException("replay failed");
     recreate.completeExceptionally(failure);

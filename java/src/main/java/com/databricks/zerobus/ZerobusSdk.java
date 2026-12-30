@@ -740,6 +740,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return releaseIfAbandoned(
         claim,
+        closedStream.getTableName(),
         handleFuture.thenApply(
             handle -> {
               if (handle == null || handle == 0) {
@@ -1034,6 +1035,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return releaseIfAbandoned(
         claim,
+        closedStream.getTableName(),
         handleFuture.thenApply(
             handle -> {
               if (handle == null || handle == 0) {
@@ -1161,6 +1163,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return releaseIfAbandoned(
         claim,
+        closedStream.getTableName(),
         handleFuture.thenApply(
             handle -> {
               if (handle == null || handle == 0) {
@@ -1275,6 +1278,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return releaseIfAbandoned(
         claim,
+        closedStream.getTableName(),
         handleFuture.thenApply(
             handle -> {
               if (handle == null || handle == 0) {
@@ -1366,6 +1370,7 @@ public class ZerobusSdk implements AutoCloseable {
     ensureOpen();
 
     TableProperties<RecordType> tableProperties = closedStream.getTableProperties();
+    String tableName = tableProperties.getTableName();
 
     RecreateGuard.ClaimResult claimResult = closedStream.tryClaimRecreation();
     if (claimResult.getFailure() != null) {
@@ -1393,7 +1398,7 @@ public class ZerobusSdk implements AutoCloseable {
             () ->
                 createNativeStream(
                     nativeHandle,
-                    tableProperties.getTableName(),
+                    tableName,
                     tableProperties.getDescriptorProto().toByteArray(),
                     null,
                     closedStream.getClientId(),
@@ -1404,6 +1409,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     return releaseIfAbandoned(
         claim,
+        tableName,
         handleFuture.thenApply(
             handle -> {
               if (handle == null || handle == 0) {
@@ -1505,13 +1511,17 @@ public class ZerobusSdk implements AutoCloseable {
    * caller sees the future fail. Package-private for tests.
    */
   static <T extends AutoCloseable> CompletableFuture<T> releaseIfAbandoned(
-      RecreateGuard.Claim claim, CompletableFuture<T> recreate, Consumer<? super T> discard) {
-    return releaseIfAbandoned(claim, recreate, discard, logger::warn);
+      RecreateGuard.Claim claim,
+      String tableName,
+      CompletableFuture<T> recreate,
+      Consumer<? super T> discard) {
+    return releaseIfAbandoned(claim, tableName, recreate, discard, logger::warn);
   }
 
   /** As above, with the warn log replaced. Package-private for tests. */
   static <T extends AutoCloseable> CompletableFuture<T> releaseIfAbandoned(
       RecreateGuard.Claim claim,
+      String tableName,
       CompletableFuture<T> recreate,
       Consumer<? super T> discard,
       BiConsumer<String, Throwable> warn) {
@@ -1524,25 +1534,31 @@ public class ZerobusSdk implements AutoCloseable {
         (stream, error) -> {
           if (error != null) {
             if (!result.completeExceptionally(error)) {
-              logUnreturnedFailure(error, warn);
+              logUnreturnedFailure(tableName, error, warn);
             }
           } else if (!result.complete(stream)) {
-            closeUnreturnedStream(stream, discard, warn);
+            closeUnreturnedStream(tableName, stream, discard, warn);
           }
         });
     return result;
   }
 
-  private static void logUnreturnedFailure(Throwable error, BiConsumer<String, Throwable> warn) {
+  private static void logUnreturnedFailure(
+      String tableName, Throwable error, BiConsumer<String, Throwable> warn) {
     Throwable cause =
         error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
     if (!(cause instanceof CancellationException)) {
-      warn.accept("A recreate that the caller no longer waits for failed", cause);
+      warn.accept(
+          "A recreate of the stream for table "
+              + tableName
+              + " failed after the caller stopped waiting for it; recreate the source stream"
+              + " again to learn the outcome",
+          cause);
     }
   }
 
   private static <T extends AutoCloseable> void closeUnreturnedStream(
-      T stream, Consumer<? super T> discard, BiConsumer<String, Throwable> warn) {
+      String tableName, T stream, Consumer<? super T> discard, BiConsumer<String, Throwable> warn) {
     try {
       stream.close();
     } catch (Throwable e) {
@@ -1551,7 +1567,12 @@ public class ZerobusSdk implements AutoCloseable {
       } catch (Throwable discardError) {
         e.addSuppressed(discardError);
       }
-      warn.accept("Failed to close a recreated stream that the caller no longer waits for", e);
+      warn.accept(
+          "Failed to close the recreated stream for table "
+              + tableName
+              + " after the caller stopped waiting for it; recreate the source stream again to"
+              + " learn the outcome",
+          e);
     }
   }
 

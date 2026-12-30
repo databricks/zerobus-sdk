@@ -1475,6 +1475,10 @@ At the **INFO** level, the SDK logs:
 
 At the **WARN** level, the SDK logs:
 - Deprecation warnings
+- A recreate that failed after the caller stopped waiting for its future (for example after
+  `cancel`), with the table name
+- A recreated stream that the SDK could not close after the caller stopped waiting for its
+  future, with the table name
 
 At the **ERROR** level, the SDK logs:
 - Native library loading failures
