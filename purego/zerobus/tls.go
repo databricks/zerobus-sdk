@@ -245,13 +245,17 @@ const sdkHTTPTimeout = 30 * time.Second
 // newHTTPTransport clones http.DefaultTransport when it is an *http.Transport.
 // An application may replace it, for example with a tracing RoundTripper, so
 // otherwise the SDK builds its own transport with the same defaults.
+func newSDKHTTPDialer() *net.Dialer {
+	return &net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}
+}
+
 func newHTTPTransport() *http.Transport {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		return base.Clone()
 	}
 	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}).DialContext,
+		DialContext:           newSDKHTTPDialer().DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
@@ -269,7 +273,7 @@ func newHTTPClient(m managedTLS) *http.Client {
 	tr := newHTTPTransport()
 	dial := tr.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}).DialContext
+		dial = newSDKHTTPDialer().DialContext
 	}
 	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(addr)
