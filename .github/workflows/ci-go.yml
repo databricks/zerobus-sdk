@@ -251,10 +251,6 @@ jobs:
         working-directory: go/examples/json/batch
         run: go build -v
 
-      - name: Test JSON ack callback example builds
-        working-directory: go/examples/json/ack_callback
-        run: go build -v
-
       - name: Test JSON PAT example builds
         working-directory: go/examples/json/pat
         run: go build -v -tags zerobus_pat

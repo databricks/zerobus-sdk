@@ -1106,8 +1106,7 @@ one from a callback, returns nil at once. Call `Close` explicitly when you use a
 callback; do not rely on the finalizer. After the stream fails, `Close` does not
 wait, whatever `CallbackMaxWaitTimeMs` is: some `OnAck` and `OnError` calls may
 not arrive. Use the error from `Flush()` and `GetUnackedRecords()` as
-the source of truth for which records failed. See
-[`examples/json/ack_callback/`](examples/json/ack_callback/).
+the source of truth for which records failed.
 
 ### 6. Error Handling
 
@@ -1243,7 +1242,6 @@ The `examples/` directory contains complete, runnable examples organized by form
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
 - **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
-- **`examples/json/ack_callback/`** - Ack callback (Beta) with JSON
 - **`examples/json/pat/`** - JSON ingestion authenticated with a personal access token (Private Preview; build with `-tags zerobus_pat` and set `DATABRICKS_TOKEN` instead of the OAuth client credentials)
 
 **Protocol Buffer Examples:**
