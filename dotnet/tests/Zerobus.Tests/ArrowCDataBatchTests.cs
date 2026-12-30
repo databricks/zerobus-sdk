@@ -499,6 +499,11 @@ public sealed class ArrowCDataBatchTests
         // Read as signed, key 200 would be -56 and fail.
         yield return Shape("DictionaryUInt8KeyAbove127", () =>
             Dictionary(new UInt8Array.Builder().Append(200).Build(), Int64Range(256)));
+        // Dictionary values: struct row 1 is null, so its non-nullable child 'a' may be null there.
+        yield return Shape("DictionaryOfStructNullChildUnderNullRow", () => Dictionary(
+            new Int32Array.Builder().Append(0).Append(1).Build(),
+            new StructArray(new StructType([new Field("a", Int32Type.Default, false)]), 2,
+                [new Int32Array.Builder().Append(1).AppendNull().Build()], NativeBytes(0x01), nullCount: 1)));
         // Rows 1 and 2 of keys [5, 0, 5, 2]: key 0, then a null key 5. Row 0 is outside the slice.
         yield return Shape("SlicedDictionaryNullKey", () => new DictionaryArray(new ArrayData(
             new DictionaryType(Int32Type.Default, StringType.Default, false), 2, 1, 1,
