@@ -22,6 +22,9 @@ pub struct NativeArrowStreamHandle {
     pub client_secret: String,
 }
 
+// Same `Box` layout as `into_raw` and `from_raw` below.
+impl crate::async_bridge::RawHandle for NativeArrowStreamHandle {}
+
 impl NativeArrowStreamHandle {
     pub fn new(stream: ZerobusArrowStream, client_id: String, client_secret: String) -> Self {
         Self {

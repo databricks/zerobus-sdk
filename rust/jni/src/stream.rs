@@ -43,6 +43,9 @@ pub struct NativeStreamHandle {
     pub client_secret: String,
 }
 
+// Same `Box` layout as `into_raw` and `from_raw` below.
+impl crate::async_bridge::RawHandle for NativeStreamHandle {}
+
 impl NativeStreamHandle {
     pub fn new(
         stream: ZerobusStream,

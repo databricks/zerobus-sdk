@@ -175,28 +175,61 @@ fn complete_after_boxing_failed<'local>(
     }
 }
 
-/// Completes `future` with `boxed`, the `Long` that holds `handle`.
+/// A native handle that Java holds as a `jlong` made by `Box::into_raw`.
 ///
-/// When boxing failed, Java never gets the handle and nothing else would free
-/// it, so `release` frees it before the future fails.
-pub(crate) fn complete_with_boxed_handle<'local>(
+/// The async creates complete their future through [`spawn_and_complete`],
+/// which frees a handle Java never received with the type that made it.
+pub(crate) trait RawHandle: Sized + Send + 'static {
+    /// Leaks `self` into the `jlong` that Java holds.
+    fn into_java_handle(self) -> jni::sys::jlong {
+        Box::into_raw(Box::new(self)) as jni::sys::jlong
+    }
+
+    /// Frees a handle that Java never received.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must come from [`RawHandle::into_java_handle`] on this type, and
+    /// nothing else may own or use it.
+    unsafe fn drop_java_handle(raw: jni::sys::jlong) {
+        // Safety: the caller guarantees `raw` is an unshared `Box<Self>`.
+        drop(unsafe { Box::from_raw(raw as *mut Self) });
+    }
+}
+
+/// Completes `future` with a `Long` holding `handle`, boxed by `box_long`.
+///
+/// When boxing fails, Java never gets the handle and nothing else would free
+/// it, so the handle is freed before the future fails.
+pub(crate) fn complete_with_handle<'local, H: RawHandle>(
     env: &mut JNIEnv<'local>,
     future: &JObject<'local>,
-    boxed: jni::errors::Result<JObject<'local>>,
-    handle: jni::sys::jlong,
-    release: impl FnOnce(jni::sys::jlong),
+    handle: H,
+    box_long: impl FnOnce(&mut JNIEnv<'local>, jni::sys::jlong) -> jni::errors::Result<JObject<'local>>,
 ) {
-    match boxed {
+    let raw = handle.into_java_handle();
+    match box_long(env, raw) {
         Ok(java_value) => {
             if let Err(e) = complete_future(env, future, java_value) {
                 tracing::error!("Failed to complete future: {}", e);
             }
         }
         Err(e) => {
-            release(handle);
+            // Safety: `raw` was made just above, and the failed boxing means
+            // Java never received it.
+            unsafe { H::drop_java_handle(raw) };
             complete_after_boxing_failed(env, future, &e);
         }
     }
+}
+
+/// Boxes `value` as a `java.lang.Long`.
+fn box_long<'local>(
+    env: &mut JNIEnv<'local>,
+    value: jni::sys::jlong,
+) -> jni::errors::Result<JObject<'local>> {
+    let long_class = as_jclass(&get_class_cache().long_class);
+    env.new_object(long_class, "(J)V", &[JValue::Long(value)])
 }
 
 /// Completes `future` exceptionally for `failure`: a panic becomes a
@@ -269,11 +302,11 @@ pub fn complete_future_exceptionally<'local>(
     Ok(())
 }
 
-/// Spawn an async operation that will complete a Java CompletableFuture with a Long value.
+/// Spawn an async operation that will complete a Java CompletableFuture with a
+/// native handle, boxed as a Java Long.
 ///
 /// This function takes ownership of a GlobalRef to the CompletableFuture and
 /// spawns an async task that will complete the future when the operation finishes.
-/// The result is boxed as a Java Long object.
 ///
 /// The future is completed on Tokio's blocking thread pool (via `spawn_blocking`)
 /// to ensure that any Java callbacks (like `thenApply`) can safely call back into
@@ -282,26 +315,17 @@ pub fn complete_future_exceptionally<'local>(
 /// A panic in `async_fn` completes the future with a `NonRetriableException`.
 /// `label` names the operation in the log line of that panic.
 ///
-/// If the `Long` cannot be made, `release` gets the value `convert_result`
-/// returned, so a native handle Java never receives is freed.
+/// If the `Long` cannot be made, the handle is freed as `H`, since Java never
+/// receives it.
 ///
 /// # Type Parameters
 ///
-/// * `F` - The future type that produces the result
-/// * `T` - The result type that can be converted to a jlong
-/// * `C` - A closure that converts the result to a jlong
-/// * `R` - A closure that frees a converted result Java did not receive
-pub(crate) fn spawn_and_complete<F, T, C, R>(
-    label: TaskLabel,
-    future_ref: GlobalRef,
-    async_fn: F,
-    convert_result: C,
-    release: R,
-) where
-    F: Future<Output = Result<T, ZerobusError>> + Send + 'static,
-    T: Send + 'static,
-    C: FnOnce(T) -> jni::sys::jlong + Send + 'static,
-    R: FnOnce(jni::sys::jlong) + Send + 'static,
+/// * `F` - The future type that produces the handle
+/// * `H` - The handle type that Java holds as a raw `jlong`
+pub(crate) fn spawn_and_complete<F, H>(label: TaskLabel, future_ref: GlobalRef, async_fn: F)
+where
+    F: Future<Output = Result<H, ZerobusError>> + Send + 'static,
+    H: RawHandle,
 {
     spawn(async move {
         let result = run_catching_panic(label, async_fn).await;
@@ -322,13 +346,7 @@ pub(crate) fn spawn_and_complete<F, T, C, R>(
             let future = future_ref.as_obj();
 
             in_local_frame(&mut env, |env| match result {
-                Ok(value) => {
-                    let handle_value = convert_result(value);
-                    // Box as Java Long using cached class reference
-                    let long_class = as_jclass(&get_class_cache().long_class);
-                    let boxed = env.new_object(long_class, "(J)V", &[JValue::Long(handle_value)]);
-                    complete_with_boxed_handle(env, future, boxed, handle_value, release);
-                }
+                Ok(handle) => complete_with_handle(env, future, handle, box_long),
                 Err(failure) => complete_failure(env, future, failure),
             });
         });
