@@ -1171,8 +1171,10 @@ zerobus_multiplexed_stream_free(mux);
   sub-stream is full. A failed ingest queues no records; keep them separately.
   A terminal lane error describes the stream, not necessarily that record.
 - `get_unacked_records` closes the mux and returns a snapshot on every call.
-  Re-send the snapshot only once. A returned JSON buffer has no NUL terminator;
-  add one before passing it to a JSON ingest.
+  Re-send the snapshot only once. Some returned records can already be durable
+  on the server: acks are cumulative, so a lane that fails before its ack still
+  returns them. Re-sending them can write them twice. A returned JSON buffer has
+  no NUL terminator; add one before passing it to a JSON ingest.
 - All calls except `_free` are thread-safe on one handle. Overlapping ingests
   have no defined order, and flush covers every ingest that returned before
   it started. Call `_free` after close and every other call on the handle

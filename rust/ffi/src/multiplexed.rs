@@ -63,6 +63,23 @@ fn validate_mux_ptr<'a>(
     Ok(unsafe { &*(mux as *const MuxHandle) })
 }
 
+/// Clones the mux's stream handle so the caller can drop the borrow of the
+/// `MuxHandle` before the call blocks. On a null pointer, writes
+/// `ZEROBUS_ERROR_INVALID_POINTER` to `result` and returns `Err(failure)`.
+fn mux_stream<T>(
+    mux: *mut CZerobusMultiplexedStream,
+    result: *mut CResult,
+    failure: T,
+) -> Result<Arc<RwLock<MultiplexedStream>>, T> {
+    match validate_mux_ptr(mux) {
+        Ok(h) => Ok(Arc::clone(&h.stream)),
+        Err(msg) => {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            Err(failure)
+        }
+    }
+}
+
 /// Writes the outcome with the sized CResult writer and returns the value, or
 /// `failure` on error.
 fn complete<T>(result: *mut CResult, res: ZerobusResult<T>, failure: T) -> T {
@@ -540,12 +557,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
             );
             return INGEST_ERROR;
         }
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return INGEST_ERROR;
-            }
+        let stream = match mux_stream(mux, result, INGEST_ERROR) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
 
         let record = match unsafe { copy_bytes(data, data_len) } {
@@ -572,12 +586,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return INGEST_ERROR;
-            }
+        let stream = match mux_stream(mux, result, INGEST_ERROR) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
         let record = match unsafe { c_str_to_string(json_data) } {
             Ok(json) => EncodedRecord::Json(json),
@@ -625,12 +636,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records(
             );
             return INGEST_ERROR;
         }
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return INGEST_ERROR;
-            }
+        let stream = match mux_stream(mux, result, INGEST_ERROR) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
 
         let batch = match unsafe { copy_proto_records(records, record_lens, num_records) } {
@@ -670,12 +678,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_records(
             );
             return INGEST_ERROR;
         }
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return INGEST_ERROR;
-            }
+        let stream = match mux_stream(mux, result, INGEST_ERROR) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
         let batch = match unsafe { copy_json_records(json_records, num_records) } {
             Ok(batch) => batch,
@@ -713,12 +718,9 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let stream = match mux_stream(mux, result, false) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
         let res = RUNTIME.block_on(async {
             stream
@@ -751,12 +753,9 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let stream = match mux_stream(mux, result, false) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
         let res = RUNTIME.block_on(async { stream.read().await.flush().await });
         complete(result, res.map(|()| true), false)
@@ -823,7 +822,9 @@ pub extern "C" fn zerobus_multiplexed_stream_is_closed(
 /// a JSON ingest.
 ///
 /// Every call returns the same records, so re-send them once, from one
-/// caller.
+/// caller. Some of them may already be durable on the server: acks are
+/// cumulative, so a lane that fails before its ack still returns them.
+/// Re-sending them can write them twice.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records(
     mux: *mut CZerobusMultiplexedStream,
@@ -834,12 +835,9 @@ pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records(
         len: 0,
     };
     ffi_guard(result, empty(), move || {
-        let stream = match validate_mux_ptr(mux) {
-            Ok(h) => Arc::clone(&h.stream),
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return empty();
-            }
+        let stream = match mux_stream(mux, result, empty()) {
+            Ok(s) => s,
+            Err(v) => return v,
         };
         let res = RUNTIME.block_on(async {
             let mut mux = stream.write().await;

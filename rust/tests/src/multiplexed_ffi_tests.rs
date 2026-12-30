@@ -975,14 +975,12 @@ fn blocking_ingest_flush_wait_and_ids_cross_abi() {
     free_both(sdk, mux);
 
     // Every lane acks offset zero; lane 32 produces an ID with the sign bit set.
+    // No callback wait cap: close must wait for every queued callback, so the
+    // count check below does not rely on flush alone.
+    let mut options = json_options();
+    options.has_callback_max_wait_time_ms = false;
     let log = AckLog::leaked();
-    let f = Fixture::new(
-        "ffi.mux.ids",
-        vec![ack(0)],
-        33,
-        &json_options(),
-        MuxAck::log(log),
-    );
+    let f = Fixture::new("ffi.mux.ids", vec![ack(0)], 33, &options, MuxAck::log(log));
     let json = CString::new("{}").unwrap();
     let one = [json.as_ptr()];
     let mut ids = Vec::new();
@@ -1325,19 +1323,25 @@ fn unacked_records_preserve_batch_payloads() {
     );
     assert!(!result.success);
     take_message(&mut result);
-    let unacked = ok("unacked", |r| {
-        zerobus_multiplexed_stream_get_unacked_records(f.mux, r)
-    });
-    let mut values = Vec::new();
-    for i in 0..unacked.len {
-        let record = unsafe { &*unacked.records.add(i) };
-        assert!(record.is_json);
-        values.push((
-            record.data_len,
-            unsafe { std::slice::from_raw_parts(record.data, record.data_len) }.to_vec(),
-        ));
-    }
-    zerobus_free_record_array(unacked);
+    let collect_unacked = || {
+        let unacked = ok("unacked", |r| {
+            zerobus_multiplexed_stream_get_unacked_records(f.mux, r)
+        });
+        let mut values = Vec::new();
+        for i in 0..unacked.len {
+            let record = unsafe { &*unacked.records.add(i) };
+            assert!(record.is_json);
+            values.push((
+                record.data_len,
+                unsafe { std::slice::from_raw_parts(record.data, record.data_len) }.to_vec(),
+            ));
+        }
+        zerobus_free_record_array(unacked);
+        values
+    };
+    // Every call returns the same records, in the same order.
+    let mut values = collect_unacked();
+    assert_eq!(collect_unacked(), values);
     values.sort();
     let mut expected = vec![
         (a.as_bytes().len(), a.as_bytes().to_vec()),

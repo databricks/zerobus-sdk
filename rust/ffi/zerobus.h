@@ -3670,7 +3670,9 @@ bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux)
  * a JSON ingest.
  *
  * Every call returns the same records, so re-send them once, from one
- * caller.
+ * caller. Some of them may already be durable on the server: acks are
+ * cumulative, so a lane that fails before its ack still returns them.
+ * Re-sending them can write them twice.
  */
 struct CRecordArray zerobus_multiplexed_stream_get_unacked_records(struct CZerobusMultiplexedStream *mux,
                                                                    struct CResult *result);
