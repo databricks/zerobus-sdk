@@ -3252,6 +3252,49 @@ mod multiplexed_tests {
     }
 
     #[test]
+    fn async_batches_alternate_lanes() {
+        let (_runtime, _server, sdk, mux) = open_mux_with(
+            "ffi.mux.async_batch_lanes",
+            vec![],
+            600_000,
+            (8, 2),
+            (None, None),
+            ptr::null_mut(),
+            None,
+        );
+        let first = std::ffi::CString::new("{\"batch\":1}").unwrap();
+        let second = std::ffi::CString::new("{\"batch\":2}").unwrap();
+        let first_records = [first.as_ptr(), first.as_ptr()];
+        let second_records = [second.as_ptr(), second.as_ptr()];
+        let (first_tx, first_rx) = mpsc::channel::<(i64, bool)>();
+        let (second_tx, second_rx) = mpsc::channel::<(i64, bool)>();
+        let mut result = CResult::success();
+        assert!(zerobus_multiplexed_stream_ingest_json_records_async(
+            mux,
+            first_records.as_ptr(),
+            first_records.len(),
+            Some(ordered_ingest_done),
+            Box::into_raw(Box::new(first_tx)).cast(),
+            &mut result,
+        ));
+        assert!(zerobus_multiplexed_stream_ingest_json_records_async(
+            mux,
+            second_records.as_ptr(),
+            second_records.len(),
+            Some(ordered_ingest_done),
+            Box::into_raw(Box::new(second_tx)).cast(),
+            &mut result,
+        ));
+        let (first_id, first_ok) = first_rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        let (second_id, second_ok) = second_rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        assert!(first_ok && second_ok);
+        assert_eq!(MessageId::from_raw(first_id).stream_index(), 0);
+        assert_eq!(MessageId::from_raw(second_id).stream_index(), 1);
+        zerobus_multiplexed_stream_free(mux);
+        crate::zerobus_sdk_free(sdk);
+    }
+
+    #[test]
     fn full_lane_does_not_delay_async_ingest_on_idle_lane() {
         let first_ack_gate = Arc::new(MockResponseGate::new());
         let second_ack_gate = Arc::new(MockResponseGate::new());
@@ -3443,6 +3486,7 @@ mod multiplexed_tests {
         ];
         let (runtime, _server, sdk, mux) = open_one_lane_mux("ffi.mux.order", responses);
         let json = std::ffi::CString::new("{}").unwrap();
+        let records = [json.as_ptr(), json.as_ptr()];
         let mut result = CResult::success();
         zerobus_multiplexed_stream_ingest_json_record(mux, json.as_ptr(), &mut result);
         assert!(result.success);
@@ -3455,14 +3499,15 @@ mod multiplexed_tests {
         let (second_tx, second_rx) = mpsc::channel::<(i64, bool)>();
         let (flush_tx, flush_rx) = mpsc::channel::<bool>();
         let (close_tx, close_rx) = mpsc::channel::<bool>();
-        assert!(zerobus_multiplexed_stream_ingest_json_record_async(
+        assert!(zerobus_multiplexed_stream_ingest_json_records_async(
             mux,
-            json.as_ptr(),
+            records.as_ptr(),
+            records.len(),
             Some(ordered_ingest_done),
             Box::into_raw(Box::new(first_tx)).cast(),
             &mut result
         ));
-        // No flush has been submitted yet. Without the first ingest's ticket,
+        // No flush has been submitted yet. Without the first batch's ticket,
         // this probe is immediately ready even though the ack is held.
         let handle = unsafe { &*(mux as *const MuxHandle) };
         let guard = read_now(Arc::clone(&handle.stream)).unwrap();
@@ -3478,9 +3523,10 @@ mod multiplexed_tests {
             Box::into_raw(Box::new(flush_tx)).cast(),
             &mut result
         ));
-        assert!(zerobus_multiplexed_stream_ingest_json_record_async(
+        assert!(zerobus_multiplexed_stream_ingest_json_records_async(
             mux,
-            json.as_ptr(),
+            records.as_ptr(),
+            records.len(),
             Some(ordered_ingest_done),
             Box::into_raw(Box::new(second_tx)).cast(),
             &mut result
