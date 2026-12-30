@@ -1,11 +1,13 @@
+using Databricks.Zerobus.Native;
+
 namespace Databricks.Zerobus;
 
-// Tracks that the current thread runs inside a multiplexed-stream SDK callback
-// (the mux headers provider and the mux ack callbacks). A blocking
-// multiplexed call from such a callback would wait for the callback's own
-// stream operation and deadlock, so every blocking mux method rejects it before
-// it takes any managed lock. Ordinary streams keep their behavior and never
-// set the flag.
+// Tracks that the current thread runs inside an SDK callback that the FFI
+// blocking-call scope covers: the mux headers provider, the mux ack callbacks
+// and the ordinary IAckCallback methods. A blocking multiplexed call or a sync
+// create from such a callback would wait for the callback's own stream
+// operation and deadlock, so these methods reject it before they take any
+// managed lock.
 internal static class MultiplexedCallbackScope
 {
     [ThreadStatic] private static bool _inCallback;
@@ -21,7 +23,8 @@ internal static class MultiplexedCallbackScope
 
     private static readonly AsyncLocal<ScopeState?> _flowingState = new();
 
-    internal static bool InCallback => _inCallback || _flowingState.Value?.Active == true;
+    internal static bool InCallback =>
+        _inCallback || AckCallbackRegistration.InCallback || _flowingState.Value?.Active == true;
 
     // Restores the previous values, so a nested scope cannot clear an outer one.
     internal readonly struct Scope(bool previous, ScopeState? state, ScopeState? previousState) : IDisposable

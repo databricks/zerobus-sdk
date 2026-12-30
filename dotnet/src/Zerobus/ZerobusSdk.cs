@@ -84,7 +84,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Do not set the factory per SDK instance or per stream. Native stderr output
     /// and <c>RUST_LOG</c> are off while a factory is set. Unset it before disposal.
     /// When this call returns, the old factory gets no more log calls.
-    /// The factory also gets exceptions from <see cref="IAckCallback"/> methods, as errors
+    /// The factory also gets exceptions from <see cref="IAckCallback"/> and
+    /// <see cref="IMultiplexedAckCallback"/> methods, as errors
     /// in category <c>Databricks.Zerobus</c>, on the SDK thread that ran the callback.
     /// With no factory set, they go to <see cref="System.Diagnostics.Trace"/>.
     /// Never call this method from a logging provider, while holding a lock the
@@ -413,6 +414,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         string clientSecret,
         StreamConfigurationOptions? options)
     {
+        // Sync creates only; the async creates share the lease and may run from a callback.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         using var lease = new CreateLease(this);
         ValidateStreamConfiguration(tableProperties, options);
 
@@ -785,6 +788,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         IHeadersProvider headersProvider,
         StreamConfigurationOptions? options)
     {
+        // Sync creates only; the async creates share the lease and may run from a callback.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         using var lease = new CreateLease(this);
         ValidateStreamConfiguration(tableProperties, options);
 
@@ -1225,6 +1230,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         string token,
         StreamConfigurationOptions? options)
     {
+        // Sync creates only; the async creates share the lease and may run from a callback.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         using var lease = new CreateLease(this);
         ValidateStreamConfiguration(tableProperties, options);
 
@@ -1583,7 +1590,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentOutOfRangeException">The stream count or an option is out of range.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed.</exception>
     /// <exception cref="ZerobusException">
-    /// A sub-stream could not be opened, or the call ran from a mux headers provider
+    /// A sub-stream could not be opened, or the call ran from a mux headers provider,
+    /// a mux ack callback or an <see cref="IAckCallback"/> method
     /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
@@ -1607,7 +1615,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentOutOfRangeException">The stream count or an option is out of range.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed.</exception>
     /// <exception cref="ZerobusException">
-    /// A sub-stream could not be opened, or the call ran from a mux headers provider
+    /// A sub-stream could not be opened, or the call ran from a mux headers provider,
+    /// a mux ack callback or an <see cref="IAckCallback"/> method
     /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
     /// </exception>
     public ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
@@ -1691,6 +1700,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArrowStreamConfigurationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        MultiplexedCallbackScope.ThrowIfInCallback();
         ValidateArrowStream(tableProperties, auth, options);
 
         using var lease = new CreateLease(this);
@@ -1777,6 +1787,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         StreamAuth auth,
         StreamConfigurationOptions? options)
     {
+        // Sync creates only; the async creates share the lease and may run from a callback.
+        MultiplexedCallbackScope.ThrowIfInCallback();
         using var lease = new CreateLease(this);
         ValidateStreamConfiguration(tableProperties, options);
 
@@ -1860,7 +1872,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <para>Deprecated; removed in 2.0.0. Use the typed RecreateStream overloads.</para>
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
-    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
+    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier, ack callback or mux callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     [Obsolete("Use the typed RecreateStream overloads. This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -1870,7 +1882,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(stream);
 
         stream.ValidateNotDisposed();
-        if (NativeCallbackScope.IsActive || AckCallbackRegistration.InCallback)
+        if (NativeCallbackScope.IsActive || MultiplexedCallbackScope.InCallback)
             throw BlockingRecreateFromCallback();
         stream.ClaimRecreate();
         var interrupted = false;
@@ -2003,14 +2015,14 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
-    /// <exception cref="ZerobusException">Recreation failed, the source is open, another recreate is running, or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
+    /// <exception cref="ZerobusException">Recreation failed, the source is open, another recreate is running, or a headers provider, token supplier, ack callback or mux callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ZerobusArrowStream RecreateStream(ZerobusArrowStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
         stream.ValidateNotDisposed();
-        if (NativeCallbackScope.IsActive || AckCallbackRegistration.InCallback)
+        if (NativeCallbackScope.IsActive || MultiplexedCallbackScope.InCallback)
             throw BlockingRecreateFromCallback();
         // Allocate the wrapper before native recreation can produce an owned handle.
         var table = stream.MetricsTable;
@@ -2151,7 +2163,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A replacement JSON stream ready for ingestion.</returns>
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward. A failed recreate may already have re-sent some records, so a retry can write them twice.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
+    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier, ack callback or mux callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public JsonZerobusStream RecreateStream(JsonZerobusStream stream)
@@ -2192,7 +2204,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <returns>A replacement protobuf stream ready for ingestion.</returns>
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward. A failed recreate may already have re-sent some records, so a retry can write them twice.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier or ack callback called this method (BlockingInAckCallback).</exception>
+    /// <exception cref="ZerobusException">Recreation failed, the source is not closed or another recreate of it is running (InvalidState), or a headers provider, token supplier, ack callback or mux callback called this method (BlockingInAckCallback).</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source stream is disposed before native recreation is scheduled.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ProtoZerobusStream RecreateStream(ProtoZerobusStream stream)
@@ -2308,6 +2320,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        MultiplexedCallbackScope.ThrowIfInCallback();
         ValidateAvroStreamConfiguration(tableProperties);
         ValidateStreamOptions(options);
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));

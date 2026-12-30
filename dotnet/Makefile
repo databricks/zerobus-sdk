@@ -81,6 +81,7 @@ test-dotnet: build-rust
 examples: build
 	@echo "Building examples..."
 	dotnet build examples/JsonSingle
+	dotnet build examples/JsonMultiplexed
 	dotnet build examples/JsonBatch
 	dotnet build examples/ProtoSingle
 	dotnet build examples/ProtoDynamic

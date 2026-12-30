@@ -33,16 +33,14 @@ namespace Databricks.Zerobus;
 /// <see cref="JsonZerobusMultiplexedStream.IngestRecords"/>,
 /// <see cref="WaitForMessageId"/>, <see cref="Flush"/>, <see cref="Close"/>,
 /// <c>GetUnackedRecords</c> and <see cref="Dispose"/>. The SDK checks the mux
-/// headers provider (including its async continuations) and the mux ack
-/// callback, and rejects those calls, before any lock, with
-/// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>; a rejected call leaves the
-/// stream open, so dispose the stream later from another thread.
-/// <see cref="IsClosed"/> is allowed from callbacks: it takes no lock and never
-/// waits for a close. From an ordinary <see cref="IAckCallback"/> method, the same
-/// calls except Dispose fail with <see cref="ZerobusErrorCode.BlockingInAckCallback"/>
-/// from the native library; do not call Dispose there. The SDK does not check a
-/// federated token supplier, but the same calls block there and must not be made.
-/// Call Close or Flush outside callbacks.
+/// headers provider (including its async continuations), the mux ack callback
+/// and the ordinary <see cref="IAckCallback"/> methods, and rejects those calls,
+/// before any lock, with <see cref="ZerobusErrorCode.BlockingInAckCallback"/>; a
+/// rejected call leaves the stream open, so dispose the stream later from another
+/// thread. <see cref="IsClosed"/> is allowed from callbacks: it takes no lock and
+/// never waits for a close. The SDK does not check a federated token supplier,
+/// but the same calls block there and must not be made. Call Close or Flush
+/// outside callbacks.
 /// </para>
 /// </remarks>
 public abstract class TypedZerobusMultiplexedStream : IDisposable

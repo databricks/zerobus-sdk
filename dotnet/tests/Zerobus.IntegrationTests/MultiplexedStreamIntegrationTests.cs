@@ -288,6 +288,35 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(() => target.Dispose(), Throws.Nothing);
     }
 
+    // A mux Dispose from an ordinary ack callback is rejected before it reaches
+    // native code, so the mux is not freed while it is still open.
+    [Test]
+    public async Task OrdinaryAckCallback_CannotDisposeAMuxStream()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var target = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
+        var callback = new DisposingAckCallback { Target = target };
+        using var stream = sdk.CreateJsonStream(new TableProperties(TestTableName), Auth,
+            CreateDefaultOptions() with { AckCallback = callback });
+        stream.IngestRecord("{}");
+        stream.Flush();
+
+        var outcome = await callback.Outcome.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.That(outcome, Is.TypeOf<ZerobusException>());
+        var caught = (ZerobusException)outcome!;
+        Assert.That(caught.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+        Assert.That(caught.IsRetryable, Is.False);
+        Assert.That(caught.RawMessage, Is.EqualTo(MultiplexedCallbackScope.BlockingMessage));
+
+        // The mux stayed open and usable, and a normal Dispose works.
+        Assert.That(target.IsClosed(), Is.False);
+        target.IngestRecord("{}");
+        target.Flush();
+        Assert.That(() => target.Dispose(), Throws.Nothing);
+    }
+
     // The provider awaits before it acts, so the call runs on a pool thread after
     // the headers callback started. The guard must still reject it.
     [TestCase(true)]
@@ -297,7 +326,12 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
         using var sdk = CreateDefaultSdk(fixture);
-        var provider = new AwaitingGuardingHeadersProvider { Call = callClose ? s => s.Close() : s => s.Dispose() };
+        var provider = new AwaitingGuardingHeadersProvider
+        {
+            Call = callClose ? s => s.Close() : s => s.Dispose(),
+            Sdk = sdk,
+            Table = TestTableName,
+        };
         var target = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName), Auth, 1);
         provider.Target = target;
         // Run the create on its own task, so a deadlock fails this test at the
@@ -311,6 +345,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(caught!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
         Assert.That(caught.IsRetryable, Is.False);
         Assert.That(caught.RawMessage, Is.EqualTo(MultiplexedCallbackScope.BlockingMessage));
+        Assert.That(provider.CreateCaught, Is.Not.Null, "sync create");
+        Assert.That(provider.CreateCaught!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
         Assert.That(target.IsClosed(), Is.False);
 
         // The target stream stayed open and usable: ingest, flush and close work.
@@ -370,11 +406,34 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
 
     // A headers provider that makes a blocking multiplexed call on a mux stream
     // while it runs, records the rejection, and still returns valid headers.
+    // Disposes a mux from its first ack and records the outcome.
+    private sealed class DisposingAckCallback : IAckCallback
+    {
+        internal TypedZerobusMultiplexedStream Target = null!;
+        internal readonly TaskCompletionSource<Exception?> Outcome =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void OnAck(long offset)
+        {
+            try
+            {
+                Target.Dispose();
+                Outcome.TrySetResult(null);
+            }
+            catch (Exception ex) { Outcome.TrySetResult(ex); }
+        }
+
+        public void OnError(long offset, string message) { }
+    }
+
     private sealed class AwaitingGuardingHeadersProvider : IHeadersProvider
     {
         internal Action<TypedZerobusMultiplexedStream>? Call;
         internal TypedZerobusMultiplexedStream? Target;
         internal ZerobusException? Caught;
+        internal ZerobusSdk? Sdk;
+        internal string Table = "";
+        internal ZerobusException? CreateCaught;
 
         public IDictionary<string, string> GetHeaders() => Headers();
 
@@ -388,6 +447,13 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
                 Assert.That(() => target.IsClosed(), Throws.Nothing);
                 try { Call!(target); }
                 catch (ZerobusException ex) { Caught = ex; }
+                // An ordinary sync create after the await is rejected too.
+                try
+                {
+                    Sdk!.CreateJsonStream(new TableProperties(Table), StreamAuth.Headers(new TestHeadersProvider()))
+                        .Dispose();
+                }
+                catch (ZerobusException ex) { CreateCaught = ex; }
             }
             return Headers();
         }

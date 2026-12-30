@@ -574,13 +574,16 @@
   multiplexed export gives a non-retryable `ZerobusException`
   (`InvalidArgument`) naming the export and the required FFI version. A
   blocking multiplexed call (a sync create, ingest, wait, flush, close,
-  `GetUnackedRecords` or `Dispose`) from a mux headers provider or a mux ack
-  callback fails at once with `ZerobusErrorCode.BlockingInAckCallback`; a
-  rejected `Dispose` leaves the stream open. Multiplexed streams report no
-  metrics in this Beta.
+  `GetUnackedRecords` or `Dispose`) or a sync stream create from a mux headers
+  provider (also after an `await` in it), a mux ack callback or an
+  `IAckCallback` method fails at once with
+  `ZerobusErrorCode.BlockingInAckCallback`; a rejected `Dispose` leaves the
+  stream open. Multiplexed streams report no metrics in this Beta.
 - Added Beta `IMultiplexedAckCallback` with `OnAck` and `OnError`, and
   `MultiplexedStreamOptions.AckCallback`, to receive one message ID per
-  acknowledged or failed multiplexed submission.
+  acknowledged or failed multiplexed submission. IDs are unique only within
+  one multiplexed stream. Callback exceptions go to the logger from
+  `ZerobusSdk.SetLoggerFactory`, or to `Trace` if none is set.
 - Added `ZerobusSdk.CreateArrowStream`, `CreateArrowStreamAsync`, and Arrow overloads of
   `RecreateStream` and `RecreateStreamAsync` (Beta), `ArrowTableProperties`,
   `ArrowStreamConfigurationOptions`, `ArrowIpcCompression`, `ArrowDictionaryHandling` and

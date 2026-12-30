@@ -66,18 +66,34 @@ public class MultiplexedAckCallbackIntegrationTests : IntegrationTestBase
     public async Task LaneFailure_ReportsEachPendingSubmission()
     {
         await using var fixture = await MockServerFixture.StartAsync();
+        // The lane fails only after both submissions, so neither can race the failure.
+        var fail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("callback-failure"),
-            MockResponses.ErrorResponse(StatusCode.PermissionDenied, "unused", 200),
+            new MockResponse
+            {
+                Type = MockResponseType.Error,
+                GrpcStatusCode = StatusCode.PermissionDenied,
+                GrpcMessage = "unused",
+                WaitForSignal = fail.Task,
+            },
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         var callback = new Callback();
         var stream = sdk.CreateJsonMultiplexedStream(new TableProperties(TestTableName),
             StreamAuth.Headers(new TestHeadersProvider()), 1,
             new MultiplexedStreamOptions { AckCallback = callback, Options = CreateDefaultOptions() });
-        var first = stream.IngestRecord("{}");
-        var batch = stream.IngestRecords(["{}", "{}"])!.Value;
+        long first, batch;
+        try
+        {
+            first = stream.IngestRecord("{}");
+            batch = stream.IngestRecords(["{}", "{}"])!.Value;
+        }
+        finally
+        {
+            fail.TrySetResult();
+        }
         Assert.That(stream.Flush, Throws.InstanceOf<ZerobusException>());
         Assert.That(stream.Close, Throws.InstanceOf<ZerobusException>());
         Assert.That(stream.Dispose, Throws.Nothing);

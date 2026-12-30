@@ -92,6 +92,35 @@ public class MultiplexedStreamTests
         }
     }
 
+    // A sync recreate from a mux callback would wait for the callback's own close.
+    [Test]
+    public void SyncRecreate_FromMuxCallbackScope_FailsBeforeNativeCall()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+#pragma warning disable ZEROBUS0001 // The typed stream wraps the legacy stream.
+        var grpc = new JsonZerobusStream(new ZerobusStream(IntPtr.Zero, null));
+#pragma warning restore ZEROBUS0001
+        using var arrow = new ZerobusArrowStream(IntPtr.Zero);
+        try
+        {
+            using (MultiplexedCallbackScope.Enter())
+            {
+                foreach (var recreate in new TestDelegate[]
+                {
+                    () => sdk.RecreateStream(grpc),
+                    () => sdk.RecreateStream(arrow),
+                })
+                {
+                    var ex = Assert.Throws<ZerobusException>(recreate);
+                    Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+                    Assert.That(ex.IsRetryable, Is.False);
+                    Assert.That(ex.RawMessage, Does.StartWith("Cannot recreate a stream synchronously from a native callback."));
+                }
+            }
+        }
+        finally { grpc.Dispose(); }
+    }
+
     // A blocking multiplexed call from a mux callback scope is rejected before
     // it takes any lock; the headers provider bridge sets that scope.
     [Test]
@@ -121,6 +150,11 @@ public class MultiplexedStreamTests
                 AssertRejected(() => stream.GetUnackedRecords());
                 AssertRejected(() => sdk.CreateJsonMultiplexedStream(
                     new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret"), 1));
+                // Ordinary sync creates too; the async creates stay allowed.
+                AssertRejected(() => sdk.CreateJsonStream(
+                    new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret")));
+                AssertRejected(() => sdk.CreateAvroStream(
+                    new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret")));
             }
             // Outside the scope the calls are allowed again (they run against the
             // test hooks, not the native library).

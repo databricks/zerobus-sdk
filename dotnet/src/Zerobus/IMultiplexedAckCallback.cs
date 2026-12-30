@@ -8,7 +8,10 @@ namespace Databricks.Zerobus;
 /// <remarks>
 /// <para>
 /// IDs identify one ingest submission, including a whole batch. They are opaque, can be
-/// negative, and are not ordered. Compare them only for equality. Callbacks from different
+/// negative, and are not ordered. Compare them only for equality. IDs are unique only within
+/// one multiplexed stream: two streams can report the same ID. Share one callback across
+/// streams only to count totals; to match IDs to submissions, use one instance per stream.
+/// Callbacks from different
 /// sub-streams can run concurrently and in no global order, but are ordered within a sub-stream.
 /// The callback must be thread-safe, including when shared by streams. When a sub-stream fails,
 /// <see cref="OnError"/> reports each pending submission on the failed sub-stream.
@@ -30,7 +33,7 @@ namespace Databricks.Zerobus;
 /// <para>
 /// Do not call any SDK method from a callback, including async methods and dispose. A call can
 /// wait for a lock or a callback and deadlock. Hand work to another thread. From a mux headers
-/// provider or a mux ack callback, the SDK rejects <c>IngestRecord</c>, <c>IngestRecords</c>,
+/// provider, a mux ack callback or an <see cref="IAckCallback"/> method, the SDK rejects <c>IngestRecord</c>, <c>IngestRecords</c>,
 /// <c>WaitForMessageId</c>, <c>Flush</c>, <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>
 /// and synchronous stream creates with non-retryable
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>, before it takes a lock. A rejected <c>Dispose</c>

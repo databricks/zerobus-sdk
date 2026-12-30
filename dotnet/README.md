@@ -84,7 +84,8 @@ foreach (var record in records)
 stream.Flush();
 ```
 
-For protobuf, use `CreateProtoMultiplexedStream` with the descriptor in
+See [`examples/JsonMultiplexed`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed) for a complete example. For
+protobuf, use `CreateProtoMultiplexedStream` with the descriptor in
 `TableProperties`. Both factories accept OAuth, headers, personal access token,
 and federated `StreamAuth` values. PAT has the same preview and native library
 requirements as ordinary streams.
@@ -104,28 +105,28 @@ JSON records containing NUL are rejected. Each open is
 staggered by up to one second; create fails if
 any sub-stream cannot open. A shared headers provider is called serially, and
 its time counts against each sub-stream open timeout. Keep it fast. Do not call
-the authenticated stream from its headers provider. A mux headers provider runs
-inside the callback, including after an `await` in it: its async continuations
-count as inside the callback too, so the blocking-call rule below covers them.
+the authenticated stream from its headers provider. A mux headers provider
+counts as a mux callback, including after an `await` in it, so the
+blocking-call rule below also covers its async continuations.
 
 To receive acknowledgments, set `MultiplexedStreamOptions.AckCallback` to an
 `IMultiplexedAckCallback`. Each callback gets one opaque ID for a record or a
-batch. Different sub-streams can call it at the same time, so it must be
-thread-safe. Keep callbacks short and send slow work to your own queue. Do not
-call SDK methods from a callback. From a mux headers provider or a mux ack
-callback, every blocking multiplexed call (the sync creates, ingest, batch
-ingest, `WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and
-`Dispose`) fails at once with a non-retryable `ZerobusException`
-(`BlockingInAckCallback`), before it takes any lock. A rejected `Dispose`
-leaves the stream open, so dispose the stream later from another thread.
-Calls from other SDK callbacks are not checked, and they can deadlock.
+batch. IDs are unique only within one multiplexed stream. Share one callback
+across streams only to count totals; to match IDs to submissions, use one
+instance per stream. Different sub-streams can call it at the same time, so it
+must be thread-safe. Keep callbacks short and send slow work to your own queue. Do not
+call SDK methods from a callback. From a mux headers provider, a mux ack
+callback or an ordinary `IAckCallback` method, every blocking multiplexed call
+(the sync creates, ingest, batch ingest, `WaitForMessageId`, `Flush`, `Close`,
+`GetUnackedRecords` and `Dispose`) and every sync stream create or recreate fails at once
+with a non-retryable `ZerobusException` (`BlockingInAckCallback`), before it
+takes any lock. A rejected `Dispose` leaves the stream open, so dispose the
+stream later from another thread. Calls from other SDK callbacks, such as a
+federated token supplier, are not checked, and they can deadlock.
 `IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
-From an ordinary `IAckCallback` method, the same calls except `Dispose` fail
-with `BlockingInAckCallback` from the native library; do not call `Dispose`
-there. The SDK does not check a federated token supplier, but the same calls
-block there and must not be made.
-Callback exceptions are logged and do not stop later
-callbacks.
+Callback exceptions go to the logger from `ZerobusSdk.SetLoggerFactory`, or to
+`Trace` if none is set, and do not stop later callbacks. See
+[JsonMultiplexed](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed).
 
 `Options.CallbackMaxWaitTime` limits the callback wait at close (default 5
 seconds). If all SDK runtime threads are busy, the timer itself can be delayed.
