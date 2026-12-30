@@ -93,7 +93,13 @@ def _encode(parsed_schema: Dict[str, Any], record: Dict[str, Any]) -> bytes:
 
 def _encode_batch(parsed_schema: Dict[str, Any], records: list) -> list:
     """Encode a batch of records to Avro bytes."""
-    return [_encode(parsed_schema, record) for record in records]
+    encoded = []
+    for index, record in enumerate(records):
+        try:
+            encoded.append(_encode(parsed_schema, record))
+        except Exception as exc:
+            raise type(exc)(f"record {index}: {exc}") from exc
+    return encoded
 
 
 class AvroEncoder:
@@ -122,7 +128,13 @@ class AvroEncoder:
         # A single record is not a batch; reject it as the Rust batch API does.
         if isinstance(payloads, (str, bytes, bytearray, memoryview, Mapping)):
             raise TypeError("payloads must be a list of records")
-        return [self.encode(p) for p in payloads]
+        encoded = []
+        for index, payload in enumerate(payloads):
+            try:
+                encoded.append(self.encode(payload))
+            except Exception as exc:
+                raise type(exc)(f"record {index}: {exc}") from exc
+        return encoded
 
 
 def make_encoder(schema_json: Optional[str]) -> Optional[AvroEncoder]:

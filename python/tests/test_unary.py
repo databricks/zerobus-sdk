@@ -347,6 +347,33 @@ def test_ingest_converts_values_like_json_streams():
         assert endpoint.attempts == 1
 
 
+def _assert_conversion_error(exc_info, expected_type, index, detail):
+    exc = exc_info.value
+    assert type(exc) is expected_type
+    assert str(exc) == f"record {index}: {detail}"
+    assert type(exc.__cause__) is expected_type
+    assert str(exc.__cause__) == detail
+
+
+def test_batch_conversion_errors_name_record_index_and_keep_cause():
+    circular = {}
+    circular["self"] = circular
+    cases = [
+        ([{"id": 1}, object()], TypeError, 1, "Object of type object is not JSON serializable"),
+        (iter([{"id": 1}, {"id": 2}, object()]), TypeError, 2, "Object of type object is not JSON serializable"),
+        (tuple([{"id": 1}, object()]), TypeError, 1, "Object of type object is not JSON serializable"),
+        ([{"id": 1}, circular], ValueError, 1, "Circular reference detected"),
+        (iter([{"id": 1}, circular]), ValueError, 1, "Circular reference detected"),
+    ]
+    with RefusingEndpoint() as endpoint:
+        client = _client(endpoint.port, UnaryClientOptions(recovery=False))
+        for records, expected_type, index, detail in cases:
+            with pytest.raises(expected_type) as info:
+                client.ingest_records(records)
+            _assert_conversion_error(info, expected_type, index, detail)
+        assert endpoint.attempts == 0
+
+
 def test_empty_batch_sends_nothing():
     with RefusingEndpoint() as endpoint:
         client = _client(endpoint.port)

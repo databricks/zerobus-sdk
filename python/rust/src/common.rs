@@ -665,6 +665,23 @@ fn is_single_record(payloads: &Bound<'_, PyAny>) -> PyResult<bool> {
     payloads.is_instance(&mapping)
 }
 
+/// Convert one record in a batch, naming its zero-based index in any conversion
+/// error and keeping the original exception as the cause.
+fn extract_indexed_record_payload(
+    item: &Bound<'_, PyAny>,
+    index: usize,
+    format: RecordFormat,
+) -> PyResult<EncodedRecord> {
+    extract_record_payload(item, format).map_err(|err| {
+        let py = item.py();
+        let message = format!("record {index}: {}", err.value(py));
+        let err_type = err.get_type(py);
+        let wrapped = PyErr::from_type(err_type, message);
+        wrapped.set_cause(py, Some(err));
+        wrapped
+    })
+}
+
 pub(crate) fn extract_record_payloads(
     payloads: &Bound<'_, PyAny>,
     format: RecordFormat,
@@ -673,8 +690,8 @@ pub(crate) fn extract_record_payloads(
 
     if let Ok(list) = payloads.cast::<PyList>() {
         out.reserve(list.len());
-        for item in list.iter() {
-            out.push(extract_record_payload(&item, format)?);
+        for (index, item) in list.iter().enumerate() {
+            out.push(extract_indexed_record_payload(&item, index, format)?);
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -683,8 +700,8 @@ pub(crate) fn extract_record_payloads(
         ));
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
-        for item in payloads.try_iter()? {
-            out.push(extract_record_payload(&item?, format)?);
+        for (index, item) in payloads.try_iter()?.enumerate() {
+            out.push(extract_indexed_record_payload(&item?, index, format)?);
         }
     }
 

@@ -412,9 +412,13 @@ class sync:
                 records: A list of records
 
             Raises:
-                ValueError: A value has a circular reference (from json.dumps)
+                ValueError: A value has a circular reference (from json.dumps). The
+                    error names the record's zero-based index and keeps the original
+                    exception as ``__cause__``.
                 TypeError: A value is not JSON-serializable, or the batch is a single
-                    string, bytes-like value, or mapping, or is not iterable
+                    string, bytes-like value, or mapping, or is not iterable. A
+                    conversion error names the record's zero-based index and keeps the
+                    original exception as ``__cause__``.
                 NonRetriableException: A record is not exactly one JSON object, the
                     batch is larger than max_ingest_payload_bytes, or the server gives
                     a terminal rejection, such as INVALID_ARGUMENT, NOT_FOUND, or
@@ -814,9 +818,13 @@ class aio:
                 records: A list of records
 
             Raises:
-                ValueError: A value has a circular reference (from json.dumps)
+                ValueError: A value has a circular reference (from json.dumps). The
+                    error names the record's zero-based index and keeps the original
+                    exception as ``__cause__``.
                 TypeError: A value is not JSON-serializable, or the batch is a single
-                    string, bytes-like value, or mapping, or is not iterable
+                    string, bytes-like value, or mapping, or is not iterable. A
+                    conversion error names the record's zero-based index and keeps the
+                    original exception as ``__cause__``.
                 NonRetriableException: A record is not exactly one JSON object, the
                     batch is larger than max_ingest_payload_bytes, or the server gives
                     a terminal rejection, such as INVALID_ARGUMENT, NOT_FOUND, or
