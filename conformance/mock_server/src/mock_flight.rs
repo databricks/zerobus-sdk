@@ -207,8 +207,9 @@ impl ResponsePolicy for ReactiveFlightPolicy {
             state.add_captured_records(rows);
             connection_records += rows as u64;
 
-            // One-shot injected abort (fault-injection parity with the gRPC plane): fire
-            // before the ack so the batch stays unacked for a recovering SDK to resend.
+            // Injected ingest abort (fault-injection parity with the gRPC plane): fire before the
+            // ack so the batch stays unacked for a recovering SDK to resend. Fires once, or on every
+            // attempt when persistent. The Flight plane has no create arm (on_create is gRPC only).
             if let Some(retryable) = state.take_inject(metadata.offset_id) {
                 let status = if retryable {
                     Status::unavailable("injected transient stream error")

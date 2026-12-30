@@ -29,6 +29,7 @@ from zerobus_test_runner.scenario import (
     CreateStream,
     Expect,
     ExpectIngestRejected,
+    ExpectSdkError,
     ExpectTerminalFailure,
     Flush,
     Ingest,
@@ -91,6 +92,7 @@ class Executor:
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
         self._terminal_expected: set[int] = set()
+        self._sdk_error_expected: set[int] = set()  # streams with an expect_sdk_error
         self._rejection_expected: set[int] = set()  # streams with an expect_ingest_rejected
         self._ingest_rejected: dict[int, str] = {}  # StreamRef.index -> message of the refused ingest
         self._faults: dict[int, SdkFault] = {}  # StreamRef.index -> the SDK fault seen
@@ -113,6 +115,7 @@ class Executor:
         """Execute all steps in order. Assertion misses become checks; infra faults raise."""
         steps = list(steps)
         self._terminal_expected = {s.stream.index for s in steps if isinstance(s, ExpectTerminalFailure)}
+        self._sdk_error_expected = {s.stream.index for s in steps if isinstance(s, ExpectSdkError)}
         self._rejection_expected = {s.stream.index for s in steps if isinstance(s, ExpectIngestRejected)}
         self._probe_done = False
         try:
@@ -172,14 +175,12 @@ class Executor:
                     self._probe_done = True
                     return
                 if res.fault is not None:
-                    # A create fault is ALWAYS unexpected: the injected abort fires on records, not
-                    # on create, so it never satisfies expect_terminal_failure. On a not-wired mode
-                    # it also means the harness called the SDK instead of answering unwired. Record
-                    # it and let later steps skip on the dead stream (no _probe_done, so the
-                    # scenario's own expect_terminal_failure still runs and fails).
+                    # Record the create fault. An expect_sdk_error step awaits and asserts it; without
+                    # one it is an unexpected failure, and later steps skip on the dead stream.
                     self._faults[idx] = res.fault
                     self._create_failed.add(idx)
-                    self._checks.append(Check(f"stream@{idx} created", passed=False, actual=res.fault.message))
+                    if idx not in self._sdk_error_expected:
+                        self._checks.append(Check(f"stream@{idx} created", passed=False, actual=res.fault.message))
                     return
                 if mode is not None and not expected_wired:
                     # Capability appeared: the table says this SDK has no path for the mode, but the
@@ -253,7 +254,12 @@ class Executor:
                 fault = await self._h.await_write_completed(self._stream(step.rec.stream), self._offset(step.rec))
                 self._record_fault(step.rec.stream.index, fault)
             case MockInject():
-                await self._m.inject_stream_error(after_offset=step.after_offset, retryable=step.retryable)
+                await self._m.inject_stream_error(
+                    after_offset=step.after_offset,
+                    retryable=step.retryable,
+                    persistent=step.persistent,
+                    on_create=step.on_create,
+                )
             case ExpectTerminalFailure():
                 idx = step.stream.index
                 fault = self._faults.get(idx)
@@ -265,6 +271,21 @@ class Executor:
                         f"stream@{idx} fails terminally (non-retryable)",
                         passed=ok,
                         actual=fault.message if fault else "no terminal error",
+                    )
+                )
+            case ExpectSdkError():
+                idx = step.stream.index
+                fault = self._faults.get(idx)
+                # The surfaced SDK error's retryable flag must match the class, wherever the fault
+                # came from (create, ingest, or flush).
+                ok = fault is not None and fault.retryable == step.retryable
+                want = "retryable" if step.retryable else "non-retryable"
+                got = "no SDK error" if fault is None else ("retryable" if fault.retryable else "non-retryable")
+                self._checks.append(
+                    Check(
+                        f"stream@{idx} surfaces a {want} SDK error",
+                        passed=ok,
+                        actual=f"{got}: {fault.message}" if fault else got,
                     )
                 )
             case ExpectIngestRejected():
@@ -311,7 +332,7 @@ class Executor:
         if fault is None:
             return False
         self._faults[idx] = fault
-        if idx not in self._terminal_expected:
+        if idx not in self._terminal_expected and idx not in self._sdk_error_expected:
             self._checks.append(Check(f"stream@{idx} has no unexpected SDK error", passed=False, actual=fault.message))
         return True
 

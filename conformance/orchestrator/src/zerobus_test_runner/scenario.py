@@ -173,10 +173,13 @@ class AwaitWrite:
 
 @dataclass(eq=False)
 class MockInject:
-    """Action: arm a one-shot stream abort on the mock (fault injection)."""
+    """Action: arm a stream abort on the mock (fault injection). persistent fires on every attempt,
+    else once; on_create aborts the open (CreateStream) instead of an ingest."""
 
     after_offset: int
     retryable: bool
+    persistent: bool = False
+    on_create: bool = False
 
 
 @dataclass(eq=False)
@@ -191,6 +194,14 @@ class ExpectTerminalFailure:
     """Validation: the stream fails terminally (non-retryable), as a correct SDK reports."""
 
     stream: StreamRef
+
+
+@dataclass(eq=False)
+class ExpectSdkError:
+    """Validation: the stream surfaced a terminal SDK error whose retryable flag equals `retryable`."""
+
+    stream: StreamRef
+    retryable: bool
 
 
 @dataclass(eq=False)
@@ -245,6 +256,15 @@ class Recorder:
         error) or by the harness refusing to convert it. Record-level: the stream stays usable."""
         self._check_stream(stream, "expect_ingest_rejected()")
         self.steps.append(ExpectIngestRejected(stream))
+
+    def expect_sdk_error(self, stream: Any, *, retryable: bool) -> None:
+        """Assert the stream surfaced a terminal SDK error with this retryable class. Pair with
+        inject_stream_error: retryable=False surfaces at once; a persistent retryable fault surfaces
+        after recovery gives up."""
+        self._check_stream(stream, "expect_sdk_error()")
+        if not isinstance(retryable, bool):
+            raise ScenarioError("expect_sdk_error(): retryable must be a bool")
+        self.steps.append(ExpectSdkError(stream, retryable))
 
     def _check_stream(self, stream: Any, what: str) -> StreamRef:
         if not isinstance(stream, StreamRef) or stream.owner is not self:
@@ -316,11 +336,15 @@ class _MockRecorder:
     def __init__(self, rec: Recorder) -> None:
         self._r = rec
 
-    def inject_stream_error(self, after_offset: int = -1, retryable: bool = True) -> None:
-        """Action (not an assertion): arm a one-shot stream abort.
+    def inject_stream_error(
+        self, after_offset: int = -1, retryable: bool = True, persistent: bool = False, on_create: bool = False
+    ) -> None:
+        """Action (not an assertion): arm a stream abort.
 
         after_offset is the wire offset on the live connection; it restarts at 0 after a
-        reconnect, and -1 aborts on the first record.
+        reconnect, and -1 aborts on the first record. persistent=False fires once; persistent=True
+        fires on every attempt, so a retryable fault is retried until recovery gives up. on_create=True
+        aborts the open (CreateStream) instead of an ingest, and after_offset is then ignored.
         """
         if not isinstance(after_offset, int) or isinstance(after_offset, bool):
             raise ScenarioError("inject_stream_error(): after_offset must be an int")
@@ -328,7 +352,11 @@ class _MockRecorder:
             raise ScenarioError("inject_stream_error(): after_offset must be >= -1 (-1 = abort on the first record)")
         if not isinstance(retryable, bool):
             raise ScenarioError("inject_stream_error(): retryable must be a bool")
-        self._r.steps.append(MockInject(after_offset, retryable))
+        if not isinstance(persistent, bool):
+            raise ScenarioError("inject_stream_error(): persistent must be a bool")
+        if not isinstance(on_create, bool):
+            raise ScenarioError("inject_stream_error(): on_create must be a bool")
+        self._r.steps.append(MockInject(after_offset, retryable, persistent, on_create))
 
     def _stream_target(self, query: str, stream: Optional[StreamRef], label: str, required: bool = False) -> Target:
         if stream is None and required:
@@ -470,8 +498,10 @@ def validate(sc: Scenario) -> list[str]:
     n_create = 0
     n_expect = 0
     n_terminal_failure = 0
+    n_sdk_error = 0
     retryable_inject = False
     nonretryable_inject = False
+    on_create_inject = False
     admitted = static_admitted_tuples(sc)
     admits_arrow = any(tr == "arrow_flight" for _, tr, _ in admitted)
     admits_nonjson = any(fmt != "json" for _, _, fmt in admitted)
@@ -531,10 +561,16 @@ def validate(sc: Scenario) -> list[str]:
                 retryable_inject = True
             else:
                 nonretryable_inject = True
+            if step.on_create:
+                on_create_inject = True
         elif isinstance(step, ExpectTerminalFailure):
             n_expect += 1
             n_terminal_failure += 1
             bad_ref(step.stream, StreamRef, idx, "expect_terminal_failure stream")
+        elif isinstance(step, ExpectSdkError):
+            n_expect += 1
+            n_sdk_error += 1
+            bad_ref(step.stream, StreamRef, idx, "expect_sdk_error stream")
         elif isinstance(step, ExpectIngestRejected):
             n_expect += 1
             if not bad_ref(step.stream, StreamRef, idx, "expect_ingest_rejected stream"):
@@ -590,8 +626,14 @@ def validate(sc: Scenario) -> list[str]:
         problems.append("only one s.sdk.create_stream per scenario: MockAdmin counters are global for now")
     if n_expect == 0:
         problems.append("scenario has no s.expect(...) assertion")
-    if nonretryable_inject and n_terminal_failure == 0:
-        problems.append("inject_stream_error(retryable=False) needs an s.expect_terminal_failure(...) to pass")
+    if nonretryable_inject and n_terminal_failure == 0 and n_sdk_error == 0:
+        problems.append(
+            "inject_stream_error(retryable=False) needs an s.expect_terminal_failure(...) or s.expect_sdk_error(...)"
+        )
+    if on_create_inject and admits_arrow:
+        # The Flight plane has no create arm (its DoPut path calls only take_inject), so on Arrow the
+        # stream opens normally and the scenario fails with "no SDK error" -- reads as an SDK bug.
+        problems.append("inject_stream_error(on_create=True) is gRPC-only; gate with transports=['grpc']")
     if not problems and not admitted:
         problems.append("gate admits no (sdk, transport, format) tuple in the capability table (dead or mistyped gate)")
     return problems

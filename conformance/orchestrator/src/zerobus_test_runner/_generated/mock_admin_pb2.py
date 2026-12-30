@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x10mock_admin.proto\x12\x18zerobus.conformance.mock\" \n\x0bStreamQuery\x12\x11\n\tstream_id\x18\x01 \x01(\t\"0\n\x0bRecordQuery\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x03\"C\n\x18InjectStreamErrorRequest\x12\x14\n\x0c\x61\x66ter_offset\x18\x01 \x01(\x03\x12\x11\n\tretryable\x18\x02 \x01(\x08\"\x1e\n\rCountResponse\x12\r\n\x05\x63ount\x18\x01 \x01(\x03\" \n\x0eOffsetResponse\x12\x0e\n\x06offset\x18\x01 \x01(\x03\"%\n\rBytesResponse\x12\x14\n\x0crecord_bytes\x18\x01 \x01(\x0c\"\x07\n\x05\x45mpty2\xb8\x08\n\tMockAdmin\x12^\n\x0cGetCallCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12i\n\x17GetCapturedMessageCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12\x65\n\x13GetOnCompletedCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12`\n\x0eGetCancelCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12_\n\rGetAbortCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12h\n\x16GetCapturedRecordCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12_\n\x0cGetAckOffset\x12%.zerobus.conformance.mock.StreamQuery\x1a(.zerobus.conformance.mock.OffsetResponse\x12h\n\x16GetCapturedRecordBytes\x12%.zerobus.conformance.mock.RecordQuery\x1a\'.zerobus.conformance.mock.BytesResponse\x12h\n\x11InjectStreamError\x12\x32.zerobus.conformance.mock.InjectStreamErrorRequest\x1a\x1f.zerobus.conformance.mock.Empty\x12I\n\x05Reset\x12\x1f.zerobus.conformance.mock.Empty\x1a\x1f.zerobus.conformance.mock.Empty\x12L\n\x08Shutdown\x12\x1f.zerobus.conformance.mock.Empty\x1a\x1f.zerobus.conformance.mock.Emptyb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x10mock_admin.proto\x12\x18zerobus.conformance.mock\" \n\x0bStreamQuery\x12\x11\n\tstream_id\x18\x01 \x01(\t\"0\n\x0bRecordQuery\x12\x11\n\tstream_id\x18\x01 \x01(\t\x12\x0e\n\x06offset\x18\x02 \x01(\x03\"j\n\x18InjectStreamErrorRequest\x12\x14\n\x0c\x61\x66ter_offset\x18\x01 \x01(\x03\x12\x11\n\tretryable\x18\x02 \x01(\x08\x12\x12\n\npersistent\x18\x03 \x01(\x08\x12\x11\n\ton_create\x18\x04 \x01(\x08\"\x1e\n\rCountResponse\x12\r\n\x05\x63ount\x18\x01 \x01(\x03\" \n\x0eOffsetResponse\x12\x0e\n\x06offset\x18\x01 \x01(\x03\"%\n\rBytesResponse\x12\x14\n\x0crecord_bytes\x18\x01 \x01(\x0c\"\x07\n\x05\x45mpty2\xb8\x08\n\tMockAdmin\x12^\n\x0cGetCallCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12i\n\x17GetCapturedMessageCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12\x65\n\x13GetOnCompletedCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12`\n\x0eGetCancelCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12_\n\rGetAbortCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12h\n\x16GetCapturedRecordCount\x12%.zerobus.conformance.mock.StreamQuery\x1a\'.zerobus.conformance.mock.CountResponse\x12_\n\x0cGetAckOffset\x12%.zerobus.conformance.mock.StreamQuery\x1a(.zerobus.conformance.mock.OffsetResponse\x12h\n\x16GetCapturedRecordBytes\x12%.zerobus.conformance.mock.RecordQuery\x1a\'.zerobus.conformance.mock.BytesResponse\x12h\n\x11InjectStreamError\x12\x32.zerobus.conformance.mock.InjectStreamErrorRequest\x1a\x1f.zerobus.conformance.mock.Empty\x12I\n\x05Reset\x12\x1f.zerobus.conformance.mock.Empty\x1a\x1f.zerobus.conformance.mock.Empty\x12L\n\x08Shutdown\x12\x1f.zerobus.conformance.mock.Empty\x1a\x1f.zerobus.conformance.mock.Emptyb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -36,15 +36,15 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_RECORDQUERY']._serialized_start=80
   _globals['_RECORDQUERY']._serialized_end=128
   _globals['_INJECTSTREAMERRORREQUEST']._serialized_start=130
-  _globals['_INJECTSTREAMERRORREQUEST']._serialized_end=197
-  _globals['_COUNTRESPONSE']._serialized_start=199
-  _globals['_COUNTRESPONSE']._serialized_end=229
-  _globals['_OFFSETRESPONSE']._serialized_start=231
-  _globals['_OFFSETRESPONSE']._serialized_end=263
-  _globals['_BYTESRESPONSE']._serialized_start=265
-  _globals['_BYTESRESPONSE']._serialized_end=302
-  _globals['_EMPTY']._serialized_start=304
-  _globals['_EMPTY']._serialized_end=311
-  _globals['_MOCKADMIN']._serialized_start=314
-  _globals['_MOCKADMIN']._serialized_end=1394
+  _globals['_INJECTSTREAMERRORREQUEST']._serialized_end=236
+  _globals['_COUNTRESPONSE']._serialized_start=238
+  _globals['_COUNTRESPONSE']._serialized_end=268
+  _globals['_OFFSETRESPONSE']._serialized_start=270
+  _globals['_OFFSETRESPONSE']._serialized_end=302
+  _globals['_BYTESRESPONSE']._serialized_start=304
+  _globals['_BYTESRESPONSE']._serialized_end=341
+  _globals['_EMPTY']._serialized_start=343
+  _globals['_EMPTY']._serialized_end=350
+  _globals['_MOCKADMIN']._serialized_start=353
+  _globals['_MOCKADMIN']._serialized_end=1433
 # @@protoc_insertion_point(module_scope)

@@ -60,7 +60,7 @@ async fn dense_offsets_capture_and_live_fault_injection() {
     assert!(rx.try_recv().unwrap().is_ok());
     assert_eq!(state.record_bytes(0), Some(b"0".to_vec()));
     assert_eq!(state.ack_offset(), 0);
-    state.arm_inject(0, false);
+    state.arm_inject(0, false, false, false);
     assert!(!policy.on_event(record(1), &tx).await);
     assert_eq!(
         rx.try_recv().unwrap().unwrap_err().code(),
@@ -228,7 +228,7 @@ async fn armed_inject_aborts_a_batch_without_acking() {
     );
     assert!(rx.try_recv().unwrap().is_ok());
     // Arm a transient inject on the first record; the batch aborts with UNAVAILABLE and never acks.
-    state.arm_inject(-1, true);
+    state.arm_inject(-1, true, false, false);
     let batch = message(Payload::IngestRecordBatch(IngestRecordBatchRequest {
         offset_id: Some(0),
         batch: Some(Batch::JsonBatch(JsonRecordBatch {
@@ -241,4 +241,81 @@ async fn armed_inject_aborts_a_batch_without_acking() {
         tonic::Code::Unavailable
     );
     assert_eq!(state.ack_offset(), -1);
+}
+
+#[test]
+fn persistent_inject_fires_every_time_one_shot_fires_once() {
+    let state = MockState::new();
+    // One-shot: fires on the first record past the threshold, then disarms.
+    state.arm_inject(-1, true, false, false);
+    assert_eq!(state.take_inject(0), Some(true));
+    assert_eq!(state.take_inject(1), None);
+    // Persistent: fires on every record.
+    state.arm_inject(-1, false, true, false);
+    assert_eq!(state.take_inject(0), Some(false));
+    assert_eq!(state.take_inject(1), Some(false));
+    assert_eq!(state.take_inject(2), Some(false));
+}
+
+#[test]
+fn create_inject_fires_on_create_not_ingest() {
+    let state = MockState::new();
+    // A persistent create-targeted arm fires on every open and never on an ingest.
+    state.arm_inject(-1, true, true, true);
+    assert_eq!(state.take_inject(0), None);
+    assert_eq!(state.take_inject_create(), Some(true));
+    assert_eq!(state.take_inject_create(), Some(true));
+    // One-shot create arm fires once, then disarms.
+    state.arm_inject(-1, false, false, true);
+    assert_eq!(state.take_inject_create(), Some(false));
+    assert_eq!(state.take_inject_create(), None);
+}
+
+#[tokio::test]
+async fn create_inject_aborts_the_open_through_on_event() {
+    // A non-retryable create arm aborts CreateStream with InvalidArgument; inc_call runs first.
+    let state = Arc::new(MockState::new());
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    state.arm_inject(-1, false, false, true);
+    assert!(
+        !policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(state.call_count(), 1); // the call is counted before the inject fires
+
+    // A retryable create arm aborts with Unavailable (what a recovering SDK retries).
+    let state = Arc::new(MockState::new());
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+        record_type: None,
+    };
+    state.arm_inject(-1, true, false, true);
+    assert!(
+        !policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::Unavailable
+    );
 }

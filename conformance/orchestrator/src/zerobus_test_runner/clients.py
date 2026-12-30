@@ -255,8 +255,16 @@ class MockAdminClient:
         except ValueError:  # json.JSONDecodeError subclasses ValueError
             return Unparsed(raw)
 
-    async def inject_stream_error(self, after_offset: int = -1, retryable: bool = True) -> None:
-        req = admin_pb.InjectStreamErrorRequest(after_offset=after_offset, retryable=retryable)
+    async def inject_stream_error(
+        self,
+        after_offset: int = -1,
+        retryable: bool = True,
+        persistent: bool = False,
+        on_create: bool = False,
+    ) -> None:
+        req = admin_pb.InjectStreamErrorRequest(
+            after_offset=after_offset, retryable=retryable, persistent=persistent, on_create=on_create
+        )
         await self._call(self._stub.InjectStreamError(req, timeout=self._t), "mock.InjectStreamError")
 
     async def reset(self) -> None:

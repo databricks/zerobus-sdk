@@ -250,6 +250,40 @@ def test_expect_terminal_failure_only_on_nonretryable_sdk_error(harness, passes)
     assert len(checks) == 1 and checks[0].passed is passes
 
 
+def _classify_body(expected_retryable):
+    # The error-classification shape: a create-time fault whose class expect_sdk_error pins.
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.expect_sdk_error(st, retryable=expected_retryable)
+
+    return body
+
+
+@pytest.mark.parametrize(
+    "harness, expected, passes",
+    [
+        (FakeHarness(sdk_fault_on="create_stream", retryable=True), True, True),  # matching class -> pass
+        (FakeHarness(sdk_fault_on="create_stream", retryable=False), True, False),  # wrong class -> fail
+        (FakeHarness(sdk_fault_on="create_stream", retryable=False), False, True),  # matching class -> pass
+        (FakeHarness(sdk_fault_on="create_stream", retryable=True), False, False),  # wrong class -> fail
+        (FakeHarness(), True, False),  # no error surfaced -> fail
+    ],
+)
+def test_expect_sdk_error_pins_the_retryable_class_on_a_create_fault(harness, expected, passes):
+    checks = _run(_classify_body(expected), harness, FakeMock())
+    assert len(checks) == 1 and checks[0].passed is passes
+
+
+def test_create_fault_without_expect_sdk_error_fails_the_created_check():
+    # A create fault not awaited by expect_sdk_error is an unexpected failure: the "created" check fails.
+    def body(s):
+        s.sdk.create_stream(schema="simple_record")
+
+    checks = _run(body, FakeHarness(sdk_fault_on="create_stream", retryable=False), FakeMock())
+    created = [c for c in checks if "created" in c.description]
+    assert created and not created[0].passed
+
+
 def test_harness_crash_does_not_count_as_terminal_failure():
     # A harness crash is an infra fault (ERROR), never a satisfied expect_terminal_failure.
     res = asyncio.run(
