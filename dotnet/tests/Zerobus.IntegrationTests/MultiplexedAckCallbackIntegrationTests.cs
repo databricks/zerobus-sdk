@@ -99,7 +99,12 @@ public class MultiplexedAckCallbackIntegrationTests : IntegrationTestBase
         };
         stream = await sdk.CreateJsonMultiplexedStreamAsync(
             new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), 1,
-            new MultiplexedStreamOptions { AckCallback = callback });
+            new MultiplexedStreamOptions
+            {
+                AckCallback = callback,
+                // The close waits for this callback, which the test releases later.
+                Options = CreateDefaultOptions() with { CallbackMaxWaitTime = TimeSpan.FromSeconds(30) },
+            });
 
         try
         {

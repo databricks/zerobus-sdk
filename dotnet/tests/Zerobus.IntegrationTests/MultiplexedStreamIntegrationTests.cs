@@ -145,8 +145,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        Task[] calls = [stream.IngestRecordAsync("{}", cts.Token), stream.FlushAsync(cts.Token),
-            stream.CloseAsync(cts.Token), stream.GetUnackedRecordsAsync(cts.Token)];
+        Task[] calls = [stream.IngestRecordAsync("{}", cts.Token), stream.WaitForMessageIdAsync(1, cts.Token),
+            stream.FlushAsync(cts.Token), stream.CloseAsync(cts.Token), stream.GetUnackedRecordsAsync(cts.Token)];
         foreach (var call in calls)
             Assert.That(call.IsCanceled, Is.True);
         Assert.That(stream.IsClosed(), Is.False);
