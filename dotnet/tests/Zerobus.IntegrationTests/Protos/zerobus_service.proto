@@ -14,6 +14,7 @@ enum RecordType {
   RECORD_TYPE_UNSPECIFIED = 0;
   PROTO = 1;
   JSON = 2;
+  AVRO = 4;
 }
 
 message JsonRecordBatch {
@@ -24,12 +25,17 @@ message ProtoEncodedRecordBatch {
   repeated bytes records = 1;
 }
 
+message AvroRecordBatch {
+  repeated bytes records = 1;
+}
+
 message CreateIngestStreamRequest {
   optional string table_name = 1;
   reserved "stream_id";
   reserved 2;
   optional bytes descriptor_proto = 3;
   optional RecordType record_type = 4;
+  optional string avro_schema_json = 5;
 }
 
 message CreateIngestStreamResponse {
@@ -43,6 +49,7 @@ message IngestRecordRequest {
   oneof record {
     bytes proto_encoded_record = 2;
     string json_record = 3;
+    bytes avro_encoded_record = 4;
   }
 }
 
@@ -51,6 +58,7 @@ message IngestRecordBatchRequest {
   oneof batch {
     ProtoEncodedRecordBatch proto_encoded_batch = 2;
     JsonRecordBatch json_batch = 3;
+    AvroRecordBatch avro_batch = 4;
   }
 }
 
