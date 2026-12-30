@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.BytesValue;
@@ -60,6 +63,24 @@ class BatchPayloadsTest {
     if (reads.get() > 0) {
       throw new NonRetriableException("Stream is closed");
     }
+  }
+
+  /**
+   * A persistent stream with handle 0. Its constructor reads the stream ID from the native stream,
+   * so the stream is a mock that skips the constructor and runs the real methods, with the stream
+   * check of {@link #closedOnceRead}.
+   */
+  private static <S extends BasePersistentStream> S persistent(Class<S> type, AtomicInteger reads)
+      throws ZerobusException {
+    S stream = mock(type, CALLS_REAL_METHODS);
+    doAnswer(
+            invocation -> {
+              closedOnceRead(reads);
+              return null;
+            })
+        .when(stream)
+        .ensureOpen();
+    return stream;
   }
 
   private static String jsonOf(int length) {
@@ -213,15 +234,8 @@ class BatchPayloadsTest {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     AtomicInteger reads = new AtomicInteger();
     String record = jsonOf(MIB);
-    try (ZerobusPersistentJsonStream stream =
-        new ZerobusPersistentJsonStream(0L, "table", null) {
-          @Override
-          protected void ensureOpen() throws ZerobusException {
-            closedOnceRead(reads);
-          }
-        }) {
-      assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
-    }
+    ZerobusPersistentJsonStream stream = persistent(ZerobusPersistentJsonStream.class, reads);
+    assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
     assertEquals(recordsToPassLimit(MIB), reads.get());
   }
 
@@ -230,16 +244,9 @@ class BatchPayloadsTest {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     AtomicInteger reads = new AtomicInteger();
     String record = jsonOf(MIB);
-    try (ZerobusPersistentJsonStream stream =
-        new ZerobusPersistentJsonStream(0L, "table", null) {
-          @Override
-          protected void ensureOpen() throws ZerobusException {
-            closedOnceRead(reads);
-          }
-        }) {
-      assertClosed(
-          () -> stream.ingestRecordsOffset(endless(() -> new Object(), reads), obj -> record));
-    }
+    ZerobusPersistentJsonStream stream = persistent(ZerobusPersistentJsonStream.class, reads);
+    assertClosed(
+        () -> stream.ingestRecordsOffset(endless(() -> new Object(), reads), obj -> record));
     assertEquals(recordsToPassLimit(MIB), reads.get());
   }
 
@@ -249,15 +256,8 @@ class BatchPayloadsTest {
     AtomicInteger reads = new AtomicInteger();
     BytesValue record = BytesValue.of(ByteString.copyFrom(bytes(MIB)));
     int encoded = record.getSerializedSize();
-    try (ZerobusPersistentProtoStream stream =
-        new ZerobusPersistentProtoStream(0L, "table", null) {
-          @Override
-          protected void ensureOpen() throws ZerobusException {
-            closedOnceRead(reads);
-          }
-        }) {
-      assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
-    }
+    ZerobusPersistentProtoStream stream = persistent(ZerobusPersistentProtoStream.class, reads);
+    assertClosed(() -> stream.ingestRecordsOffset(endless(() -> record, reads)));
     assertEquals(recordsToPassLimit(encoded), reads.get());
   }
 
