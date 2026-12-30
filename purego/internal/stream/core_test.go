@@ -383,6 +383,47 @@ func TestCoreStreamCloseMemoizesFlushError(t *testing.T) {
 	}
 }
 
+func TestCoreStreamCloseContextRechecksOnlyCallerErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		terminal error
+		cancel   bool
+		wantErr  error
+	}{
+		{"flush timeout", nil, false, context.DeadlineExceeded},
+		{"terminal timeout", fmt.Errorf("open failed: %w", context.DeadlineExceeded), false, context.DeadlineExceeded},
+		{"terminal failure and canceled caller", errors.New("stream failed"), true, context.Canceled},
+		{"canceled caller", nil, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.FlushTimeout = 10 * time.Millisecond
+			cs := &CoreStream[encodedMsg, ephemeralResp]{
+				cfg:  cfg,
+				buf:  newBuffer[encodedMsg](1, 1024),
+				wm:   newWatermark(),
+				done: make(chan struct{}),
+			}
+			if tc.terminal != nil {
+				cs.wm.fail(tc.terminal)
+				cs.setTerminalErr(tc.terminal)
+			}
+			cs.cancelSupervisor = func() {
+				cs.wm.advance(0)
+				close(cs.done)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			if err := cs.CloseContext(ctx); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CloseContext = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestCoreStreamCloseLinearizesWithIngest(t *testing.T) {
 	rpc := newFakeRPC()
 	release := make(chan struct{})

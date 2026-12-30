@@ -51,6 +51,7 @@ type publicFlightServer struct {
 	ackOnEOF   bool
 	partial    bool
 	rejectOpen bool
+	blockOpen  bool
 	received   chan int64
 	headers    chan string
 }
@@ -84,6 +85,10 @@ func (s *publicFlightServer) DoPut(rpc flight.FlightService_DoPutServer) error {
 	}
 	if s.rejectOpen {
 		return status.Error(codes.PermissionDenied, "test open rejection")
+	}
+	if s.blockOpen {
+		<-rpc.Context().Done()
+		return rpc.Context().Err()
 	}
 	if err := rpc.Send(&flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}); err != nil {
 		return err
@@ -204,7 +209,7 @@ func assertArrowConnClosedOnce(t *testing.T, observation *publicDialObservation)
 		t.Fatalf("dedicated connection dials = %d, want 1", got)
 	}
 	if got := observation.closes.Load(); got != 1 {
-		t.Fatalf("dedicated connection Close calls = %d, want 1", got)
+		t.Fatalf("connections closed = %d, want 1", got)
 	}
 }
 
@@ -806,6 +811,48 @@ func TestArrowStreamWaitForNegativeOffset(t *testing.T) {
 			var sdkErr *Error
 			if !errors.As(err, &sdkErr) || sdkErr.Retryable() || err.Error() != "zerobus: WaitForOffset: offset -1 is negative; offsets start at 0" {
 				t.Fatalf("wait error = %v, want non-retryable negative offset error", err)
+			}
+		})
+	}
+}
+
+func TestArrowStreamCloseAfterOpenTimeoutWithoutBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		close func(*ArrowStream) error
+	}{
+		{"Close", func(st *ArrowStream) error { return st.Close() }},
+		{"CloseContext", func(st *ArrowStream) error { return st.CloseContext(context.Background()) }},
+		{"CloseContextCanceled", func(st *ArrowStream) error {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return st.CloseContext(ctx)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, fake, schema := publicArrowSetup(t, false)
+			fake.blockOpen = true
+			st, err := sdk.CreateArrowStreamWithProvider(
+				context.Background(), "c.s.t",
+				NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+				schema, WithRecovery(RecoveryDisabled), WithRecoveryTimeout(100*time.Millisecond),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.NewTimer(10 * time.Second)
+			defer deadline.Stop()
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for !st.IsClosed() {
+				select {
+				case <-ticker.C:
+				case <-deadline.C:
+					t.Fatal("stream open did not time out")
+				}
+			}
+			if err := tc.close(st); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("close after open timeout = %v, want deadline exceeded", err)
 			}
 		})
 	}

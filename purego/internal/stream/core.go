@@ -807,10 +807,13 @@ func (cs *CoreStream[Req, Resp]) close(ctx context.Context, recheckDurability bo
 		cs.offsetMu.Unlock()
 
 		cs.closeErr = cs.flushThrough(ctx, target)
+		callerErr := ctx.Err()
 		cs.cancelSupervisor()
 		cs.buf.close()
 		<-cs.done // wait for the supervisor to exit
-		if recheckDurability && (errors.Is(cs.closeErr, context.Canceled) || errors.Is(cs.closeErr, context.DeadlineExceeded)) && cs.wm.current() >= target {
+		if recheckDurability && target >= 0 && callerErr != nil &&
+			cs.closeErr == callerErr && cs.terminalErr() == nil &&
+			cs.wm.current() >= target {
 			cs.closeErr = nil
 		}
 	})
