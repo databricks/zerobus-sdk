@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -79,6 +81,7 @@ type SDK struct {
 	// unaryConn is shared by every unary client, dialed on first use and never
 	// used by streams. Guarded by mu.
 	unaryConn *transport.Conn
+	logger    *slog.Logger
 	// Shared OAuth token cache across streams and unary clients.
 	tokenCache                *auth.SharedTokenCache
 	httpClient                *http.Client
@@ -99,6 +102,10 @@ const defaultDynamicSchemaFetchTimeout = 10 * time.Second
 
 // newSDK builds an SDK around an existing connection.
 func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkConfig) *SDK {
+	logger := cfg.logger
+	if logger == nil {
+		logger = logutil.Discard()
+	}
 	fetchTimeout := cfg.dynamicSchemaFetchTimeout
 	if fetchTimeout <= 0 {
 		fetchTimeout = defaultDynamicSchemaFetchTimeout
@@ -109,6 +116,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
 		conn:                      conn,
 		connectionPerStream:       cfg.connectionPerStream,
+		logger:                    logger,
 		tokenCache:                auth.NewSharedTokenCache(),
 		httpClient:                cfg.httpClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
@@ -188,6 +196,11 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 // with a non-empty batch fail, and an IngestRecords call in flight returns
 // without a retry. Close does not wait for such a call, so its headers
 // provider can still run briefly after Close returns.
+// After all streams are torn down and their connections released, Close waits
+// up to WithCallbackMaxWait for each stream's pending AckCallback calls, in
+// sequence on the calling goroutine. The waits share the deadline each stream
+// recorded at its teardown, so they do not add up. A Close called from a
+// callback does not wait for the callback it runs in.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -225,6 +238,13 @@ func (s *SDK) Close() error {
 	if conn != nil {
 		errs[len(open)] = conn.Close()
 	}
+	// The connections are released. Wait for each stream's pending callbacks
+	// here, on the calling goroutine: a callback that calls Close then skips
+	// the wait for the stream it runs in, instead of deadlocking on a worker
+	// joined from another goroutine.
+	for _, st := range open {
+		st.core.WaitCallbacks()
+	}
 	return wrapErr("Close", errors.Join(errs...))
 }
 
@@ -240,7 +260,7 @@ func (s *SDK) CreateStream(
 	tableName, clientID, clientSecret string,
 	opts ...StreamOption,
 ) (*Stream, error) {
-	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
+	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache), auth.WithLogger(s.logger)}
 	if s.httpClient != nil {
 		authOpts = append(authOpts, auth.WithHTTPClient(s.httpClient))
 	}
@@ -345,6 +365,7 @@ func (s *SDK) createStreamConfigured(
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
 
+	sc.cfg.Logger = s.logger
 	params := stream.StreamParams{
 		TableName:       tableName,
 		RecordType:      sc.recordType,
@@ -446,6 +467,9 @@ func validateStreamArgs(tableName string, sc streamConfig) error {
 			return fmt.Errorf("WithProto descriptor is not a valid DescriptorProto: %w", err)
 		}
 	}
+	if d := sc.cfg.CallbackMaxWait; d != nil && *d < 0 {
+		return fmt.Errorf("WithCallbackMaxWait must be at least 0, got %v", *d)
+	}
 	return nil
 }
 
@@ -470,6 +494,7 @@ func (s *SDK) fetchProtoDescriptor(
 		ClientSecret:      clientSecret,
 		HTTPClient:        s.httpClient,
 		RequestTimeout:    s.dynamicSchemaFetchTimeout,
+		Logger:            s.logger,
 	})
 	if err != nil {
 		return nil, err

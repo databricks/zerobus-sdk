@@ -1,8 +1,13 @@
 package stream
 
 import (
+	"bytes"
+	"log/slog"
 	"math"
+	"runtime"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +26,10 @@ type callbackRange struct {
 // Adjacent offsets share one queue entry.
 type callbackDispatcher struct {
 	callback AckCallback
+	logger   *slog.Logger
+	streamID string
+	// workerID is the goroutine that runs callbacks, set when run starts.
+	workerID atomic.Uint64
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -30,12 +39,14 @@ type callbackDispatcher struct {
 	closeOnce sync.Once
 }
 
-func newCallbackDispatcher(callback AckCallback) *callbackDispatcher {
+func newCallbackDispatcher(callback AckCallback, logger *slog.Logger, streamID string) *callbackDispatcher {
 	if callback == nil {
 		return nil
 	}
 	d := &callbackDispatcher{
 		callback: callback,
+		logger:   logger,
+		streamID: streamID,
 		done:     make(chan struct{}),
 	}
 	d.cond = sync.NewCond(&d.mu)
@@ -45,6 +56,7 @@ func newCallbackDispatcher(callback AckCallback) *callbackDispatcher {
 
 func (d *callbackDispatcher) run() {
 	defer close(d.done)
+	d.workerID.Store(goroutineID())
 	for {
 		d.mu.Lock()
 		for len(d.queue) == 0 && !d.closed {
@@ -59,26 +71,68 @@ func (d *callbackDispatcher) run() {
 		d.queue = d.queue[1:]
 		d.mu.Unlock()
 
+		var panicked bool
+		panics := 0
 		for offset := next.first; ; offset++ {
-			d.invoke(callbackEvent{offset: offset, err: next.err})
+			// Log only the first panic in a range; a callback that panics on
+			// every OnError of a large terminal range would log per offset.
+			if d.invoke(callbackEvent{offset: offset, err: next.err}, !panicked) {
+				panicked = true
+				panics++
+			}
 			if offset == next.last {
 				break
 			}
 		}
+		if panics > 1 {
+			d.logSuppressedPanics(next, panics-1)
+		}
 	}
 }
 
-// invoke prevents callback panics from stopping later callback delivery.
-// Recovered values are intentionally discarded until the public SDK exposes a
-// logger or callback-error sink; this internal package must not write to the
-// process-global standard logger.
-func (d *callbackDispatcher) invoke(event callbackEvent) {
-	defer func() { _ = recover() }()
+// invoke prevents callback panics from stopping later callback delivery. It
+// reports whether the callback panicked.
+func (d *callbackDispatcher) invoke(event callbackEvent, logPanic bool) (panicked bool) {
+	defer func() {
+		if value := recover(); value != nil {
+			panicked = true
+			if logPanic {
+				kind := "OnAck"
+				if event.err != nil {
+					kind = "OnError"
+				}
+				d.logCallbackPanic(kind, event.offset, value)
+			}
+		}
+	}()
 	if event.err == nil {
 		d.callback.OnAck(event.offset)
-		return
+		return false
 	}
 	d.callback.OnError(event.offset, event.err)
+	return false
+}
+
+// logCallbackPanic reports one recovered callback panic. The user's slog
+// handler can panic too; a panic here would crash the worker, so it is
+// contained.
+func (d *callbackDispatcher) logCallbackPanic(kind string, offset int64, value any) {
+	defer func() { _ = recover() }()
+	d.logger.Error("stream callback panicked", "stream_id", d.streamID,
+		"callback", kind, "offset", offset, "panic", value)
+}
+
+// logSuppressedPanics reports how many further callbacks in one range panicked
+// after the first logged one.
+func (d *callbackDispatcher) logSuppressedPanics(next callbackRange, extra int) {
+	defer func() { _ = recover() }()
+	kind := "OnAck"
+	if next.err != nil {
+		kind = "OnError"
+	}
+	d.logger.Warn("stream callback panics suppressed", "stream_id", d.streamID,
+		"callback", kind, "first_offset", next.first, "last_offset", next.last,
+		"suppressed", extra)
 }
 
 // enqueueAcks queues and coalesces acknowledged offsets. Coalescing a range into
@@ -118,9 +172,9 @@ func (d *callbackDispatcher) enqueueErrors(first, last int64, err error) {
 	d.cond.Signal()
 }
 
-// shutdown closes the queue and briefly waits for the worker.
-// The stream must publish done before calling shutdown.
-func (d *callbackDispatcher) shutdown(timeout time.Duration) {
+// close stops accepting callbacks. The worker delivers what is already queued
+// and then exits. The stream must publish done before calling close.
+func (d *callbackDispatcher) close() {
 	if d == nil {
 		return
 	}
@@ -130,7 +184,17 @@ func (d *callbackDispatcher) shutdown(timeout time.Duration) {
 		d.mu.Unlock()
 		d.cond.Broadcast()
 	})
-	if timeout <= 0 {
+}
+
+// wait blocks until the worker exits or timeout elapses. Zero returns at once,
+// and CallbackWaitUnbounded waits without a limit. A call made from a callback
+// returns at once, because the worker cannot finish while it waits on itself.
+func (d *callbackDispatcher) wait(timeout time.Duration) {
+	if d == nil || timeout <= 0 || d.workerID.Load() == goroutineID() {
+		return
+	}
+	if timeout == CallbackWaitUnbounded {
+		<-d.done
 		return
 	}
 	timer := time.NewTimer(timeout)
@@ -139,4 +203,17 @@ func (d *callbackDispatcher) shutdown(timeout time.Duration) {
 	case <-d.done:
 	case <-timer.C:
 	}
+}
+
+// goroutineID returns the calling goroutine's ID from its stack header. It runs
+// only on Close and on worker start, never on a per-record path.
+func goroutineID() uint64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	header := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
+	if i := bytes.IndexByte(header, ' '); i >= 0 {
+		header = header[:i]
+	}
+	id, _ := strconv.ParseUint(string(header), 10, 64)
+	return id
 }

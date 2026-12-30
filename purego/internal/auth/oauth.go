@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 )
 
 // OAuthTokenProvider obtains Unity Catalog OAuth 2.0 tokens using the client
@@ -155,7 +156,7 @@ func NewOAuthTokenProvider(
 			ucEndpoint:   ucEndpoint,
 			client:       &http.Client{Timeout: defaultHTTPTimeout},
 		},
-		logger: slog.New(slog.DiscardHandler),
+		logger: logutil.Discard(),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -281,12 +282,15 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 
 	switch {
 	case err != nil:
+		// The error text can carry response bodies or credentials, so the log
+		// names the outcome class, never the error itself. trigger says why
+		// the mint ran; reason classifies the failure.
 		p.logger.LogAttrs(ctx, slog.LevelWarn, "failed to mint UC OAuth token",
 			slog.String("table", tableName),
-			slog.String("reason", reason.String()),
+			slog.String("trigger", reason.String()),
+			slog.String("reason", tokenFailureReason(err)),
 			slog.Bool("retryable", isRetryable(err)),
 			slog.Duration("elapsed", elapsed),
-			slog.String("error", err.Error()),
 		)
 	case fetched.expiresIn == nil:
 		// A direct mint (FetchToken) intentionally bypasses the cache, so a
@@ -300,18 +304,30 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 		}
 		p.logger.LogAttrs(ctx, level, msg,
 			slog.String("table", tableName),
-			slog.String("reason", reason.String()),
+			slog.String("trigger", reason.String()),
 			slog.Duration("elapsed", elapsed),
 		)
 	default:
 		p.logger.LogAttrs(ctx, slog.LevelInfo, "minted UC OAuth token",
 			slog.String("table", tableName),
-			slog.String("reason", reason.String()),
+			slog.String("trigger", reason.String()),
 			slog.Duration("expires_in", *fetched.expiresIn),
 			slog.Duration("elapsed", elapsed),
 		)
 	}
 	return fetched, err
+}
+
+// tokenFailureReason names a token mint failure for a log field, the shared
+// logutil class (see logutil.FailureReason). A token endpoint's HTTP status
+// code is the class for an HTTP error response.
+func tokenFailureReason(err error) string {
+	var te *TokenError
+	httpStatus := 0
+	if errors.As(err, &te) {
+		httpStatus = te.httpStatus
+	}
+	return logutil.FailureReason(err, httpStatus)
 }
 
 // Invalidate drops the cached token for the given table so the next Token call
@@ -548,7 +564,13 @@ type TokenError struct {
 	retryable      bool
 	cause          error
 	callerCanceled bool
-	ResponseBody   string // raw (bounded) HTTP error body, empty for non-HTTP failures
+	// httpStatus is the token endpoint's HTTP status code for an HTTP error
+	// response, 0 otherwise. Logs report it as the failure class, never the
+	// error text.
+	httpStatus int
+	// ResponseBody is the raw (bounded) HTTP error body, empty for non-HTTP
+	// failures.
+	ResponseBody string
 }
 
 func (e *TokenError) Error() string     { return "auth: oauth: " + e.msg }
@@ -596,7 +618,12 @@ func classifyHTTPError(resp *http.Response) error {
 			msg += ": " + oauthErr.Description
 		}
 	}
-	return &TokenError{msg: msg, retryable: isRetryableStatus(resp.StatusCode), ResponseBody: raw}
+	return &TokenError{
+		msg:          msg,
+		retryable:    isRetryableStatus(resp.StatusCode),
+		httpStatus:   resp.StatusCode,
+		ResponseBody: raw,
+	}
 }
 
 func isHTTPSuccess(code int) bool { return code >= 200 && code < 300 }

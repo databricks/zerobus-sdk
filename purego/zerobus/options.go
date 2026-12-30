@@ -2,6 +2,7 @@ package zerobus
 
 import (
 	"crypto/tls"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 type Option func(*sdkConfig)
 
 type sdkConfig struct {
+	logger                    *slog.Logger
 	applicationName           string
 	producerID                string
 	tlsConfig                 *tls.Config
@@ -54,6 +56,17 @@ func WithApplicationName(name string) Option {
 // A user-agent value returned by a HeadersProvider is not sent.
 func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
+}
+
+// WithLogger sets the logger for SDK events: stream lifecycle (first-open
+// retries, reconnects, recovery exhaustion and terminal stream failures),
+// token mint outcomes, unary InsertRecords retries, and recovered AckCallback
+// panics, whose panic values are included. A nil logger disables logging. By
+// default, the SDK does not log. The handler runs inline on SDK goroutines, so
+// it must return quickly and must not panic. See the Logging section of the
+// README.
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *sdkConfig) { c.logger = logger }
 }
 
 // WithTLSConfig replaces the default system-root TLS configuration.
@@ -254,6 +267,27 @@ func WithRecoveryTimeout(d time.Duration) StreamOption {
 // least that delay. A non-positive value keeps the default (2 seconds).
 func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
+}
+
+// CallbackWaitUnbounded is passed to WithCallbackMaxWait to make Close wait for
+// pending AckCallback calls without a limit.
+const CallbackWaitUnbounded = stream.CallbackWaitUnbounded
+
+// WithCallbackMaxWait bounds how long Close waits for queued and running
+// AckCallback calls to return. The default is 5 seconds.
+// Zero makes Close return without waiting for callbacks. CallbackWaitUnbounded
+// makes Close wait without a limit. A negative duration makes CreateStream fail.
+//
+// A callback can outlive Close when this wait ends, and Go cannot stop a callback
+// that never returns. A callback may call Close; that call does not wait for the
+// callback it runs in.
+//
+// With CallbackWaitUnbounded, a callback that waits on a Close running on
+// another goroutine deadlocks: that Close waits for the callback in turn. The
+// same applies to a callback that waits on another stream whose callback
+// closes this stream.
+func WithCallbackMaxWait(d time.Duration) StreamOption {
+	return func(c *streamConfig) { c.cfg.CallbackMaxWait = &d }
 }
 
 // WithLackOfAckTimeout bounds how long records may remain in flight without an

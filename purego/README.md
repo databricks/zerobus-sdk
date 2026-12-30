@@ -55,6 +55,23 @@ Use per-record `WaitForOffset` only for low-volume strict confirmation flows.
 
 Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admission wait time.
 
+## Logging
+
+The SDK is silent by default. Pass a `*slog.Logger` with `WithLogger` to log
+stream lifecycle events: first-open retries, reconnects and their outcome,
+server-requested reconnects, an exhausted recovery budget, terminal stream
+failures, token mint outcomes, and callback panics. Unary ingestion logs each
+retried `InsertRecords` attempt the same way. Each failure event names a
+reason (the gRPC code, an HTTP status code, or an error class), never the raw
+error text. A token mint failure event also names a trigger, the reason the
+mint ran (for example a cold cache or a schema fetch). A nil logger disables
+SDK logging. Callback panic values appear in the log.
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithLogger(slog.Default()))
+```
+
 ## Multiple streams and connections
 
 Each stream gets its own gRPC connection by default, so concurrent streams do
@@ -420,6 +437,39 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 `WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
 `WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
 `WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
+
+## Callbacks and Close
+
+Ack and error callbacks run on one worker goroutine, in order. A callback that
+blocks delays the rest. `Stream.Close` flushes, releases the connection, then
+waits up to `WithCallbackMaxWait` for pending callbacks, 5 s by default. A
+whole `Close` call is bounded by the flush timeout, plus teardown, plus that
+wait, unless `CallbackWaitUnbounded` is set. Repeated `Close` calls share one
+wait: its deadline is set at the first
+`Close`. `SDK.Close` terminates all streams and releases their connections
+first, then waits up to `WithCallbackMaxWait` for each stream's pending
+callbacks, in sequence; the waits share each stream's teardown deadline, so
+they do not add up. A `Close` called from a callback does not wait for the
+callback it runs in. Use `WithCallbackMaxWait(0)` to return from `Close`
+without waiting, or `zerobus.CallbackWaitUnbounded` to wait with no limit. Go
+cannot stop a blocked callback, so a callback can keep running after `Close`
+returns.
+
+```go
+// ackCallback implements zerobus.AckCallback (OnAck and OnError).
+type ackCallback struct{}
+
+func (ackCallback) OnAck(offset int64) { log.Printf("acked offset %d", offset) }
+func (ackCallback) OnError(offset int64, err error) {
+    log.Printf("offset %d failed: %v", offset, err)
+}
+
+stream, err := sdk.CreateStream(ctx, table, clientID, clientSecret,
+    zerobus.WithJSON(),
+    zerobus.WithAckCallback(ackCallback{}),
+    zerobus.WithCallbackMaxWait(time.Second),
+)
+```
 
 ## Unary ingestion (sparse traffic)
 

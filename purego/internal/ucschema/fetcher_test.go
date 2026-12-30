@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,37 @@ func TestFetchTableSchema_TokenFailure(t *testing.T) {
 	var fe *FetchError
 	if !errors.As(err, &fe) {
 		t.Fatalf("expected FetchError")
+	}
+}
+
+// The mint failure log names the trigger (a schema fetch) and a failure
+// class — the token endpoint's HTTP status code — never the error text.
+func TestFetchTableSchema_TokenFailureLogsTriggerAndReasonClass(t *testing.T) {
+	var logs strings.Builder
+	srv := newUCServer(t, http.StatusUnauthorized, http.StatusOK)
+	defer srv.Close()
+
+	fetcher, err := New(Config{
+		WorkspaceEndpoint: srv.URL,
+		ClientID:          "id",
+		ClientSecret:      "secret",
+		HTTPClient:        srv.Client(),
+		Logger:            slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := fetcher.FetchTableSchema(context.Background(), "main.sales.orders"); err == nil {
+		t.Fatalf("expected error")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "failed to mint UC OAuth token") ||
+		!strings.Contains(out, "trigger=schema_fetch") ||
+		!strings.Contains(out, "reason=http_401") {
+		t.Fatalf("mint failure log = %q, want trigger and reason class", out)
+	}
+	if strings.Contains(out, "HTTP 401") {
+		t.Fatalf("mint failure log carries error text: %q", out)
 	}
 }
 

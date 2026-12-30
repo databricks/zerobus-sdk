@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 )
 
@@ -33,6 +35,9 @@ type FetchError struct {
 	msg       string
 	cause     error
 	retryable bool
+	// httpStatus is the HTTP status code for an HTTP error response, 0
+	// otherwise. Logs report it as the failure class, never the error text.
+	httpStatus int
 }
 
 func (e *FetchError) Error() string {
@@ -51,6 +56,7 @@ func (e *FetchError) IsRetryable() bool { return e.retryable }
 
 // Config configures a schema fetcher.
 type Config struct {
+	Logger            *slog.Logger
 	WorkspaceEndpoint string
 	ClientID          string
 	ClientSecret      string
@@ -60,6 +66,7 @@ type Config struct {
 
 // Fetcher fetches UC table schemas using OAuth client credentials.
 type Fetcher struct {
+	logger            *slog.Logger
 	workspaceEndpoint string
 	clientID          string
 	clientSecret      string
@@ -90,7 +97,12 @@ func New(cfg Config) (*Fetcher, error) {
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = logutil.Discard()
+	}
 	return &Fetcher{
+		logger:            logger,
 		workspaceEndpoint: endpoint,
 		clientID:          cfg.ClientID,
 		clientSecret:      cfg.ClientSecret,
@@ -108,8 +120,20 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 	callCtx, cancel := context.WithTimeoutCause(ctx, f.requestTimeout, errRequestTimeout)
 	defer cancel()
 
+	started := time.Now()
 	token, err := f.fetchToken(callCtx)
+	elapsed := time.Since(started)
 	if err != nil {
+		// Same fields as the auth provider's mint failure, so one log query
+		// reads both. The error text can carry response bodies or credentials,
+		// so the log names the outcome class, never the error itself. trigger
+		// says the mint served a schema fetch; reason classifies the failure.
+		var fetchErr *FetchError
+		retryable := errors.As(err, &fetchErr) && fetchErr.IsRetryable()
+		f.logger.WarnContext(callCtx, "failed to mint UC OAuth token",
+			"table", tableFullName, "trigger", "schema_fetch",
+			"reason", fetchFailureReason(err),
+			"retryable", retryable, "elapsed", elapsed)
 		return nil, err
 	}
 
@@ -252,10 +276,24 @@ func classifyHTTPError(op string, resp *http.Response) error {
 		msg += ": " + trimmed
 	}
 	return &FetchError{
-		op:        op,
-		msg:       msg,
-		retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		op:         op,
+		msg:        msg,
+		retryable:  resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		httpStatus: resp.StatusCode,
 	}
+}
+
+// fetchFailureReason names a token mint failure for a log field, the same
+// classes the auth provider's mint failure log uses (see
+// logutil.FailureReason). The endpoint's HTTP status code is the class for an
+// HTTP error response.
+func fetchFailureReason(err error) string {
+	var fe *FetchError
+	httpStatus := 0
+	if errors.As(err, &fe) {
+		httpStatus = fe.httpStatus
+	}
+	return logutil.FailureReason(err, httpStatus)
 }
 
 type responseReadError struct{ cause error }

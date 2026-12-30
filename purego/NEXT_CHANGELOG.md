@@ -6,6 +6,10 @@
 
 ### Bug Fixes
 
+- A panic in an `AckCallback` method is now logged through `WithLogger`.
+  Previously the SDK dropped it without a trace. An `OnError` panic is never
+  reported through `OnError`.
+
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
@@ -37,7 +41,25 @@
   base64-encode the value your provider returned to send the same bytes as before.
   Trim surrounding spaces from it first: before, the SDK trimmed them from `-bin` values
   too.
+- `Stream.Close` now waits up to 5 seconds for queued and running `AckCallback`
+  calls. Previously it returned without waiting, so
+  callbacks could still run after `Close` returned. The wait starts after the
+  flush and teardown, and repeated `Close` calls share one deadline. `SDK.Close`
+  releases each stream's connection first, then waits the same way for its
+  pending callbacks. Migration: pass
+  `WithCallbackMaxWait(0)` to return without waiting.
 
 ### Deprecations
 
 ### API Changes
+
+- Add `WithLogger` to log SDK events through a `*slog.Logger`: first-open
+  retries, stream reconnects and their outcome (with the backoff delay used
+  and a failure reason), server-requested reconnects, an exhausted recovery
+  budget, terminal stream failures, unary `InsertRecords` retries, token mint
+  outcomes and callback panics. Failure events name a reason — the gRPC code,
+  an HTTP status code, or an error class — never the raw error text. A token
+  mint failure event also names a trigger, the reason the mint ran. The SDK
+  does not log by default.
+- Add `WithCallbackMaxWait` and `CallbackWaitUnbounded` to bound how long
+  `Stream.Close` waits for callbacks.

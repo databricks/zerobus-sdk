@@ -3,13 +3,16 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2329,9 +2332,10 @@ func TestCoreStreamCallbacksPreserveAckThenErrorOrder(t *testing.T) {
 
 func TestCallbackDispatcherDoesNotDropLargeAckRange(t *testing.T) {
 	cb := &recordingCallback{}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 2047)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	offsets := cb.ackOffsets()
 	if len(offsets) != 2048 {
@@ -2356,9 +2360,10 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 			delivered <- offset
 		},
 	}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 1)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	select {
 	case <-panicPath:
@@ -2375,7 +2380,7 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 	}
 }
 
-func TestCallbackDispatcherShutdownIsBounded(t *testing.T) {
+func TestCallbackDispatcherWaitIsBounded(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	cb := &callbackFuncs{
@@ -2384,7 +2389,7 @@ func TestCallbackDispatcherShutdownIsBounded(t *testing.T) {
 			<-release
 		},
 	}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 0)
 	<-entered
 
@@ -2393,13 +2398,14 @@ func TestCallbackDispatcherShutdownIsBounded(t *testing.T) {
 	defer releaseCallback()
 	shutdownDone := make(chan struct{})
 	go func() {
-		dispatcher.shutdown(20 * time.Millisecond)
+		dispatcher.close()
+		dispatcher.wait(20 * time.Millisecond)
 		close(shutdownDone)
 	}()
 	select {
 	case <-shutdownDone:
 	case <-time.After(200 * time.Millisecond):
-		t.Fatal("shutdown did not honor CallbackTeardownTimeout")
+		t.Fatal("wait did not honor its timeout")
 	}
 	releaseCallback()
 	select {
@@ -3170,10 +3176,11 @@ func TestCoreStreamLogicalOffsetExhaustion(t *testing.T) {
 
 func TestCallbackDispatcherDoesNotCoalescePastMaxOffset(t *testing.T) {
 	cb := &recordingCallback{}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(math.MaxInt64, math.MaxInt64)
 	dispatcher.enqueueAcks(math.MinInt64, math.MinInt64)
-	dispatcher.shutdown(time.Second)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
 
 	if got := cb.ackOffsets(); !slices.Equal(got, []int64{math.MaxInt64, math.MinInt64}) {
 		t.Fatalf("callback offsets = %v", got)
@@ -3288,3 +3295,606 @@ func TestCoreStreamRetryInfoDelayIsNotReusedAfterPause(t *testing.T) {
 		t.Fatalf("reconnect after the pause took %v, so the %v RetryInfo delay was applied again", waited, hint)
 	}
 }
+
+func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	// One closed RPC per open, so every run ends with a clean server EOF.
+	var rpcs []*fakeRPC
+	for range 3 {
+		rpc := newFakeRPC()
+		rpc.close()
+		rpcs = append(rpcs, rpc)
+	}
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpcs...), nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var retries, exhausted int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["stream_id"] != cs.ID() || event["table"] != "c.s.t" {
+			t.Fatalf("event = %v", event)
+		}
+		switch event["msg"] {
+		case "reconnecting stream":
+			retries++
+			ms, ok := event["backoff_ms"].(float64)
+			if !ok || ms < 10 || ms >= 20 {
+				t.Fatalf("invalid drawn delay: %v", event)
+			}
+			// The reason names the class (a clean server EOF), never the
+			// error text, and the delay appears once, in milliseconds.
+			if event["reason"] != "server_closed" || event["retryable"] != true {
+				t.Fatalf("retry event = %v", event)
+			}
+			if _, ok := event["backoff"]; ok {
+				t.Fatalf("retry event logs the delay twice: %v", event)
+			}
+		case "stream recovery exhausted":
+			exhausted++
+			// After a lost stream: 2 reconnects made, 2 allowed. The event
+			// names the failure class of the last attempt, a clean server EOF.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("exhausted event = %v", event)
+			}
+			if event["reason"] != "server_closed" || event["retryable"] != true {
+				t.Fatalf("exhausted event = %v", event)
+			}
+		}
+	}
+	if retries != 2 || exhausted != 1 {
+		t.Fatalf("retries = %d, exhausted = %d", retries, exhausted)
+	}
+}
+
+// A terminal failure that no budget warning reports — here a non-retryable
+// status on the first open — still logs one warning that names the reason.
+func TestCoreStreamLogsTerminalFailureWithoutRetry(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	opener := newFakeOpener()
+	opener.openErr = status.Error(codes.InvalidArgument, "bad table")
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var failed int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "stream failed":
+			failed++
+			if event["reason"] != "InvalidArgument" || event["retryable"] != false {
+				t.Fatalf("stream failed event = %v", event)
+			}
+		case "stream recovery is disabled", "stream first open failed", "stream recovery exhausted":
+			t.Fatalf("unexpected budget warning: %v", event)
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("stream failed events = %d, want 1", failed)
+	}
+}
+
+// A pause spends no retry: with no earlier failure, every failed reopen after
+// the pause is an attempt, so with RecoveryRetries=1 two failed reopens log
+// "2 of 2", not the lost-stream accounting "1 of 1".
+func TestCoreStreamLogsExhaustionAfterPause(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	first := newFakeRPC()
+	openErr := errors.New("fakeOpener: open failed after the pause")
+	opener := &scriptedOpenOpener{
+		steps: []openStep{
+			{rpc: first},
+			{err: openErr},
+			{err: openErr},
+		},
+	}
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	first.closeSignal() // no duration: the pause itself adds no wait
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var pauses, exhausted int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "server requested stream reconnect":
+			pauses++
+		case "stream recovery exhausted":
+			exhausted++
+			// Two failed reopens made, two allowed.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("exhausted event = %v", event)
+			}
+		}
+	}
+	if pauses != 1 || exhausted != 1 {
+		t.Fatalf("pauses = %d, exhausted = %d", pauses, exhausted)
+	}
+}
+
+// First-open retries log their own message, not "reconnecting stream", and an
+// exhausted first-open budget logs its own case with the real attempt counts.
+func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	createRetries := 1
+	cfg.CreateRetries = &createRetries
+	opener := newFakeOpener()
+	opener.openErr = fmt.Errorf("fakeOpener: no more RPCs")
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var firstRetries, firstFailures, reconnects int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "retrying first open":
+			firstRetries++
+			if event["attempt"] != float64(1) || event["retryable"] != true {
+				t.Fatalf("first-open retry event = %v", event)
+			}
+			if _, ok := event["reason"]; !ok {
+				t.Fatalf("first-open retry event has no reason: %v", event)
+			}
+		case "stream first open failed":
+			firstFailures++
+			// One retry plus the first attempt: 2 made of 2 allowed. The
+			// failure class is a generic error, still treated as transient.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("first-open failure event = %v", event)
+			}
+			if event["reason"] != "error" || event["retryable"] != true {
+				t.Fatalf("first-open failure event = %v", event)
+			}
+		case "reconnecting stream":
+			reconnects++
+		}
+	}
+	if firstRetries != 1 || firstFailures != 1 || reconnects != 0 {
+		t.Fatalf("firstRetries = %d, firstFailures = %d, reconnects = %d",
+			firstRetries, firstFailures, reconnects)
+	}
+}
+
+// With recovery disabled, the single failure logs the disabled case, with the
+// one attempt made and one allowed.
+func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.Recovery = RecoveryDisabled
+	rpc := newFakeRPC()
+	rpc.close()
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var disabled int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "stream recovery is disabled" {
+			disabled++
+			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) {
+				t.Fatalf("disabled event = %v", event)
+			}
+			// The failure was a clean server EOF on the one attempt.
+			if event["reason"] != "server_closed" || event["retryable"] != true {
+				t.Fatalf("disabled event = %v", event)
+			}
+		}
+	}
+	if disabled != 1 {
+		t.Fatalf("disabled events = %d, want 1", disabled)
+	}
+}
+
+// A successful reconnect logs the outcome.
+func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	rpc := newFakeRPC()
+	opener := newFakeOpener(rpc, newFakeRPC())
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.closeSignal() // clean server EOF: no wait beyond the drawn backoff
+	waitCondition(t, func() bool { return cs.opens.Load() == 2 }, time.Second)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&logs)
+	var reconnected int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "reconnected stream" {
+			reconnected++
+			if event["reconnects"] != float64(1) || event["stream_id"] != cs.ID() {
+				t.Fatalf("reconnected event = %v", event)
+			}
+		}
+	}
+	if reconnected != 1 {
+		t.Fatalf("reconnected events = %d, want 1", reconnected)
+	}
+}
+
+func TestCoreStreamLogsServerReconnect(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	rpc := newFakeRPC()
+	opener := newFakeOpener(rpc, newFakeRPC())
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.closeSignalWithDuration(time.Hour)
+	waitCondition(t, func() bool { return opener.openCount() == 2 }, time.Second)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "server requested stream reconnect") {
+		t.Fatalf("logs = %q", logs.String())
+	}
+}
+
+func TestCallbackDispatcherLogsPanics(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	var errorsDelivered int
+	cb := &callbackFuncs{
+		onAck:   func(int64) { panic("ack panic") },
+		onError: func(int64, error) { errorsDelivered++; panic("error panic") },
+	}
+	dispatcher := newCallbackDispatcher(cb, logger, "test-stream")
+	dispatcher.enqueueAcks(3, 3)
+	dispatcher.enqueueErrors(4, 4, errors.New("failure"))
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	if errorsDelivered != 1 {
+		t.Fatalf("OnError calls = %d, want 1", errorsDelivered)
+	}
+	decoder := json.NewDecoder(&logs)
+	for _, want := range []struct {
+		kind   string
+		offset float64
+	}{{"OnAck", 3}, {"OnError", 4}} {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] != "stream callback panicked" || event["stream_id"] != "test-stream" ||
+			event["callback"] != want.kind || event["offset"] != want.offset {
+			t.Fatalf("event = %v", event)
+		}
+	}
+	if decoder.More() {
+		t.Fatal("unexpected additional log event")
+	}
+}
+
+// A panic on every OnError of one range logs the first panic and suppresses
+// the rest, so a large failed range does not log per offset.
+func TestCallbackDispatcherLogsFirstPanicPerRange(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	dispatcher := newCallbackDispatcher(&callbackFuncs{
+		onError: func(int64, error) { panic("error panic") },
+	}, logger, "test-stream")
+	dispatcher.enqueueErrors(5, 8, errors.New("failure"))
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	decoder := json.NewDecoder(&logs)
+	var first map[string]any
+	if err := decoder.Decode(&first); err != nil {
+		t.Fatal(err)
+	}
+	if first["msg"] != "stream callback panicked" || first["callback"] != "OnError" ||
+		first["offset"] != float64(5) {
+		t.Fatalf("first event = %v", first)
+	}
+	var summary map[string]any
+	if err := decoder.Decode(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary["msg"] != "stream callback panics suppressed" ||
+		summary["suppressed"] != float64(3) {
+		t.Fatalf("summary event = %v", summary)
+	}
+	if decoder.More() {
+		t.Fatal("unexpected additional log event")
+	}
+}
+
+// panickingHandler panics in Handle, like a user's broken slog handler.
+type panickingHandler struct{ slog.Handler }
+
+func (panickingHandler) Handle(context.Context, slog.Record) error { panic("handler panic") }
+
+// A panic inside the user's slog handler must not crash the callback worker.
+func TestCallbackDispatcherSurvivesPanickingLogger(t *testing.T) {
+	dispatcher := newCallbackDispatcher(&callbackFuncs{
+		onAck: func(int64) { panic("ack panic") },
+	}, slog.New(panickingHandler{}), "test-stream")
+	dispatcher.enqueueAcks(0, 1)
+	dispatcher.close()
+	dispatcher.wait(time.Second)
+	// The test passes when it reaches here: a panic in the user's slog handler
+	// did not crash the worker.
+}
+
+// goroutineID parses the runtime's stack header. A parse failure returning 0
+// for every goroutine would silently disable the callback wait, so the IDs
+// must be real and distinct per goroutine.
+func TestGoroutineIDIsUniquePerGoroutine(t *testing.T) {
+	main := goroutineID()
+	if main == 0 {
+		t.Fatal("goroutineID() = 0 on the test goroutine, want its real ID")
+	}
+	other := make(chan uint64, 1)
+	go func() { other <- goroutineID() }()
+	if got := <-other; got == 0 || got == main {
+		t.Fatalf("goroutineID() = %d on a second goroutine, main = %d; want distinct non-zero IDs",
+			got, main)
+	}
+}
+
+func TestCoreStreamConfigCallbackMaxWaitDefaults(t *testing.T) {
+	if got := DefaultConfig().CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("default CallbackMaxWait = %v, want 5s", got)
+	}
+	if got := sanitizeConfig(Config{}).CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("sanitized nil CallbackMaxWait = %v, want 5s", got)
+	}
+	negative := -time.Second
+	if got := sanitizeConfig(Config{CallbackMaxWait: &negative}).CallbackMaxWait; got == nil || *got != 5*time.Second {
+		t.Fatalf("sanitized negative CallbackMaxWait = %v, want 5s", got)
+	}
+	zero := time.Duration(0)
+	if got := sanitizeConfig(Config{CallbackMaxWait: &zero}).CallbackMaxWait; got == nil || *got != 0 {
+		t.Fatalf("sanitized zero CallbackMaxWait = %v, want 0 (no wait)", got)
+	}
+}
+
+func TestCoreStreamCloseWaitsForPendingCallbacks(t *testing.T) {
+	ctx := context.Background()
+	var delivered atomic.Int64
+	cb := &callbackFuncs{onAck: func(int64) { delivered.Add(1) }}
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(rpc), cb)
+	for range 3 {
+		if _, err := cs.Ingest(ctx, []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 3 }, time.Second)
+	rpc.ack(2)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cs.WaitCallbacks()
+	if got := delivered.Load(); got != 3 {
+		t.Fatalf("callbacks delivered before Close returned = %d, want 3", got)
+	}
+}
+
+// blockingAckCallback blocks in OnAck until release is closed, and reports
+// when it has returned.
+type blockingAckCallback struct {
+	entered  chan struct{}
+	release  chan struct{}
+	returned atomic.Bool
+	once     sync.Once
+}
+
+func (c *blockingAckCallback) OnAck(int64) {
+	c.once.Do(func() { close(c.entered) })
+	<-c.release
+	c.returned.Store(true)
+}
+
+func (c *blockingAckCallback) OnError(int64, error) {}
+
+func newBlockingAckCallback() *blockingAckCallback {
+	return &blockingAckCallback{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// startBlockedCallbackStream returns a stream whose single ack callback is
+// blocked, with Close still pending on the caller's side.
+func startBlockedCallbackStream(t *testing.T, maxWait time.Duration) (*testStream, *blockingAckCallback) {
+	t.Helper()
+	cfg := testConfig()
+	cfg.CallbackMaxWait = &maxWait
+	cb := newBlockingAckCallback()
+	rpc := newFakeRPC()
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), cb)
+	if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+	rpc.ack(0)
+	<-cb.entered
+	return cs, cb
+}
+
+func TestCoreStreamCloseDoesNotWaitForBlockedCallbackWhenWaitIsBounded(t *testing.T) {
+	for _, maxWait := range []time.Duration{0, 20 * time.Millisecond} {
+		t.Run(maxWait.String(), func(t *testing.T) {
+			cs, cb := startBlockedCallbackStream(t, maxWait)
+			start := time.Now()
+			done := make(chan struct{})
+			go func() {
+				cs.Close()
+				cs.WaitCallbacks()
+				close(done)
+			}()
+			select {
+			case <-done:
+				// A positive wait must hold while the callback stays blocked:
+				// with the wait skipped, this returns in milliseconds.
+				if maxWait > 0 && time.Since(start) < maxWait {
+					t.Fatal("Close returned before the bounded callback wait ended")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("Close waited for a blocked callback past its bounded wait")
+			}
+			if cb.returned.Load() {
+				t.Fatal("callback returned before it was released")
+			}
+			close(cb.release)
+		})
+	}
+}
+
+func TestCoreStreamCloseWaitsWithoutLimitWhenUnbounded(t *testing.T) {
+	cs, cb := startBlockedCallbackStream(t, CallbackWaitUnbounded)
+	done := make(chan error, 1)
+	go func() {
+		err := cs.Close()
+		cs.WaitCallbacks()
+		done <- err
+	}()
+	// The unbounded wait must hold while the callback stays blocked.
+	select {
+	case <-done:
+		t.Fatal("unbounded wait returned while the callback was blocked")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(cb.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the callback was released")
+	}
+	if !cb.returned.Load() {
+		t.Fatal("Close returned before the unbounded wait for the callback ended")
+	}
+}
+
+// A second Close must not wait for callbacks again: both waits share the
+// deadline recorded at the first Close, so an explicit Close plus a deferred
+// Close never block twice. The wait is 1 s and the second guard is 500 ms, so
+// a fresh full wait for the still-blocked callback would fail the guard.
+func TestCoreStreamSecondCloseSharesCallbackWaitDeadline(t *testing.T) {
+	cs, cb := startBlockedCallbackStream(t, time.Second)
+	first := make(chan struct{})
+	go func() {
+		cs.Close()
+		cs.WaitCallbacks()
+		close(first)
+	}()
+	select {
+	case <-first:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first Close did not return within its bounded wait")
+	}
+	if cb.returned.Load() {
+		t.Fatal("callback returned before it was released")
+	}
+	second := make(chan struct{})
+	go func() {
+		cs.WaitCallbacks()
+		close(second)
+	}()
+	select {
+	case <-second:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("second Close waited for callbacks again past the shared deadline")
+	}
+	close(cb.release)
+}
+
+func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
+	// The bounded wait is short so the 1 s guards prove the skip: a broken
+	// skip would block for the whole 2 s wait and fail them.
+	for _, maxWait := range []time.Duration{2 * time.Second, CallbackWaitUnbounded} {
+		t.Run(maxWait.String(), func(t *testing.T) {
+			cfg := testConfig()
+			cfg.CallbackMaxWait = &maxWait
+			rpc := newFakeRPC()
+			var cs *testStream
+			var callbackClose sync.Once
+			closeFromCallback := make(chan error, 2)
+			cb := &callbackFuncs{onAck: func(int64) {
+				callbackClose.Do(func() {
+					// The Close from inside the callback returns at once: the
+					// callback wait skips itself.
+					closeFromCallback <- cs.Close()
+					cs.WaitCallbacks()
+					closeFromCallback <- nil
+				})
+			}}
+			cs = newCoreForTest(testParams(), cfg, newFakeOpener(rpc), cb)
+			if _, err := cs.Ingest(context.Background(), []byte(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			waitCondition(t, func() bool { return len(rpc.sends) == 1 }, time.Second)
+			rpc.ack(0)
+			mainClose := make(chan error, 2)
+			go func() {
+				mainClose <- cs.Close()
+				cs.WaitCallbacks()
+				mainClose <- nil
+			}()
+			for _, ch := range []chan error{closeFromCallback, mainClose} {
+				for range 2 {
+					select {
+					case err := <-ch:
+						if err != nil {
+							t.Fatalf("Close: %v", err)
+						}
+					case <-time.After(time.Second):
+						t.Fatal("Close deadlocked with a callback that also calls Close")
+					}
+				}
+			}
+		})
+	}
+}
+
+// GetUnacked keeps the never-acknowledged records of a terminal failure,
+// before and after Close, not only on an empty stream.

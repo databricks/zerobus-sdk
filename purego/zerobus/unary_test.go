@@ -1,12 +1,14 @@
 package zerobus_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -762,6 +764,61 @@ func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
 				t.Errorf("%s: body=%s", tc.name, call.body)
 			}
 		}
+	}
+}
+
+// Every retried InsertRecords attempt is logged, like a stream reconnect:
+// the drawn delay, the attempt counts, the retryability and the failure
+// class, never the raw error text.
+func TestUnaryClientLogsRetriedAttempts(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	srv := &unaryServer{script: steps(codes.Unavailable, codes.OK)}
+	sdk, _ := newUnarySDK(t, srv, zerobus.WithLogger(logger))
+	client := newUnaryClient(t, sdk, &countingProvider{}, zerobus.WithUnaryRecoveryRetries(2))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+	decoder := json.NewDecoder(&logs)
+	var events int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] != "retrying InsertRecords" {
+			continue
+		}
+		events++
+		if event["table"] != "main.sales.orders" {
+			t.Fatalf("event = %v, want the table field", event)
+		}
+		if got := event["attempt"]; got != float64(1) {
+			t.Fatalf("attempt = %v, want 1", got)
+		}
+		if got := event["max_attempts"]; got != float64(3) {
+			t.Fatalf("max_attempts = %v, want 3 (2 retries plus the first attempt)", got)
+		}
+		if got := event["retryable"]; got != true {
+			t.Fatalf("retryable = %v, want true", got)
+		}
+		if got := event["reason"]; got != "Unavailable" {
+			t.Fatalf("reason = %v, want the gRPC code name", got)
+		}
+		// The drawn delay is at least the 10 ms base backoff the helper sets.
+		if backoff, ok := event["backoff_ms"].(float64); !ok || backoff < 10 {
+			t.Fatalf("backoff_ms = %v, want the drawn delay of at least 10 ms", event["backoff_ms"])
+		}
+	}
+	if events != 1 {
+		t.Fatalf("retry events = %d, want 1", events)
+	}
+	// The status text is the raw error text; it never reaches the log.
+	if strings.Contains(logs.String(), "scripted Unavailable") {
+		t.Fatal("log carries the raw status text")
 	}
 }
 
