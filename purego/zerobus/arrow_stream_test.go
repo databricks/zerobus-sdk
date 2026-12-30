@@ -5,6 +5,7 @@ package zerobus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -198,6 +199,37 @@ func TestArrowStreamIngestFlushClose(t *testing.T) {
 	}
 }
 
+func TestArrowStreamClosedBeforePreflight(t *testing.T) {
+	sdk, _, schema := publicArrowSetup(t, true)
+	st := publicArrowCreate(t, sdk, schema)
+	batch := publicArrowBatch(t, schema)
+	defer batch.Release()
+	empty := batch.NewSlice(0, 0)
+	defer empty.Release()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, validErr := st.IngestBatchOffset(batch)
+	if validErr == nil || validErr.Error() != "zerobus: IngestBatchOffset: stream: buffer closed" || Retryable(validErr) {
+		t.Fatalf("valid batch error = %v, want non-retryable closed error", validErr)
+	}
+	closedCause := errors.Unwrap(validErr)
+	for _, tc := range []struct {
+		name   string
+		ingest func() (int64, error)
+	}{
+		{"empty batch", func() (int64, error) { return st.IngestBatchOffset(empty) }},
+		{"garbage IPC", func() (int64, error) { return st.IngestIPCOffset([]byte("bad")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offset, err := tc.ingest()
+			if offset != -1 || !errors.Is(err, closedCause) || Retryable(err) {
+				t.Errorf("offset, error = %d, %v; want -1, %v", offset, err, closedCause)
+			}
+		})
+	}
+}
+
 func TestArrowStreamAbortAndReplay(t *testing.T) {
 	sdk, fake, schema := publicArrowSetup(t, false)
 	st := publicArrowCreate(t, sdk, schema)
@@ -278,6 +310,29 @@ func TestArrowStreamPartialAckUnackedSuffix(t *testing.T) {
 	col := r.RecordBatch().Column(0).(*array.Int64)
 	if col.Len() != 1 || col.Value(0) != 2 {
 		t.Fatalf("suffix = %v", col)
+	}
+	if err := st.Close(); err == nil {
+		t.Fatal("close succeeded after terminal error")
+	}
+	_, validErr := st.IngestBatchOffset(batch)
+	if validErr == nil || !strings.Contains(validErr.Error(), "test rejection") || Retryable(validErr) {
+		t.Fatalf("valid batch error = %v, want terminal rejection", validErr)
+	}
+	empty := batch.NewSlice(0, 0)
+	defer empty.Release()
+	for _, tc := range []struct {
+		name   string
+		ingest func() (int64, error)
+	}{
+		{"empty batch", func() (int64, error) { return st.IngestBatchOffset(empty) }},
+		{"garbage IPC", func() (int64, error) { return st.IngestIPCOffset([]byte("bad")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			offset, err := tc.ingest()
+			if offset != -1 || !errors.Is(err, errors.Unwrap(validErr)) || Retryable(err) {
+				t.Errorf("offset, error = %d, %v; want -1, %v", offset, err, validErr)
+			}
+		})
 	}
 }
 

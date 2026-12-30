@@ -68,6 +68,9 @@ func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener
 // IngestRecordBatch reserves capacity before serializing the batch. It returns
 // the logical offset, or -1 on error.
 func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBatch) (int64, error) {
+	if err := s.core.ClosedError(); err != nil {
+		return -1, err
+	}
 	estimate, err := s.protocol.EstimateRecordBatchRetainedSize(batch)
 	if err != nil {
 		return -1, invalidIPC(err)
@@ -80,6 +83,9 @@ func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBa
 // IngestIPC reserves capacity before decoding and canonicalizing the IPC data.
 // It returns the logical offset, or -1 on error.
 func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) {
+	if err := s.core.ClosedError(); err != nil {
+		return -1, err
+	}
 	estimate, err := s.protocol.EstimateIPCRetainedSize(data)
 	if err != nil {
 		return -1, err

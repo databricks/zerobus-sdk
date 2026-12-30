@@ -606,11 +606,8 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	estimatedWeight int64,
 	build func() (Req, uint64, int64, error),
 ) (int64, error) {
-	if cs.isClosed() {
-		if err := cs.terminalErr(); err != nil {
-			return -1, err
-		}
-		return -1, errClosed
+	if err := cs.ClosedError(); err != nil {
+		return -1, err
 	}
 	cs.offsetMu.Lock()
 	closing := cs.closing
@@ -829,6 +826,18 @@ func (cs *CoreStream[Req, Resp]) Terminate() error {
 		cs.closeErr = cs.terminalErr()
 	})
 	return cs.closeErr
+}
+
+// ClosedError returns the admission error after the stream terminates.
+// It returns nil while the stream is active, including during Close.
+func (cs *CoreStream[Req, Resp]) ClosedError() error {
+	if !cs.isClosed() {
+		return nil
+	}
+	if err := cs.terminalErr(); err != nil {
+		return err
+	}
+	return errClosed
 }
 
 // IsClosed reports whether the stream has been closed or failed terminally.
