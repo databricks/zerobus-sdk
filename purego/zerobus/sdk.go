@@ -120,14 +120,15 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// Streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
-// tag) do not use it, so it may be empty when only PAT streams are created;
-// CreateStream and FetchProtoDescriptorFromUC still need it. See the
+// OAuth streams derive a workspace ID from the Zerobus host. Custom headers and
+// streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
+// tag) do not use that ID. The workspace URL may be empty for custom-header or
+// PAT streams. OAuth streams and FetchProtoDescriptorFromUC need it. See the
 // [connection URL table] for cloud-specific formats.
 //
-// New validates both endpoints and returns a non-retryable error for invalid
-// values. TLS uses host root CAs unless overridden by WithTLSConfig. Network
-// dialing is lazy and happens on the first stream open or unary call. Open
+// New validates both endpoint shapes and returns a non-retryable error for
+// invalid values. TLS uses host root CAs unless overridden by WithTLSConfig.
+// Network dialing is lazy. It starts on the first stream open or unary call. Open
 // streams send a keepalive ping after 30 seconds without received traffic and
 // wait 10 seconds for a reply.
 // By default each stream has a dedicated connection;
@@ -160,12 +161,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 			retryable: false,
 		}
 	}
-	// The target host also supplies the OAuth audience. DNS resolver targets
-	// have no URL host, so use the parsed target host instead.
+	// DNS resolver targets have no URL host, so use the parsed target host for
+	// proxy setup and pass it to OAuth providers when a stream is created.
 	authEndpoint := strings.TrimPrefix(target, "dns:///")
-	if err := auth.ValidateZerobusEndpoint(authEndpoint); err != nil {
-		return nil, &Error{Op: "New", cause: err, retryable: false}
-	}
 	if strings.TrimSpace(ucEndpoint) != "" {
 		if err := auth.ValidateWorkspaceEndpoint(ucEndpoint); err != nil {
 			return nil, &Error{Op: "New", cause: err, retryable: false}
@@ -638,8 +636,8 @@ func grpcTarget(endpoint string) (string, error) {
 		prefix = "dns:///"
 		endpoint = endpoint[len(prefix):]
 	} else if strings.Contains(endpoint, "://") && !strings.HasPrefix(lower, "https://") {
-		// Preserve grpc-go resolver targets here. New rejects schemes that cannot
-		// provide the OAuth audience before it creates the SDK.
+		// Preserve grpc-go resolver targets here. New checks which resolver
+		// schemes it supports before it creates the SDK.
 		return endpoint, nil
 	}
 	if ip := net.ParseIP(strings.Trim(endpoint, "[]")); ip != nil {

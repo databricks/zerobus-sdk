@@ -131,8 +131,8 @@ func WithLogger(l *slog.Logger) OAuthOption {
 // NewOAuthTokenProvider creates a provider that mints UC OAuth tokens using the
 // client credentials flow.
 //
-// zerobusEndpoint is the Zerobus service URL. The workspace ID used in OAuth
-// resource audience is derived from its host prefix.
+// zerobusEndpoint is the Zerobus service URL. This OAuth provider derives the
+// workspace ID in the resource audience from its host prefix.
 // ucEndpoint is the Databricks workspace URL.
 func NewOAuthTokenProvider(
 	clientID, clientSecret, zerobusEndpoint, ucEndpoint string,
@@ -678,12 +678,6 @@ func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (strin
 // ValidateWorkspaceEndpoint checks the workspace URL used for OAuth.
 func ValidateWorkspaceEndpoint(endpoint string) error {
 	return validateEndpoint(strings.TrimRight(strings.TrimSpace(endpoint), "/"))
-}
-
-// ValidateZerobusEndpoint checks that the host can supply an OAuth audience.
-func ValidateZerobusEndpoint(endpoint string) error {
-	_, err := deriveWorkspaceIDFromEndpoint(endpoint)
-	return err
 }
 
 // validateEndpoint requires an https UC endpoint so client credentials never

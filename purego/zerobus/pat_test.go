@@ -99,6 +99,30 @@ func TestCreateStreamWithPersonalAccessTokenSendsBearerToken(t *testing.T) {
 	}
 }
 
+func TestNewAndPATStreamAcceptHostWithoutWorkspaceID(t *testing.T) {
+	clearProxyEnvironment(t)
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	conn := dialEcho(t, &echoServer{streamID: "pat-host"})
+	sdk = zerobus.NewWithConn(conn, endpoint, "")
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithPersonalAccessToken: %v", err)
+	}
+	defer st.Close()
+}
+
 // A rejected PAT fails stream creation on the first attempt, because retrying
 // cannot change the token.
 func TestCreateStreamWithPersonalAccessTokenAuthRejectionIsNotRetried(t *testing.T) {

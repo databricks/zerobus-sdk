@@ -32,9 +32,13 @@ if err != nil {
 defer stream.Close()
 ```
 
-`New` validates the Zerobus endpoint and any non-empty workspace URL before it
-returns. Invalid values produce a non-retryable configuration error. The SDK
-accepts HTTPS URLs, bare hosts, `host:port` values, and `dns:///` targets.
+`New` validates the Zerobus endpoint shape and any non-empty workspace URL
+before it returns. Invalid values produce a non-retryable configuration error.
+The SDK accepts HTTPS URLs, bare hosts, `host:port` values, and `dns:///`
+targets.
+OAuth streams derive a workspace ID from the first DNS label of the Zerobus
+host. PAT and custom-header streams do not use that ID, so their endpoint host
+can be any valid host.
 
 ## Ingesting data
 

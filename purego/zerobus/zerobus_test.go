@@ -99,6 +99,68 @@ func TestNewAcceptsEndpointForms(t *testing.T) {
 	}
 }
 
+func TestOAuthRequiresWorkspaceIDAtStreamCreation(t *testing.T) {
+	clearProxyEnvironment(t)
+
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "https://workspace.example.com")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+
+	_, err = sdk.CreateStream(
+		context.Background(), "main.sales.orders", "id", "secret", zerobus.WithJSON())
+	if err == nil {
+		t.Fatal("CreateStream succeeded, want a missing workspace ID error")
+	}
+	want := "zerobus: CreateStream: auth: oauth: " +
+		`zerobusEndpoint host "single-label" has no workspace subdomain`
+	if got := err.Error(); got != want {
+		t.Errorf("CreateStream error = %q, want %q", got, want)
+	}
+	if zerobus.Retryable(err) {
+		t.Errorf("error %v is retryable, want permanent", err)
+	}
+}
+
+func TestNewAndCustomHeaderStreamAcceptHostWithoutWorkspaceID(t *testing.T) {
+	clearProxyEnvironment(t)
+	endpoint := "https://single-label"
+	sdk, err := zerobus.New(endpoint, "")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	conn := dialEcho(t, &echoServer{streamID: "custom-host"})
+	sdk = zerobus.NewWithConn(conn, endpoint, "")
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{
+			"authorization": "Bearer test-token",
+		}), zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	defer st.Close()
+}
+
+func clearProxyEnvironment(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"grpc_proxy", "GRPC_PROXY", "https_proxy", "HTTPS_PROXY",
+		"http_proxy", "HTTP_PROXY", "no_grpc_proxy", "NO_GRPC_PROXY",
+		"no_proxy", "NO_PROXY",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
 func TestNewRejectsMalformedEndpoints(t *testing.T) {
 	tests := []struct {
 		name         string
