@@ -206,6 +206,137 @@ func serializeRecordsWithOptions(
 	return bytes.Clone(output.Bytes())
 }
 
+func stringIPC(
+	t *testing.T,
+	allocator memory.Allocator,
+	values []*string,
+) (*arrow.Schema, arrow.RecordBatch, []byte) {
+	t.Helper()
+	schema := arrow.NewSchema([]arrow.Field{{
+		Name: "value", Type: arrow.BinaryTypes.String,
+	}}, nil)
+	builder := array.NewStringBuilder(allocator)
+	for _, value := range values {
+		if value == nil {
+			builder.AppendNull()
+		} else {
+			builder.Append(*value)
+		}
+	}
+	column := builder.NewArray()
+	builder.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(len(values)))
+	column.Release()
+	return schema, record, serializeRecords(t, schema, record)
+}
+
+func ipcBatchParts(
+	t *testing.T,
+	data []byte,
+) (flatbuffers.Table, flatbuffers.Table, []byte) {
+	t.Helper()
+	position := int64(0)
+	for position < int64(len(data)) {
+		first, next, err := takeIPCBytes(data, position, 4)
+		if err != nil {
+			t.Fatalf("read IPC message marker: %v", err)
+		}
+		position = next
+		indicator := binary.LittleEndian.Uint32(first)
+		if indicator == 0 {
+			break
+		}
+		metadataLength := indicator
+		if indicator == ipcContinuationToken {
+			lengthBytes, next, err := takeIPCBytes(data, position, 4)
+			if err != nil {
+				t.Fatalf("read IPC metadata length: %v", err)
+			}
+			position = next
+			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
+			if metadataLength == 0 {
+				break
+			}
+		}
+		metadata, next, err := takeIPCBytes(data, position, int64(metadataLength))
+		if err != nil {
+			t.Fatalf("read IPC metadata: %v", err)
+		}
+		position = next
+		message, err := ipcRootTable(metadata)
+		if err != nil {
+			t.Fatalf("read IPC message table: %v", err)
+		}
+		headerTypePosition, present, err := ipcTableField(
+			message,
+			messageHeaderTypeSlot,
+			1,
+		)
+		if err != nil || !present {
+			t.Fatalf("read IPC header type: present=%t err=%v", present, err)
+		}
+		bodyLengthPosition, present, err := ipcTableField(
+			message,
+			messageBodyLengthSlot,
+			8,
+		)
+		if err != nil {
+			t.Fatalf("read IPC body length: %v", err)
+		}
+		var bodyLength int64
+		if present {
+			bodyLength = int64(binary.LittleEndian.Uint64(
+				message.Bytes[bodyLengthPosition : bodyLengthPosition+8],
+			))
+		}
+		body, next, err := takeIPCBytes(data, position, bodyLength)
+		if err != nil {
+			t.Fatalf("read IPC body: %v", err)
+		}
+		position = next
+		if message.Bytes[headerTypePosition] == ipcHeaderRecordBatch {
+			recordBatch, err := ipcMessageHeader(message)
+			if err != nil {
+				t.Fatalf("read RecordBatch header: %v", err)
+			}
+			return message, recordBatch, body
+		}
+	}
+	t.Fatal("IPC stream has no RecordBatch message")
+	return flatbuffers.Table{}, flatbuffers.Table{}, nil
+}
+
+func ipcTestVTablePosition(t *testing.T, table flatbuffers.Table) uint64 {
+	t.Helper()
+	if uint64(table.Pos)+4 > uint64(len(table.Bytes)) {
+		t.Fatal("IPC table position exceeds metadata")
+	}
+	delta := int64(int32(binary.LittleEndian.Uint32(
+		table.Bytes[table.Pos : uint64(table.Pos)+4],
+	)))
+	position := int64(table.Pos) - delta
+	if position < 0 || position+4 > int64(len(table.Bytes)) {
+		t.Fatalf("IPC vtable position %d is invalid", position)
+	}
+	return uint64(position)
+}
+
+func ipcTestVector(t *testing.T, table flatbuffers.Table, slot uint64) (uint64, uint64) {
+	t.Helper()
+	field, present, err := ipcTableField(table, slot, 4)
+	if err != nil || !present {
+		t.Fatalf("read IPC vector field: present=%t err=%v", present, err)
+	}
+	vector := field + uint64(binary.LittleEndian.Uint32(
+		table.Bytes[field:field+4],
+	))
+	if vector+4 > uint64(len(table.Bytes)) {
+		t.Fatal("IPC vector exceeds metadata")
+	}
+	length := uint64(binary.LittleEndian.Uint32(table.Bytes[vector : vector+4]))
+	return vector + 4, length
+}
+
 func readIDs(t *testing.T, data []byte) []int32 {
 	t.Helper()
 	reader, err := ipc.NewReader(bytes.NewReader(data))
@@ -230,6 +361,32 @@ func readIDs(t *testing.T, data []byte) []int32 {
 	return values
 }
 
+func assertPayloadMatchesRecord(
+	t *testing.T,
+	protocol *Protocol,
+	payload *Payload,
+	want arrow.RecordBatch,
+) {
+	t.Helper()
+	got, err := protocol.decodeIPC(payload.IPCBytes())
+	if err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	defer got.Release()
+	if !exactSchemaEqual(got.Schema(), want.Schema()) {
+		t.Fatalf("payload schema = %v, want %v", got.Schema(), want.Schema())
+	}
+	if got.NumRows() != want.NumRows() {
+		t.Fatalf("payload rows = %d, want %d", got.NumRows(), want.NumRows())
+	}
+	if payload.UnitCount() != uint64(want.NumRows()) {
+		t.Fatalf("UnitCount = %d, want %d", payload.UnitCount(), want.NumRows())
+	}
+	if !array.RecordEqual(got, want) {
+		t.Fatal("payload values differ from the input RecordBatch")
+	}
+}
+
 func equalInt32(left, right []int32) bool {
 	if len(left) != len(right) {
 		return false
@@ -244,11 +401,19 @@ func equalInt32(left, right []int32) bool {
 
 func assertInvalidIPC(t *testing.T, err error, want string) {
 	t.Helper()
+	assertInvalidIPCPrefix(t, err, "arrow protocol:")
+	if got := err.Error(); got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
+func assertInvalidIPCPrefix(t *testing.T, err error, wantPrefix string) {
+	t.Helper()
 	if err == nil {
 		t.Fatal("invalid IPC input was accepted")
 	}
-	if got := err.Error(); got != want {
-		t.Fatalf("error = %q, want %q", got, want)
+	if !strings.HasPrefix(err.Error(), wantPrefix) {
+		t.Fatalf("error = %q, want prefix %q", err, wantPrefix)
 	}
 	var classified interface{ IsRetryable() bool }
 	if !errors.As(err, &classified) || classified.IsRetryable() {
@@ -292,6 +457,9 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
 	defer record.Release()
 	stream := serializeRecords(t, schema, record)
+	zeroRows := idBatch(t, memory.DefaultAllocator, schema, nil)
+	defer zeroRows.Release()
+	zeroRowStream := serializeRecords(t, schema, zeroRows)
 	twoBatches := serializeRecords(t, schema, record, record)
 
 	otherSchema := arrow.NewSchema([]arrow.Field{{
@@ -327,6 +495,10 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 		data: mismatch,
 		want: "arrow protocol: IPC schema does not exactly match stream schema",
 	}, {
+		name: "zero rows",
+		data: zeroRowStream,
+		want: "arrow protocol: IPC RecordBatch must contain at least one row",
+	}, {
 		name:      "no batch",
 		data:      serializeRecords(t, schema),
 		want:      "arrow protocol: IPC stream contains no RecordBatch",
@@ -355,7 +527,11 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 				assertInvalidIPC(t, err, test.want)
 			}
 			_, err := protocol.EncodeIPC(test.data)
-			assertInvalidIPC(t, err, test.want)
+			if strings.Contains(test.want, "arrow/ipc:") {
+				assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			} else {
+				assertInvalidIPC(t, err, test.want)
+			}
 			allocator.AssertSize(t, 0)
 		})
 	}
@@ -371,21 +547,128 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 		{name: "concatenated streams", data: append(bytes.Clone(stream), stream...)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := protocol.EstimateIPCRetainedSize(test.data)
-			want := fmt.Sprintf(
-				"arrow protocol: IPC message extends beyond %d-byte input",
-				len(test.data),
-			)
+			_, estimateErr := protocol.EstimateIPCRetainedSize(test.data)
+			_, encodeErr := protocol.EncodeIPC(test.data)
 			if test.name == "trailing bytes" {
-				want = "arrow protocol: IPC stream contains 1 trailing bytes"
-			}
-			if test.name == "concatenated streams" {
-				want = fmt.Sprintf(
+				want := "arrow protocol: IPC stream contains 1 trailing bytes"
+				assertInvalidIPC(t, estimateErr, want)
+				assertInvalidIPC(t, encodeErr, want)
+			} else if test.name == "concatenated streams" {
+				want := fmt.Sprintf(
 					"arrow protocol: IPC stream contains %d trailing bytes",
 					len(stream),
 				)
+				assertInvalidIPC(t, estimateErr, want)
+				assertInvalidIPC(t, encodeErr, want)
+			} else {
+				assertInvalidIPCPrefix(t, estimateErr, "arrow protocol:")
+				assertInvalidIPCPrefix(t, encodeErr, "arrow protocol:")
 			}
-			assertInvalidIPC(t, err, want)
+			allocator.AssertSize(t, 0)
+		})
+	}
+}
+
+func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []*string
+		mutate func(*testing.T, []byte, flatbuffers.Table, []byte)
+	}{
+		{
+			name: "non-monotonic string offsets",
+			values: []*string{
+				func() *string { value := "x"; return &value }(),
+			},
+			mutate: func(t *testing.T, _ []byte, batch flatbuffers.Table, body []byte) {
+				start, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+				if count != 3 {
+					t.Fatalf("buffer count = %d, want 3", count)
+				}
+				offsetBuffer := binary.LittleEndian.Uint64(batch.Bytes[start+16 : start+24])
+				binary.LittleEndian.PutUint32(body[offsetBuffer:offsetBuffer+4], 8)
+				binary.LittleEndian.PutUint32(body[offsetBuffer+4:offsetBuffer+8], 1)
+			},
+		},
+		{
+			name: "out-of-range string offsets",
+			values: []*string{
+				func() *string { value := strings.Repeat("x", 12); return &value }(),
+				func() *string { value := strings.Repeat("y", 12); return &value }(),
+			},
+			mutate: func(t *testing.T, _ []byte, batch flatbuffers.Table, body []byte) {
+				start, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+				if count != 3 {
+					t.Fatalf("buffer count = %d, want 3", count)
+				}
+				offsetBuffer := binary.LittleEndian.Uint64(batch.Bytes[start+16 : start+24])
+				binary.LittleEndian.PutUint32(body[offsetBuffer:offsetBuffer+4], 0)
+				binary.LittleEndian.PutUint32(body[offsetBuffer+4:offsetBuffer+8], 12)
+				binary.LittleEndian.PutUint32(body[offsetBuffer+8:offsetBuffer+12], 4)
+			},
+		},
+		{
+			name:   "all-null bitmap with empty buffers",
+			values: []*string{nil},
+			mutate: func(t *testing.T, _ []byte, batch flatbuffers.Table, _ []byte) {
+				rowCountPosition, present, err := ipcTableField(
+					batch,
+					recordBatchLengthSlot,
+					8,
+				)
+				if err != nil || !present {
+					t.Fatalf("RecordBatch row count: present=%t err=%v", present, err)
+				}
+				binary.LittleEndian.PutUint64(
+					batch.Bytes[rowCountPosition:rowCountPosition+8],
+					math.MaxInt32,
+				)
+				nodesStart, nodesCount := ipcTestVector(t, batch, recordBatchNodesSlot)
+				if nodesCount != 1 {
+					t.Fatalf("node count = %d, want 1", nodesCount)
+				}
+				binary.LittleEndian.PutUint64(
+					batch.Bytes[nodesStart:nodesStart+8],
+					math.MaxInt32,
+				)
+				binary.LittleEndian.PutUint64(
+					batch.Bytes[nodesStart+8:nodesStart+16],
+					math.MaxInt32,
+				)
+				buffersStart, buffersCount := ipcTestVector(
+					t,
+					batch,
+					recordBatchBuffersSlot,
+				)
+				for index := uint64(0); index < buffersCount; index++ {
+					entry := buffersStart + index*16
+					binary.LittleEndian.PutUint64(batch.Bytes[entry:entry+8], 0)
+					binary.LittleEndian.PutUint64(batch.Bytes[entry+8:entry+16], 0)
+				}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			schema, record, input := stringIPC(t, memory.DefaultAllocator, test.values)
+			record.Release()
+			_, batch, body := ipcBatchParts(t, input)
+			test.mutate(t, input, batch, body)
+
+			protocol, err := New(schema, Options{Allocator: allocator})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			estimate, err := protocol.EstimateIPCRetainedSize(input)
+			if err != nil {
+				t.Fatalf("EstimateIPCRetainedSize: %v", err)
+			}
+			if test.name == "all-null bitmap with empty buffers" && estimate > 1<<20 {
+				t.Fatalf("all-null estimate = %d, want less than 1 MiB", estimate)
+			}
+			_, err = protocol.EncodeIPC(input)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			allocator.AssertSize(t, 0)
 		})
 	}
 }
@@ -409,6 +692,241 @@ func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
 	}
 	if estimate < payload.RetainedSize() {
 		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
+	}
+}
+
+func TestIPCBufferAliasIsChargedPerEntry(t *testing.T) {
+	schema := idSchema(nil)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{11, 22})
+	defer record.Release()
+	input := serializeRecords(t, schema, record)
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	originalEstimate, err := protocol.EstimateIPCRetainedSize(input)
+	if err != nil {
+		t.Fatalf("EstimateIPCRetainedSize(original): %v", err)
+	}
+
+	aliased := bytes.Clone(input)
+	_, batch, _ := ipcBatchParts(t, aliased)
+	buffersStart, buffersCount := ipcTestVector(t, batch, recordBatchBuffersSlot)
+	if buffersCount != 2 {
+		t.Fatalf("buffer count = %d, want 2", buffersCount)
+	}
+	validityEntry := buffersStart
+	valuesEntry := buffersStart + 16
+	valuesOffset := binary.LittleEndian.Uint64(
+		batch.Bytes[valuesEntry : valuesEntry+8],
+	)
+	valuesLength := binary.LittleEndian.Uint64(
+		batch.Bytes[valuesEntry+8 : valuesEntry+16],
+	)
+	binary.LittleEndian.PutUint64(
+		batch.Bytes[validityEntry:validityEntry+8],
+		valuesOffset,
+	)
+	binary.LittleEndian.PutUint64(
+		batch.Bytes[validityEntry+8:validityEntry+16],
+		valuesLength,
+	)
+
+	aliasedEstimate, err := protocol.EstimateIPCRetainedSize(aliased)
+	if err != nil {
+		t.Fatalf("EstimateIPCRetainedSize(aliased): %v", err)
+	}
+	if got, want := aliasedEstimate-originalEstimate, int64(valuesLength)*2; got != want {
+		t.Fatalf("alias charge increased estimate by %d, want %d", got, want)
+	}
+}
+
+func TestIPCPreflightRejectsMalformedMetadata(t *testing.T) {
+	schema := idSchema(nil)
+	values := make([]int32, 128)
+	for index := range values {
+		values[index] = 7
+	}
+	record := idBatch(t, memory.DefaultAllocator, schema, values)
+	defer record.Release()
+	input := serializeRecordsWithOptions(
+		t,
+		schema,
+		[]ipc.Option{ipc.WithZstd()},
+		record,
+	)
+
+	mutations := []struct {
+		name   string
+		mutate func(*testing.T, []byte, flatbuffers.Table, flatbuffers.Table, []byte)
+	}{
+		{
+			name: "bad vtable delta",
+			mutate: func(t *testing.T, data []byte, message, _ flatbuffers.Table, _ []byte) {
+				deltaPosition := uint64(message.Pos)
+				binary.LittleEndian.PutUint32(
+					message.Bytes[deltaPosition:deltaPosition+4],
+					math.MaxInt32,
+				)
+			},
+		},
+		{
+			name: "field bounds",
+			mutate: func(t *testing.T, _ []byte, message, _ flatbuffers.Table, _ []byte) {
+				vtable := ipcTestVTablePosition(t, message)
+				binary.LittleEndian.PutUint16(
+					message.Bytes[vtable+messageBodyLengthSlot:vtable+messageBodyLengthSlot+2],
+					math.MaxUint16,
+				)
+			},
+		},
+		{
+			name: "unknown header",
+			mutate: func(t *testing.T, _ []byte, message, _ flatbuffers.Table, _ []byte) {
+				position, present, err := ipcTableField(message, messageHeaderTypeSlot, 1)
+				if err != nil || !present {
+					t.Fatalf("header type field: present=%t err=%v", present, err)
+				}
+				message.Bytes[position] = 99
+			},
+		},
+		{
+			name: "codec 2",
+			mutate: func(t *testing.T, _ []byte, _ flatbuffers.Table, batch flatbuffers.Table, _ []byte) {
+				compressionPosition, present, err := ipcTableField(
+					batch,
+					recordBatchCompressionSlot,
+					4,
+				)
+				if err != nil || !present {
+					t.Fatalf("compression field: present=%t err=%v", present, err)
+				}
+				compression, err := ipcIndirectTable(batch.Bytes, compressionPosition)
+				if err != nil {
+					t.Fatalf("compression table: %v", err)
+				}
+				codecPosition, present, err := ipcTableField(
+					compression,
+					compressionCodecSlot,
+					1,
+				)
+				if err != nil || !present {
+					t.Fatalf("codec field: present=%t err=%v", present, err)
+				}
+				compression.Bytes[codecPosition] = 2
+			},
+		},
+		{
+			name: "method 1",
+			mutate: func(t *testing.T, _ []byte, _ flatbuffers.Table, batch flatbuffers.Table, _ []byte) {
+				compressionPosition, present, err := ipcTableField(
+					batch,
+					recordBatchCompressionSlot,
+					4,
+				)
+				if err != nil || !present {
+					t.Fatalf("compression field: present=%t err=%v", present, err)
+				}
+				compression, err := ipcIndirectTable(batch.Bytes, compressionPosition)
+				if err != nil {
+					t.Fatalf("compression table: %v", err)
+				}
+				methodPosition, present, err := ipcTableField(
+					compression,
+					compressionMethodSlot,
+					1,
+				)
+				if err != nil {
+					t.Fatalf("method field: %v", err)
+				}
+				if !present {
+					vtable := ipcTestVTablePosition(t, compression)
+					if uint64(vtable)+compressionMethodSlot+2 > uint64(len(compression.Bytes)) ||
+						uint64(compression.Pos)+6 > uint64(len(compression.Bytes)) {
+						t.Fatal("compression table has no room for method field")
+					}
+					binary.LittleEndian.PutUint16(
+						compression.Bytes[vtable:vtable+2],
+						uint16(compressionMethodSlot+2),
+					)
+					binary.LittleEndian.PutUint16(
+						compression.Bytes[vtable+2:vtable+4],
+						6,
+					)
+					binary.LittleEndian.PutUint16(
+						compression.Bytes[vtable+compressionMethodSlot:vtable+compressionMethodSlot+2],
+						5,
+					)
+					methodPosition = uint64(compression.Pos) + 5
+				}
+				compression.Bytes[methodPosition] = 1
+			},
+		},
+		{
+			name: "buffer past body",
+			mutate: func(t *testing.T, _ []byte, _ flatbuffers.Table, batch flatbuffers.Table, body []byte) {
+				buffersStart, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+				for index := uint64(0); index < count; index++ {
+					entry := buffersStart + index*16
+					length := binary.LittleEndian.Uint64(batch.Bytes[entry+8 : entry+16])
+					if length == 0 {
+						continue
+					}
+					binary.LittleEndian.PutUint64(batch.Bytes[entry:entry+8], uint64(len(body)))
+					return
+				}
+				t.Fatal("compressed IPC has no non-empty buffer")
+			},
+		},
+		{
+			name: "prefix -2",
+			mutate: func(t *testing.T, _ []byte, _ flatbuffers.Table, batch flatbuffers.Table, body []byte) {
+				buffersStart, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+				for index := uint64(0); index < count; index++ {
+					entry := buffersStart + index*16
+					offset := binary.LittleEndian.Uint64(batch.Bytes[entry : entry+8])
+					length := binary.LittleEndian.Uint64(batch.Bytes[entry+8 : entry+16])
+					if length < 8 {
+						continue
+					}
+					binary.LittleEndian.PutUint64(body[offset:offset+8], ^uint64(0)-1)
+					return
+				}
+				t.Fatal("compressed IPC has no buffer prefix")
+			},
+		},
+		{
+			name: "length 7",
+			mutate: func(t *testing.T, _ []byte, _ flatbuffers.Table, batch flatbuffers.Table, _ []byte) {
+				buffersStart, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+				for index := uint64(0); index < count; index++ {
+					entry := buffersStart + index*16
+					length := binary.LittleEndian.Uint64(batch.Bytes[entry+8 : entry+16])
+					if length < 8 {
+						continue
+					}
+					binary.LittleEndian.PutUint64(batch.Bytes[entry+8:entry+16], 7)
+					return
+				}
+				t.Fatal("compressed IPC has no non-empty buffer")
+			},
+		},
+	}
+
+	for _, mutation := range mutations {
+		t.Run(mutation.name, func(t *testing.T) {
+			allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			protocol, err := New(schema, Options{Allocator: allocator})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			data := bytes.Clone(input)
+			message, batch, body := ipcBatchParts(t, data)
+			mutation.mutate(t, data, message, batch, body)
+			_, err = protocol.EstimateIPCRetainedSize(data)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			allocator.AssertSize(t, 0)
+		})
 	}
 }
 
@@ -485,6 +1003,7 @@ func TestCompressedIPCUnderAdmissionLimit(t *testing.T) {
 	if estimate < payload.RetainedSize() {
 		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
 	}
+	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
 func TestCompressedDictionaryIPCChargesDictionaryBatch(t *testing.T) {
@@ -527,6 +1046,7 @@ func TestCompressedDictionaryIPCChargesDictionaryBatch(t *testing.T) {
 	if estimate < payload.RetainedSize() {
 		t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
 	}
+	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
 func TestCompressedIPCDeclaredSizeOverflowIsRejected(t *testing.T) {
@@ -555,8 +1075,8 @@ func TestCompressedIPCDeclaredSizeOverflowIsRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IPC record-batch metadata: %v", err)
 	}
-	_, err = ipcCompressedExpansion(recordBatchTable, body)
-	want := "arrow protocol: declared uncompressed IPC buffer sizes overflow: int64 size overflow"
+	_, err = ipcBatchBufferBytes(recordBatchTable, body)
+	want := "arrow protocol: declared IPC buffer sizes overflow: int64 size overflow"
 	if err == nil || err.Error() != want {
 		t.Fatalf("ipcCompressedExpansion error = %v, want %q", err, want)
 	}
