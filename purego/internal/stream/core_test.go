@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -1685,6 +1686,43 @@ func TestCoreStreamCloseRacingLiveAuthRejectionStillInvalidates(t *testing.T) {
 	}
 	if got := provider.invalidations.Load(); got != 1 {
 		t.Fatalf("Invalidate calls = %d, want 1", got)
+	}
+}
+
+// Each open gets its own per-attempt view of the shared OAuth provider, so the
+// transport's handshake-timeout Invalidate drops only the token that attempt
+// sent.
+func TestCoreStreamOpenGetsOwnOAuthAttemptProvider(t *testing.T) {
+	shared, err := auth.NewOAuthHeadersProvider(
+		"id", "secret", "https://ws.zerobus.databricks.com", "https://ws.cloud.databricks.com",
+	)
+	if err != nil {
+		t.Fatalf("NewOAuthHeadersProvider: %v", err)
+	}
+	params := testParams()
+	params.HeadersProvider = shared
+	cfg := testConfig()
+	cfg.CreateRetries = ptrInt(2)
+	cfg.RecoveryBackoff = time.Millisecond
+	opener := &paramsRecordingOpener{err: status.Error(codes.Unavailable, "try again")}
+	cs := newCoreForTest(params, cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, time.Second)
+	providers := opener.openedProviders()
+	if len(providers) != 3 {
+		t.Fatalf("Open attempts = %d, want 3 with CreateRetries = 2", len(providers))
+	}
+	seen := make(map[*auth.OAuthAttemptProvider]bool)
+	for i, p := range providers {
+		view, ok := p.(*auth.OAuthAttemptProvider)
+		if !ok {
+			t.Fatalf("Open %d provider = %T, want *auth.OAuthAttemptProvider", i, p)
+		}
+		if seen[view] {
+			t.Fatalf("Open %d reused an earlier attempt's provider", i)
+		}
+		seen[view] = true
 	}
 }
 
