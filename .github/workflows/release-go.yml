@@ -85,8 +85,8 @@ jobs:
 
       - name: Install cargo-zigbuild (macOS cross-builds)
         if: matrix.zigbuild
-        # 0.25.1 or newer: it drops the -mfix-cortex-a53-843419 linker flag that rustc 1.101+
-        # passes for aarch64-unknown-linux-musl, which Zig 0.13 does not know.
+        # Same version as release-ffi.yml, which needs 0.25.1+ for aarch64-unknown-linux-musl
+        # with rustc 1.101+.
         run: cargo install cargo-zigbuild --locked --version 0.25.1
 
       - name: Build FFI library
