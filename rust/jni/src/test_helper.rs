@@ -847,6 +847,43 @@ fn native_test_age_federated_token<'local>(
     )
 }
 
+/// Returns the `user-agent` value that the native SDK behind an open Java `ZerobusSdk` sends on
+/// its gRPC channels, or an error description that starts with `ERROR:`.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSdkUserAgent<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sdk: JObject<'local>,
+) -> JObject<'local> {
+    guard(env, |env| native_test_sdk_user_agent(env, sdk))
+}
+
+fn native_test_sdk_user_agent<'local>(
+    mut env: JNIEnv<'local>,
+    sdk: JObject<'local>,
+) -> JObject<'local> {
+    let handle = match env.get_field(&sdk, "nativeHandle", "J").and_then(|v| v.j()) {
+        Ok(handle) => handle,
+        Err(error) => {
+            if matches!(error, jni::errors::Error::JavaException) {
+                crate::errors::take_java_exception(&mut env);
+            }
+            return test_result(
+                &mut env,
+                format!("ERROR: could not read the SDK handle: {error}"),
+            );
+        }
+    };
+    if handle == 0 {
+        return test_result(&mut env, "ERROR: SDK must be open".to_string());
+    }
+    // SAFETY: the test keeps the open Java SDK alive for this synchronous call.
+    let sdk = unsafe { crate::sdk::NativeSdkHandle::borrow_from_raw(handle) };
+    let user_agent = sdk.sdk.test_user_agent().to_string();
+    test_result(&mut env, user_agent)
+}
+
 /// Return the method names and descriptors registered by this library instance.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods<
     'local,

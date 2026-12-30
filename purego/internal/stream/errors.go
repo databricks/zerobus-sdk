@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
@@ -67,3 +70,29 @@ func (e *openBudgetExceeded) Error() string {
 func (e *openBudgetExceeded) Unwrap() error { return e.cause }
 
 func (*openBudgetExceeded) IsRetryable() bool { return true }
+
+func (e *openBudgetExceeded) GRPCStatus() *status.Status { return TimeoutStatus(e.Error(), e.cause) }
+
+// deadlineExceeded preserves the original error and retry classification while
+// exposing an SDK wait or acknowledgement timeout as a gRPC deadline.
+type deadlineExceeded struct{ cause error }
+
+func (e *deadlineExceeded) Error() string              { return e.cause.Error() }
+func (e *deadlineExceeded) Unwrap() error              { return e.cause }
+func (e *deadlineExceeded) GRPCStatus() *status.Status { return TimeoutStatus(e.Error(), e.cause) }
+
+// TimeoutStatus is the gRPC status of an SDK timeout error with message msg:
+// DeadlineExceeded, unless cause carries a server status other than
+// DeadlineExceeded or Canceled. Then that status is returned, so its details,
+// such as the RetryInfo delay of a ResourceExhausted, still reach the retry
+// logic and the caller.
+func TimeoutStatus(msg string, cause error) *status.Status {
+	if st, ok := status.FromError(cause); ok && cause != nil {
+		switch st.Code() {
+		case codes.OK, codes.DeadlineExceeded, codes.Canceled:
+		default:
+			return st
+		}
+	}
+	return status.New(codes.DeadlineExceeded, msg)
+}
