@@ -58,6 +58,12 @@ abstract class BasePersistentStream implements AutoCloseable {
     NativeLoader.ensureLoaded();
   }
 
+  /**
+   * Initializes this class. {@link ZerobusSdk} calls it before any native open, so a failed class
+   * init can't happen after a stream opens and leave its native handle with no owner.
+   */
+  static void initialize() {}
+
   // Native handle to the Rust persistent stream object.
   protected volatile long nativeHandle;
 

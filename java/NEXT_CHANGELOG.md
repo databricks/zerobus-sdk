@@ -11,8 +11,9 @@
 - A stream create, persistent `build()` or `resume()`, `recreateStream` or
   `recreateArrowStream` whose returned future the caller completed first, for example with
   `cancel` or `orTimeout`, no longer leaks the native stream that the SDK's open retries
-  still open after that. The SDK now closes that stream. For a recreate cancelled before the
-  new stream opens, it destroys the stream without replaying the old stream's records. A
+  still open after that. The SDK now closes that stream, and destroys it if the close throws.
+  For a recreate cancelled before the new stream opens, it destroys the stream without
+  replaying the old stream's records. A
   cancel during the replay does not stop it: the records are written, then the new stream is
   closed. After a cancel it is unknown whether the replay ran, so recreating the old stream
   again can write its records twice. Only completing the returned future itself counts: when
@@ -25,10 +26,7 @@
 - When the Java stream object cannot be built after the native stream opens, for example on an
   `OutOfMemoryError`, a stream create or `recreateStream` / `recreateArrowStream` now destroys
   the native stream, and the returned future fails with the error. Before, the native stream and
-  its connection leaked. The same holds when the SDK closes a stream whose returned future the
-  caller completed first and that close throws, for example an `OutOfMemoryError` while it copies
-  out the unacknowledged records: the SDK now destroys the native stream and logs the error. This
-  covers every stream kind, including Arrow and persistent streams
+  its connection leaked. This covers every stream kind, including Arrow and persistent streams
   ([#1652](https://github.com/databricks/zerobus-sdk/issues/1652)).
 - Behavior change (no API change): stream creation now fails with a non-retryable
   exception when `StreamConfigurationOptions` sets `setMaxInflightRecords(0)` or

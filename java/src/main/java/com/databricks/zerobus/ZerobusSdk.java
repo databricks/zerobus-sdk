@@ -86,6 +86,9 @@ public class ZerobusSdk implements AutoCloseable {
   // Ensure native library is loaded.
   static {
     NativeLoader.ensureLoaded();
+    // Initialize the stream base classes now, so a failed init can't strand a handle in wrap.
+    BaseZerobusStream.initialize();
+    BasePersistentStream.initialize();
   }
 
   private static final StreamConfigurationOptions DEFAULT_OPTIONS =
