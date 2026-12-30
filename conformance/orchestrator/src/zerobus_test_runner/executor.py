@@ -4,9 +4,11 @@ harness and mock are duck-typed to HarnessClient / MockAdminClient; tests pass f
 the same method names.
 
 Error handling splits by origin. A harness or mock RPC failure raises (HarnessError /
-MockError) and the runner reports ERROR. An error the SDK under test reported comes back
-in-band as an SdkFault: an unexpected one fails a check, an expected terminal one satisfies
-expect_terminal_failure. Either way the stream is then dead and later actions on it skip.
+MockError) and the runner reports ERROR, unless the harness process exited during the cell,
+which the runner scores as an SDK crash (FAIL). An error the SDK under test reported comes
+back in-band as an SdkFault: an unexpected one fails a check, an expected terminal one
+satisfies expect_terminal_failure. Either way the stream is then dead and later actions on
+it skip.
 """
 
 from __future__ import annotations
@@ -91,6 +93,7 @@ class Executor:
         self._encoders: dict[int, ProtoEncoder] = {}
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
+        self._after_close: set[int] = set()  # streams whose fault arrived after a clean close
         self._terminal_expected: set[int] = set()
         self._sdk_error_expected: set[int] = set()  # streams with an expect_sdk_error
         self._rejection_expected: set[int] = set()  # streams with an expect_ingest_rejected
@@ -276,14 +279,19 @@ class Executor:
             case ExpectSdkError():
                 idx = step.stream.index
                 fault = self._faults.get(idx)
-                # The surfaced SDK error's retryable flag must match the class, wherever the fault
-                # came from (create, ingest, or flush).
-                ok = fault is not None and fault.retryable == step.retryable
-                want = "retryable" if step.retryable else "non-retryable"
+                # An SDK error must surface. after_close requires it to come from a post-close call,
+                # not from the close itself. retryable None accepts either class; True/False pins it.
+                ok = fault is not None and (not step.after_close or idx in self._after_close)
+                ok = ok and (step.retryable is None or fault.retryable == step.retryable)
+                where = " after close()" if step.after_close else ""
+                want = {None: "an", True: "a retryable", False: "a non-retryable"}[step.retryable]
                 got = "no SDK error" if fault is None else ("retryable" if fault.retryable else "non-retryable")
+                # A fault at or before close() does not satisfy after_close: name where it came from.
+                if fault is not None and step.after_close and idx not in self._after_close:
+                    got = f"{got} at or before close()"
                 self._checks.append(
                     Check(
-                        f"stream@{idx} surfaces a {want} SDK error",
+                        f"stream@{idx} surfaces {want} SDK error{where}",
                         passed=ok,
                         actual=f"{got}: {fault.message}" if fault else got,
                     )
@@ -332,6 +340,10 @@ class Executor:
         if fault is None:
             return False
         self._faults[idx] = fault
+        # A faulting Close records before _closed.add (see the Close case), so it is not after_close;
+        # a fault from a later ingest/flush on the closed stream is.
+        if idx in self._closed:
+            self._after_close.add(idx)
         if idx not in self._terminal_expected and idx not in self._sdk_error_expected:
             self._checks.append(Check(f"stream@{idx} has no unexpected SDK error", passed=False, actual=fault.message))
         return True

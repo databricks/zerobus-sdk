@@ -1,4 +1,5 @@
 import asyncio
+import types
 
 import grpc
 import pytest
@@ -7,7 +8,7 @@ from tests.fakes import FakeHarness, FakeMock
 from zerobus_test_runner.capability import Classification, State
 from zerobus_test_runner.clients import MockAdminClient
 from zerobus_test_runner.executor import Executor
-from zerobus_test_runner.runner import Plan, RunResult, _run_one, expand, guard_rail_error
+from zerobus_test_runner.runner import Plan, RunResult, _run_one, _score_shutdown_crash, expand, guard_rail_error
 from zerobus_test_runner.scenario import Scenario, _MockRecorder, formats
 
 PROTO_HEX = "0801120568656c6c6f"  # independent reference encoding of {"id":1,"message":"hello"}
@@ -290,6 +291,126 @@ def test_harness_crash_does_not_count_as_terminal_failure():
         _run_one(Scenario("t", _terminal_body, None), PLAN, FakeHarness(fail_on="flush"), FakeMock(), "127.0.0.1:1")
     )
     assert res.state is State.ERROR
+
+
+class _ExitingProc:
+    """Stand-in harness process: reveals its exit code on _wait(). Alive when the cell starts
+    unless start_returncode is set -- then it is already dead (exited in an earlier cell)."""
+
+    def __init__(self, exit_code, start_returncode=None):
+        self._exit_code = exit_code
+        self.proc = types.SimpleNamespace(returncode=start_returncode)
+
+    async def _wait(self, timeout):
+        self.proc.returncode = self._exit_code  # the OS exit lands during the bounded wait
+        return self._exit_code is not None
+
+
+@pytest.mark.parametrize("exit_code, state", [(-11, State.FAIL), (None, State.ERROR)])
+def test_run_one_scores_a_harness_exit_during_a_cell_as_fail(exit_code, state):
+    # A harness that exits during the cell is the SDK crashing -> FAIL; a live harness -> ERROR.
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+
+    res = asyncio.run(
+        _run_one(
+            Scenario("t", body, None),
+            PLAN,
+            FakeHarness(fail_on="ingest_record"),
+            FakeMock(),
+            "127.0.0.1:1",
+            _ExitingProc(exit_code),
+        )
+    )
+    assert res.state is state
+
+
+def test_run_one_does_not_blame_this_cell_for_a_harness_already_dead_at_start():
+    # The harness proc is shared and not restarted. One already dead when the cell starts crashed in
+    # an earlier cell, so this cell's RPC fault is infra (ERROR), not this cell's SDK crash (FAIL).
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+
+    res = asyncio.run(
+        _run_one(
+            Scenario("t", body, None),
+            PLAN,
+            FakeHarness(fail_on="ingest_record"),
+            FakeMock(),
+            "127.0.0.1:1",
+            _ExitingProc(-11, start_returncode=-11),
+        )
+    )
+    assert res.state is State.ERROR
+
+
+@pytest.mark.parametrize("exit_code, state", [(-11, State.FAIL), (None, State.PASS)])
+def test_run_one_scores_a_harness_that_exits_after_the_last_rpc_as_fail(exit_code, state):
+    # ex.run returns cleanly (no RPC error), but the harness proc then exits: a crash just after
+    # the cell's last reply -> FAIL, even though the checks passed. A still-live proc -> PASS.
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "x"})
+        s.sdk.flush(st)
+
+    res = asyncio.run(
+        _run_one(Scenario("t", body, None), PLAN, FakeHarness(), FakeMock(), "127.0.0.1:1", _ExitingProc(exit_code))
+    )
+    assert res.state is state
+
+
+@pytest.mark.parametrize(
+    "alive, rc, signaled, flips",
+    [
+        (True, -11, False, True),  # exited on its own, non-zero -> crash at shutdown
+        (True, 134, False, True),  # an abort (SIGABRT) counts too
+        (True, 0, False, False),  # clean shutdown
+        (True, -11, True, False),  # we had to signal it (a timeout), not a crash
+        (False, -11, False, False),  # already dead going into teardown
+        (True, None, False, False),  # still running
+    ],
+)
+def test_score_shutdown_crash_fails_passing_cells_only_on_an_unsignalled_nonzero_exit(alive, rc, signaled, flips):
+    results = [RunResult(PLAN, State.PASS, "ok"), RunResult(PLAN, State.ERROR, "infra")]
+    scored = _score_shutdown_crash(results, alive, rc, signaled)
+    assert scored[0].state is (State.FAIL if flips else State.PASS)
+    assert scored[1].state is State.ERROR  # a non-PASS cell is left alone
+
+
+def _ingest_after_close_body(s):
+    st = s.sdk.create_stream(schema="simple_record")
+    s.sdk.ingest(st, {"id": 1, "message": "x"})
+    s.sdk.flush(st)
+    s.sdk.close(st)
+    s.sdk.ingest(st, {"id": 2, "message": "y"})
+    s.expect_sdk_error(st, retryable=False, after_close=True)
+
+
+def test_after_close_expectation_rejects_a_faulting_close():
+    # A close() that itself errors must not satisfy an after_close expectation: the post-close
+    # ingest never runs, so no fault arrives after the close and the check fails.
+    checks = _run(_ingest_after_close_body, FakeHarness(sdk_fault_on="close_stream", retryable=False), FakeMock())
+    err = [c for c in checks if "SDK error" in c.description]
+    assert err and not err[0].passed
+
+
+def _clean_close_then_faulting_flush_body(s):
+    st = s.sdk.create_stream(schema="simple_record")
+    s.sdk.close(st)
+    s.sdk.flush(st)
+    s.expect_sdk_error(st, retryable=False, after_close=True)
+
+
+def test_after_close_expectation_accepts_a_fault_from_a_post_close_call():
+    # A clean close followed by a faulting flush fills _after_close, so the after_close expectation
+    # is satisfied -- the mirror of the faulting-close case above.
+    checks = _run(_clean_close_then_faulting_flush_body, FakeHarness(sdk_fault_on="flush", retryable=False), FakeMock())
+    err = [c for c in checks if "SDK error" in c.description]
+    assert err and err[0].passed
 
 
 def test_actions_after_a_failure_are_skipped():

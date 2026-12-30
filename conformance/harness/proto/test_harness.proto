@@ -4,8 +4,9 @@ syntax = "proto3";
 // The harness implements this; the orchestrator is the client.
 //
 // Error model: every RPC returns OK. When the SDK under test rejects an action, the
-// response's SdkError is set; otherwise it is absent. A non-OK gRPC status means the
-// harness process itself failed, which the orchestrator treats as an infra error.
+// response's SdkError is set; otherwise it is absent. A non-OK gRPC status from a still-live harness
+// is an infra error (ERROR). But if the harness process exits during a cell, that is the SDK crashing
+// (the harness is a thin pass-through), which the orchestrator scores as a FAIL.
 //
 // CreateStream has a fourth outcome, Unwired: the harness wires no code path for the
 // requested (format, mode) on this SDK -- json_as_object on a string-only SDK, or an

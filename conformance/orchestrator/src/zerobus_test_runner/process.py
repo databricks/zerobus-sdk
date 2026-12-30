@@ -116,12 +116,20 @@ class ManagedProcess:
         self._pumps = pumps
         self._tail = tail
 
-    async def stop(self, shutdown: Optional[Callable[[], Awaitable[None]]] = None, grace_s: float = GRACE_S) -> None:
+    async def stop(
+        self, shutdown: Optional[Callable[[], Awaitable[None]]] = None, grace_s: float = GRACE_S
+    ) -> tuple[Optional[int], bool]:
         """Shutdown RPC, then SIGTERM after ``grace_s``, then SIGKILL after another ``grace_s``.
 
         The pumps are always gathered and the log file always closed, even if an earlier step
         raises or the task is cancelled, so no child/pump/log handle leaks on any exit path.
+
+        Returns ``(returncode, signaled)``: the child's exit code and whether stop had to signal
+        it. A non-zero code with ``signaled`` False is the child exiting on its own after the
+        Shutdown RPC -- a crash the caller can surface, not a clean shutdown (code 0) or a
+        timeout we killed (``signaled`` True).
         """
+        signaled = False
         try:
             if self.proc.returncode is None and shutdown is not None:
                 try:
@@ -129,6 +137,7 @@ class ManagedProcess:
                 except Exception:  # teardown is best-effort; escalate below
                     pass
             if not await self._wait(grace_s):
+                signaled = True
                 self._signal(self.proc.terminate)
                 if not await self._wait(grace_s):
                     self._signal(self.proc.kill)
@@ -137,6 +146,7 @@ class ManagedProcess:
             # A cancel before SIGTERM would leave the child running; the pumps only end on its
             # EOF, so kill it first or the gather below hangs.
             if self.proc.returncode is None:
+                signaled = True
                 self._signal(self.proc.kill)
                 await self.proc.wait()
             await asyncio.gather(*self._pumps, return_exceptions=True)
@@ -144,6 +154,7 @@ class ManagedProcess:
                 self._logf.close()
             except OSError:
                 pass
+        return self.proc.returncode, signaled
 
     def _signal(self, send) -> None:
         if self.proc.returncode is None:
