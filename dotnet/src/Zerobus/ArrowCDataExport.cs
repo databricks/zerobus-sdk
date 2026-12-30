@@ -40,10 +40,11 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
     /// Checks the batch before the exporter can move any allocation. First the checks the native
     /// ingest makes after it has taken the buffers: a batch with rows, and the stream schema. Then
     /// the column types (the native import reads each array with the exported schema's type, so a
-    /// mismatch would be read wrong), then every data buffer's ownership and size. Arrow 18's
-    /// TryAcquire rule is an exclusive NativeMemoryManager with a live pointer.
+    /// mismatch would be read wrong), then every data buffer's ownership and size, then nulls in
+    /// non-nullable fields. Arrow 18's TryAcquire rule is an exclusive NativeMemoryManager with a
+    /// live pointer.
     /// </summary>
-    /// <exception cref="ZerobusException">The batch has no rows, its schema differs from the stream schema, a column type or length differs from its schema or batch, or a buffer is not exclusively owned or is too short (InvalidArgument, non-retryable).</exception>
+    /// <exception cref="ZerobusException">The batch has no rows, its schema differs from the stream schema, a column type or length differs from its schema or batch, a buffer is not exclusively owned or is too short, or a non-nullable field has a null (InvalidArgument, non-retryable).</exception>
     internal static void ValidateExportable(RecordBatch batch, ArrowStreamSchema? streamSchema)
     {
         if (batch.Length == 0)
@@ -63,6 +64,7 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
             if (array.Length != batch.Length)
                 throw InvalidLayout($"column {column}", $"length {array.Length} differs from batch length {batch.Length}");
             ValidateArray(array.Data, $"column {column}", owners, fields);
+            RequireNonNullable(array.Data, batch.Schema.FieldsList[column], 0, array.Length, null, 1, $"column {column}");
             column++;
         }
     }
@@ -298,6 +300,47 @@ internal sealed unsafe class ArrowCDataExport : IDisposable
                 throw InvalidLayout($"{path} buffer 1", $"dictionary key {key} at row {i - data.Offset} is outside the dictionary of {count} values");
         }
     }
+
+    // The native import rejects a null in a non-nullable column only after export, and does not
+    // check children. As the IPC reader of IngestBatch does, a struct or fixed-size list child may
+    // be null only under a null parent row; list and map items are checked over the rows the
+    // offsets select. Rows [start, end) exclude data.Offset; row / rowsPerParent is the parent's
+    // physical row.
+    private static void RequireNonNullable(
+        ArrayData data, Field field, long start, long end, ArrayData? parent, long rowsPerParent, string path)
+    {
+        if (!field.IsNullable && data.NullCount != 0 && !data.Buffers[0].IsEmpty)
+        {
+            for (var row = start; row < end; row++)
+            {
+                if (!IsValid(data, data.Offset + row) && (parent is null || IsValid(parent, row / rowsPerParent)))
+                    throw InvalidLayout(path, $"non-nullable field '{field.Name}' has a null at index {row}");
+            }
+        }
+        if (data.DataType is not NestedType nested)
+            return;
+        long first = data.Offset + start, last = data.Offset + end;
+        switch (nested)
+        {
+            case StructType:
+                for (var i = 0; i < data.Children.Length; i++)
+                    RequireNonNullable(data.Children[i], nested.Fields[i], first, last, data, 1, $"{path} child {i}");
+                return;
+            case FixedSizeListType list:
+                RequireNonNullable(data.Children[0], nested.Fields[0], first * list.ListSize, last * list.ListSize,
+                    data, list.ListSize, $"{path} child 0");
+                return;
+            default:
+                var size = nested.TypeId == ArrowTypeId.LargeList ? 8 : 4;
+                var offsets = data.Buffers[1].Span;
+                RequireNonNullable(data.Children[0], nested.Fields[0], ReadOffset(offsets, first, size),
+                    ReadOffset(offsets, last, size), null, 1, $"{path} child 0");
+                return;
+        }
+    }
+
+    private static bool IsValid(ArrayData data, long index) =>
+        data.NullCount == 0 || data.Buffers[0].IsEmpty || (data.Buffers[0].Span[(int)(index >> 3)] & (1 << (int)(index & 7))) != 0;
 
     private static void RequireBuffer(ArrayData data, int index, long bytes, string path, string kind)
     {

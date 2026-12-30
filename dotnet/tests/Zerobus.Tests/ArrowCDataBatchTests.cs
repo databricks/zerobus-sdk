@@ -281,6 +281,14 @@ public sealed class ArrowCDataBatchTests
         ("ListChildShorterThanLastOffset", "column 0 child 0", () => Batch(new ListArray(new ArrayData(
             new ListType(Int64Type.Default), 1, 0, 0, [ArrowBuffer.Empty, Int32Offsets(0, 2)],
             [new Int64Array.Builder().Append(17).Build().Data]))), null),
+        ("NullInNonNullableColumn", "column 0: non-nullable field 'c'", () => new RecordBatch(
+            SchemaOf(new Field("c", Int64Type.Default, false)), [new Int64Array.Builder().Append(1).AppendNull().Build()], 2), null),
+        ("NullInNonNullableStructChild", "column 0 child 0: non-nullable field 'a'", () => Batch(new StructArray(
+            new StructType([new Field("a", Int32Type.Default, false)]), 2,
+            [new Int32Array.Builder().Append(1).AppendNull().Build()], ArrowBuffer.Empty)), null),
+        ("NullInNonNullableListItem", "column 0 child 0: non-nullable field 'item'", () => Batch(new ListArray(new ArrayData(
+            new ListType(new Field("item", Int32Type.Default, false)), 1, 0, 0, [ArrowBuffer.Empty, Int32Offsets(0, 2)],
+            [new Int32Array.Builder().Append(1).AppendNull().Build().Data]))), null),
         ("OffsetPlusLengthBeyondInt32", "column 0 buffer 1", () => Batch(Int64s(2, 0, int.MaxValue, Int64Buffers(17))), null),
         ("NegativeOffset", "column 0", () => Batch(Int64s(1, 0, -1, Int64Buffers(17))), null),
         ("UnsupportedSizeCheck", "column 0", () => Batch(new ListViewArray(new ArrayData(
@@ -407,6 +415,10 @@ public sealed class ArrowCDataBatchTests
             ];
             return new StructArray(type, 2, children, ArrowBuffer.Empty);
         });
+        // Row 1 of the struct is null, so its non-nullable child may be null there.
+        yield return Shape("NullChildUnderNullStruct", () => new StructArray(
+            new StructType([new Field("a", Int32Type.Default, false)]), 2,
+            [new Int32Array.Builder().Append(1).AppendNull().Build()], NativeBytes(0x01), nullCount: 1));
         yield return Shape("FixedSizeList", () =>
         {
             var builder = new FixedSizeListArray.Builder(Int32Type.Default, 2);
