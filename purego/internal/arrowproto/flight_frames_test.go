@@ -337,19 +337,6 @@ func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
 	}
 }
 
-func TestFlightDenseUnionFieldsAreRejectedAtCreation(t *testing.T) {
-	unionType := arrow.DenseUnionOf(
-		[]arrow.Field{{Name: "value", Type: arrow.PrimitiveTypes.Int32}},
-		[]arrow.UnionTypeCode{0},
-	)
-	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: unionType}}, nil)
-	_, err := New(schema, Options{})
-	want := "arrow protocol: dense union fields are not supported by Flight encoding"
-	if err == nil || err.Error() != want {
-		t.Fatalf("New error = %v, want %q", err, want)
-	}
-}
-
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 	const valueBytes = 3 * 1024 * 1024
 	schema, record := binaryBatch(t, memory.DefaultAllocator, 1, valueBytes)

@@ -107,7 +107,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		return nil, fmt.Errorf("arrow protocol: schema is required")
 	}
 	if err := validateFlightSchemaTypes(schema); err != nil {
-		return nil, err
+		return nil, invalidIPC(err)
 	}
 	if _, err := compressionOption(options.Compression); err != nil {
 		return nil, err

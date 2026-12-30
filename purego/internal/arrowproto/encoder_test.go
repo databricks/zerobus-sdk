@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1165,13 +1166,42 @@ func TestCompressedIPCOutputBoundsRetainedSize(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
-func TestDictionarySchemaIsRejected(t *testing.T) {
-	schema, record := dictionaryBatch(t, memory.DefaultAllocator, 32, 4, 8)
-	defer record.Release()
-	_, err := New(schema, Options{})
-	want := "arrow protocol: dictionary fields are not supported by Flight encoding"
-	if err == nil || err.Error() != want {
-		t.Fatalf("New error = %v, want %q", err, want)
+type dictionaryExtension struct{ arrow.ExtensionBase }
+
+func (*dictionaryExtension) ArrayType() reflect.Type                  { return nil }
+func (*dictionaryExtension) ExtensionName() string                    { return "test.dictionary" }
+func (*dictionaryExtension) ExtensionEquals(arrow.ExtensionType) bool { return false }
+func (*dictionaryExtension) Serialize() string                        { return "" }
+func (*dictionaryExtension) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return nil, nil
+}
+func (*dictionaryExtension) String() string { return "test.dictionary" }
+
+func TestUnsupportedSchemaTypesAreRejected(t *testing.T) {
+	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	viewMessage := "arrow protocol: nested view fields are not supported by Flight encoding"
+	dictMessage := "arrow protocol: dictionary fields are not supported by Flight encoding"
+	tests := []struct {
+		name string
+		typ  arrow.DataType
+		want string
+	}{
+		{"dictionary", dict, dictMessage},
+		{"list string view", arrow.ListOf(arrow.BinaryTypes.StringView), viewMessage},
+		{"struct dictionary", arrow.StructOf(arrow.Field{Name: "d", Type: dict}), dictMessage},
+		{"extension dictionary", &dictionaryExtension{arrow.ExtensionBase{Storage: dict}}, dictMessage},
+		{"dense union", arrow.DenseUnionOf([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0}), "arrow protocol: dense union fields are not supported by Flight encoding"},
+		{"struct binary view", arrow.StructOf(arrow.Field{Name: "v", Type: arrow.BinaryTypes.BinaryView}), viewMessage},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: test.typ}}, nil)
+			_, err := New(schema, Options{})
+			var classified interface{ IsRetryable() bool }
+			if err == nil || err.Error() != test.want || !errors.As(err, &classified) || classified.IsRetryable() {
+				t.Fatalf("New error = %v, want %q and non-retryable", err, test.want)
+			}
+		})
 	}
 }
 
