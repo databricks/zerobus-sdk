@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -28,22 +27,9 @@ func (*roundTripperStub) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, nil
 }
 
-func TestDefaultHTTPClientReplacementRoundTripper(t *testing.T) {
-	oldDefault := http.DefaultTransport
-	oldTransport := defaultTransport
-	oldOnce := defaultTransportOnce
-	t.Cleanup(func() {
-		http.DefaultTransport = oldDefault
-		defaultTransport = oldTransport
-		defaultTransportOnce = oldOnce
-	})
-
+func TestConfigureDefaultTransportPreservesReplacement(t *testing.T) {
 	replacement := &roundTripperStub{}
-	http.DefaultTransport = replacement
-	defaultTransport = nil
-	defaultTransportOnce = sync.Once{}
-
-	if got := DefaultHTTPClient(time.Second).Transport; got != replacement {
+	if got := configureDefaultTransport(replacement); got != replacement {
 		t.Errorf("transport = %T, want the replaced DefaultTransport", got)
 	}
 }

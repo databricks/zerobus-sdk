@@ -94,15 +94,18 @@ var (
 // DefaultHTTPClient returns a client that uses the shared proxy-aware transport.
 func DefaultHTTPClient(timeout time.Duration) *http.Client {
 	defaultTransportOnce.Do(func() {
-		if transport, ok := http.DefaultTransport.(*http.Transport); ok {
-			transport = transport.Clone()
-			transport.Proxy = HTTPProxy
-			defaultTransport = transport
-		} else {
-			defaultTransport = http.DefaultTransport
-		}
+		defaultTransport = configureDefaultTransport(http.DefaultTransport)
 	})
 	return &http.Client{Transport: defaultTransport, Timeout: timeout}
+}
+
+func configureDefaultTransport(transport http.RoundTripper) http.RoundTripper {
+	if httpTransport, ok := transport.(*http.Transport); ok {
+		httpTransport = httpTransport.Clone()
+		httpTransport.Proxy = HTTPProxy
+		return httpTransport
+	}
+	return transport
 }
 
 func firstEnvironmentValue(names []string) string {
