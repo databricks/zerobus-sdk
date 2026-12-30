@@ -156,10 +156,12 @@
   `CStreamStats.struct_size` is 80 bytes on 64-bit targets, the end of
   `reserved0`. On success, bytes beyond `sizeof(CStreamStats)`, up to
   `struct_size`, are set to zero.
-- Added Beta multiplexed gRPC stream create, close, closed-state query, and free
-  functions. Create opens multiple sub-streams to one table and routes records
-  round-robin. The multiplexed create accepts the headers-provider, OAuth, and
-  federated auth kinds, with the same fields and ownership as
+- Added Beta multiplexed gRPC stream create, blocking protobuf and JSON ingest
+  (single and batch), wait for message ID, flush, unacknowledged-record
+  recovery, close, closed-state query, and free functions. Create opens
+  multiple sub-streams to one table and routes records round-robin. The
+  multiplexed create accepts the headers-provider, OAuth, and federated auth
+  kinds, with the same fields and ownership as
   `zerobus_sdk_create_stream_with_auth`. PAT fails with
   `ZEROBUS_ERROR_INVALID_ARGUMENT`.
   Mux ack callbacks receive message IDs and can run concurrently across lanes.
@@ -443,6 +445,13 @@
 ### API Changes
 
 - Added `CZerobusMultiplexedStream`, `zerobus_sdk_create_multiplexed_stream`,
+  `zerobus_multiplexed_stream_ingest_proto_record`,
+  `zerobus_multiplexed_stream_ingest_json_record`,
+  `zerobus_multiplexed_stream_ingest_proto_records`,
+  `zerobus_multiplexed_stream_ingest_json_records`,
+  `zerobus_multiplexed_stream_wait_for_message_id`,
+  `zerobus_multiplexed_stream_flush`,
+  `zerobus_multiplexed_stream_get_unacked_records`,
   `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed`,
   and `zerobus_multiplexed_stream_free` (Beta). The header change is additive.
 - Added `zerobus_proto_schema_fetch_async`, `ProtoSchemaFetchAsyncCallback`,

@@ -12,6 +12,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
@@ -19,15 +20,22 @@ use prost::Message;
 use tokio::runtime::Runtime;
 use tonic::Status;
 use zerobus_ffi::{
-    zerobus_alloc_cstring, zerobus_free_error_message, zerobus_multiplexed_stream_close,
-    zerobus_multiplexed_stream_free, zerobus_multiplexed_stream_is_closed,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_multiplexed_stream, zerobus_sdk_free, CHeaders, CIdpToken, CResult,
-    CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions, CZerobusMultiplexedStream,
-    CZerobusSdk,
+    zerobus_alloc_cstring, zerobus_free_error_message, zerobus_free_record_array,
+    zerobus_multiplexed_stream_close, zerobus_multiplexed_stream_flush,
+    zerobus_multiplexed_stream_free, zerobus_multiplexed_stream_get_unacked_records,
+    zerobus_multiplexed_stream_ingest_json_record, zerobus_multiplexed_stream_ingest_json_records,
+    zerobus_multiplexed_stream_ingest_proto_record,
+    zerobus_multiplexed_stream_ingest_proto_records, zerobus_multiplexed_stream_is_closed,
+    zerobus_multiplexed_stream_wait_for_message_id, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_multiplexed_stream, zerobus_sdk_free,
+    CHeaders, CIdpToken, CResult, CStreamAuth, CStreamAuthKind, CStreamConfigurationOptions,
+    CZerobusMultiplexedStream, CZerobusSdk, ZEROBUS_ERROR_INVALID_ARGUMENT,
+    ZEROBUS_ERROR_INVALID_POINTER,
 };
-use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockZerobusServer};
+use zerobus_test_support::grpc::{
+    start_mock_server, MockResponse, MockResponseGate, MockZerobusServer,
+};
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -191,9 +199,11 @@ fn auth_ptr(auth: &Option<CStreamAuth>) -> *const CStreamAuth {
     auth.as_ref().map_or(ptr::null(), ptr::from_ref)
 }
 
-/// Mux ack `user_data`: counts frees and flags callbacks after the free.
+/// Mux ack `user_data`: counts frees, flags callbacks after the free, and
+/// records acknowledged message IDs.
 #[derive(Default)]
 struct AckLog {
+    acks: Mutex<Vec<i64>>,
     frees: AtomicUsize,
     callback_after_free: AtomicBool,
 }
@@ -230,8 +240,9 @@ impl AckLog {
     }
 }
 
-extern "C" fn log_ack(_message_id: i64, user_data: *mut c_void) {
+extern "C" fn log_ack(message_id: i64, user_data: *mut c_void) {
     let log = unsafe { &*(user_data as *const AckLog) };
+    log.acks.lock().unwrap().push(message_id);
     log.on_callback();
 }
 
@@ -868,4 +879,544 @@ fn ffi_owned_user_data_is_freed_once() {
         provider.assert_freed_once(what);
     }
     zerobus_sdk_free(sdk);
+}
+
+/// The four ingest calls preserve payloads and IDs, including a negative ID.
+#[test]
+fn blocking_ingest_flush_wait_and_ids_cross_abi() {
+    let (runtime, server, url) = start_server();
+    runtime.block_on(server.inject_responses("ffi.mux.proto.ingest", vec![ack(0), ack(1), ack(2)]));
+    let sdk = create_sdk(&url);
+    let descriptor = utils::create_test_descriptor_proto()
+        .unwrap()
+        .encode_to_vec();
+    let mux = create_mux_with(
+        sdk,
+        "ffi.mux.proto.ingest",
+        Some(&descriptor),
+        1,
+        ptr::null(),
+        MuxAck::none(),
+    );
+    let bytes = [b"a".as_slice(), b"b".as_slice()];
+    let ptrs = [bytes[0].as_ptr(), bytes[1].as_ptr()];
+    let lens = [bytes[0].len(), bytes[1].len()];
+    let first = ok("proto single", |r| {
+        zerobus_multiplexed_stream_ingest_proto_record(mux, ptrs[0], lens[0], r)
+    });
+    let last = ok("proto batch", |r| {
+        zerobus_multiplexed_stream_ingest_proto_records(mux, ptrs.as_ptr(), lens.as_ptr(), 2, r)
+    });
+    let empty_record = ok("empty proto record", |r| {
+        zerobus_multiplexed_stream_ingest_proto_record(mux, ptr::null(), 0, r)
+    });
+    assert_eq!(
+        ok("empty proto batch", |r| {
+            zerobus_multiplexed_stream_ingest_proto_records(mux, ptr::null(), ptr::null(), 0, r)
+        }),
+        -2
+    );
+    assert!(ok("proto flush", |r| zerobus_multiplexed_stream_flush(
+        mux, r
+    )));
+    assert_eq!(runtime.block_on(server.get_write_count()), 4);
+    for id in [first, last, empty_record] {
+        assert!(ok("proto wait", |r| {
+            zerobus_multiplexed_stream_wait_for_message_id(mux, id, r)
+        }));
+    }
+    let unacked = ok("proto unacked", |r| {
+        zerobus_multiplexed_stream_get_unacked_records(mux, r)
+    });
+    assert_eq!(unacked.len, 0);
+    zerobus_free_record_array(unacked);
+    free_both(sdk, mux);
+
+    // Every lane acks offset zero; lane 32 produces an ID with the sign bit set.
+    let log = AckLog::leaked();
+    let f = Fixture::new(
+        "ffi.mux.ids",
+        vec![ack(0)],
+        33,
+        &json_options(),
+        MuxAck::log(log),
+    );
+    let json = CString::new("{}").unwrap();
+    let one = [json.as_ptr()];
+    let mut ids = Vec::new();
+    for i in 0..33 {
+        let id = ok("json ingest", |r| {
+            if i % 2 == 0 {
+                zerobus_multiplexed_stream_ingest_json_record(f.mux, json.as_ptr(), r)
+            } else {
+                zerobus_multiplexed_stream_ingest_json_records(f.mux, one.as_ptr(), 1, r)
+            }
+        });
+        ids.push(id);
+    }
+    assert_eq!(
+        ok("empty json batch", |r| {
+            zerobus_multiplexed_stream_ingest_json_records(f.mux, ptr::null(), 0, r)
+        }),
+        -2
+    );
+    assert!(ok("json flush", |r| zerobus_multiplexed_stream_flush(
+        f.mux, r
+    )));
+    let negative = *ids.iter().find(|&&id| id < 0).expect("lane 32 ID");
+    assert!(ok("negative ID wait", |r| {
+        zerobus_multiplexed_stream_wait_for_message_id(f.mux, negative, r)
+    }));
+    close_ok(f.mux);
+    f.free();
+    let mut acked = log.acks.lock().unwrap().clone();
+    acked.sort_unstable();
+    ids.sort_unstable();
+    assert_eq!(acked, ids);
+}
+
+/// Check mux C inputs before the core sees them, including batch elements.
+#[test]
+fn blocking_input_errors_have_typed_codes() {
+    let f = Fixture::new(
+        "ffi.mux.args",
+        vec![ack(0)],
+        1,
+        &json_options(),
+        MuxAck::none(),
+    );
+    let json = CString::new("{}").unwrap();
+    let bad_utf8 = [0xffu8, 0];
+    let null_proto = [json.as_ptr().cast(), ptr::null()];
+    let lengths = [1usize, 1];
+    let null_json: [*const c_char; 2] = [json.as_ptr(), ptr::null()];
+    let too_many = isize::MAX as usize / std::mem::size_of::<*const u8>() + 1;
+    macro_rules! check {
+        ($name:literal, $code:expr, $message:expr, |$r:ident| $call:expr) => {{
+            let mut result = new_result();
+            let $r = &mut result as *mut CResult;
+            $call;
+            assert!(!result.success && !result.is_retryable, "{}", $name);
+            let text = take_message(&mut result);
+            assert_eq!(result.error_code, $code, "{}: {text}", $name);
+            assert_eq!(text, $message, "{}", $name);
+        }};
+    }
+    let null = ptr::null_mut();
+    check!(
+        "proto handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_record(null, json.as_ptr().cast(), 1, r),
+            -1
+        )
+    );
+    check!(
+        "proto data",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Invalid data pointer",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_record(f.mux, ptr::null(), 1, r),
+            -1
+        )
+    );
+    check!(
+        "json handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_record(null, json.as_ptr(), r),
+            -1
+        )
+    );
+    check!(
+        "json data",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Null pointer passed",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_record(f.mux, ptr::null(), r),
+            -1
+        )
+    );
+    check!(
+        "json utf8",
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+        "Invalid UTF-8 string",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_record(f.mux, bad_utf8.as_ptr().cast(), r),
+            -1
+        )
+    );
+    check!(
+        "proto batch handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                null,
+                null_proto.as_ptr(),
+                lengths.as_ptr(),
+                1,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto array",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Invalid records pointer",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                f.mux,
+                ptr::null(),
+                lengths.as_ptr(),
+                1,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto lengths",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Invalid records pointer",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                f.mux,
+                null_proto.as_ptr(),
+                ptr::null(),
+                1,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto element",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Invalid data pointer",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                f.mux,
+                null_proto.as_ptr(),
+                lengths.as_ptr(),
+                2,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto count",
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+        "Invalid record count",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                f.mux,
+                null_proto.as_ptr(),
+                lengths.as_ptr(),
+                too_many,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto data length",
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+        "Invalid data length",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_record(
+                f.mux,
+                json.as_ptr().cast(),
+                isize::MAX as usize + 1,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "proto batch data length",
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+        "Invalid data length",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_proto_records(
+                f.mux,
+                null_proto.as_ptr(),
+                [isize::MAX as usize + 1].as_ptr(),
+                1,
+                r
+            ),
+            -1
+        )
+    );
+    check!(
+        "json batch handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_records(null, null_json.as_ptr(), 1, r),
+            -1
+        )
+    );
+    check!(
+        "json array",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Invalid records pointer",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_records(f.mux, ptr::null(), 1, r),
+            -1
+        )
+    );
+    check!(
+        "json element",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Null pointer passed",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_records(f.mux, null_json.as_ptr(), 2, r),
+            -1
+        )
+    );
+    check!(
+        "json count",
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+        "Invalid record count",
+        |r| assert_eq!(
+            zerobus_multiplexed_stream_ingest_json_records(f.mux, null_json.as_ptr(), too_many, r),
+            -1
+        )
+    );
+    check!(
+        "wait handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert!(!zerobus_multiplexed_stream_wait_for_message_id(null, 0, r))
+    );
+    check!(
+        "flush handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| assert!(!zerobus_multiplexed_stream_flush(null, r))
+    );
+    check!(
+        "unacked handle",
+        ZEROBUS_ERROR_INVALID_POINTER,
+        "Multiplexed stream pointer is null",
+        |r| {
+            let records = zerobus_multiplexed_stream_get_unacked_records(null, r);
+            assert!(records.records.is_null());
+            assert_eq!(records.len, 0);
+        }
+    );
+    ok("valid after errors", |r| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, json.as_ptr(), r)
+    });
+    assert!(ok("flush after errors", |r| {
+        zerobus_multiplexed_stream_flush(f.mux, r)
+    }));
+    assert_eq!(f.runtime.block_on(f.server.get_write_count()), 1);
+    close_ok(f.mux);
+    f.free();
+}
+
+/// A terminal response leaves the submitted payloads available for recovery,
+/// byte-exact, for JSON and protobuf records alike.
+#[test]
+fn unacked_records_preserve_batch_payloads() {
+    let gate = Arc::new(MockResponseGate::new());
+    let f = Fixture::new(
+        "ffi.mux.unacked",
+        vec![MockResponse::GatedError {
+            status: Status::permission_denied("denied"),
+            gate: Arc::clone(&gate),
+            sent: Arc::new(tokio::sync::Notify::new()),
+        }],
+        1,
+        &json_options_terminal(),
+        MuxAck::none(),
+    );
+    let a = CString::new("{\"a\":1}").unwrap();
+    let b = CString::new("{\"b\":2}").unwrap();
+    let c = CString::new("{\"c\":3}").unwrap();
+    let records = [a.as_ptr(), b.as_ptr()];
+    let batch_id = ok("json batch", |r| {
+        zerobus_multiplexed_stream_ingest_json_records(f.mux, records.as_ptr(), records.len(), r)
+    });
+    ok("json single", |r| {
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c.as_ptr(), r)
+    });
+    f.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
+            .await
+            .expect("server reached gate")
+    });
+    gate.release();
+    let mut result = new_result();
+    assert!(!zerobus_multiplexed_stream_flush(f.mux, &mut result));
+    assert_eq!(result.error_code, zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED);
+    assert_eq!(result.grpc_code, tonic::Code::PermissionDenied as i32);
+    assert!(!result.is_retryable);
+    take_message(&mut result);
+    // The failed lane fails the wait for its own message ID ...
+    let mut result = new_result();
+    assert!(!zerobus_multiplexed_stream_wait_for_message_id(
+        f.mux,
+        batch_id,
+        &mut result
+    ));
+    assert_eq!(result.error_code, zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED);
+    take_message(&mut result);
+    // ... and the closed mux rejects further ingests, single or empty batch.
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_multiplexed_stream_ingest_json_record(f.mux, c.as_ptr(), &mut result),
+        -1
+    );
+    assert!(!result.success && !result.is_retryable);
+    take_message(&mut result);
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_multiplexed_stream_ingest_json_records(f.mux, ptr::null(), 0, &mut result),
+        -1
+    );
+    assert!(!result.success);
+    take_message(&mut result);
+    let unacked = ok("unacked", |r| {
+        zerobus_multiplexed_stream_get_unacked_records(f.mux, r)
+    });
+    let mut values = Vec::new();
+    for i in 0..unacked.len {
+        let record = unsafe { &*unacked.records.add(i) };
+        assert!(record.is_json);
+        values.push((
+            record.data_len,
+            unsafe { std::slice::from_raw_parts(record.data, record.data_len) }.to_vec(),
+        ));
+    }
+    zerobus_free_record_array(unacked);
+    values.sort();
+    let mut expected = vec![
+        (a.as_bytes().len(), a.as_bytes().to_vec()),
+        (b.as_bytes().len(), b.as_bytes().to_vec()),
+        (c.as_bytes().len(), c.as_bytes().to_vec()),
+    ];
+    expected.sort();
+    assert_eq!(values, expected);
+    f.free();
+
+    // A protobuf mux: a record with an embedded zero byte and a batch with
+    // distinct lengths come back byte-exact, flagged as not JSON.
+    let gate = Arc::new(MockResponseGate::new());
+    let (runtime, server, url) = start_server();
+    runtime.block_on(server.inject_responses(
+        "ffi.mux.unacked.proto",
+        vec![MockResponse::GatedError {
+            status: Status::permission_denied("denied"),
+            gate: Arc::clone(&gate),
+            sent: Arc::new(tokio::sync::Notify::new()),
+        }],
+    ));
+    let sdk = create_sdk(&url);
+    let descriptor = utils::create_test_descriptor_proto()
+        .unwrap()
+        .encode_to_vec();
+    let mut options = utils::ffi_default_config();
+    options.recovery = false;
+    let mux = create_mux_with(
+        sdk,
+        "ffi.mux.unacked.proto",
+        Some(&descriptor),
+        1,
+        &options,
+        MuxAck::none(),
+    );
+    let zero_byte = [b'a', 0, b'b'];
+    let batch = [b"x".as_slice(), b"yy".as_slice()];
+    let ptrs = [batch[0].as_ptr(), batch[1].as_ptr()];
+    let lens = [batch[0].len(), batch[1].len()];
+    ok("proto single", |r| {
+        zerobus_multiplexed_stream_ingest_proto_record(mux, zero_byte.as_ptr(), 3, r)
+    });
+    ok("proto batch", |r| {
+        zerobus_multiplexed_stream_ingest_proto_records(mux, ptrs.as_ptr(), lens.as_ptr(), 2, r)
+    });
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
+            .await
+            .expect("server reached gate")
+    });
+    gate.release();
+    let mut result = new_result();
+    assert!(!zerobus_multiplexed_stream_flush(mux, &mut result));
+    assert_eq!(result.error_code, zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED);
+    take_message(&mut result);
+    let unacked = ok("proto unacked", |r| {
+        zerobus_multiplexed_stream_get_unacked_records(mux, r)
+    });
+    let mut values = Vec::new();
+    for i in 0..unacked.len {
+        let record = unsafe { &*unacked.records.add(i) };
+        assert!(!record.is_json);
+        values.push((
+            record.data_len,
+            unsafe { std::slice::from_raw_parts(record.data, record.data_len) }.to_vec(),
+        ));
+    }
+    zerobus_free_record_array(unacked);
+    values.sort();
+    let mut expected = vec![
+        (3, zero_byte.to_vec()),
+        (batch[0].len(), batch[0].to_vec()),
+        (batch[1].len(), batch[1].to_vec()),
+    ];
+    expected.sort();
+    assert_eq!(values, expected);
+    free_both(sdk, mux);
+}
+
+/// Concurrent callers share a mux without losing IDs or acknowledgments.
+#[test]
+fn concurrent_ingest_callers_share_mux() {
+    let responses = (0..4).map(ack).collect();
+    let f = Fixture::new(
+        "ffi.mux.concurrent",
+        responses,
+        4,
+        &json_options(),
+        MuxAck::none(),
+    );
+    let mux = f.mux as usize;
+    let start = Arc::new(std::sync::Barrier::new(4));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                let json = CString::new("{}").unwrap();
+                start.wait();
+                (0..4)
+                    .map(|_| {
+                        ok("concurrent ingest", |r| {
+                            zerobus_multiplexed_stream_ingest_json_record(
+                                mux as Mux,
+                                json.as_ptr(),
+                                r,
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut ids: Vec<_> = threads
+        .into_iter()
+        .flat_map(|t| t.join().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 16);
+    assert!(ok("flush", |r| zerobus_multiplexed_stream_flush(f.mux, r)));
+    close_ok(f.mux);
+    f.free();
 }
