@@ -1073,6 +1073,24 @@ func TestIPCBufferDemandMatchesWriter(t *testing.T) {
 	}
 }
 
+func TestNonNullableFieldRejectsNulls(t *testing.T) {
+	schema := idSchema(nil)
+	builder := array.NewInt32Builder(memory.DefaultAllocator)
+	defer builder.Release()
+	builder.AppendValues([]int32{1, 0}, []bool{true, false})
+	column := builder.NewArray()
+	defer column.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, 2)
+	defer record.Release()
+	protocol := newProtocol(t, schema, Options{})
+	want := `arrow protocol: column 0 ("id") is non-nullable but has 1 nulls`
+
+	_, err := protocol.EncodeRecordBatch(record)
+	assertInvalidIPC(t, err, want)
+	_, err = protocol.EncodeIPC(serializeRecords(t, schema, record))
+	assertInvalidIPC(t, err, want)
+}
+
 func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
 	schema, record := binaryBatch(t, memory.DefaultAllocator, 512, 64)
 	defer record.Release()
