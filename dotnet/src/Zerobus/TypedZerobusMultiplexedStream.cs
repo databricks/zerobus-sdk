@@ -21,11 +21,12 @@ namespace Databricks.Zerobus;
 /// </para>
 /// <para>
 /// If a sub-stream fails, the stream stops accepting records once a call
-/// observes the failure (<see cref="IsClosed"/> becomes true). Recover what was
-/// not acknowledged with <c>GetUnackedRecords()</c>, plus any record or batch whose
-/// ingest call failed, and send it on a new stream. Every call returns the same
-/// records, so send them once. Records that reached the server before the
-/// failure can be written twice by the replay.
+/// observes the failure (<see cref="IsClosed"/> becomes true). To recover, stop new
+/// ingests and wait for every ingest task you started. Then send the records from
+/// <c>GetUnackedRecords()</c>, plus any record or batch whose ingest call failed before
+/// it queued, on a new stream. Every call returns the same records, so send them once.
+/// Records that reached the server before the failure can be written twice by the
+/// replay.
 /// </para>
 /// <para>
 /// All methods are thread-safe. <see cref="Close"/> keeps the native stream,
@@ -39,15 +40,15 @@ namespace Databricks.Zerobus;
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>. The rejected calls are listed in
 /// the remarks of <see cref="IMultiplexedAckCallback"/>. A rejected call leaves the stream
 /// open, so dispose the stream later from another thread. <see cref="IsClosed"/> is allowed
-/// from callbacks: it takes no lock and never waits for a close. The SDK does not check a
+/// from callbacks: it never waits for a lock or a close. The SDK does not check a
 /// federated token supplier, but the same calls block there and must not be made. Call Close
 /// or Flush outside callbacks.
 /// </para>
 /// <para>
 /// An already-canceled token prevents an async native call. Later cancellation cancels
-/// only the task wait; the native operation continues, and an async ingest can still
-/// queue its records, so keep each record until its task succeeds. Async ingests have
-/// no back-pressure; a call that waits for capacity over 30 seconds fails.
+/// only the task wait; the native operation continues. A canceled async ingest has an
+/// unknown outcome: its record may still be queued, so do not resend it. Async ingests
+/// have no back-pressure; a call that waits for capacity over 30 seconds fails.
 /// </para>
 /// </remarks>
 public abstract class TypedZerobusMultiplexedStream : IDisposable
@@ -97,7 +98,9 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// Covers every blocking ingest that returned and every async ingest accepted
     /// before the call, even if its task is still pending. An async ingest that fails is
     /// not covered. Later ingests may also be covered. Uses one
-    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget.
+    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget. The budget starts when
+    /// the call is made, so time that a running <c>Close</c> or <c>GetUnackedRecords</c> holds
+    /// the stream counts against it.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// The flush timed out, the stream is closed, or a sub-stream failed; check
@@ -188,7 +191,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
 
     /// <summary>Queues one JSON record asynchronously and returns its message ID.</summary>
     /// <param name="record">The JSON record.</param>
-    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The record can still be queued.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The record may still be queued, so do not resend it.</param>
     /// <exception cref="ArgumentException">The record is null or contains a NUL character; the returned task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
@@ -225,7 +228,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
 
     /// <summary>Queues a JSON batch asynchronously and returns its message ID, or null when empty.</summary>
     /// <param name="records">The JSON records.</param>
-    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The batch can still be queued.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The batch may still be queued, so do not resend it.</param>
     /// <exception cref="ArgumentException">The array, one record, or a record's NUL content is invalid; the returned task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
@@ -282,7 +285,7 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
 
     /// <summary>Queues one Protocol Buffer record asynchronously and returns its message ID.</summary>
     /// <param name="record">The encoded record. The native call copies the bytes before returning.</param>
-    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The record can still be queued.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The record may still be queued, so do not resend it.</param>
     /// <exception cref="ArgumentNullException"><paramref name="record"/> is null; the returned task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
@@ -311,7 +314,7 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
 
     /// <summary>Queues a Protocol Buffer batch asynchronously and returns its message ID, or null when empty.</summary>
     /// <param name="records">The encoded records.</param>
-    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The batch can still be queued.</param>
+    /// <param name="cancellationToken">Cancels the wait, not the native ingest. The batch may still be queued, so do not resend it.</param>
     /// <exception cref="ArgumentNullException">The array or one record is null; the returned task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
@@ -333,6 +336,10 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// Closes the stream if it is still open and returns every record that was
     /// not acknowledged. Errors from that close are ignored.
     /// </summary>
+    /// <exception cref="ZerobusException">
+    /// The call ran from an SDK callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// </exception>
     public ReadOnlyMemory<byte>[] GetUnackedRecords() => Inner.GetUnackedRecords();
 
     /// <summary>Asynchronously closes the stream if needed and returns its unacknowledged records.</summary>

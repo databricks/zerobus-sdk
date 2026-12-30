@@ -180,7 +180,8 @@
   The API uses `TableProperties` and `StreamAuth`. Set
   `MultiplexedStreamOptions.AckCallback` to receive message IDs on ack or error.
   Every mux async method takes an optional `CancellationToken`; canceling stops
-  the wait, and the native call continues if it has started. Mux async creates and
+  the wait, and the native call continues if it has started. A canceled mux ingest
+  has an unknown outcome, so do not resend its record. Mux async creates and
   ingests fault their returned task for bad arguments; disposed-state errors still
   throw at the call. A mux stream's `Dispose()` waits for pending async stream calls
   and logs a close error through `Trace` instead of throwing it; `Close()` still
