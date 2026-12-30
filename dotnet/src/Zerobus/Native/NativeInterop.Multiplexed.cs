@@ -219,9 +219,8 @@ internal static partial class NativeInterop
     public static unsafe long? MultiplexedIngestProtoRecords(IntPtr mux, byte[][] records)
     {
         // Small batches pin and stack-allocate like StreamIngestProtoRecords, so
-        // the hot path allocates no managed wrapper and no native arrays. Large
-        // and empty batches use BatchBuffers, which the async batch path also
-        // needs, because its buffers must outlive this call.
+        // the hot path allocates no managed wrapper and no native arrays.
+        // Large and empty batches use BatchBuffers, which the async batch path also uses.
         if (records.Length > 0 && records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
             return MultiplexedIngestProtoRecordsSmall(mux, records);
         using var batch = BatchBuffers.Proto(records);

@@ -19,8 +19,8 @@ namespace Databricks.Zerobus;
 /// <para>
 /// If a sub-stream fails, the stream stops accepting records once a call
 /// observes the failure (<see cref="IsClosed"/> becomes true). Recover what was
-/// not acknowledged with <c>GetUnackedRecords()</c>, plus any batch whose ingest
-/// call failed, and send it on a new stream. Every call returns the same
+/// not acknowledged with <c>GetUnackedRecords()</c>, plus any record or batch whose
+/// ingest call failed, and send it on a new stream. Every call returns the same
 /// records, so send them once. Records that reached the server before the
 /// failure can be written twice by the replay.
 /// </para>
