@@ -13,6 +13,7 @@ import (
 // instead of OAuth client credentials. The workspace URL is not used. Build
 // with -tags zerobus_pat.
 func ExampleSDK_CreateStreamWithPersonalAccessToken() {
+	ctx := context.Background()
 	sdk, err := zerobus.New(
 		serverEndpoint(),
 		workspaceURL(),
@@ -22,17 +23,17 @@ func ExampleSDK_CreateStreamWithPersonalAccessToken() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
+	stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx,
 		"catalog.schema.table", personalAccessToken(), zerobus.WithJSON())
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
-	if _, err := stream.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
 		log.Fatal(err)
 	}
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatal(err)
 	}
 }

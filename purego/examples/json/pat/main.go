@@ -37,6 +37,7 @@ import (
 )
 
 func main() {
+	ctx := context.Background()
 	cfg := config.LoadPAT()
 
 	// 1. Create SDK. PAT authentication does not use the workspace URL.
@@ -49,7 +50,7 @@ func main() {
 
 	// 2. Open a JSON stream authenticated with the PAT. WithWaitForReady
 	// surfaces a rejected token here instead of on Flush.
-	stream, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
+	stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx,
 		cfg.TableName, cfg.Token, zerobus.WithJSON(), zerobus.WithWaitForReady())
 	if err != nil {
 		// A rejected token is not retryable: replace the token before trying again.
@@ -65,7 +66,7 @@ func main() {
 		exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now),
 	}
 	for i, rec := range records {
-		offset, err := stream.IngestRecordOffset([]byte(rec))
+		offset, err := stream.IngestRecordOffsetContext(ctx, []byte(rec))
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
@@ -74,10 +75,10 @@ func main() {
 
 	// 4. Flush once, then close. See json/single for replaying unacknowledged
 	// records after a failed flush.
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush failed: %v", err)
 	}
-	if err := stream.Close(); err != nil {
+	if err := stream.CloseContext(ctx); err != nil {
 		log.Fatalf("close: %v", err)
 	}
 	log.Println("All records acknowledged. Stream closed successfully.")

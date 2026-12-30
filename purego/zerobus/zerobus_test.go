@@ -1324,20 +1324,125 @@ func TestStreamBatchIngest(t *testing.T) {
 	}
 	defer stream.Close()
 
-	// Empty batch is a no-op returning -1.
-	if off, err := stream.IngestRecordsOffset(nil); err != nil || off != -1 {
-		t.Fatalf("empty IngestRecordsOffset = (%d, %v), want (-1, nil)", off, err)
+	// Empty batch is a no-op: no offset, no error.
+	if off, ok, err := stream.IngestRecordsOffset(nil); err != nil || ok || off != -1 {
+		t.Fatalf("empty IngestRecordsOffset = (%d, %v, %v), want (-1, false, nil)", off, ok, err)
 	}
 
-	off, err := stream.IngestRecordsOffset([][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
+	off, ok, err := stream.IngestRecordsOffset([][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
 	if err != nil {
 		t.Fatalf("IngestRecordsOffset: %v", err)
 	}
-	if off != 0 {
-		t.Errorf("batch offset = %d, want 0", off)
+	if !ok || off != 0 {
+		t.Errorf("batch IngestRecordsOffset = (%d, %v), want (0, true)", off, ok)
 	}
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
+	}
+}
+
+// A failed batch returns no offset and an error, which is not the same as an
+// empty batch. A negative offset is rejected at once, by both wait forms.
+func TestBatchResultAndNegativeWait(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "stream-batch-result"})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	t.Cleanup(func() { _ = sdk.Close() })
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithMaxBatchRecords(1))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	defer stream.Close()
+
+	if off, ok, err := stream.IngestRecordsOffsetContext(ctx, nil); off != -1 || ok || err != nil {
+		t.Fatalf("empty batch = (%d, %v, %v), want (-1, false, nil)", off, ok, err)
+	}
+
+	off, ok, err := stream.IngestRecordsOffsetContext(ctx, [][]byte{[]byte(`{"a":1}`), []byte(`{"b":2}`)})
+	const wantFailed = "zerobus: IngestRecordsOffset: stream: ingest payload too large: " +
+		"2 records exceeds MaxBatchRecords=1"
+	if off != -1 || ok || err == nil || err.Error() != wantFailed {
+		t.Fatalf("failed batch = (%d, %v, %v), want (-1, false, %q)", off, ok, err, wantFailed)
+	}
+
+	off, ok, err = stream.IngestRecordsOffset([][]byte{[]byte(`{"a":1}`)})
+	if err != nil || !ok || off != 0 {
+		t.Fatalf("good batch = (%d, %v, %v), want (0, true, nil)", off, ok, err)
+	}
+
+	waits := []struct {
+		name string
+		wait func(int64) error
+	}{
+		{"WaitForOffset", stream.WaitForOffset},
+		{"WaitForOffsetContext", func(o int64) error { return stream.WaitForOffsetContext(ctx, o) }},
+	}
+	const wantNegative = "zerobus: WaitForOffset: offset -1 is negative; offsets start at 0"
+	for _, w := range waits {
+		err := w.wait(-1)
+		if err == nil || err.Error() != wantNegative {
+			t.Fatalf("%s(-1) error = %v, want %q", w.name, err, wantNegative)
+		}
+		if zerobus.Retryable(err) {
+			t.Errorf("%s(-1) is retryable, want non-retryable", w.name)
+		}
+		var sdkErr *zerobus.Error
+		if !errors.As(err, &sdkErr) || sdkErr.Retryable() {
+			t.Errorf("%s(-1) = %T, want non-retryable *zerobus.Error", w.name, err)
+		}
+	}
+}
+
+// CloseContext honors its context while flushing. It still tears the stream
+// down when the context ends first.
+func TestCloseContextHonorsCancellation(t *testing.T) {
+	tests := []struct {
+		name       string
+		ingest     bool
+		wantErrIs  error
+		wantClosed bool
+	}{
+		{name: "nothing queued", ingest: false, wantErrIs: nil, wantClosed: true},
+		{name: "unacknowledged record", ingest: true, wantErrIs: context.Canceled, wantClosed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := dialEcho(t, &echoServer{streamID: "stream-close-ctx", noAcks: true})
+			sdk := zerobus.NewWithConn(
+				conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+			t.Cleanup(func() { _ = sdk.Close() })
+			provider := zerobus.NewStaticHeadersProvider(
+				map[string]string{"authorization": "Bearer t"})
+
+			st, err := sdk.CreateStreamWithProvider(
+				context.Background(), "main.sales.orders", provider, zerobus.WithJSON())
+			if err != nil {
+				t.Fatalf("CreateStreamWithProvider: %v", err)
+			}
+			if tc.ingest {
+				if _, err := st.IngestJSONOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatalf("IngestJSONOffset: %v", err)
+				}
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			err = st.CloseContext(ctx)
+			if tc.wantErrIs == nil {
+				if err != nil {
+					t.Fatalf("CloseContext = %v, want nil", err)
+				}
+			} else if !errors.Is(err, tc.wantErrIs) {
+				t.Fatalf("CloseContext = %v, want %v", err, tc.wantErrIs)
+			}
+			if st.IsClosed() != tc.wantClosed {
+				t.Errorf("IsClosed = %v, want %v", st.IsClosed(), tc.wantClosed)
+			}
+		})
 	}
 }
 
@@ -1837,7 +1942,7 @@ func TestIngestContextCancelsBackpressure(t *testing.T) {
 		{
 			name: "batch",
 			ingest: func(st *zerobus.Stream, ctx context.Context) error {
-				_, err := st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":2}`)})
+				_, _, err := st.IngestJSONRecordsOffsetContext(ctx, [][]byte{[]byte(`{"id":2}`)})
 				return err
 			},
 		},
@@ -1997,7 +2102,7 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	if _, err := dynamic.IngestJSONOffset([]byte(singleRecord)); err != nil {
 		t.Fatalf("IngestJSONOffset() error = %v", err)
 	}
-	if _, err := dynamic.IngestJSONRecordsOffset([][]byte{
+	if _, _, err := dynamic.IngestJSONRecordsOffset([][]byte{
 		[]byte(`{"id":"2","payload":{"name":"second","tags":[],"attributes":{}}}`),
 		[]byte(`{"id":"3","payload":{"name":"third","tags":["30"],"attributes":{"b":9}}}`),
 	}); err != nil {

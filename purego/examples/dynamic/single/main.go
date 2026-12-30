@@ -40,7 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	now := exampleutil.NowMicros()
 	records := [][]byte{
@@ -49,14 +49,14 @@ func main() {
 		[]byte(exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now)),
 	}
 	for i, rec := range records {
-		offset, err := stream.IngestJSONOffset(rec)
+		offset, err := stream.IngestJSONOffsetContext(ctx, rec)
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
 		log.Printf("Record %d queued with offset ID: %d", i+1, offset)
 	}
 
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
 	log.Println("All records acknowledged.")

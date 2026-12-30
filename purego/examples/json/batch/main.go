@@ -45,6 +45,7 @@ func (o *ackObserver) OnError(offset int64, err error) {
 }
 
 func main() {
+	ctx := context.Background()
 	cfg := config.Load()
 
 	sdk, err := zerobus.New(cfg.ServerEndpoint, cfg.WorkspaceURL,
@@ -64,7 +65,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	now := exampleutil.NowMicros()
 
@@ -74,13 +75,16 @@ func main() {
 		[]byte(exampleutil.MakeOrderJSON(2, "Bob Johnson", "Mechanical Keyboard", 1, 89.99, "shipped", now)),
 		[]byte(exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now)),
 	}
-	batchOffset, err := stream.IngestRecordsOffset(batch)
+	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
 	}
+	if !ok {
+		log.Fatal("batch was not queued")
+	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
 
@@ -103,7 +107,7 @@ func main() {
 		log.Fatalf("callback offset %d != batch offset %d", got, batchOffset)
 	}
 
-	if err := stream.Close(); err != nil {
+	if err := stream.CloseContext(ctx); err != nil {
 		log.Fatalf("close: %v", err)
 	}
 	log.Printf("Stream closed. Callback observed %d acknowledgements (expected 1 for the batch).", obs.acked.Load())

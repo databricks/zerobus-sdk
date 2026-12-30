@@ -41,6 +41,7 @@ func makeOrder(id int, customer, product string, quantity int, price float64, st
 }
 
 func main() {
+	ctx := context.Background()
 	cfg := config.Load()
 
 	descriptor, err := config.MessageDescriptorBytes((&pb.Order{}).ProtoReflect().Descriptor())
@@ -60,7 +61,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	now := exampleutil.NowMicros()
 
@@ -79,24 +80,25 @@ func main() {
 		batch = append(batch, data)
 	}
 
-	batchOffset, err := stream.IngestRecordsOffset(batch)
+	batchOffset, ok, err := stream.IngestRecordsOffsetContext(ctx, batch)
 	if err != nil {
 		log.Fatalf("ingest batch: %v", err)
+	}
+	if !ok {
+		log.Fatal("batch was not queued")
 	}
 	log.Printf("Batch of %d records queued; batch offset ID: %d", len(batch), batchOffset)
 
 	// Waiting on the batch offset confirms the batch.
-	if batchOffset >= 0 {
-		if err := stream.WaitForOffset(batchOffset); err != nil {
-			log.Fatalf("wait for offset %d: %v", batchOffset, err)
-		}
-		log.Printf("Batch acknowledged at offset ID: %d", batchOffset)
+	if err := stream.WaitForOffsetContext(ctx, batchOffset); err != nil {
+		log.Fatalf("wait for offset %d: %v", batchOffset, err)
 	}
+	log.Printf("Batch acknowledged at offset ID: %d", batchOffset)
 
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
-	if err := stream.Close(); err != nil {
+	if err := stream.CloseContext(ctx); err != nil {
 		log.Fatalf("close: %v", err)
 	}
 	log.Println("Stream closed successfully.")

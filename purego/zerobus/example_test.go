@@ -10,6 +10,7 @@ import (
 // Ingest a batch of JSON records with the idiomatic loop-then-Flush pattern:
 // queue every record without waiting, then confirm durability once at the end.
 func ExampleStream_ingestThenFlush() {
+	ctx := context.Background()
 	sdk, err := zerobus.New(
 		serverEndpoint(),
 		workspaceURL(),
@@ -19,20 +20,20 @@ func ExampleStream_ingestThenFlush() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 		clientID(), clientSecret(), zerobus.WithJSON())
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	records := [][]byte{[]byte(`{"id":1}`), []byte(`{"id":2}`), []byte(`{"id":3}`)}
 	for _, rec := range records {
-		if _, err := stream.IngestRecordOffset(rec); err != nil { // queue only — do NOT wait here
+		if _, err := stream.IngestRecordOffsetContext(ctx, rec); err != nil { // queue only — do NOT wait here
 			log.Fatal(err)
 		}
 	}
-	if err := stream.Flush(); err != nil { // wait once for all pending acks
+	if err := stream.FlushContext(ctx); err != nil { // wait once for all pending acks
 		log.Fatal(err)
 	}
 }
@@ -40,6 +41,7 @@ func ExampleStream_ingestThenFlush() {
 // For a continuous stream, register an ack callback instead of blocking on
 // Flush, and flush periodically to bound in-flight memory.
 func ExampleStream_ackCallback() {
+	ctx := context.Background()
 	sdk, err := zerobus.New(
 		serverEndpoint(),
 		workspaceURL(),
@@ -49,7 +51,7 @@ func ExampleStream_ackCallback() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 		clientID(), clientSecret(),
 		zerobus.WithJSON(),
 		zerobus.WithAckCallback(logAckCallback{}),
@@ -57,14 +59,14 @@ func ExampleStream_ackCallback() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	for i := 0; ; i++ {
-		if _, err := stream.IngestRecordOffset([]byte(`{"event":"tick"}`)); err != nil {
+		if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"event":"tick"}`)); err != nil {
 			log.Fatal(err)
 		}
 		if i%10_000 == 0 {
-			if err := stream.Flush(); err != nil { // bound in-flight memory periodically
+			if err := stream.FlushContext(ctx); err != nil { // bound in-flight memory periodically
 				log.Fatal(err)
 			}
 		}
@@ -74,6 +76,7 @@ func ExampleStream_ackCallback() {
 // Ingest Protocol Buffer records: pass the serialized message descriptor to
 // WithProto and hand IngestRecordOffset the marshaled protobuf bytes.
 func ExampleStream_proto() {
+	ctx := context.Background()
 	sdk, err := zerobus.New(
 		serverEndpoint(),
 		workspaceURL(),
@@ -83,18 +86,18 @@ func ExampleStream_proto() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
 		clientID(), clientSecret(), zerobus.WithProto(descriptorProto()))
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	// protoBytes is a marshaled protobuf message matching the descriptor.
-	if _, err := stream.IngestRecordOffset(protoBytes()); err != nil {
+	if _, err := stream.IngestRecordOffsetContext(ctx, protoBytes()); err != nil {
 		log.Fatal(err)
 	}
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatal(err)
 	}
 }

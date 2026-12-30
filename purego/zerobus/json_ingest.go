@@ -50,36 +50,39 @@ func (s *Stream) IngestJSONOffsetContext(ctx context.Context, record []byte) (in
 
 // IngestJSONRecordsOffset queues JSON payloads as one batch.
 // Proto streams convert them to protobuf before ingestion.
-func (s *Stream) IngestJSONRecordsOffset(records [][]byte) (int64, error) {
+func (s *Stream) IngestJSONRecordsOffset(records [][]byte) (int64, bool, error) {
 	return s.IngestJSONRecordsOffsetContext(context.Background(), records)
 }
 
 // IngestJSONRecordsOffsetContext is IngestJSONRecordsOffset with caller context.
-func (s *Stream) IngestJSONRecordsOffsetContext(ctx context.Context, records [][]byte) (int64, error) {
+//
+// The bool and error follow IngestRecordsOffsetContext: an empty batch returns
+// (-1, false, nil), and a failed ingest returns (-1, false, err).
+func (s *Stream) IngestJSONRecordsOffsetContext(ctx context.Context, records [][]byte) (int64, bool, error) {
 	if s.recordType == zerobuspb.RecordType_JSON {
 		offset, err := s.core.IngestBatch(ctx, records)
-		return offset, wrapErr("IngestJSONRecordsOffset", err)
+		return batchOffsetResult("IngestJSONRecordsOffset", offset, err)
 	}
 	total, err := totalByteLength(records)
 	if err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
+		return -1, false, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
 	}
 	if err := s.validateJSONBatch(len(records), total); err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
+		return -1, false, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
 	}
 	if len(records) == 0 {
-		return -1, nil
+		return -1, false, nil
 	}
 	if err := s.acquireConversion(ctx); err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
+		return -1, false, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
 	}
 	defer s.releaseConversion()
 	batch, err := s.encodeJSONBatchContext(ctx, records)
 	if err != nil {
-		return -1, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
+		return -1, false, &Error{Op: "IngestJSONRecordsOffset", cause: err, retryable: false}
 	}
 	offset, err := s.core.IngestBatch(ctx, batch)
-	return offset, wrapErr("IngestJSONRecordsOffset", err)
+	return batchOffsetResult("IngestJSONRecordsOffset", offset, err)
 }
 
 func (s *Stream) encodeJSONRecord(record []byte) ([]byte, error) {

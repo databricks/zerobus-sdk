@@ -275,7 +275,7 @@ func (h *harnessService) IngestRecords(_ context.Context, req *pb.IngestRecordsR
 		payloads = req.GetRecordBytes()
 	}
 
-	offset, err := e.stream.IngestRecordsOffsetContext(sdkCtx(), payloads)
+	offset, _, err := e.stream.IngestRecordsOffsetContext(sdkCtx(), payloads)
 	if err != nil {
 		return &pb.IngestRecordsResponse{Error: sdkError(err)}, nil
 	}

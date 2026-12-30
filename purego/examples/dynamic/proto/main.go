@@ -74,7 +74,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	descriptor := stream.MessageDescriptor()
 	if descriptor == nil {
@@ -108,11 +108,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("build record %d: %v", i+1, err)
 		}
-		if _, err := stream.IngestRecordOffset(record); err != nil {
+		if _, err := stream.IngestRecordOffsetContext(ctx, record); err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
 	}
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
 	log.Printf("Ingested %d dynamic protobuf records.", len(orders))

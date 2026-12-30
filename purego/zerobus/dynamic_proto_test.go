@@ -195,7 +195,10 @@ func TestStreamRejectsJSONBatchBeforeConversion(t *testing.T) {
 		maxBatchRecords:         1,
 		maxBufferedPayloadBytes: 64,
 	}
-	if _, err := ds.IngestJSONRecordsOffset([][]byte{[]byte(`{}`), []byte(`{}`)}); !errors.Is(err, stream.ErrPayloadTooLarge) {
+	if off, ok, err := ds.IngestJSONRecordsOffset(nil); off != -1 || ok || err != nil {
+		t.Fatalf("empty JSON batch = (%d, %v, %v), want (-1, false, nil)", off, ok, err)
+	}
+	if _, _, err := ds.IngestJSONRecordsOffset([][]byte{[]byte(`{}`), []byte(`{}`)}); !errors.Is(err, stream.ErrPayloadTooLarge) {
 		t.Fatalf("batch count error = %v, want ErrPayloadTooLarge", err)
 	}
 	if _, err := ds.IngestJSONOffset(make([]byte, 65)); !errors.Is(err, stream.ErrPayloadTooLarge) {

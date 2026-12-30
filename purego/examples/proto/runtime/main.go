@@ -91,6 +91,7 @@ func makeOrder(
 }
 
 func main() {
+	ctx := context.Background()
 	cfg := config.Load()
 	descriptor, messageDescriptor, err := orderDescriptor()
 	if err != nil {
@@ -108,7 +109,7 @@ func main() {
 	defer sdk.Close()
 
 	stream, err := sdk.CreateStream(
-		context.Background(),
+		ctx,
 		cfg.TableName,
 		cfg.ClientID,
 		cfg.ClientSecret,
@@ -117,7 +118,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	now := exampleutil.NowMicros()
 	orders := []struct {
@@ -147,11 +148,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("marshal record %d: %v", i+1, err)
 		}
-		if _, err := stream.IngestRecordOffset(record); err != nil {
+		if _, err := stream.IngestRecordOffsetContext(ctx, record); err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
 	}
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
 	log.Printf("Ingested %d runtime protobuf records.", len(orders))

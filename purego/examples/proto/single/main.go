@@ -43,6 +43,7 @@ func makeOrder(id int, customer, product string, quantity int, price float64, st
 }
 
 func main() {
+	ctx := context.Background()
 	cfg := config.Load()
 
 	// Descriptor for the proto stream.
@@ -63,7 +64,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("create stream: %v", err)
 	}
-	defer stream.Close()
+	defer stream.CloseContext(ctx)
 
 	now := exampleutil.NowMicros()
 
@@ -78,7 +79,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("marshal record %d: %v", i+1, err)
 		}
-		offset, err := stream.IngestRecordOffset(data)
+		offset, err := stream.IngestRecordOffsetContext(ctx, data)
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
@@ -86,11 +87,11 @@ func main() {
 	}
 
 	// Flush once at the end.
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Fatalf("flush: %v", err)
 	}
 	log.Println("All records acknowledged.")
-	if err := stream.Close(); err != nil {
+	if err := stream.CloseContext(ctx); err != nil {
 		log.Fatalf("close: %v", err)
 	}
 	log.Println("Stream closed successfully.")

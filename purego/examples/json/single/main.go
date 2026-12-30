@@ -31,6 +31,7 @@ func openStream(sdk *zerobus.SDK, cfg config.Settings) (*zerobus.Stream, error) 
 }
 
 func main() {
+	ctx := context.Background()
 	cfg := config.Load()
 
 	// 1. Create SDK.
@@ -57,7 +58,7 @@ func main() {
 		exampleutil.MakeOrderJSON(3, "Carol Williams", "USB-C Hub", 3, 45.00, "delivered", now),
 	}
 	for i, rec := range records {
-		offset, err := stream.IngestRecordOffset([]byte(rec))
+		offset, err := stream.IngestRecordOffsetContext(ctx, []byte(rec))
 		if err != nil {
 			log.Fatalf("ingest record %d: %v", i+1, err)
 		}
@@ -67,7 +68,7 @@ func main() {
 	// 4. Flush once, then close. A flush timeout leaves the stream active, so
 	// GetUnackedRecords() fails and Close() would wait another FlushTimeout.
 	// Leave teardown to sdk.Close(), which terminates without a second flush wait.
-	if err := stream.Flush(); err != nil {
+	if err := stream.FlushContext(ctx); err != nil {
 		log.Printf("flush failed: %v", err)
 		unacked, unackedErr := stream.GetUnackedRecords()
 		if unackedErr != nil {
@@ -79,7 +80,7 @@ func main() {
 		recoverUnacked(sdk, cfg, stream, unacked)
 		return
 	}
-	if err := stream.Close(); err != nil {
+	if err := stream.CloseContext(ctx); err != nil {
 		log.Fatalf("close: %v", err)
 	}
 	log.Println("All records acknowledged. Stream closed successfully.")
@@ -87,19 +88,20 @@ func main() {
 
 // recoverUnacked re-ingests previously retrieved records on a new stream.
 func recoverUnacked(sdk *zerobus.SDK, cfg config.Settings, failed *zerobus.Stream, unacked [][]byte) {
-	defer failed.Close()
+	ctx := context.Background()
+	defer failed.CloseContext(ctx)
 	log.Printf("Recovering %d unacknowledged records on a fresh stream.", len(unacked))
 	retry, err := openStream(sdk, cfg)
 	if err != nil {
 		log.Fatalf("reopen stream: %v", err)
 	}
-	defer retry.Close()
+	defer retry.CloseContext(ctx)
 	for _, rec := range unacked {
-		if _, err := retry.IngestRecordOffset(rec); err != nil {
+		if _, err := retry.IngestRecordOffsetContext(ctx, rec); err != nil {
 			log.Fatalf("re-ingest: %v", err)
 		}
 	}
-	if err := retry.Flush(); err != nil {
+	if err := retry.FlushContext(ctx); err != nil {
 		log.Fatalf("re-flush: %v", err)
 	}
 	log.Println("Recovered records re-ingested and acknowledged.")

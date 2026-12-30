@@ -2,6 +2,7 @@ package zerobus
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
@@ -78,4 +79,14 @@ func Retryable(err error) bool {
 		return e.retryable
 	}
 	return stream.IsRetryable(err)
+}
+
+// negativeOffsetErr is the non-retryable error for an offset that no ingest
+// call can return. Offsets start at 0, so a negative value is a caller error.
+func negativeOffsetErr(op string, offset int64) error {
+	return &Error{
+		Op:        op,
+		cause:     fmt.Errorf("offset %d is negative; offsets start at 0", offset),
+		retryable: false,
+	}
 }

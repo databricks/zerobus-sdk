@@ -46,18 +46,24 @@ func (s *Stream) IngestRecordOffsetContext(ctx context.Context, record []byte) (
 	return off, wrapErr("IngestRecordOffset", err)
 }
 
-// IngestRecordsOffset queues records as one batch and returns its logical offset.
-// Empty batch returns -1 with nil error; failures return -1 with error.
-//
-// Prefer this in hot paths to reduce overhead.
-func (s *Stream) IngestRecordsOffset(records [][]byte) (int64, error) {
+// IngestRecordsOffset queues records as one batch. It is
+// IngestRecordsOffsetContext with a background context.
+func (s *Stream) IngestRecordsOffset(records [][]byte) (int64, bool, error) {
 	return s.IngestRecordsOffsetContext(context.Background(), records)
 }
 
-// IngestRecordsOffsetContext is IngestRecordsOffset with caller context.
-func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, records [][]byte) (int64, error) {
+// IngestRecordsOffsetContext queues records as one batch and returns its
+// logical offset. The batch occupies one offset, and the server acknowledges
+// it as a unit.
+//
+// The bool reports whether a batch was queued. An empty batch returns
+// (-1, false, nil). A failed ingest returns (-1, false, err). Otherwise the
+// result is (offset, true, nil).
+//
+// Prefer this in hot paths to reduce overhead.
+func (s *Stream) IngestRecordsOffsetContext(ctx context.Context, records [][]byte) (int64, bool, error) {
 	off, err := s.core.IngestBatch(ctx, records)
-	return off, wrapErr("IngestRecordsOffset", err)
+	return batchOffsetResult("IngestRecordsOffset", off, err)
 }
 
 // Flush waits until all queued records are acknowledged or the stream fails.
@@ -70,14 +76,22 @@ func (s *Stream) FlushContext(ctx context.Context) error {
 	return wrapErr("Flush", s.core.Flush(ctx))
 }
 
-// WaitForOffset waits until offset is acknowledged or the stream fails.
-// Prefer Flush for bulk durability checks.
+// WaitForOffset waits until offset is acknowledged or the stream fails. It is
+// WaitForOffsetContext with a background context.
 func (s *Stream) WaitForOffset(offset int64) error {
-	return wrapErr("WaitForOffset", s.core.WaitForOffset(context.Background(), offset))
+	return s.WaitForOffsetContext(context.Background(), offset)
 }
 
-// WaitForOffsetContext is WaitForOffset with caller context.
+// WaitForOffsetContext waits until offset is acknowledged or the stream fails.
+// Prefer FlushContext for bulk durability checks.
+//
+// A negative offset returns a non-retryable error at once. An empty batch
+// returns no offset (see IngestRecordsOffsetContext), so there is nothing to
+// wait for.
 func (s *Stream) WaitForOffsetContext(ctx context.Context, offset int64) error {
+	if offset < 0 {
+		return negativeOffsetErr("WaitForOffset", offset)
+	}
 	return wrapErr("WaitForOffset", s.core.WaitForOffset(ctx, offset))
 }
 
@@ -97,9 +111,18 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 }
 
 // Close flushes queued records, tears down the stream, and releases resources.
-// It is idempotent.
+// It is CloseContext with a background context and is idempotent.
 func (s *Stream) Close() error {
-	err := errors.Join(s.core.Close(), s.closeStreamConn())
+	return s.CloseContext(context.Background())
+}
+
+// CloseContext is Close with caller context. ctx bounds the final flush wait,
+// which otherwise lasts up to the flush timeout. If ctx ends first, the stream
+// is still torn down and the context error is returned; records that were not
+// acknowledged remain available from GetUnackedRecords. Like Close, it is
+// idempotent, and later calls return the same result.
+func (s *Stream) CloseContext(ctx context.Context) error {
+	err := errors.Join(s.core.CloseContext(ctx), s.closeStreamConn())
 	if s.sdk != nil {
 		s.sdk.forget(s)
 	}
@@ -134,4 +157,14 @@ func (s *Stream) ID() string {
 // ServerID returns the server-assigned identifier for the latest connection.
 func (s *Stream) ServerID() string {
 	return s.core.ServerID()
+}
+
+// batchOffsetResult maps a core batch result to the public (offset, ok, err)
+// shape. The core returns -1 for an empty batch and -1 with an error for a
+// failed one. Offsets start at 0, so offset >= 0 means a batch was queued.
+func batchOffsetResult(op string, offset int64, err error) (int64, bool, error) {
+	if err != nil {
+		return -1, false, wrapErr(op, err)
+	}
+	return offset, offset >= 0, nil
 }
