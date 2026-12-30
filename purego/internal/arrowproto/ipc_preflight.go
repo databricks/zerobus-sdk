@@ -66,13 +66,15 @@ type ipcExpansion struct {
 func (e *ipcExpansion) add(other ipcExpansion) error {
 	var err error
 	if e.extraBytes, err = addInt64Saturating(e.extraBytes, other.extraBytes); err != nil {
-		return err
+		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
 	if e.decodedBodyBytes, err = addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
-		return err
+		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
-	e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries)
-	return err
+	if e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries); err != nil {
+		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	}
+	return nil
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
@@ -326,12 +328,15 @@ func ipcTableField(
 	objectLength := uint64(binary.LittleEndian.Uint16(
 		table.Bytes[vtableStart+2 : vtableStart+4],
 	))
-	if vtableLength < 4 || vtableLength > dataLength-vtableStart ||
+	if vtableLength < 4 || vtableLength%2 != 0 || vtableLength > dataLength-vtableStart ||
 		objectLength < 4 || objectLength > dataLength-tablePosition {
 		return 0, false, fmt.Errorf("arrow protocol: invalid IPC table bounds")
 	}
-	if vtableOffset > vtableLength || vtableLength-vtableOffset < 2 {
+	if vtableOffset >= vtableLength {
 		return 0, false, nil
+	}
+	if vtableLength-vtableOffset < 2 {
+		return 0, false, fmt.Errorf("arrow protocol: invalid IPC table bounds")
 	}
 	fieldOffset := uint64(binary.LittleEndian.Uint16(
 		table.Bytes[vtableStart+vtableOffset : vtableStart+vtableOffset+2],
