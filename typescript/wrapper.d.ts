@@ -252,8 +252,8 @@ export declare class ZerobusSdk extends SdkBase {
    * ```
    *
    * Rejects before anything is built for an empty table name, an auth object that does not
-   * set exactly one variant, an empty `clientId`, `clientSecret` or token, an option out of
-   * range (the message names the option), or a headers callback that throws or does not
+   * set exactly one variant, an empty or non-string `clientId`, `clientSecret` or token, an
+   * option out of range (the message names the option), or a headers callback that throws or does not
    * return `[name, value]` string pairs with the two required headers. Creation sends
    * nothing, so wrong credentials reject the first ingest call, not this one.
    *

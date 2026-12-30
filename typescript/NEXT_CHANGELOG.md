@@ -72,14 +72,22 @@
 - Behavior change (no API change): a non-string `auth.oauth.clientId` or `auth.oauth.clientSecret`
   passed to `createUnaryClient` now fails with code `StringExpected` and
   `auth.oauth.clientId must be a string` or `auth.oauth.clientSecret must be a string`. Before, it
-  failed with `GenericFailure` and `<name> must be a non-empty string`. An empty string keeps
-  that error. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
+  failed with `GenericFailure` and `<name> must be a non-empty string`. A non-string
+  `auth.personalAccessToken` keeps code `StringExpected`, and its message is now
+  `auth.personalAccessToken must be a string` instead of
+  `auth.personalAccessToken must be a non-empty string`. An empty string keeps
+  the old error. ([#1391](https://github.com/databricks/zerobus-sdk/issues/1391))
 
-  Migration: check for code `StringExpected` instead of the old `GenericFailure` text.
+  Migration: a caller that matched `must be a non-empty string` or `GenericFailure` for a
+  non-string credential should check for code `StringExpected`. An empty credential still
+  fails as before, so keep that check.
 
 - Stream ingest calls now ingest JSON records with a non-function `constructor` field or a null
   prototype as JSON. Before, the ingest calls rejected such a record with
   `Expect value to be Function`. ([#1393](https://github.com/databricks/zerobus-sdk/issues/1393))
+  A record whose class has a static `encode` that is not a function is also sent as JSON, on a
+  stream and on `UnaryClient`. Before, a stream rejected it with `Expect value to be Function`
+  and `UnaryClient` rejected it as a protobuf message.
 
 ### Documentation
 
@@ -107,6 +115,7 @@
 ### API Changes
 
 - `ZerobusSdkOptions` gains `producerId`.
+- `ZerobusSdkError` declares the optional `code` property, for example `StringExpected` or `GenericFailure`.
 - `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions` gain an optional
   `createRetries?: number` field. Values outside the integer range 0–4294967295
   cause stream creation to reject with an invalid-argument error.

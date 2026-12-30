@@ -2083,7 +2083,7 @@ describe('Unary client', () => {
                     newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
                 );
                 assert.strictEqual(err.code, 'StringExpected');
-                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+                assert.match(err.message, /^auth\.personalAccessToken must be a string$/);
                 assert.ok(!err.message.includes(secret), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
             });
@@ -2411,6 +2411,19 @@ describe('Unary client', () => {
         it('ingestRecord accepts an object with a non-function constructor field', async () => {
             // "constructor" is a plain data field here, not the protobuf marker.
             const err = await rejectionOf(() => client.ingestRecord({ constructor: 'event', id: 1 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts an object whose class has a non-function encode', async () => {
+            // `encode` is a plain static field here, so this is not a protobuf message.
+            class Row {
+                static encode = 'utf8';
+                id = 1;
+            }
+            const err = await rejectionOf(() => client.ingestRecord(new Row()));
             assert.doesNotMatch(err.message, /accepts only JSON records/);
             assert.doesNotMatch(err.message, /type mismatch/);
             assert.doesNotMatch(err.message, /not a single JSON object/);

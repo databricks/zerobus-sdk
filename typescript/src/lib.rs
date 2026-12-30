@@ -329,7 +329,7 @@ mod create_retries_tests {
 }
 
 /// Returns the protobuf message class of a record object: its `constructor`, when
-/// that is a function with `.encode()`. A `constructor` that is a data field (any
+/// that is a function whose `encode` property is a function. A `constructor` that is a data field (any
 /// other value) or missing (a null-prototype object) means a plain object, which
 /// both record converters send as JSON.
 fn protobuf_constructor(obj: &JsObject) -> Result<Option<JsObject>> {
@@ -338,9 +338,11 @@ fn protobuf_constructor(obj: &JsObject) -> Result<Option<JsObject>> {
         return Ok(None);
     }
     let constructor_obj = JsObject::from_unknown(constructor)?;
-    Ok(constructor_obj
-        .has_named_property("encode")?
-        .then_some(constructor_obj))
+    if !constructor_obj.has_named_property("encode")? {
+        return Ok(None);
+    }
+    let encode: JsUnknown = constructor_obj.get_named_property("encode")?;
+    Ok((encode.get_type()? == ValueType::Function).then_some(constructor_obj))
 }
 
 /// Calls the global `JSON.stringify` on `value` and returns its result.
@@ -1164,13 +1166,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
         // built; checking it here too keeps the rejection before any async work and
         // names the TS property. Like the core, only this check trims: the token is
         // sent as given.
-        // A non-string token gets the same property-specific text as an empty one.
-        let token = secret_string_from_js(token, "token").map_err(|e| {
-            Error::new(
-                e.status,
-                "auth.personalAccessToken must be a non-empty string".to_string(),
-            )
-        })?;
+        let token = secret_string_from_js(token, "auth.personalAccessToken")?;
         if token.trim().is_empty() {
             return Err(Error::from_reason(
                 "auth.personalAccessToken must be a non-empty string",

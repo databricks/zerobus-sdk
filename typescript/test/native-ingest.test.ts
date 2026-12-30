@@ -227,19 +227,27 @@ describe('Native ingest errors', () => {
         }
     });
 
-    it('ingests JSON records with a constructor field, a null prototype and multibyte text', { timeout: 15_000 }, async () => {
+    it('ingests JSON records with a constructor field, a null prototype, a non-function encode and multibyte text', { timeout: 15_000 }, async () => {
         assert.strictEqual(typeof require('../index').testingBuild, 'function', 'native ingest tests require a testing build');
         const mock = await startAckingMock();
         const constructorRecord = { id: 1, constructor: 'x' };
         const nullPrototypeRecord = Object.assign(Object.create(null) as Record<string, unknown>, { id: 2 });
         const rawJson = ' { "text": "雪😀" } ';
         const textRecord = { text: '雪😀' };
+        // A class whose `encode` is not a function is not a protobuf message class.
+        class EncodeFieldRow {
+            static encode = 'utf8';
+            id = 3;
+        }
+        const encodeFieldRecord = new EncodeFieldRow();
         const expected: Ingest[] = [
             { offset: 0, kind: 'json', records: [Buffer.from(JSON.stringify(constructorRecord))], batch: false },
             { offset: 1, kind: 'json', records: [Buffer.from(JSON.stringify(nullPrototypeRecord))], batch: false },
             { offset: 2, kind: 'json', records: [Buffer.from(rawJson)], batch: false },
             { offset: 3, kind: 'json', records: [Buffer.from(JSON.stringify(textRecord))], batch: false },
             { offset: 4, kind: 'json', records: [Buffer.from(JSON.stringify(constructorRecord)), Buffer.from(JSON.stringify(nullPrototypeRecord))], batch: true },
+            { offset: 5, kind: 'json', records: [Buffer.from(JSON.stringify(encodeFieldRecord))], batch: false },
+            { offset: 6, kind: 'json', records: [Buffer.from(JSON.stringify(encodeFieldRecord)), Buffer.from(JSON.stringify(constructorRecord))], batch: true },
         ];
         try {
             for (const Sdk of [ZerobusSdk, WrappedZerobusSdk]) {
@@ -255,8 +263,10 @@ describe('Native ingest errors', () => {
                         await stream.ingestRecordOffset(rawJson),
                         await stream.ingestRecordOffset(textRecord),
                         await stream.ingestRecordsOffset([constructorRecord, nullPrototypeRecord]),
+                        await stream.ingestRecordOffset(encodeFieldRecord),
+                        await stream.ingestRecordsOffset([encodeFieldRecord, constructorRecord]),
                     ];
-                    assert.deepStrictEqual(offsets, [0n, 1n, 2n, 3n, 4n]);
+                    assert.deepStrictEqual(offsets, [0n, 1n, 2n, 3n, 4n, 5n, 6n]);
                     await stream.flush();
                 } finally {
                     await stream.close();
