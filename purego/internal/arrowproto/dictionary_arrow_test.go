@@ -563,9 +563,9 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 					"large string": arrow.BinaryTypes.LargeString, "large binary": arrow.BinaryTypes.LargeBinary,
 				}
 				b := array.NewBinaryBuilder(mem, types[name])
-				b.Append([]byte(strings.Repeat("x", 120)))
-				b.AppendNull()
 				b.Append([]byte("short"))
+				b.AppendNull()
+				b.Append([]byte(strings.Repeat("x", 120)))
 				values = b.NewArray()
 				b.Release()
 			}
@@ -624,18 +624,26 @@ func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
 			if estimate < payload.RetainedSize() {
 				t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
 			}
-			input := serializeRecords(t, schema, batch)
-			expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
-			if err != nil {
-				t.Fatal(err)
+			codecs := []struct {
+				name string
+				opts []ipc.Option
+			}{{"none", nil}, {"lz4", []ipc.Option{ipc.WithLZ4()}}, {"zstd", []ipc.Option{ipc.WithZstd()}}}
+			for _, codec := range codecs {
+				t.Run(codec.name, func(t *testing.T) {
+					input := serializeRecordsWithOptions(t, schema, codec.opts, batch)
+					expansion, err := preflightIPCExpansion(input, p.inputSchema, p.maxBodyBytes)
+					if err != nil {
+						t.Fatal(err)
+					}
+					bound := saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
+					bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
+					bound = saturatingSum(bound, expansion.dictionaryOverhead)
+					if bound < actual {
+						t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
+					}
+					estimateAndEncodeDictionary(t, p, batch, input)
+				})
 			}
-			bound = saturatingProduct(expansion.rows, expansion.dictionaryPerRow)
-			bound = saturatingSum(bound, saturatingProduct(bitmapBytes(expansion.rows), expansion.dictionaryBitmaps))
-			bound = saturatingSum(bound, expansion.dictionaryOverhead)
-			if bound < actual {
-				t.Fatalf("IPC dictionary bound %d, hydrated buffers %d", bound, actual)
-			}
-			estimateAndEncodeDictionary(t, p, batch, input)
 		})
 	}
 }
@@ -704,7 +712,7 @@ func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
 
 func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 	const rows, distinct = 1_000_000, 100
-	for _, name := range []string{"int64", "string"} {
+	for _, name := range []string{"int64", "string", "large string"} {
 		t.Run(name, func(t *testing.T) {
 			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 			defer mem.AssertSize(t, 0)
@@ -717,9 +725,13 @@ func TestDictionaryIPCAdmissionCommonShapes(t *testing.T) {
 				values = b.NewArray()
 				b.Release()
 			} else {
-				b := array.NewStringBuilder(mem)
+				typ := arrow.BinaryTypes.String
+				if name == "large string" {
+					typ = arrow.BinaryTypes.LargeString
+				}
+				b := array.NewBinaryBuilder(mem, typ)
 				for i := range distinct {
-					b.Append(fmt.Sprintf("%08d", i))
+					b.Append([]byte(fmt.Sprintf("%08d", i)))
 				}
 				values = b.NewArray()
 				b.Release()
