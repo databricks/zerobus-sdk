@@ -22,7 +22,7 @@ import (
 //	    }
 //	}
 type Error struct {
-	// Op is the SDK operation that failed (e.g. "CreateStream", "Flush",
+	// Op is the SDK operation that failed (e.g. "CreateStreamWithAuth", "Flush",
 	// "IngestRecords").
 	Op string
 	// cause is the underlying error.

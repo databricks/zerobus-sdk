@@ -4,6 +4,7 @@ package zerobus_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -185,6 +186,77 @@ func TestCreateRetriesPersonalAccessTokenTransientFailure(t *testing.T) {
 				t.Fatalf("open attempts = %d, want 3", got)
 			}
 		})
+	}
+}
+
+func TestAuthPersonalAccessTokenRejectionIsNotRetried(t *testing.T) {
+	testCreateStreamAuthRejection(t, 1, testPAT,
+		func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithAuth(ctx, "main.sales.orders", zerobus.PersonalAccessToken(testPAT), opts...)
+		})
+}
+
+func TestPersonalAccessTokenAuthRedactsToken(t *testing.T) {
+	a := zerobus.PersonalAccessToken(testPAT)
+	values := []any{a, struct{ auth zerobus.Auth }{a}, struct{ Auth zerobus.Auth }{a}}
+	for _, value := range values {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%w", "%p"} {
+			if got := fmt.Sprintf(verb, value); strings.Contains(got, testPAT) || strings.Contains(strings.ToLower(got), hex.EncodeToString([]byte(testPAT))) {
+				t.Errorf("fmt.Sprintf(%q, auth) leaks token: %s", verb, got)
+			}
+		}
+	}
+}
+
+func TestAuthPersonalAccessToken(t *testing.T) {
+	srv := &echoServer{streamID: "stream-pat-auth", authorizations: make(chan []string, 1)}
+	sdk := zerobus.NewWithConn(dialEcho(t, srv), "https://zerobus", "")
+	defer sdk.Close()
+	st, err := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", zerobus.PersonalAccessToken(testPAT), zerobus.WithJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got := <-srv.authorizations; len(got) != 1 || got[0] != "Bearer "+testPAT {
+		t.Fatalf("authorization = %q, want bearer token", got)
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	usrv := &unaryServer{}
+	usdk, _ := newUnarySDK(t, usrv)
+	client, err := usdk.NewUnaryClientWithAuth("main.sales.orders", zerobus.PersonalAccessToken(testPAT), zerobus.WithUnaryJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IngestRecords(ctxT(t), recs(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if calls := usrv.recordedCalls(); len(calls) != 1 || calls[0].auth != "Bearer "+testPAT {
+		t.Fatalf("calls = %+v, want bearer token", calls)
+	}
+
+	for _, tc := range []struct{ token, cause string }{
+		{"", "auth: personal access token must not be empty"},
+		{"invalid\ntoken", "auth: personal access token contains control or non-ASCII characters (check for embedded newlines or curly quotes)"},
+	} {
+		_, streamErr := sdk.CreateStreamWithAuth(ctxT(t), "main.sales.orders", zerobus.PersonalAccessToken(tc.token), zerobus.WithJSON())
+		_, unaryErr := usdk.NewUnaryClientWithAuth("main.sales.orders", zerobus.PersonalAccessToken(tc.token), zerobus.WithUnaryJSON())
+		_, legacyErr := sdk.CreateStreamWithPersonalAccessToken(ctxT(t), "main.sales.orders", tc.token, zerobus.WithJSON())
+		for _, result := range []struct {
+			op  string
+			err error
+		}{{"CreateStreamWithAuth", streamErr}, {"NewUnaryClientWithAuth", unaryErr}, {"CreateStreamWithPersonalAccessToken", legacyErr}} {
+			want := "zerobus: " + result.op + ": " + tc.cause
+			var zerr *zerobus.Error
+			if result.err == nil || result.err.Error() != want || !errors.As(result.err, &zerr) || zerobus.Retryable(result.err) {
+				t.Errorf("invalid PAT: got %v, want non-retryable *Error %q", result.err, want)
+			}
+		}
 	}
 }
 

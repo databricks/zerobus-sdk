@@ -39,7 +39,7 @@ func main() {
 
 	// Create the client once and reuse it for every call to this table. This
 	// sends nothing; the connection opens on the first call.
-	client, err := sdk.NewUnaryClient(cfg.TableName, cfg.ClientID, cfg.ClientSecret,
+	client, err := sdk.NewUnaryClientWithAuth(cfg.TableName, zerobus.OAuth(cfg.ClientID, cfg.ClientSecret),
 		zerobus.WithUnaryJSON())
 	if err != nil {
 		log.Fatalf("create unary client: %v", err)

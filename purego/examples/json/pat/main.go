@@ -47,10 +47,10 @@ func main() {
 	}
 	defer sdk.Close()
 
-	// 2. Open a JSON stream authenticated with the PAT. WithWaitForReady
-	// surfaces a rejected token here instead of on Flush.
-	stream, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
-		cfg.TableName, cfg.Token, zerobus.WithJSON(), zerobus.WithWaitForReady())
+	// 2. Open a JSON stream authenticated with the PAT.
+	// A rejected token is returned here instead of on Flush.
+	stream, err := sdk.CreateStreamWithAuth(context.Background(),
+		cfg.TableName, zerobus.PersonalAccessToken(cfg.Token), zerobus.WithJSON())
 	if err != nil {
 		// A rejected token is not retryable: replace the token before trying again.
 		log.Fatalf("create stream (retryable=%t): %v", zerobus.Retryable(err), err)

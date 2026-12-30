@@ -19,8 +19,39 @@ func ExampleStream_ingestThenFlush() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(), zerobus.WithJSON())
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithJSON())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stream.Close()
+
+	records := [][]byte{[]byte(`{"id":1}`), []byte(`{"id":2}`), []byte(`{"id":3}`)}
+	for _, rec := range records {
+		if _, err := stream.IngestRecordOffset(rec); err != nil { // queue only — do NOT wait here
+			log.Fatal(err)
+		}
+	}
+	if err := stream.Flush(); err != nil { // wait once for all pending acks
+		log.Fatal(err)
+	}
+}
+
+// Open the stream in the background with WithAsyncOpen. CreateStreamWithAuth
+// returns after argument validation; an open failure surfaces on a later call,
+// such as Flush.
+func ExampleSDK_CreateStreamWithAuth_asyncOpen() {
+	sdk, err := zerobus.New(
+		serverEndpoint(),
+		workspaceURL(),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer sdk.Close()
+
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithJSON(), zerobus.WithAsyncOpen())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -49,8 +80,8 @@ func ExampleStream_ackCallback() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(),
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()),
 		zerobus.WithJSON(),
 		zerobus.WithAckCallback(logAckCallback{}),
 	)
@@ -83,8 +114,8 @@ func ExampleStream_proto() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(context.Background(), "catalog.schema.table",
-		clientID(), clientSecret(), zerobus.WithProto(descriptorProto()))
+	stream, err := sdk.CreateStreamWithAuth(context.Background(), "catalog.schema.table",
+		zerobus.OAuth(clientID(), clientSecret()), zerobus.WithProto(descriptorProto()))
 	if err != nil {
 		log.Fatal(err)
 	}

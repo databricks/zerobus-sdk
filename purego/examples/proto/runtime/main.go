@@ -107,11 +107,10 @@ func main() {
 	}
 	defer sdk.Close()
 
-	stream, err := sdk.CreateStream(
+	stream, err := sdk.CreateStreamWithAuth(
 		context.Background(),
 		cfg.TableName,
-		cfg.ClientID,
-		cfg.ClientSecret,
+		zerobus.OAuth(cfg.ClientID, cfg.ClientSecret),
 		zerobus.WithProto(descriptor),
 	)
 	if err != nil {

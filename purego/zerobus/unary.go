@@ -32,7 +32,7 @@ import (
 // continuous ingestion, use a Stream and the ingest-then-Flush pattern, which
 // keeps many records in flight instead of waiting on each batch.
 //
-// Create one with SDK.NewUnaryClient or SDK.NewUnaryClientWithProvider. All
+// Create one with SDK.NewUnaryClientWithAuth. All
 // unary clients of one SDK share one connection, separate from stream
 // connections. A UnaryClient is safe for concurrent use; concurrent calls run in
 // parallel. It has no Close: the SDK owns the connection and SDK.Close releases
@@ -51,8 +51,8 @@ type UnaryClient struct {
 // without a breaking change.
 type UnaryIngestResult struct{}
 
-// UnaryOption configures a client created with NewUnaryClient or
-// NewUnaryClientWithProvider.
+// UnaryOption configures a client created with NewUnaryClientWithAuth or one
+// of the deprecated unary constructors.
 type UnaryOption func(*unaryConfig)
 
 type unaryConfig struct {
@@ -136,42 +136,39 @@ func sanitizeUnaryConfig(c unaryConfig) unaryConfig {
 	return c
 }
 
-// NewUnaryClient creates an OAuth-authenticated unary client for tableName. It
-// sends nothing; the connection opens on the first call.
+// NewUnaryClientWithAuth creates a unary client for tableName. It sends
+// nothing; the connection opens on the first call.
 //
 // It returns a non-retryable *Error if the SDK is closed, tableName is not
-// catalog.schema.table, WithUnaryJSON is not passed, the OAuth provider
-// cannot be created, or the connection cannot be set up.
-func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
-	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
-	if s.httpClient != nil {
-		authOpts = append(authOpts, auth.WithHTTPClient(s.httpClient))
-	}
-	provider, err := auth.NewOAuthHeadersProvider(
-		clientID, clientSecret, s.zerobusEndpoint, s.ucEndpoint,
-		authOpts...,
-	)
+// catalog.schema.table, WithUnaryJSON is not passed, auth is invalid, or the
+// connection cannot be set up.
+func (s *SDK) NewUnaryClientWithAuth(tableName string, auth Auth, opts ...UnaryOption) (*UnaryClient, error) {
+	return s.newUnaryClientWithAuth("NewUnaryClientWithAuth", tableName, auth, opts)
+}
+
+func (s *SDK) newUnaryClientWithAuth(op, tableName string, auth Auth, opts []UnaryOption) (*UnaryClient, error) {
+	provider, err := s.resolveAuth(op, auth)
 	if err != nil {
-		return nil, &Error{Op: "NewUnaryClient", cause: err, retryable: false}
+		return nil, err
 	}
-	return s.newUnaryClient("NewUnaryClient", tableName, provider, opts)
+	return s.newUnaryClient(op, tableName, provider, opts)
+}
+
+// NewUnaryClient creates an OAuth-authenticated unary client for tableName.
+//
+// Deprecated: use NewUnaryClientWithAuth with OAuth(clientID, clientSecret).
+// NewUnaryClient will be removed before v1.0.0.
+func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
+	return s.newUnaryClientWithAuth("NewUnaryClient", tableName, OAuth(clientID, clientSecret), opts)
 }
 
 // NewUnaryClientWithProvider creates a unary client with a custom
 // HeadersProvider.
 //
-// It returns a non-retryable *Error if the SDK is closed, tableName is not
-// catalog.schema.table, WithUnaryJSON is not passed, provider is nil, or the
-// connection cannot be set up.
+// Deprecated: use NewUnaryClientWithAuth with Headers(provider).
+// NewUnaryClientWithProvider will be removed before v1.0.0.
 func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvider, opts ...UnaryOption) (*UnaryClient, error) {
-	if provider == nil {
-		return nil, &Error{
-			Op:        "NewUnaryClientWithProvider",
-			cause:     fmt.Errorf("headers provider is required"),
-			retryable: false,
-		}
-	}
-	return s.newUnaryClient("NewUnaryClientWithProvider", tableName, provider, opts)
+	return s.newUnaryClientWithAuth("NewUnaryClientWithProvider", tableName, Headers(provider), opts)
 }
 
 // resolveUnaryConfig applies opts to the defaults, then replaces invalid values

@@ -1,5 +1,6 @@
 // Package zerobus is a pure-Go client for Zerobus ingestion. Create an SDK with
-// New, then a stream with CreateStream or a unary client with NewUnaryClient.
+// New, then a stream with CreateStreamWithAuth or a unary client with
+// NewUnaryClientWithAuth.
 package zerobus
 
 import (
@@ -37,8 +38,8 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 
 // HeadersProvider supplies the gRPC authentication metadata for a stream or a
 // unary call. Implement it to plug in custom authentication with
-// CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
-// path (CreateStream, NewUnaryClient) provides one for you.
+// Headers with CreateStreamWithAuth or NewUnaryClientWithAuth; OAuth provides
+// one for you.
 // A user-agent value returned by a HeadersProvider is not sent.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
@@ -57,8 +58,7 @@ type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
 // headers on every call. It is intended for tests or externally managed
-// credentials; pair it with CreateStreamWithProvider or
-// NewUnaryClientWithProvider.
+// credentials; pass it to Headers.
 func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
@@ -101,12 +101,22 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		fetchTimeout = defaultDynamicSchemaFetchTimeout
 	}
 	closeCtx, signalClose := context.WithCancel(context.Background())
+	var cacheOpts []auth.CacheOption
+	if cfg.tokenCacheEnabledSet {
+		cacheOpts = append(cacheOpts, auth.CacheEnabled(cfg.tokenCacheEnabled))
+	}
+	if cfg.tokenRefreshBufferSet {
+		cacheOpts = append(cacheOpts, auth.CacheRefreshBuffer(cfg.tokenRefreshBuffer))
+	}
+	if cfg.tokenCacheClock != nil {
+		cacheOpts = append(cacheOpts, auth.CacheClock(cfg.tokenCacheClock))
+	}
 	return &SDK{
 		zerobusEndpoint:           strings.TrimSpace(zerobusEndpoint),
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
 		conn:                      conn,
 		connectionPerStream:       cfg.connectionPerStream,
-		tokenCache:                auth.NewSharedTokenCache(),
+		tokenCache:                auth.NewSharedTokenCache(cacheOpts...),
 		httpClient:                cfg.httpClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
 		streams:                   make(map[*Stream]struct{}),
@@ -119,9 +129,9 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// Streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
-// tag) do not use it, so it may be empty when only PAT streams are created;
-// CreateStream and FetchProtoDescriptorFromUC still need it. See the
+// PersonalAccessToken authentication (zerobus_pat build tag) does not use it,
+// so it may be empty when only PAT streams or unary clients are created;
+// OAuth and FetchProtoDescriptorFromUC still need it. See the
 // [connection URL table] for cloud-specific formats.
 //
 // TLS uses host root CAs unless overridden by WithTLSConfig.
@@ -140,6 +150,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 
 	target, err := grpcTarget(zerobusEndpoint)
 	if err != nil {
+		return nil, &Error{Op: "New", cause: err, retryable: false}
+	}
+	if err := validateTokenRefreshBuffer(cfg); err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
 
@@ -180,11 +193,11 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 }
 
 // Close terminates open streams and releases their connections, including the
-// one shared by unary clients.
-// It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
-// with a non-empty batch fail, and an IngestRecords call in flight returns
-// without a retry. Close does not wait for such a call, so its headers
-// provider can still run briefly after Close returns.
+// one shared by unary clients. It is idempotent. After Close,
+// CreateStreamWithAuth, NewUnaryClientWithAuth and IngestRecords with a
+// non-empty batch fail, and an IngestRecords call in flight returns without a
+// retry. Close does not wait for such a call, so its headers provider can still
+// run briefly after Close returns.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -225,43 +238,51 @@ func (s *SDK) Close() error {
 	return wrapErr("Close", errors.Join(errs...))
 }
 
+// CreateStreamWithAuth opens an ingestion stream for tableName. By default it
+// waits for the first open to succeed or fail, bounded by ctx. After success,
+// cancellation of ctx does not close the stream. Use WithAsyncOpen to return
+// before the first open completes. Invalid auth returns a non-retryable *Error.
+//
+// Without a ctx deadline, the default retry budget permits five 15-second open
+// attempts and four backoffs of less than 4 seconds each: less than 91 seconds
+// in total, excluding scheduling and cleanup. A credential-refresh retry uses
+// the same budget. A server RetryInfo delay can make the wait longer; set a ctx
+// deadline to bound it. Custom headers providers must respect their context.
+func (s *SDK) CreateStreamWithAuth(ctx context.Context, tableName string, auth Auth, opts ...StreamOption) (*Stream, error) {
+	return s.createStreamWithAuth(ctx, "CreateStreamWithAuth", tableName, auth, opts...)
+}
+
+func (s *SDK) createStreamWithAuth(ctx context.Context, op, tableName string, auth Auth, opts ...StreamOption) (*Stream, error) {
+	provider, err := s.resolveAuth(op, auth)
+	if err != nil {
+		return nil, err
+	}
+	return s.createStream(ctx, op, tableName, provider, opts...)
+}
+
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
-// By default it returns quickly and first-open runs in the background.
-// Use WithWaitForReady to block until first-open succeeds or fails.
+//
+// Deprecated: use CreateStreamWithAuth with OAuth(clientID, clientSecret).
+// CreateStream will be removed before v1.0.0.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
 	opts ...StreamOption,
 ) (*Stream, error) {
-	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
-	if s.httpClient != nil {
-		authOpts = append(authOpts, auth.WithHTTPClient(s.httpClient))
-	}
-	provider, err := auth.NewOAuthHeadersProvider(
-		clientID, clientSecret, s.zerobusEndpoint, s.ucEndpoint,
-		authOpts...,
-	)
-	if err != nil {
-		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
-	}
-	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
+	return s.createStreamWithAuth(ctx, "CreateStream", tableName, OAuth(clientID, clientSecret), opts...)
 }
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
+//
+// Deprecated: use CreateStreamWithAuth with Headers(provider).
+// CreateStreamWithProvider will be removed before v1.0.0.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,
 	provider HeadersProvider,
 	opts ...StreamOption,
 ) (*Stream, error) {
-	if provider == nil {
-		return nil, &Error{
-			Op:        "CreateStreamWithProvider",
-			cause:     fmt.Errorf("headers provider is required"),
-			retryable: false,
-		}
-	}
-	return s.createStream(ctx, "CreateStreamWithProvider", tableName, provider, opts...)
+	return s.createStreamWithAuth(ctx, "CreateStreamWithProvider", tableName, Headers(provider), opts...)
 }
 
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
@@ -505,27 +526,50 @@ func validateApplicationName(name string) error {
 	if !utf8.ValidString(name) {
 		return fmt.Errorf("application name must be valid UTF-8")
 	}
-	for i := 0; i < len(name); i++ {
-		b := name[i]
-		if b != '\t' && (b < 0x20 || b == 0x7f || b > 0x7e) {
-			return fmt.Errorf("application name contains invalid user-agent characters")
+	return validateUserAgentField(name, "application name", true)
+}
+
+func validateSDKIdentifier(id string) error {
+	return validateUserAgentField(id, "sdk_identifier", false)
+}
+
+func validateUserAgentField(value, field string, allowTab bool) error {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if !(allowTab && b == '\t') && (b < 0x20 || b == 0x7f || b > 0x7e) {
+			return fmt.Errorf("%s contains invalid user-agent characters", field)
 		}
 	}
 	return nil
 }
 
-// userAgent validates the producer id and application name from cfg and
-// returns the user-agent value the SDK sends.
+func validateTokenRefreshBuffer(cfg sdkConfig) error {
+	if cfg.tokenRefreshBufferSet && cfg.tokenRefreshBuffer < 0 {
+		return fmt.Errorf("token_refresh_buffer must be at least 0s")
+	}
+	return nil
+}
+
+// userAgent validates the SDK identifier, producer id and application name from
+// cfg and returns the user-agent value the SDK sends.
 func userAgent(cfg sdkConfig) (string, error) {
 	name := strings.TrimSpace(cfg.applicationName)
 	if err := validateApplicationName(name); err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(cfg.sdkIdentifier)
+	if err := validateSDKIdentifier(id); err != nil {
 		return "", err
 	}
 	producerID := strings.TrimSpace(cfg.producerID)
 	if err := validateProducerID(producerID); err != nil {
 		return "", err
 	}
-	ua := userAgentPrefix
+	sdkIdentifier := userAgentPrefix
+	if id != "" {
+		sdkIdentifier = id
+	}
+	ua := sdkIdentifier
 	if producerID != "" {
 		ua = ua + " producer/" + producerID
 	}

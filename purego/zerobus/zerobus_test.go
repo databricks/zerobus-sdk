@@ -90,8 +90,8 @@ func TestResolveStreamConfigDefaults(t *testing.T) {
 	if recovery != zerobus.RecoveryEnabled {
 		t.Errorf("default recovery = %v, want RecoveryEnabled", recovery)
 	}
-	if waitReady {
-		t.Error("default waitReady = true, want false")
+	if !waitReady {
+		t.Error("default waitReady = false, want true")
 	}
 }
 
@@ -217,6 +217,38 @@ func TestNewRejectsInvalidApplicationName(t *testing.T) {
 	}
 }
 
+func TestNewRejectsInvalidSDKIdentifier(t *testing.T) {
+	for _, id := range []string{"bad\nidentifier", "bad\tidentifier", "bad\x7f", "café", string([]byte{0xff})} {
+		t.Run(id, func(t *testing.T) {
+			_, err := zerobus.New(
+				"https://ws.zerobus.databricks.com",
+				"https://ws.databricks.com",
+				zerobus.WithSDKIdentifier(id),
+			)
+			if err == nil {
+				t.Fatal("New succeeded, want invalid sdk_identifier error")
+			}
+			const want = "zerobus: New: sdk_identifier contains invalid user-agent characters"
+			if got := err.Error(); got != want {
+				t.Errorf("error = %q, want %q", got, want)
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+		})
+	}
+}
+
+func TestNewRejectsNegativeTokenRefreshBuffer(t *testing.T) {
+	const want = "zerobus: New: token_refresh_buffer must be at least 0s"
+	opt := zerobus.WithTokenRefreshBuffer(-time.Second)
+
+	_, err := zerobus.New("https://ws.zerobus.databricks.com", "https://ws.databricks.com", opt)
+	if err == nil || err.Error() != want || zerobus.Retryable(err) {
+		t.Fatalf("New error = %v, want non-retryable %q", err, want)
+	}
+}
+
 // newWithOptions calls New with the test endpoints and closes the SDK on
 // success, so callers only check the error.
 func newWithOptions(t *testing.T, opts ...zerobus.Option) error {
@@ -235,21 +267,30 @@ func newWithOptions(t *testing.T, opts ...zerobus.Option) error {
 func TestUserAgentPutsProducerIDBeforeApplicationName(t *testing.T) {
 	p := zerobus.UserAgentPrefix
 	tests := []struct {
-		name       string
-		producerID string
-		app        string
-		want       string
+		name             string
+		sdkIdentifier    string
+		setSDKIdentifier bool
+		producerID       string
+		app              string
+		want             string
 	}{
 		{name: "producer id only", producerID: "team/app-1", want: p + " producer/team/app-1"},
 		{name: "producer id and application name", producerID: "team/app-1", app: "my app/1.0", want: p + " producer/team/app-1 my app/1.0"},
 		{name: "application name only", app: "my app/1.0", want: p + " my app/1.0"},
 		{name: "neither", want: p},
+		{name: "identifier override", sdkIdentifier: "my-sdk-go/2.0", setSDKIdentifier: true, producerID: "writer-1", app: "my-app/1.0", want: "my-sdk-go/2.0 producer/writer-1 my-app/1.0"},
+		{name: "empty identifier uses default", setSDKIdentifier: true, want: p},
+		{name: "blank identifier uses default", sdkIdentifier: " \t ", setSDKIdentifier: true, want: p},
+		{name: "identifier is trimmed", sdkIdentifier: "  my-sdk-go/2.0 ", setSDKIdentifier: true, want: "my-sdk-go/2.0"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// Application name is set first: the wire order must not follow
 			// the call order.
 			var opts []zerobus.Option
+			if tc.setSDKIdentifier {
+				opts = append(opts, zerobus.WithSDKIdentifier(tc.sdkIdentifier))
+			}
 			if tc.app != "" {
 				opts = append(opts, zerobus.WithApplicationName(tc.app))
 			}
@@ -1394,39 +1435,97 @@ func (s *ucTokenServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{"access_token":"minted-token","expires_in":3600}`)
 }
 
-func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
-	uc := &ucTokenServer{}
-	ucSrv := httptest.NewServer(uc)
-	defer ucSrv.Close()
+func TestCreateStreamTokenCacheOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		option    zerobus.Option
+		wantMints int64
+	}{
+		{name: "default cache shared across streams", wantMints: 1},
+		{name: "enabled cache shared across streams", option: zerobus.WithTokenCacheEnabled(true), wantMints: 1},
+		{name: "disabled cache mints each time", option: zerobus.WithTokenCacheEnabled(false), wantMints: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := &ucTokenServer{}
+			ucSrv := httptest.NewServer(uc)
+			defer ucSrv.Close()
 
-	conn := dialEcho(t, &echoServer{streamID: "stream-oauth"})
-	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", ucSrv.URL)
-	defer sdk.Close()
+			conn := dialEcho(t, &echoServer{streamID: "stream-oauth"})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", ucSrv.URL, tc.option)
+			defer sdk.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
 
-	// Two streams on the same table with the same credentials must reuse one
-	// minted token rather than each provider caching its own.
-	for i := 0; i < 2; i++ {
-		st, err := sdk.CreateStream(ctx, "main.sales.orders", "client-id", "client-secret", zerobus.WithJSON())
-		if err != nil {
-			t.Fatalf("CreateStream[%d]: %v", i, err)
-		}
-		if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
-			t.Fatalf("IngestRecordOffset[%d]: %v", i, err)
-		}
-		// Flushing forces the background open — and therefore the token mint —
-		// to have completed before the next stream is created.
-		if err := st.Flush(); err != nil {
-			t.Fatalf("Flush[%d]: %v", i, err)
-		}
-		if err := st.Close(); err != nil {
-			t.Fatalf("Close[%d]: %v", i, err)
-		}
+			// Each stream uses the shared token cache.
+			for i := 0; i < 2; i++ {
+				st, err := sdk.CreateStream(ctx, "main.sales.orders", "client-id", "client-secret", zerobus.WithJSON())
+				if err != nil {
+					t.Fatalf("CreateStream[%d]: %v", i, err)
+				}
+				if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+					t.Fatalf("IngestRecordOffset[%d]: %v", i, err)
+				}
+				if err := st.Flush(); err != nil {
+					t.Fatalf("Flush[%d]: %v", i, err)
+				}
+				if err := st.Close(); err != nil {
+					t.Fatalf("Close[%d]: %v", i, err)
+				}
+			}
+			if got := uc.mints.Load(); got != tc.wantMints {
+				t.Errorf("token mints = %d, want %d", got, tc.wantMints)
+			}
+		})
 	}
-	if got := uc.mints.Load(); got != 1 {
-		t.Errorf("token mints = %d, want 1 (cache shared across streams)", got)
+}
+
+func TestCreateStreamTokenRefreshBuffer(t *testing.T) {
+	// The token lives 60 minutes. The clock moves 57 minutes between the two
+	// stream creations. A buffer refreshes the token at 60 minutes minus the
+	// buffer, capped at half the lifetime.
+	for _, tc := range []struct {
+		name      string
+		options   []zerobus.Option
+		wantMints int64
+	}{
+		{name: "default buffer refreshes at 55 minutes", wantMints: 2},
+		{name: "zero buffer refreshes at expiry", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(0)}, wantMints: 1},
+		{name: "positive buffer refreshes early", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(30 * time.Minute)}, wantMints: 2},
+		{name: "short buffer keeps the token", options: []zerobus.Option{zerobus.WithTokenRefreshBuffer(time.Minute)}, wantMints: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := &ucTokenServer{}
+			ucSrv := httptest.NewServer(uc)
+			defer ucSrv.Close()
+
+			var skew atomic.Int64
+			clock := func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+			opts := append([]zerobus.Option{zerobus.WithTokenCacheClock(clock)}, tc.options...)
+
+			conn := dialEcho(t, &echoServer{streamID: "stream-refresh"})
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", ucSrv.URL, opts...)
+			defer sdk.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			for i := 0; i < 2; i++ {
+				if i == 1 {
+					skew.Store(int64(57 * time.Minute))
+				}
+				st, err := sdk.CreateStreamWithAuth(ctx, "main.sales.orders", zerobus.OAuth("client-id", "client-secret"), zerobus.WithJSON())
+				if err != nil {
+					t.Fatalf("CreateStreamWithAuth[%d]: %v", i, err)
+				}
+				if err := st.Close(); err != nil {
+					t.Fatalf("Close[%d]: %v", i, err)
+				}
+			}
+			if got := uc.mints.Load(); got != tc.wantMints {
+				t.Errorf("token mints = %d, want %d", got, tc.wantMints)
+			}
+		})
 	}
 }
 
@@ -1561,7 +1660,7 @@ func TestFlushReportsTerminalFailureWithNoRecords(t *testing.T) {
 	// stream terminal after the first attempt instead of retrying.
 	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders",
 		zerobus.NewStaticHeadersProvider(nil), zerobus.WithJSON(),
-		zerobus.WithRecovery(zerobus.RecoveryDisabled))
+		zerobus.WithRecovery(zerobus.RecoveryDisabled), zerobus.WithAsyncOpen())
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
@@ -1621,7 +1720,7 @@ func TestCreateStreamAsyncPropagatesValuesButDetachesCancellation(t *testing.T) 
 	provider := newContextProbeProvider(key)
 	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key, "trace-value"))
 	st, err := sdk.CreateStreamWithProvider(
-		ctx, "main.sales.orders", provider, zerobus.WithJSON(),
+		ctx, "main.sales.orders", provider, zerobus.WithJSON(), zerobus.WithAsyncOpen(),
 	)
 	if err != nil {
 		cancel()
@@ -1712,7 +1811,7 @@ func TestCreateStreamWaitForReadyContextCancelsHandshake(t *testing.T) {
 	}
 }
 
-func TestCreateStreamWithProviderWaitForReadySucceeds(t *testing.T) {
+func TestCreateStreamWithProviderDefaultWaitSucceeds(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "stream-ready"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
 	defer sdk.Close()
@@ -1720,11 +1819,11 @@ func TestCreateStreamWithProviderWaitForReadySucceeds(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	st, err := sdk.CreateStreamWithProvider(
-		ctx, "main.sales.orders", provider, zerobus.WithJSON(), zerobus.WithWaitForReady(),
+		ctx, "main.sales.orders", provider, zerobus.WithJSON(),
 	)
 	if err != nil {
 		cancel()
-		t.Fatalf("CreateStreamWithProvider(WithWaitForReady): %v", err)
+		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
 	defer st.Close()
 	if got := st.ServerID(); got == "" {

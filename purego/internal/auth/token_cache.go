@@ -19,7 +19,7 @@ const defaultRefreshBuffer = 5 * time.Minute
 //
 // receivedAt anchors the TTL to when the response was received, so slow
 // post-mint work (e.g. a custom slog handler) can't inflate the cached
-// lifetime. It is zero when the mint failed; the cache falls back to time.Now.
+// lifetime. It is zero when the mint failed; the cache falls back to its clock.
 type fetchedToken struct {
 	token      string
 	expiresIn  *time.Duration
@@ -102,10 +102,10 @@ type cachedToken struct {
 	refreshAt time.Time
 }
 
-func (c *cachedToken) isExpired() bool {
+func (c *cachedToken) isExpired(now time.Time) bool {
 	// Expired at or after expiresAt: at the exact instant the token is already
 	// unusable, so treat it as expired rather than serving it.
-	return !time.Now().Before(c.expiresAt)
+	return !now.Before(c.expiresAt)
 }
 
 // newCachedToken builds an entry for a token whose TTL started at mintedAt
@@ -164,6 +164,7 @@ type tokenCache struct {
 	entries       map[tokenKey]*tokenCacheEntry
 	refreshBuffer time.Duration
 	disabled      bool // when true, every getOrFetch mints without caching
+	now           func() time.Time
 }
 
 // CacheOption configures a token cache at construction. See [CacheEnabled] and
@@ -176,12 +177,22 @@ func CacheEnabled(enabled bool) CacheOption {
 	return func(c *tokenCache) { c.disabled = !enabled }
 }
 
+// CacheClock replaces the clock the cache reads for expiry and refresh
+// decisions. It is for tests; a nil clock is ignored.
+func CacheClock(now func() time.Time) CacheOption {
+	return func(c *tokenCache) {
+		if now != nil {
+			c.now = now
+		}
+	}
+}
+
 // CacheRefreshBuffer sets the lead time before a token's expiry at which it is
-// proactively re-minted; it defaults to 5 minutes. A non-positive value is
-// ignored so the default holds.
+// proactively re-minted; it defaults to 5 minutes. Zero disables proactive
+// refresh. Negative values are ignored.
 func CacheRefreshBuffer(d time.Duration) CacheOption {
 	return func(c *tokenCache) {
-		if d > 0 {
+		if d >= 0 {
 			c.refreshBuffer = d
 		}
 	}
@@ -191,6 +202,7 @@ func newTokenCache(opts ...CacheOption) *tokenCache {
 	c := &tokenCache{
 		entries:       make(map[tokenKey]*tokenCacheEntry),
 		refreshBuffer: defaultRefreshBuffer,
+		now:           time.Now,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -218,7 +230,7 @@ func (c *tokenCache) getOrFetch(
 		if err != nil {
 			return "", err
 		}
-		if fetched.expiredAt(time.Now()) {
+		if fetched.expiredAt(c.now()) {
 			return "", newExpiredOnArrivalError()
 		}
 		return fetched.token, nil
@@ -293,7 +305,7 @@ func (c *tokenCache) tryGetOrFetch(
 	// still-valid token is being re-minted early; an expired entry is a cold
 	// miss operationally, not a refresh.
 	reason := mintReasonColdMiss
-	if entry.cached != nil && !entry.cached.isExpired() {
+	if entry.cached != nil && !entry.cached.isExpired(c.now()) {
 		reason = mintReasonRefresh
 	}
 	flight := &tokenFlight{done: make(chan struct{})}
@@ -308,7 +320,7 @@ func (c *tokenCache) tryGetOrFetch(
 
 	if err != nil {
 		token, resErr := "", err
-		if entry.cached != nil && !entry.cached.isExpired() && isRetryable(err) {
+		if entry.cached != nil && !entry.cached.isExpired(c.now()) && isRetryable(err) {
 			// Proactive refresh failed transiently; serve the still-valid token.
 			// Caller cancellation is non-retryable, so it propagates instead.
 			token, resErr = entry.cached.value, nil
@@ -332,14 +344,14 @@ func (c *tokenCache) tryGetOrFetch(
 	// Anchor the TTL to response receipt so post-receipt work (e.g. a custom
 	// logger) can't extend the cached lifetime. That same delay can consume a
 	// short TTL entirely, so a token can arrive already expired.
-	now := time.Now()
+	now := c.now()
 	mintedAt := fetched.receivedAt
 	if mintedAt.IsZero() {
 		mintedAt = now
 	}
 	usableTTL := fetched.expiresIn != nil && *fetched.expiresIn > 0
 	alreadyExpired := fetched.expiredAt(now)
-	keepExisting := entry.cached != nil && !entry.cached.isExpired()
+	keepExisting := entry.cached != nil && !entry.cached.isExpired(c.now())
 	switch {
 	case usableTTL && !alreadyExpired:
 		entry.cached = newCachedToken(token, *fetched.expiresIn, c.refreshBuffer, mintedAt)
@@ -461,7 +473,7 @@ func (c *tokenCache) pruneExpiredLocked() {
 		if e.mu.TryLock() {
 			// Never evict a mint in flight, and never evict an entry whose first
 			// mint has not yet completed — its leader writes back to this entry.
-			pruneable := e.minted && e.inflight == nil && (e.cached == nil || e.cached.isExpired())
+			pruneable := e.minted && e.inflight == nil && (e.cached == nil || e.cached.isExpired(c.now()))
 			if pruneable {
 				// Mark before deleting: a caller that already holds a pointer to
 				// this entry (returned by slot() before it locked entry.mu) sees
@@ -478,7 +490,7 @@ func (c *tokenCache) pruneExpiredLocked() {
 }
 
 func (c *tokenCache) needsRefresh(cached *cachedToken) bool {
-	return time.Now().After(cached.refreshAt)
+	return !c.now().Before(cached.refreshAt)
 }
 
 // isRetryable reports whether the error tree holds a retryable [retryableError],

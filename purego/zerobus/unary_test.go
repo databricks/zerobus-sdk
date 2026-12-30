@@ -1604,3 +1604,40 @@ func TestUnaryClientConcurrentCallsHaveIndependentRetryBudgets(t *testing.T) {
 		t.Fatalf("counts = %v, want 3 calls per body; calls = %d, want 6", counts, srv.callCount())
 	}
 }
+
+// countingHeaders counts GetHeaders calls on a wrapped provider.
+type countingHeaders struct {
+	zerobus.HeadersProvider
+	gets atomic.Int64
+}
+
+func (p *countingHeaders) GetHeaders(ctx context.Context, table string) (map[string]string, error) {
+	p.gets.Add(1)
+	return p.HeadersProvider.GetHeaders(ctx, table)
+}
+
+// A static headers provider with no headers can never authorize a call. The
+// unary client must return that error at once, not retry it.
+func TestUnaryClientReportsEmptyStaticHeaders(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingHeaders{HeadersProvider: zerobus.NewStaticHeadersProvider(nil)}
+	client, err := sdk.NewUnaryClientWithAuth("main.sales.orders", zerobus.Headers(provider),
+		zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryBackoff(time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.IngestRecords(ctxT(t), recs(`{"id":1}`))
+	if err == nil || zerobus.Retryable(err) {
+		t.Fatalf("IngestRecords = %v, want non-retryable error", err)
+	}
+	if !strings.Contains(err.Error(), "auth: static headers are empty") {
+		t.Errorf("error = %q, want the empty static headers error", err)
+	}
+	if n := provider.gets.Load(); n != 1 {
+		t.Errorf("GetHeaders calls = %d, want 1", n)
+	}
+	if n := srv.callCount(); n != 0 {
+		t.Errorf("server calls = %d, want 0", n)
+	}
+}

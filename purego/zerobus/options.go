@@ -15,12 +15,19 @@ type Option func(*sdkConfig)
 type sdkConfig struct {
 	applicationName           string
 	producerID                string
+	sdkIdentifier             string
+	tokenCacheEnabled         bool
+	tokenCacheEnabledSet      bool
+	tokenRefreshBuffer        time.Duration
+	tokenRefreshBufferSet     bool
 	tlsConfig                 *tls.Config
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
 	connectionPerStream       bool
 	// insecureForTesting disables TLS on the data-plane connection. TESTING ONLY.
 	insecureForTesting bool
+	// tokenCacheClock replaces the token cache clock. TESTING ONLY.
+	tokenCacheClock func() time.Time
 }
 
 func defaultSDKConfig() sdkConfig {
@@ -31,8 +38,8 @@ func defaultSDKConfig() sdkConfig {
 // to the gRPC user-agent header. Leading and trailing whitespace is trimmed and
 // blank names are ignored. Names must be valid ASCII user-agent values; invalid
 // UTF-8, control characters, and DEL cause New to fail. The SDK's part of the
-// value is "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go
-// adds its own token after it.
+// value is "<sdk_identifier>[ producer/<id>][ <name>]"; by default the identifier
+// is "zerobus-sdk-go-purego/<version>". grpc-go adds its own token after it.
 func WithApplicationName(name string) Option {
 	return func(c *sdkConfig) { c.applicationName = name }
 }
@@ -42,9 +49,9 @@ func WithApplicationName(name string) Option {
 // software and its version (for example "my-app/1.0"), the producer id is a
 // stable name for the writer, with no version. The SDK sends it as a
 // producer/<id> token in the gRPC user-agent header, right after the SDK
-// prefix. The SDK's part of the value is
-// "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go adds its
-// own token after it.
+// identifier. The SDK's part of the value is
+// "<sdk_identifier>[ producer/<id>][ <name>]"; by default the identifier is
+// "zerobus-sdk-go-purego/<version>". grpc-go adds its own token after it.
 //
 // Leading and trailing whitespace is trimmed; a blank id means no producer id,
 // and the last WithProducerID wins. After trimming, the id must be at most 128
@@ -54,6 +61,41 @@ func WithApplicationName(name string) Option {
 // A user-agent value returned by a HeadersProvider is not sent.
 func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
+}
+
+// WithSDKIdentifier replaces the SDK prefix in the gRPC user-agent header.
+// Leading and trailing white space is removed first. An empty or blank
+// identifier keeps the default prefix. The identifier must contain only
+// printable ASCII characters; otherwise New returns a non-retryable error.
+func WithSDKIdentifier(id string) Option {
+	return func(c *sdkConfig) { c.sdkIdentifier = id }
+}
+
+// WithTokenCacheEnabled enables or disables the shared token cache. Caching is
+// enabled by default. This option applies only to OAuth authentication
+// (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth). The cache is
+// shared by streams and unary clients from one SDK. Headers and
+// PersonalAccessToken authentication manage their own tokens.
+func WithTokenCacheEnabled(enabled bool) Option {
+	return func(c *sdkConfig) {
+		c.tokenCacheEnabled = enabled
+		c.tokenCacheEnabledSet = true
+	}
+}
+
+// WithTokenRefreshBuffer sets how long before expiry a cached token is
+// proactively refreshed. The default is 5 minutes, and the buffer is capped at
+// half of the token lifetime. Zero disables proactive refresh but still
+// refreshes at expiry. The minimum is 0. This option applies only to OAuth
+// authentication (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth).
+// The cache is shared by streams and unary clients from one SDK. Headers and
+// PersonalAccessToken authentication manage their own tokens.
+// Negative values make New fail with a non-retryable error.
+func WithTokenRefreshBuffer(d time.Duration) Option {
+	return func(c *sdkConfig) {
+		c.tokenRefreshBuffer = d
+		c.tokenRefreshBufferSet = true
+	}
 }
 
 // WithTLSConfig replaces the default system-root TLS configuration.
@@ -107,9 +149,8 @@ const (
 // Stream methods, including Close, may be called from a callback.
 type AckCallback = stream.AckCallback
 
-// StreamOption configures a stream created with CreateStream,
-// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
-// CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
+// StreamOption configures a stream created with CreateStreamWithAuth or one
+// of the deprecated stream constructors. Record type, recovery behavior, buffering limits,
 // and the ack callback are all set through these options; unset options take
 // their defaults.
 type StreamOption func(*streamConfig)
@@ -125,6 +166,7 @@ type streamConfig struct {
 func defaultStreamConfig() streamConfig {
 	return streamConfig{
 		recordType: zerobuspb.RecordType_PROTO,
+		waitReady:  true,
 		cfg:        stream.DefaultConfig(),
 	}
 }
@@ -153,27 +195,30 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
-// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
-// stream open to succeed (or fail terminally) before returning. The creation
-// context directly bounds token resolution, handshake, retry backoff, and every
-// attempt before first-open succeeds. Its cancellation is detached after
-// success, so it does not own the live stream.
+// WithWaitForReady waits for the first stream open. If used with WithAsyncOpen,
+// the last option passed wins.
 //
-// Without this option, stream open remains asynchronous: context values
-// propagate to the stream, but cancellation and deadlines are detached because
-// first-open outlives the CreateStream call. Failures surface on the first
-// Flush, WaitForOffset, or ack callback.
+// Deprecated: waiting is the default; use WithAsyncOpen to opt out.
+// WithWaitForReady will be removed before v1.0.0.
 func WithWaitForReady() StreamOption {
 	return func(c *streamConfig) { c.waitReady = true }
+}
+
+// WithAsyncOpen opens the stream in the background after argument validation.
+// Context values propagate, but cancellation and deadlines are detached.
+// Terminal open failures can surface on ingest, Flush, WaitForOffset, or an ack
+// callback for queued records. If used with WithWaitForReady, the last option
+// passed wins.
+func WithAsyncOpen() StreamOption {
+	return func(c *streamConfig) { c.waitReady = false }
 }
 
 // WithRecovery sets whether the stream reconnects after a recoverable failure.
 // Recovery is enabled by default. Recovery governs reconnects after a stream
 // was established and, when WithCreateRetries is not set, the retries of the
 // first open: with recovery disabled and no explicit WithCreateRetries, a
-// failed first open is not retried. Use WithWaitForReady to report that failure
-// from CreateStream; otherwise it surfaces asynchronously.
+// failed first open is not retried. That failure is returned by stream creation
+// unless WithAsyncOpen is used.
 func WithRecovery(r RecoverySetting) StreamOption {
 	return func(c *streamConfig) { c.cfg.Recovery = r }
 }
@@ -225,10 +270,9 @@ func WithRecoveryRetries(n int) StreamOption {
 // bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
 // the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
 //
-// With WithWaitForReady, CreateStream returns a terminal first-open error.
-// Otherwise first-open runs asynchronously; after a failure it can surface on
-// an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
-// records.
+// By default, stream creation returns a terminal first-open error. With
+// WithAsyncOpen, it can surface on an ingest call, Flush, or WaitForOffset, or
+// via the ack callback for queued records.
 func WithCreateRetries(n int) StreamOption {
 	return func(c *streamConfig) {
 		if n < 0 {

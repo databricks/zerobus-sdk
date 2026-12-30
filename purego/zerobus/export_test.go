@@ -26,6 +26,11 @@ func UserAgent(opts ...Option) (string, error) {
 	return userAgent(cfg)
 }
 
+// WithTokenCacheClock replaces the clock of the SDK's token cache.
+func WithTokenCacheClock(now func() time.Time) Option {
+	return func(c *sdkConfig) { c.tokenCacheClock = now }
+}
+
 // NewWithConn builds an SDK around an already-dialed transport connection,
 // bypassing New's dialing so tests can point the SDK at an in-memory server.
 func NewWithConn(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, opts ...Option) *SDK {

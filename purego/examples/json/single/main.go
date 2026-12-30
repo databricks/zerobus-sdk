@@ -26,8 +26,8 @@ import (
 )
 
 func openStream(sdk *zerobus.SDK, cfg config.Settings) (*zerobus.Stream, error) {
-	return sdk.CreateStream(context.Background(), cfg.TableName,
-		cfg.ClientID, cfg.ClientSecret, zerobus.WithJSON())
+	return sdk.CreateStreamWithAuth(context.Background(), cfg.TableName,
+		zerobus.OAuth(cfg.ClientID, cfg.ClientSecret), zerobus.WithJSON())
 }
 
 func main() {

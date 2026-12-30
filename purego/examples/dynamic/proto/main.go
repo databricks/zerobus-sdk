@@ -64,11 +64,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("fetch descriptor: %v", err)
 	}
-	stream, err := sdk.CreateStream(
+	stream, err := sdk.CreateStreamWithAuth(
 		ctx,
 		cfg.TableName,
-		cfg.ClientID,
-		cfg.ClientSecret,
+		zerobus.OAuth(cfg.ClientID, cfg.ClientSecret),
 		zerobus.WithProto(descriptorBytes),
 	)
 	if err != nil {
