@@ -25,10 +25,16 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 	if conn == nil {
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
 	}
+	if cfg.MaxPayloadBytes > 0 && cfg.MaxPayloadBytes <= 128 {
+		return nil, fmt.Errorf("arrow protocol: MaxPayloadBytes must be at least 129")
+	}
 	options.MaxBufferedPayloadBytes = cfg.MaxBufferedPayloadBytes
 	protocol, err := New(schema, options)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.MaxPayloadBytes > 0 {
+		protocol.flightTarget = min(protocol.flightTarget, cfg.MaxPayloadBytes-128)
 	}
 	unsupported := func() error { return fmt.Errorf("arrow protocol: use typed Arrow ingestion") }
 	hooks := stream.EncoderHooks[*Payload]{

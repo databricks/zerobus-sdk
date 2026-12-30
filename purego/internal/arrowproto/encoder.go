@@ -116,6 +116,7 @@ type Protocol struct {
 	schemaFrame        *flight.FlightData
 	admissionBaseBytes int64
 	maxBodyBytes       int64
+	flightTarget       int
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -150,6 +151,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		compression:       options.Compression,
 		allocator:         allocator,
 		maxBodyBytes:      maxBodyBytes,
+		flightTarget:      TargetFlightDataBytes,
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {

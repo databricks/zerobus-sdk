@@ -223,13 +223,14 @@ func (p *Protocol) emitPayload(
 type chunkSearch struct {
 	priorRows int64
 	maxBytes  int
+	target    int
 }
 
 func (p *Protocol) planCanonicalChunks(data []byte, rows int64) ([]int64, int, error) {
 	if len(data) == 0 || rows <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: canonical IPC payload is empty")
 	}
-	if len(data) <= TargetFlightDataBytes-1024 {
+	if len(data) <= p.flightTarget-1024 {
 		views := false
 		for _, field := range p.schema.Fields() {
 			views = views || field.Type.ID() == arrow.STRING_VIEW || field.Type.ID() == arrow.BINARY_VIEW
@@ -254,7 +255,7 @@ func (p *Protocol) planChunks(
 	if batch == nil || batch.NumRows() <= 0 {
 		return nil, 0, fmt.Errorf("arrow protocol: Flight chunk input must contain at least one row")
 	}
-	search := chunkSearch{priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
+	search := chunkSearch{target: p.flightTarget, priorRows: initialChunkRows(batch.NumRows(), canonicalIPCBytes, len(p.schemaFrame.DataHeader))}
 	chunks := make([]int64, 0, 1)
 	for rowStart := int64(0); rowStart < batch.NumRows(); {
 		rowCount, err := p.findChunkRows(batch, rowStart, &search)
@@ -297,6 +298,10 @@ func searchChunkRows(
 	if remaining <= 0 {
 		return 0, fmt.Errorf("arrow protocol: no rows remain for Flight chunk")
 	}
+	target := search.target
+	if target == 0 {
+		target = TargetFlightDataBytes
+	}
 	candidate := min(max(estimated, 1), remaining)
 	var bestFit, smallestOversized int64
 	for probe := 0; ; probe++ {
@@ -304,11 +309,11 @@ func searchChunkRows(
 		if err != nil {
 			return 0, err
 		}
-		if size <= TargetFlightDataBytes || candidate == 1 {
+		if size <= target || candidate == 1 {
 			bestFit = max(bestFit, candidate)
 			search.maxBytes = max(search.maxBytes, size)
 			search.priorRows = bestFit
-			if candidate == remaining || size >= TargetFlightDataBytes*9/10 || probe >= 2 {
+			if candidate == remaining || size >= target*9/10 || probe >= 2 {
 				return bestFit, nil
 			}
 		} else {
@@ -324,8 +329,8 @@ func searchChunkRows(
 			}
 		}
 		scaled := int64(float64(candidate) *
-			float64(TargetFlightDataBytes*95/100) / float64(max(size, 1)))
-		if size <= TargetFlightDataBytes {
+			float64(target*95/100) / float64(max(size, 1)))
+		if size <= target {
 			scaled = max(candidate+1, scaled)
 		} else {
 			scaled = min(candidate-1, scaled)

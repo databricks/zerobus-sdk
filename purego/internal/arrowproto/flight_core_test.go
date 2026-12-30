@@ -394,15 +394,68 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	}
 }
 
+func TestFlightCoreChunksWithinPayloadLimit(t *testing.T) {
+	cfg := coreConfig()
+	cfg.MaxPayloadBytes = 1 << 20
+	ctx, s, fake := coreFlightSetup(t, cfg, false)
+	c := coreConnection(t, ctx, fake)
+	rows := make([]int32, 400_000)
+	for i := range rows {
+		rows[i] = int32(i)
+	}
+	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), rows)
+	defer batch.Release()
+	if _, err := s.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := s.protocol.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix, err := s.protocol.Slice(payload, 10)
+	if err != nil || suffix.maxWireBytes > cfg.MaxPayloadBytes {
+		t.Fatalf("sliced payload = %v, err = %v", suffix, err)
+	}
+	count, frames := 0, 0
+	for count < len(rows) {
+		event := coreEvent(t, ctx, c)
+		if event.err != nil || proto.Size(event.frame) > cfg.MaxPayloadBytes {
+			t.Fatalf("frame size/err = %d/%v", proto.Size(event.frame), event.err)
+		}
+		got := coreRows(t, c, event.frame)
+		if !reflect.DeepEqual(got, rows[count:count+len(got)]) {
+			t.Fatal("frame rows differ")
+		}
+		count += len(got)
+		coreAck(c, frames, count)
+		frames++
+	}
+	if frames < 2 {
+		t.Fatalf("got %d frame(s), want multiple", frames)
+	}
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFlightCoreRejectsUnusablePayloadLimit(t *testing.T) {
+	cfg := coreConfig()
+	cfg.MaxPayloadBytes = 128
+	_, err := NewFlightCore(context.Background(), &transport.Conn{}, stream.StreamParams{}, cfg, idSchema(nil), Options{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "MaxPayloadBytes must be at least 129") {
+		t.Fatalf("NewFlightCore = %v, want minimum limit", err)
+	}
+}
+
 func TestFlightCoreRejectsOversizeFrameBeforeEnqueue(t *testing.T) {
 	cfg := coreConfig()
-	cfg.MaxPayloadBytes = 200
+	cfg.MaxPayloadBytes = 129
 	ctx, s, _ := coreFlightSetup(t, cfg, false)
 	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
 	defer batch.Release()
 	_, err := s.IngestRecordBatch(ctx, batch)
-	if !errors.Is(err, stream.ErrPayloadTooLarge) || !strings.Contains(err.Error(), "MaxPayloadBytes=200") {
-		t.Fatalf("ingest = %v, want MaxPayloadBytes=200", err)
+	if !errors.Is(err, stream.ErrPayloadTooLarge) || !strings.Contains(err.Error(), "MaxPayloadBytes=129") {
+		t.Fatalf("ingest = %v, want MaxPayloadBytes=129", err)
 	}
 }
 
