@@ -162,6 +162,7 @@ class TestNonRetriableMapping(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             TableProperties("c.s.t", avro_schema=schema)
         self.assertEqual(str(ctx.exception), "avro_schema must be valid UTF-8: it contains a lone surrogate")
+        self.assertIsInstance(ctx.exception.__cause__, UnicodeEncodeError)
 
     def test_converted_arguments_still_reject_non_strings(self):
         for call in (
@@ -275,25 +276,32 @@ class TestNonRetriableMapping(unittest.TestCase):
 
     def test_json_str_record_with_lone_surrogate_raises_value_error(self):
         # The unary client sends nothing until a call, and the record is read first.
+        # A batch names the record's zero-based index, for a list and any other iterable.
         record = '{"name": "caf\udce9"}'
         message = "JSON record must be valid UTF-8: it contains a lone surrogate"
+        cases = (
+            ("single", lambda client: client.ingest_record(record), message),
+            ("list", lambda client: client.ingest_records([{"name": "ok"}, record]), "record 1: " + message),
+            ("iterable", lambda client: client.ingest_records(iter([{"name": "ok"}, {}, record])), "record 2: " + message),
+        )
+
+        def check(error, expected):
+            self.assertEqual(str(error), expected)
+            self.assertIsInstance(error.__cause__, UnicodeEncodeError)
+
         client = core.sync.ZerobusSdk(HOST, UC).create_unary_client("c.s.t", headers_provider=DummyHeaders())
-        for name, call in (
-            ("single", lambda: client.ingest_record(record)),
-            ("batch", lambda: client.ingest_records([{"name": "ok"}, record])),
-        ):
-            with self.subTest(mode="sync", call=name), self.assertRaisesRegex(ValueError, message):
-                call()
+        for name, call, expected in cases:
+            with self.subTest(mode="sync", call=name), self.assertRaises(ValueError) as ctx:
+                call(client)
+            check(ctx.exception, expected)
 
         async def run():
             sdk = core.aio.ZerobusSdk(HOST, UC)
             client = await sdk.create_unary_client("c.s.t", headers_provider=DummyHeaders())
-            for name, call in (
-                ("single", lambda: client.ingest_record(record)),
-                ("batch", lambda: client.ingest_records([{"name": "ok"}, record])),
-            ):
-                with self.subTest(mode="async", call=name), self.assertRaisesRegex(ValueError, message):
-                    await call()
+            for name, call, expected in cases:
+                with self.subTest(mode="async", call=name), self.assertRaises(ValueError) as ctx:
+                    await call(client)
+                check(ctx.exception, expected)
 
         asyncio.run(run())
 

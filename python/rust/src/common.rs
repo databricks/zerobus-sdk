@@ -51,9 +51,13 @@ fn avro_schema_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
     }
     match obj.cast::<PyString>()?.to_cow() {
         Ok(schema) => Ok(Some(schema.into_owned())),
-        Err(_) => Err(PyValueError::new_err(
-            "avro_schema must be valid UTF-8: it contains a lone surrogate",
-        )),
+        Err(cause) => {
+            let err = PyValueError::new_err(
+                "avro_schema must be valid UTF-8: it contains a lone surrogate",
+            );
+            err.set_cause(obj.py(), Some(cause));
+            Err(err)
+        }
     }
 }
 
@@ -651,9 +655,19 @@ pub(crate) fn extract_record_payload(
     payload: &Bound<'_, PyAny>,
     format: RecordFormat,
 ) -> PyResult<EncodedRecord> {
+    extract_batch_record(payload, format, None)
+}
+
+/// Like `extract_record_payload`; `index` is the record's zero-based position in a
+/// batch, which the lone-surrogate error names.
+fn extract_batch_record(
+    payload: &Bound<'_, PyAny>,
+    format: RecordFormat,
+    index: Option<usize>,
+) -> PyResult<EncodedRecord> {
     match format {
         RecordFormat::Proto => Ok(EncodedRecord::Proto(extract_proto_bytes(payload)?)),
-        RecordFormat::Json => Ok(EncodedRecord::Json(extract_json_string(payload)?)),
+        RecordFormat::Json => Ok(EncodedRecord::Json(extract_json_string(payload, index)?)),
         RecordFormat::Avro => Ok(EncodedRecord::Avro(extract_avro_bytes(payload)?)),
     }
 }
@@ -676,12 +690,20 @@ fn extract_proto_bytes(payload: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
 
 /// JSON: a JSON string, or any JSON-serializable object encoded via `json.dumps`.
 ///
-/// A `str` is read strictly: a lone surrogate raises `ValueError`. Falling back to
-/// `json.dumps` would turn the record into one JSON string literal instead.
-fn extract_json_string(payload: &Bound<'_, PyAny>) -> PyResult<String> {
+/// A `str` is read strictly: a lone surrogate raises `ValueError`, with the
+/// `UnicodeEncodeError` as its cause. Falling back to `json.dumps` would turn the
+/// record into one JSON string literal instead. In a batch, `index` is the record's
+/// zero-based position, and the message names it.
+fn extract_json_string(payload: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<String> {
     if let Ok(s) = payload.cast::<PyString>() {
-        return s.to_cow().map(|s| s.into_owned()).map_err(|_| {
-            PyValueError::new_err("JSON record must be valid UTF-8: it contains a lone surrogate")
+        return s.to_cow().map(|s| s.into_owned()).map_err(|cause| {
+            const MESSAGE: &str = "JSON record must be valid UTF-8: it contains a lone surrogate";
+            let err = match index {
+                Some(index) => PyValueError::new_err(format!("record {index}: {MESSAGE}")),
+                None => PyValueError::new_err(MESSAGE),
+            };
+            err.set_cause(payload.py(), Some(cause));
+            err
         });
     }
     let json_dumps = payload.py().import("json")?.getattr("dumps")?;
@@ -726,8 +748,8 @@ pub(crate) fn extract_record_payloads(
 
     if let Ok(list) = payloads.cast::<PyList>() {
         out.reserve(list.len());
-        for item in list.iter() {
-            out.push(extract_record_payload(&item, format)?);
+        for (index, item) in list.iter().enumerate() {
+            out.push(extract_batch_record(&item, format, Some(index))?);
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -736,8 +758,8 @@ pub(crate) fn extract_record_payloads(
         ));
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
-        for item in payloads.try_iter()? {
-            out.push(extract_record_payload(&item?, format)?);
+        for (index, item) in payloads.try_iter()?.enumerate() {
+            out.push(extract_batch_record(&item?, format, Some(index))?);
         }
     }
 
