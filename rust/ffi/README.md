@@ -159,12 +159,12 @@ cover. A `bool` field that holds a byte other than 0 or 1 fails stream creation
 with a non-retryable error.
 
 `max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
-true. It is the largest total encoded record size, in bytes, per ingest call
-for JSON, proto, and Avro records. Zero is rejected with a non-retryable error. A
-larger ingest call fails with a non-retryable error before any send; the
-`_nowait` calls drop such a record without reporting it. When the flag is
-false, the core default of 10,420,224 bytes applies. A value above the default
-passes this check, but the server rejects a request above 10 MiB.
+true. It is the largest total encoded record size, in bytes, per ingest call for
+JSON, proto, and Avro records. Zero is rejected with a non-retryable error. A
+larger ingest call, `_nowait` calls included, fails with a non-retryable error
+before any send. When the flag is false, the core default of 10,420,224 bytes
+applies. A value above the default passes this check, but the server rejects a
+request above 10 MiB.
 
 `max_inflight_requests` and `server_lack_of_ack_timeout_ms` must be at least 1: 0 fails
 stream creation with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`, on Arrow streams

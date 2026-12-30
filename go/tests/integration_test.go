@@ -858,6 +858,66 @@ func TestIngestRecordNowaitJSON(t *testing.T) {
 	t.Log("✓ IngestRecordNowait (JSON): record delivered to server")
 }
 
+// TestIngestNowaitRejectsAtTheCall checks that the nowait calls return the error
+// of the blocking calls for input the stream rejects, instead of returning nil
+// while the background task drops the records.
+func TestIngestNowaitRejectsAtTheCall(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_nowait_rejects", 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            false,
+	}
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	requireRejected := func(err error, want string) {
+		t.Helper()
+		zerr := asZerobusError(t, err)
+		if zerr.IsRetryable || !strings.Contains(zerr.Message, want) {
+			t.Errorf("got %q (retryable=%v), want a non-retryable error containing %q", zerr.Message, zerr.IsRetryable, want)
+		}
+	}
+
+	// Two records of 6 MiB are over the default payload limit of 10,420,224 bytes.
+	half := make([]byte, 6*1024*1024)
+	requireRejected(
+		stream.IngestRecordsNowait([]interface{}{half, half}),
+		"Ingest payload too large: 12582912 bytes after record 1 exceeds the configured limit of 10420224 bytes",
+	)
+	requireRejected(
+		stream.IngestRecordNowait(make([]byte, 10420225)),
+		"Ingest payload too large: 10420225 bytes exceeds the configured limit of 10420224 bytes",
+	)
+	// A JSON payload on a protobuf stream.
+	requireRejected(stream.IngestRecordNowait(`{"id": 1}`), "Record type does not match stream configuration")
+	requireRejected(
+		stream.IngestRecordsNowait([]interface{}{`{"id": 1}`}),
+		"Record type does not match stream configuration",
+	)
+}
+
 // requireNULRejected checks that a JSON record with a NUL byte was rejected as
 // non-retryable. C.CString would have cut it at the NUL and sent the prefix.
 func requireNULRejected(t *testing.T, err error, want string) {

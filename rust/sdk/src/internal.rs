@@ -262,6 +262,53 @@ pub async fn flush_grpc_stream_ordered(
     stream.flush_ordered(ticket).await
 }
 
+/// Runs the checks that `ZerobusStream::ingest_record_offset` runs before it
+/// queues: open stream, record type and `max_ingest_payload_bytes`. A nowait
+/// binding call uses it to return these errors before it returns. Queue the
+/// result with [`enqueue_prepared_grpc_batch`].
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn prepare_grpc_record(
+    stream: &crate::ZerobusStream,
+    payload: impl Into<crate::PreparedInput>,
+) -> crate::ZerobusResult<crate::EncodedBatch> {
+    stream.check_open()?;
+    stream.prepare_record(payload)
+}
+
+/// Runs the checks that `ZerobusStream::ingest_records_offset` runs before it
+/// queues: open stream, record type and `max_ingest_payload_bytes`, with the
+/// same errors. A nowait binding call uses it to return these errors before it
+/// returns. Queue the result with [`enqueue_prepared_grpc_batch`].
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn prepare_grpc_records<I, T>(
+    stream: &crate::ZerobusStream,
+    payload: I,
+) -> crate::ZerobusResult<crate::EncodedBatch>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<crate::PreparedInput>,
+{
+    stream.check_open()?;
+    stream.prepare_records(payload)
+}
+
+/// Queues a batch from [`prepare_grpc_record`] or [`prepare_grpc_records`].
+/// Returns `None` for an empty batch, like `ingest_records_offset`, without reserving
+/// capacity or checking the stream. A non-empty batch reserves capacity and fails if
+/// the stream closed after the prepare.
+#[doc(hidden)]
+pub async fn enqueue_prepared_grpc_batch(
+    stream: &crate::ZerobusStream,
+    batch: crate::EncodedBatch,
+) -> crate::ZerobusResult<Option<crate::OffsetId>> {
+    if batch.is_empty() {
+        return Ok(None);
+    }
+    stream.enqueue_prepared_batch(batch).await.map(Some)
+}
+
 /// Stops Arrow stream background work without flushing and waits for shutdown to complete.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]

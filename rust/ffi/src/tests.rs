@@ -744,6 +744,147 @@ fn recreate_stream_uses_saved_create_retries() {
     );
 }
 
+// A nowait call runs the checks of the blocking ingest before it returns, so an
+// input the stream rejects fails the call instead of being dropped by the task.
+#[test]
+fn nowait_ingest_reports_rejected_input_at_the_call() {
+    use crate::{
+        zerobus_stream_ingest_json_record_nowait, zerobus_stream_ingest_json_records_nowait,
+        zerobus_stream_ingest_proto_record_nowait, zerobus_stream_ingest_proto_records_nowait,
+    };
+
+    // Returns the error code and message, and resets the result for the next call.
+    fn take_error(r: &mut CResult, call: &str) -> (i32, String) {
+        assert!(!r.success, "{call} must fail at the call");
+        assert!(!r.is_retryable, "{call} must be non-retryable");
+        let code = r.error_code;
+        let message = unsafe { CStr::from_ptr(r.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_free_error_message(r.error_message);
+        *r = presumed_success_result();
+        (code, message)
+    }
+
+    let (server, url, server_task) = start_ffi_mock_server();
+    crate::common::RUNTIME.block_on(server.inject_responses(
+        "catalog.schema.table",
+        vec![
+            zerobus_test_support::grpc::MockResponse::CreateStream {
+                stream_id: "nowait".to_string(),
+                delay_ms: 0,
+            },
+            zerobus_test_support::grpc::MockResponse::RecordAck {
+                ack_up_to_offset: 0,
+                delay_ms: 0,
+            },
+        ],
+    ));
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+
+    let mut opts = default_stream_configuration_options();
+    opts.recovery = false;
+    opts.record_type = crate::common::ZEROBUS_RECORD_TYPE_JSON;
+    opts.has_max_ingest_payload_bytes = true;
+    opts.max_ingest_payload_bytes = 10;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        Some(empty_headers),
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(result.success);
+    assert!(!stream.is_null());
+
+    let mut r = presumed_success_result();
+    let big = CString::new("x".repeat(11)).unwrap();
+    zerobus_stream_ingest_json_record_nowait(stream, big.as_ptr(), &mut r);
+    let (code, message) = take_error(&mut r, "json_record_nowait");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(
+        message,
+        "Invalid argument: Ingest payload too large: 11 bytes exceeds the configured limit of 10 bytes."
+    );
+
+    let half = CString::new("x".repeat(6)).unwrap();
+    let pair = [half.as_ptr(), half.as_ptr()];
+    zerobus_stream_ingest_json_records_nowait(stream, pair.as_ptr(), pair.len(), &mut r);
+    let (code, message) = take_error(&mut r, "json_records_nowait");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(
+        message,
+        "Invalid argument: Ingest payload too large: 12 bytes after record 1 exceeds the configured limit of 10 bytes."
+    );
+
+    let proto: [u8; 1] = [0];
+    zerobus_stream_ingest_proto_record_nowait(stream, proto.as_ptr(), proto.len(), &mut r);
+    let (code, message) = take_error(&mut r, "proto_record_nowait");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(
+        message.contains("Record type does not match stream configuration"),
+        "{message}"
+    );
+
+    let proto_ptrs = [proto.as_ptr()];
+    let proto_lens = [proto.len()];
+    zerobus_stream_ingest_proto_records_nowait(
+        stream,
+        proto_ptrs.as_ptr(),
+        proto_lens.as_ptr(),
+        1,
+        &mut r,
+    );
+    let (code, message) = take_error(&mut r, "proto_records_nowait");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert!(
+        message.contains("Record type does not match stream configuration"),
+        "{message}"
+    );
+
+    // Nothing rejected reached the server; an accepted batch still does.
+    assert_eq!(crate::common::RUNTIME.block_on(server.get_write_count()), 0);
+    let small = CString::new("{}").unwrap();
+    let ok = [small.as_ptr(), small.as_ptr()];
+    zerobus_stream_ingest_json_records_nowait(stream, ok.as_ptr(), ok.len(), &mut r);
+    assert!(r.success);
+    // Long watchdog only: the task queues the batch after the call returns.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while crate::common::RUNTIME.block_on(server.get_write_count()) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "accepted batch never sent"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(crate::zerobus_stream_close(stream, &mut r));
+    assert!(r.success);
+    zerobus_stream_ingest_json_record_nowait(stream, small.as_ptr(), &mut r);
+    let (code, message) = take_error(&mut r, "json_record_nowait after close");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(message.contains("Stream is closed"), "{message}");
+    zerobus_stream_ingest_json_records_nowait(stream, ok.as_ptr(), ok.len(), &mut r);
+    let (code, message) = take_error(&mut r, "json_records_nowait after close");
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(message.contains("Stream is closed"), "{message}");
+
+    crate::zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+}
+
 // Helper for c_str_to_string since it's private
 unsafe fn test_c_str_to_string(c_str: *const std::os::raw::c_char) -> Result<String, &'static str> {
     if c_str.is_null() {

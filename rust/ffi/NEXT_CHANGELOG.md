@@ -336,6 +336,21 @@
 
 ### Behavior Changes
 
+- `zerobus_stream_ingest_proto_record_nowait`, `zerobus_stream_ingest_json_record_nowait`,
+  `zerobus_stream_ingest_proto_records_nowait` and
+  `zerobus_stream_ingest_json_records_nowait` now run the checks of the blocking
+  ingest before they return. A record or batch over the payload limit or a record
+  that does not match the stream's record type now fails the call with a
+  non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`, and nothing is queued; a closed or
+  failed stream fails the call with the error the blocking ingest returns. Before,
+  the call reported success and the background task dropped the records with no
+  error ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)). The record
+  encoding and size check now run on the calling thread, as in the blocking ingest.
+  `zerobus.h` doc text only; no ABI change.
+  Migration: check `CResult.success` after a `_nowait` call. For a size error from a
+  `_records_nowait` call, split the batch and send the parts again; don't resend only
+  the records from the index the error names. A single record over the limit can't
+  be sent.
 - A stream create with `max_inflight_requests` or `server_lack_of_ack_timeout_ms`
   set to 0 now fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT` error
   that names the field ([#1514](https://github.com/databricks/zerobus-sdk/issues/1514),
@@ -564,11 +579,10 @@
   `has_max_ingest_payload_bytes` flag and `max_ingest_payload_bytes` value, appended
   at the end. The value is the largest total encoded record size per ingest call, in
   bytes, for JSON and proto records. It applies only when the flag is true; zero is
-  rejected with a non-retryable error. A larger ingest call fails with a
-  non-retryable error before any send; the `_nowait` calls drop such a record
-  without reporting it. When the flag is false, the core default of 10,420,224
-  bytes applies. A value above the default passes this check, but the server
-  rejects a request above 10 MiB.
+  rejected with a non-retryable error. A larger ingest call, `_nowait` calls
+  included, fails with a non-retryable error before any send. When the flag is
+  false, the core default of 10,420,224 bytes applies. A value above the default
+  passes this check, but the server rejects a request above 10 MiB.
 - Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
   request message with zstd. It is accepted by `ipc_compression`.
 - Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with

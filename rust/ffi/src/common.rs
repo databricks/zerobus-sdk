@@ -527,10 +527,9 @@ pub struct CStreamConfigurationOptions {
     pub has_max_ingest_payload_bytes: bool,
     /// Maximum total encoded record bytes per ingest call, for JSON, proto, and
     /// Avro records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
-    /// A larger ingest call fails with a non-retryable error before any send;
-    /// the `_nowait` calls drop such a record without reporting it. A value
-    /// above the default passes this check, but the server rejects a request
-    /// above 10 MiB.
+    /// A larger ingest call, `_nowait` calls included, fails with a
+    /// non-retryable error before any send. A value above the default passes
+    /// this check, but the server rejects a request above 10 MiB.
     pub max_ingest_payload_bytes: u64,
     /// When false, a new persistent stream numbers its first record 0. Only a
     /// persistent create honors a set flag: on an ephemeral create, or on a
