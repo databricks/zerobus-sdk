@@ -287,13 +287,20 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 }
 
 // checkColumnRows rejects a column whose length differs from the batch row
-// count. NewRecordBatch only rejects a column shorter than the batch.
+// count, or a null in a non-nullable top-level field. NewRecordBatch only
+// rejects a column shorter than the batch.
 func checkColumnRows(batch arrow.RecordBatch) error {
 	for index, column := range batch.Columns() {
 		if int64(column.Len()) != batch.NumRows() {
 			return invalidIPC(fmt.Errorf(
 				"arrow protocol: column %d has %d rows, RecordBatch has %d",
 				index, column.Len(), batch.NumRows(),
+			))
+		}
+		if field := batch.Schema().Field(index); !field.Nullable && column.NullN() > 0 {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d (%q) is non-nullable but has %d nulls",
+				index, field.Name, column.NullN(),
 			))
 		}
 	}
