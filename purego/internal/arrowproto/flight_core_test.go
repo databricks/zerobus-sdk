@@ -605,6 +605,13 @@ func TestFlightCoreCustomMetadataWithinPayloadLimit(t *testing.T) {
 			if size := proto.Size(event.frame); size > cfg.MaxPayloadBytes {
 				t.Fatalf("frame size = %d, limit = %d", size, cfg.MaxPayloadBytes)
 			}
+			header, err := ipcRootTable(event.frame.DataHeader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, has, err := ipcTableField(header, messageCustomMetadataSlot, 4); err != nil || has {
+				t.Fatalf("record batch header has custom metadata = %v, err = %v", has, err)
+			}
 			if got := coreRows(t, c, event.frame); !reflect.DeepEqual(got, []int32{42}) {
 				t.Fatalf("frame rows = %v", got)
 			}
