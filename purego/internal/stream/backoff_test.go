@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -82,6 +83,20 @@ func TestServerRetryDelayReportsHintFromAnyStatus(t *testing.T) {
 func TestRetryDelayZeroBaseWithoutHintIsZero(t *testing.T) {
 	if got := retryDelay(0, nil); got != 0 {
 		t.Fatalf("retryDelay(0) = %v, want 0", got)
+	}
+}
+
+// A bare server close carries no wire status, but the SDK models it as gRPC
+// OK, the way the reference core records it, so StatusCode reports OK for it —
+// bare and wrapped.
+func TestStatusCodeReportsOKForBareServerClose(t *testing.T) {
+	for _, err := range []error{
+		errServerClosedStream,
+		fmt.Errorf("stream: run failed: %w", errServerClosedStream),
+	} {
+		if got, ok := StatusCode(err); !ok || got != uint32(codes.OK) {
+			t.Fatalf("StatusCode(%v) = %d, %v; want OK, true", err, got, ok)
+		}
 	}
 }
 

@@ -51,8 +51,8 @@ type LastStreamError struct {
 
 // GRPCCode returns the numeric gRPC status code, the value of a
 // google.golang.org/grpc/codes.Code, and reports false when the error carries
-// no gRPC status. A clean server close (a close without a close signal)
-// carries no gRPC status, so GRPCCode reports false for it.
+// no gRPC status. A clean server close (a close without a close signal) is
+// recorded as a gRPC OK status, so GRPCCode reports OK for it.
 func (e *LastStreamError) GRPCCode() (uint32, bool) {
 	return e.grpcCode, e.hasGRPCCode
 }

@@ -3727,7 +3727,7 @@ func TestCoreStreamCountersTrackRecordsAndAcks(t *testing.T) {
 }
 
 // A bare server EOF — a close without a close signal — is recorded as the
-// last error, as a retryable server close.
+// last error, as a retryable server close with a gRPC OK status.
 func TestCoreStreamCountersRecordBareServerEOF(t *testing.T) {
 	first, second := newFakeRPC(), newFakeRPC()
 	cs := newCoreForTest(testParams(), testConfig(), newFakeOpener(first, second), nil)
@@ -3743,6 +3743,9 @@ func TestCoreStreamCountersRecordBareServerEOF(t *testing.T) {
 	got := cs.Counters().LastError
 	if got == nil || !errors.Is(got, errServerClosedStream) {
 		t.Fatalf("LastError after a bare server EOF = %v, want the server-closed error", got)
+	}
+	if code, ok := StatusCode(got); !ok || code != uint32(codes.OK) {
+		t.Fatalf("StatusCode(LastError) = %d, %v; want OK, true", code, ok)
 	}
 }
 
@@ -4054,8 +4057,8 @@ func TestCoreStreamCloseFromCallbackDoesNotDeadlock(t *testing.T) {
 	}
 }
 
-// GetUnacked keeps the never-acknowledged records of a terminal failure,
-// before and after Close, not only on an empty stream.
+// RecordsInFlight keeps the never-acknowledged records of a terminal failure,
+// before and after Close.
 func TestCoreStreamCountersKeepInFlightAfterTerminalFailure(t *testing.T) {
 	ctx := context.Background()
 	rpc := newScriptedRPC()

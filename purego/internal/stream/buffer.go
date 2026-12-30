@@ -43,7 +43,7 @@ type item[Req any] struct {
 // Integer division keeps the total exact: once every unit is acknowledged it
 // equals records.
 func (it item[Req]) ackedRecords() uint64 {
-	if it.units == 0 {
+	if it.units == 0 || it.ackedUnits == 0 {
 		return 0
 	}
 	return it.records * it.ackedUnits / it.units

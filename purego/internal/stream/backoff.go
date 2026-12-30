@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"time"
@@ -44,7 +45,7 @@ func retryDelay(base time.Duration, err error) time.Duration {
 // ServerRetryDelay returns the RetryInfo delay the server sent with err, for
 // stats. The server can send the hint with any status, so this reads it from
 // any status; the SDK itself applies the hint only to ResourceExhausted (see
-// backoffRetryDelay). It reports false when the error carries no status or no
+// retryDelay). It reports false when the error carries no status or no
 // RetryInfo detail.
 func ServerRetryDelay(err error) (time.Duration, bool) {
 	st, ok := status.FromError(err)
@@ -54,8 +55,14 @@ func ServerRetryDelay(err error) (time.Duration, bool) {
 	return retryInfoDelay(st)
 }
 
-// StatusCode returns the numeric gRPC status code carried by err, if any.
+// StatusCode returns the numeric gRPC status code carried by err, if any. A
+// bare server close (errServerClosedStream) carries no wire status, but the
+// SDK models it as a gRPC OK status, the way the reference core records it, so
+// StatusCode reports OK for it.
 func StatusCode(err error) (uint32, bool) {
+	if errors.Is(err, errServerClosedStream) {
+		return uint32(codes.OK), true
+	}
 	st, ok := status.FromError(err)
 	if !ok {
 		return 0, false
