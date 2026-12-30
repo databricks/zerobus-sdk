@@ -462,6 +462,9 @@ pub struct CStreamConfigurationOptions {
     /// Maximum number of requests that can be sending or pending
     /// acknowledgement at any given time. Default 1,000,000.
     ///
+    /// Minimum 1: 0 fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`
+    /// error before any connection is opened.
+    ///
     /// Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit
     /// targets: a larger value fails with a non-retryable error before any
     /// connection is opened, and so does a value below the maximum whose
@@ -477,6 +480,8 @@ pub struct CStreamConfigurationOptions {
     /// Reconnect retry count; also used for first open when create retries are
     /// unset and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
+    /// Must be greater than 0: 0 fails with a non-retryable
+    /// `ZEROBUS_ERROR_INVALID_ARGUMENT` error before any connection is opened.
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     /// One of the `ZEROBUS_RECORD_TYPE_*` values. Other values are rejected.

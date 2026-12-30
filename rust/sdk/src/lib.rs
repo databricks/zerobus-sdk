@@ -129,6 +129,23 @@ pub use stats::{
 #[cfg(feature = "testing")]
 pub use stream::CallbackHandlerHarness;
 pub use stream::ZerobusStream;
+// The Arrow crates the SDK is built against. Building batches and schemas
+// through these paths keeps a caller on the SDK's Arrow version without an
+// Arrow dependency of its own; mixing types from two Arrow majors fails to
+// compile.
+/// `arrow-array` at the version the SDK is built against: array builders and
+/// [`RecordBatch`].
+#[cfg(feature = "arrow-flight")]
+pub use arrow_array;
+/// `arrow-ipc` at the version the SDK is built against. For compression, use
+/// [`ArrowCompression`]; [`CompressionType`](arrow_ipc::CompressionType) is
+/// only for the deprecated `ipc_compression` setter and option field.
+#[cfg(feature = "arrow-flight")]
+pub use arrow_ipc;
+/// `arrow-schema` at the version the SDK is built against: `Schema`, `Field`
+/// and `DataType`.
+#[cfg(feature = "arrow-flight")]
+pub use arrow_schema;
 #[cfg(feature = "arrow-flight")]
 pub use stream::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, ArrowStreamConfigurationOptions,
