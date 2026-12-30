@@ -1643,6 +1643,8 @@ Waits for the server to acknowledge that a specific record has been durably writ
 
 Unlike `Flush()`, which waits for every queued record, this waits only for a specific offset, allowing more granular control.
 
+An offset of `-1`, which `IngestRecordsOffset()` returns for an empty batch, returns `nil` at once. The ingest calls also return `-1` when they fail, so check their error first. Any other negative offset returns a non-retryable error.
+
 > Use `WaitForOffset()` when a specific record must be confirmed before
 > continuing; acks are ordered, so waiting on the last offset of a group confirms
 > all prior offsets too. For bulk durability, prefer ingesting in a loop and
@@ -1768,7 +1770,7 @@ A durable stream (Eos). Beta: the API can change in a minor release. Open one wi
 | `ResumeWatermark() (int64, bool)` | On a resume, returns the committed offset captured when the stream opened. On a create with `OffsetIDSeed` above 0, returns the seed minus one, also on a resume before the first commit. Otherwise returns `false`. A stream with watermark W numbers its offsets from W+1. |
 | `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). A JSON string that contains a NUL byte fails with a non-retryable error; write `\u0000` in the JSON text instead (`\\u0000` in a double-quoted Go string). Does not wait for the acknowledgment. |
 | `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. A JSON string that contains a NUL byte fails the batch with a non-retryable error. An empty batch returns `-1` and no error. |
-| `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
+| `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. An offset of `-1` (an empty batch) returns `nil` at once; any other negative offset returns a non-retryable error. |
 | `Flush() error` | Blocks until every pending record is acknowledged. |
 | `IsClosed() bool` | Reports whether the stream is closed. A close that has started counts as closed. |
 | `Close() error` | Flushes pending records, then closes and frees the stream. Calling it again returns `nil`. |
@@ -1906,7 +1908,7 @@ Ingests an Arrow RecordBatch serialized as Arrow IPC stream bytes. Returns the l
 func (s *ZerobusArrowStream) WaitForOffset(offset int64) error
 ```
 
-Blocks until the server acknowledges the batch at the given offset.
+Blocks until the server acknowledges the batch at the given offset. A negative offset returns a non-retryable error: `IngestBatch()` rejects an empty batch, so no batch has a negative offset.
 
 ```go
 func (s *ZerobusArrowStream) Flush() error
