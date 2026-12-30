@@ -16,6 +16,9 @@
   ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
   Migration: if the workspace URL redirects, set it to the base URL of the redirect
   target (without `/oidc/v1/token`).
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a
+  clear message instead of `PanicException`
+  ([#1241](https://github.com/databricks/zerobus-sdk/issues/1241)).
 
 ### Documentation
 
