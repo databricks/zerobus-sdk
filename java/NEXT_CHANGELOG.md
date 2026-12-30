@@ -20,6 +20,11 @@
   SDK discards the new stream, and fails the future or, after a cancel, logs the error. You can
   recreate the old stream again; the records written before the failure are then written twice
   ([#1507](https://github.com/databricks/zerobus-sdk/issues/1507)).
+- When the Java stream object cannot be built after the native stream opens, for example on an
+  `OutOfMemoryError`, a stream create or `recreateStream` / `recreateArrowStream` now destroys
+  the native stream, and the returned future fails with the error. Before, the native stream and
+  its connection leaked. This covers every stream kind, including Arrow and persistent streams
+  ([#1652](https://github.com/databricks/zerobus-sdk/issues/1652)).
 - A panic in native code during an async operation (creating a stream, an Arrow stream or a persistent stream, or `ingestRecord`) now completes its `CompletableFuture` exceptionally with a `NonRetriableException`. Before, the future never completed. After such a failure of `ingestRecord`, the record may already be written.
 - An async operation whose exception the SDK could not build, for example when the JVM is out of memory, now completes its `CompletableFuture` with the pending Java exception. Before, the future could stay incomplete. The SDK threads that complete futures also free their JNI local references now, so the boxed result of each async create no longer stays reachable until the thread exits.
 

@@ -10,6 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -402,6 +403,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create proto stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusProtoStream(
               handle,
@@ -508,6 +510,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create JSON stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusJsonStream(
               handle,
@@ -564,6 +567,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create persistent JSON stream: null handle returned",
+        BasePersistentStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
         });
@@ -613,6 +617,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create persistent proto stream: null handle returned",
+        BasePersistentStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
         });
@@ -659,6 +664,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create Avro stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusAvroStream(
               handle,
@@ -723,6 +729,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         closedStream.getTableName(),
         "Failed to recreate Avro stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle ->
             new ZerobusAvroStream(
                 handle,
@@ -790,6 +797,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableProperties.getTableName(),
         "Failed to create stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusStream<>(
               handle, tableProperties, effectiveOptions, clientId, clientSecret);
@@ -903,6 +911,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         tableName,
         "Failed to create Arrow stream: null handle returned",
+        ZerobusArrowStream::destroyUnownedHandle,
         handle -> {
           return new ZerobusArrowStream(
               handle,
@@ -975,6 +984,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         closedStream.getTableName(),
         "Failed to recreate proto stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle ->
             new ZerobusProtoStream(
                 handle,
@@ -1060,6 +1070,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         closedStream.getTableName(),
         "Failed to recreate JSON stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle ->
             new ZerobusJsonStream(
                 handle,
@@ -1132,6 +1143,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         closedStream.getTableName(),
         "Failed to recreate Arrow stream: null handle returned",
+        ZerobusArrowStream::destroyUnownedHandle,
         handle ->
             new ZerobusArrowStream(
                 handle,
@@ -1222,6 +1234,7 @@ public class ZerobusSdk implements AutoCloseable {
         handleFuture,
         closedStream.getTableName(),
         "Failed to recreate stream: null handle returned",
+        BaseZerobusStream::destroyUnownedHandle,
         handle ->
             new ZerobusStream<>(
                 handle,
@@ -1263,19 +1276,22 @@ public class ZerobusSdk implements AutoCloseable {
    * <p>A caller can complete the returned future first, for example with {@code cancel} or {@code
    * orTimeout}, while the native open still retries. A plain {@code thenApply} then skips its
    * function, so nothing owns the native stream and it is never closed. Here {@code wrap} always
-   * runs, and a stream that the returned future can no longer deliver is closed.
+   * runs, and a stream that the returned future can no longer deliver is closed. If {@code wrap}
+   * throws, {@code destroy} releases the handle, and the returned future fails with the error.
    */
   static <T extends AutoCloseable> CompletableFuture<T> adoptStream(
       CompletableFuture<Long> handleFuture,
       String tableName,
       String nullHandleMessage,
+      LongConsumer destroy,
       Function<Long, T> wrap) {
-    return adoptStream(handleFuture, tableName, nullHandleMessage, wrap, null, null);
+    return adoptStream(handleFuture, tableName, nullHandleMessage, destroy, wrap, null, null);
   }
 
   /**
-   * Like {@link #adoptStream(CompletableFuture, String, String, Function)}, for a recreate: {@code
-   * replay} re-ingests the old stream's records into the new one before the future completes.
+   * Like {@link #adoptStream(CompletableFuture, String, String, LongConsumer, Function)}, for a
+   * recreate: {@code replay} re-ingests the old stream's records into the new one before the future
+   * completes.
    *
    * <p>If the returned future is already complete when the stream opens, the replay does not run
    * and {@code discard} destroys the stream without a flush. Without this skip, a later {@code
@@ -1288,6 +1304,7 @@ public class ZerobusSdk implements AutoCloseable {
       CompletableFuture<Long> handleFuture,
       String tableName,
       String nullHandleMessage,
+      LongConsumer destroy,
       Function<Long, T> wrap,
       Consumer<T> replay,
       Consumer<T> discard) {
@@ -1307,6 +1324,13 @@ public class ZerobusSdk implements AutoCloseable {
           try {
             stream = wrap.apply(handle);
           } catch (Throwable t) {
+            // No stream object owns the handle, so destroy it here. The native side can throw a
+            // ZerobusException without a declaration, so catch every Throwable.
+            try {
+              destroy.accept(handle);
+            } catch (Throwable destroyError) {
+              t.addSuppressed(destroyError);
+            }
             result.completeExceptionally(asCompletionException(t));
             return;
           }

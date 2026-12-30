@@ -79,17 +79,9 @@ abstract class BasePersistentStream implements AutoCloseable {
    */
   protected BasePersistentStream(
       long nativeHandle, String tableName, StreamConfigurationOptions options) {
-    String id;
-    long watermark;
-    try {
-      id = nativeStreamId(nativeHandle);
-      watermark = nativeResumeWatermark(nativeHandle);
-    } catch (Throwable t) {
-      // No Java object owns the handle yet, so release it here. The native side can throw a
-      // ZerobusException without a declaration, so catch every Throwable.
-      nativeDestroy(nativeHandle);
-      throw t;
-    }
+    // If a read throws, no Java object owns the handle yet; the SDK's create destroys it.
+    String id = nativeStreamId(nativeHandle);
+    long watermark = nativeResumeWatermark(nativeHandle);
     this.nativeHandle = nativeHandle;
     this.tableName = tableName;
     this.options = options;
@@ -269,6 +261,14 @@ abstract class BasePersistentStream implements AutoCloseable {
   }
 
   // ==================== Native methods implemented in Rust ====================
+
+  /**
+   * Destroys a native handle that no stream object owns, for a create whose stream constructor
+   * threw.
+   */
+  static void destroyUnownedHandle(long handle) {
+    nativeDestroy(handle);
+  }
 
   private static native void nativeDestroy(long handle);
 

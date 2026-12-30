@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -49,6 +50,12 @@ class AdoptStreamTest {
     }
   }
 
+  /** For paths that must never destroy the handle: only a throwing {@code wrap} does. */
+  private static final LongConsumer NO_DESTROY =
+      handle -> {
+        throw new AssertionError("destroy must not run for handle " + handle);
+      };
+
   // ZerobusSdk loads the native library when the class initializes.
   @BeforeEach
   void assumeNativeLibrary() {
@@ -67,7 +74,8 @@ class AdoptStreamTest {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", h -> built[0] = new FakeStream(h));
+        ZerobusSdk.adoptStream(
+            handleFuture, "t", "null handle", NO_DESTROY, h -> built[0] = new FakeStream(h));
 
     assertTrue(result.cancel(false));
     handleFuture.complete(42L);
@@ -82,7 +90,8 @@ class AdoptStreamTest {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     FakeStream[] built = new FakeStream[1];
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", h -> built[0] = new FakeStream(h));
+        ZerobusSdk.adoptStream(
+            handleFuture, "t", "null handle", NO_DESTROY, h -> built[0] = new FakeStream(h));
 
     result.completeExceptionally(new java.util.concurrent.TimeoutException());
     handleFuture.complete(7L);
@@ -94,7 +103,7 @@ class AdoptStreamTest {
   void deliversStreamWithoutClosingIt() throws Exception {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", FakeStream::new);
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new);
 
     handleFuture.complete(5L);
 
@@ -107,7 +116,7 @@ class AdoptStreamTest {
   void reportsNativeFailureLikeThenApply() {
     CompletableFuture<Long> handleFuture = new CompletableFuture<>();
     CompletableFuture<FakeStream> result =
-        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", FakeStream::new);
+        ZerobusSdk.adoptStream(handleFuture, "t", "null handle", NO_DESTROY, FakeStream::new);
     ZerobusException failure = new ZerobusException("open failed");
     CompletableFuture<FakeStream> expected = handleFuture.thenApply(FakeStream::new);
 
@@ -143,6 +152,7 @@ class AdoptStreamTest {
             handleFuture,
             "t",
             "null handle",
+            NO_DESTROY,
             h -> built[0] = new FakeStream(h),
             stream -> replays.incrementAndGet(),
             stream -> discards.incrementAndGet());
@@ -166,6 +176,7 @@ class AdoptStreamTest {
             handleFuture,
             "t",
             "null handle",
+            NO_DESTROY,
             FakeStream::new,
             stream -> {
               closesAtReplay.set(stream.closes.get());
@@ -192,6 +203,7 @@ class AdoptStreamTest {
             handleFuture,
             "t",
             "null handle",
+            NO_DESTROY,
             FakeStream::new,
             stream -> {
               throw failure;
@@ -219,6 +231,7 @@ class AdoptStreamTest {
             handleFuture,
             "t",
             "null handle",
+            NO_DESTROY,
             h -> built[0] = new FakeStream(h),
             stream -> {
               replays.incrementAndGet();
@@ -247,6 +260,7 @@ class AdoptStreamTest {
             handleFuture,
             "replay-fail-after-cancel-table",
             "null handle",
+            NO_DESTROY,
             h -> built[0] = new FakeStream(h),
             stream -> {
               result.get().cancel(false);
@@ -279,7 +293,11 @@ class AdoptStreamTest {
     ByteArrayOutputStream captured = new ByteArrayOutputStream();
     CompletableFuture<FailingCloseStream> result =
         ZerobusSdk.adoptStream(
-            handleFuture, "close-failure-table", "null handle", FailingCloseStream::new);
+            handleFuture,
+            "close-failure-table",
+            "null handle",
+            NO_DESTROY,
+            FailingCloseStream::new);
 
     assertTrue(result.cancel(false));
     System.setErr(new PrintStream(captured, true));
@@ -303,6 +321,7 @@ class AdoptStreamTest {
             handleFuture,
             "t",
             "Failed to create JSON stream: null handle returned",
+            NO_DESTROY,
             h -> {
               wraps.incrementAndGet();
               return new FakeStream(h);
@@ -314,5 +333,82 @@ class AdoptStreamTest {
     assertInstanceOf(RuntimeException.class, got.getCause());
     assertEquals("Failed to create JSON stream: null handle returned", got.getCause().getMessage());
     assertEquals(0, wraps.get());
+  }
+
+  @Test
+  void destroysHandleWhenStreamConstructorThrows() {
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicReference<Long> destroyed = new AtomicReference<>();
+    AtomicInteger destroys = new AtomicInteger();
+    OutOfMemoryError failure = new OutOfMemoryError("Java heap space");
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "t",
+            "null handle",
+            handle -> {
+              destroys.incrementAndGet();
+              destroyed.set(handle);
+            },
+            handle -> {
+              throw failure;
+            });
+
+    handleFuture.complete(42L);
+
+    assertEquals(1, destroys.get());
+    assertEquals(42L, destroyed.get());
+    ExecutionException got = assertThrows(ExecutionException.class, result::get);
+    assertSame(failure, got.getCause());
+  }
+
+  @Test
+  void destroysHandleWhenRecreatedStreamConstructorThrows() {
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    AtomicInteger destroys = new AtomicInteger();
+    AtomicInteger replays = new AtomicInteger();
+    RuntimeException failure = new RuntimeException("constructor failed");
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "t",
+            "null handle",
+            handle -> destroys.incrementAndGet(),
+            handle -> {
+              throw failure;
+            },
+            stream -> replays.incrementAndGet(),
+            stream -> fail("no stream exists to discard"));
+
+    handleFuture.complete(9L);
+
+    assertEquals(1, destroys.get());
+    assertEquals(0, replays.get());
+    ExecutionException got = assertThrows(ExecutionException.class, result::get);
+    assertSame(failure, got.getCause());
+  }
+
+  @Test
+  void keepsConstructorErrorWhenDestroyAlsoFails() {
+    CompletableFuture<Long> handleFuture = new CompletableFuture<>();
+    RuntimeException failure = new RuntimeException("constructor failed");
+    IllegalStateException destroyFailure = new IllegalStateException("native destroy failed");
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.adoptStream(
+            handleFuture,
+            "t",
+            "null handle",
+            handle -> {
+              throw destroyFailure;
+            },
+            handle -> {
+              throw failure;
+            });
+
+    handleFuture.complete(3L);
+
+    ExecutionException got = assertThrows(ExecutionException.class, result::get);
+    assertSame(failure, got.getCause());
+    assertArrayEquals(new Throwable[] {destroyFailure}, failure.getSuppressed());
   }
 }

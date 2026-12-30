@@ -312,6 +312,14 @@ abstract class BaseZerobusStream implements AutoCloseable {
 
   // ==================== Native methods implemented in Rust ====================
 
+  /**
+   * Destroys a native handle that no stream object owns, for a create whose stream constructor
+   * threw.
+   */
+  static void destroyUnownedHandle(long handle) {
+    nativeDestroy(handle);
+  }
+
   private static native void nativeDestroy(long handle);
 
   protected native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload);
