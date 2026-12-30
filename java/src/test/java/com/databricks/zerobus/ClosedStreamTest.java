@@ -119,11 +119,24 @@ class ClosedStreamTest {
       assertTrue(arrow.isClosed());
       assertFalse(arrow.isClosedForRecreation());
 
-      assertThrows(IllegalStateException.class, () -> sdk.recreateStream(json));
-      assertThrows(IllegalStateException.class, () -> sdk.recreateStream(proto));
-      assertThrows(IllegalStateException.class, () -> sdk.recreateStream(avro));
-      assertThrows(IllegalStateException.class, () -> sdk.recreateStream(legacy));
-      assertThrows(IllegalStateException.class, () -> sdk.recreateArrowStream(arrow));
+      String closeNotReturned =
+          "Stream must be closed, and close() must have returned, before recreation";
+      assertEquals(
+          closeNotReturned,
+          assertThrows(IllegalStateException.class, () -> sdk.recreateStream(json)).getMessage());
+      assertEquals(
+          closeNotReturned,
+          assertThrows(IllegalStateException.class, () -> sdk.recreateStream(proto)).getMessage());
+      assertEquals(
+          closeNotReturned,
+          assertThrows(IllegalStateException.class, () -> sdk.recreateStream(avro)).getMessage());
+      assertEquals(
+          closeNotReturned,
+          assertThrows(IllegalStateException.class, () -> sdk.recreateStream(legacy)).getMessage());
+      assertEquals(
+          "Arrow stream must be closed, and close() must have returned, before recreation",
+          assertThrows(IllegalStateException.class, () -> sdk.recreateArrowStream(arrow))
+              .getMessage());
 
       for (BaseZerobusStream stream : List.of(json, proto, avro, legacy)) {
         ((AtomicBoolean) closing.get(stream)).set(false);

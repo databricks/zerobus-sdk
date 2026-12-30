@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 9 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 9 build before upgrading, or remove it from the
+Java SDK 1.13.0 requires JNI ABI 10 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 10 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -1238,22 +1238,20 @@ The future-based API is still available for backward compatibility but will be r
 
 ```java
 // DEPRECATED - use ingestRecordOffset() instead.
-// Each ingestRecord() waits for queue space but not for the ack; keep the last future
-// and join once after the loop to confirm durability (joining after every record
-// limits throughput).
+// Each ingestRecord() waits for queue space but not for the ack; keep every future
+// and join them once after the loop to confirm durability (joining after every
+// record limits throughput).
 try {
-    CompletableFuture<Void> lastFuture = null;
+    List<CompletableFuture<Void>> futures = new ArrayList<>();
     for (int i = 0; i < 1000; i++) {
         AirQuality record = AirQuality.newBuilder()
             .setDeviceName("sensor-" + i)
             .setTemp(20 + i % 15)
             .build();
 
-        lastFuture = stream.ingestRecord(record);  // Deprecated; waits for queue space, not for the ack
+        futures.add(stream.ingestRecord(record));  // Deprecated; waits for queue space, not for the ack
     }
-    if (lastFuture != null) {
-        lastFuture.join();  // wait once, after the loop
-    }
+    CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();  // wait once, after the loop
 } finally {
     try {
         stream.close();  // throws if a failure left records unacknowledged
@@ -1266,13 +1264,11 @@ try {
 **Migration:**
 ```java
 // Before (deprecated ZerobusStream): wait once after the loop
-CompletableFuture<Void> last = null;
+List<CompletableFuture<Void>> futures = new ArrayList<>();
 for (AirQuality record : records) {
-    last = stream.ingestRecord(record);
+    futures.add(stream.ingestRecord(record));
 }
-if (last != null) {
-    last.join();
-}
+CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
 // After (recommended ZerobusProtoStream): queue, then flush once
 for (AirQuality record : records) {

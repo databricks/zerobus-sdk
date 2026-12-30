@@ -21,13 +21,11 @@ import org.slf4j.LoggerFactory;
  * <pre>{@code
  * try (ZerobusStream<MyRecord> stream =
  *         sdk.createStream(tableProperties, clientId, clientSecret).join()) {
- *     CompletableFuture<Void> last = null;
+ *     List<CompletableFuture<Void>> futures = new ArrayList<>();
  *     for (MyRecord record : records) {
- *         last = stream.ingestRecord(record);
+ *         futures.add(stream.ingestRecord(record));
  *     }
- *     if (last != null) {
- *         last.join();
- *     }
+ *     CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
  * }
  * }</pre>
  *

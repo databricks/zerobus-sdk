@@ -16,6 +16,10 @@
 
 ### Internal Changes
 
+- Bumped the native JNI ABI version to 10 for the `isClosed` and deprecated `ingestRecord`
+  native changes. Release a `jni/v*` build from this source before the Java release. A native
+  library built for 1.12.0 or earlier (ABI 9) fails to load with this release.
+
 ### Breaking Changes
 
 ### Deprecations

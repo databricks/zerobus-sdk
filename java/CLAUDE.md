@@ -18,9 +18,9 @@ background.
   continuing. Avoid calling it after every record in a tight loop, since that limits
   throughput to one record per round-trip.
 - New code should use `ZerobusProtoStream` / `ZerobusJsonStream` (offset-based) rather than
-  the deprecated `ZerobusStream`. With the deprecated API, keep the last future and `.join()`
-  once after the loop rather than joining per record (the latter is discouraged for the same
-  throughput reason).
+  the deprecated `ZerobusStream`. With the deprecated API, keep every future and join them
+  once after the loop with `CompletableFuture.allOf()` rather than joining per record (the
+  latter is discouraged for the same throughput reason).
 
 ## Structure
 

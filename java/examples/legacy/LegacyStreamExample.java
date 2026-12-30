@@ -2,6 +2,9 @@ package com.databricks.zerobus.examples.legacy;
 
 import com.databricks.zerobus.*;
 import com.databricks.zerobus.examples.proto.AirQualityProto.AirQuality;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Legacy ZerobusStream example using Future-based API.
@@ -11,9 +14,9 @@ import com.databricks.zerobus.examples.proto.AirQualityProto.AirQuality;
  *
  * <p>Note: New code should use {@link ZerobusProtoStream} or {@link ZerobusJsonStream} instead.
  *
- * <p>With the deprecated future-based API, keep the last future and {@code .join()} once after
- * the loop to confirm durability, as shown below. (Joining after every record limits throughput
- * to one record per round-trip.)
+ * <p>With the deprecated future-based API, keep every future and join them once after the loop
+ * with {@code CompletableFuture.allOf}, as shown below. (Joining after every record limits
+ * throughput to one record per round-trip.)
  *
  * <p>Run with: {@code java -cp <classpath> com.databricks.zerobus.examples.legacy.LegacyStreamExample}
  */
@@ -62,22 +65,19 @@ public class LegacyStreamExample {
             totalRecords++;
             System.out.println("  1 record ingested and acknowledged");
 
-            // 10 records in loop + wait for last only
-            // Note: With Future-based API, we collect futures and wait at the end
-            java.util.concurrent.CompletableFuture<Void> lastFuture = null;
+            // 10 records in a loop, then wait for all of them once
+            List<CompletableFuture<Void>> futures = new ArrayList<>();
             for (int i = 0; i < 10; i++) {
                 AirQuality record = AirQuality.newBuilder()
                     .setDeviceName("legacy-loop-" + i)
                     .setTemp(21 + i)
                     .setHumidity(51 + i)
                     .build();
-                lastFuture = stream.ingestRecord(record);
+                futures.add(stream.ingestRecord(record)); // waits for queue space, not for the ack
                 totalRecords++;
             }
-            if (lastFuture != null) {
-                lastFuture.join();
-            }
-            System.out.println("  10 records ingested, last acknowledged");
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+            System.out.println("  10 records ingested and acknowledged");
 
             System.out.println("\n=== Complete: " + totalRecords + " records ingested ===");
 
@@ -109,23 +109,22 @@ public class LegacyStreamExample {
         System.out.println("  New stream created successfully");
 
         // Ingest a few more records on the new stream.
-        // Idiomatic flow: keep the last future and join once after the loop to confirm
+        // Idiomatic flow: keep every future and join them once after the loop to confirm
         // durability. New code should prefer the offset-based ZerobusProtoStream /
         // ZerobusJsonStream APIs.
         int newRecords = 0;
-            java.util.concurrent.CompletableFuture<Void> lastFuture = null;
+            List<CompletableFuture<Void>> recreatedFutures = new ArrayList<>();
             for (int i = 0; i < 3; i++) {
                 AirQuality record = AirQuality.newBuilder()
                     .setDeviceName("legacy-recreate-" + i)
                     .setTemp(40 + i)
                     .setHumidity(70 + i)
                     .build();
-                lastFuture = newStream.ingestRecord(record); // waits for queue space, not for the ack
+                recreatedFutures.add(newStream.ingestRecord(record)); // waits for queue space, not for the ack
                 newRecords++;
             }
-            if (lastFuture != null) {
-                lastFuture.join(); // confirm durability once
-            }
+            // Confirm durability once.
+            CompletableFuture.allOf(recreatedFutures.toArray(new CompletableFuture[0])).join();
             System.out.println("  " + newRecords + " new records ingested on recreated stream");
         }
 

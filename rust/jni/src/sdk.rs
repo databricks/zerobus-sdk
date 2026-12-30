@@ -34,8 +34,10 @@ use std::sync::Arc;
 /// History: 4 -> 5 added `nativeCreateNoTls` (plaintext requires the `testing` feature); 5 -> 6
 /// changed registration for relocation (Java 1.11.0); 6 -> 7 added `nativeThrowTerminalCause`;
 /// 7 -> 8 added the producer ID option; 8 -> 9 added the persistent stream offset seed and the
-/// `createRetries()` (`OptionalInt`) read on stream option objects, including persistent streams.
-const NATIVE_ABI_VERSION: jint = 9;
+/// `createRetries()` (`OptionalInt`) read on stream option objects, including persistent streams;
+/// 9 -> 10 made `isClosed` return without waiting and the deprecated `ingestRecord` queue its
+/// record before it returns (Java 1.13.0).
+const NATIVE_ABI_VERSION: jint = 10;
 
 /// # JNI Signature
 /// ```java

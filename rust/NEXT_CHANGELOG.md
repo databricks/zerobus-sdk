@@ -20,7 +20,8 @@
 
 - The JNI `isClosed` natives read the stream state with `try_read`, so Java `isClosed()`
   returns at once, and the deprecated `ingestRecord` native queues its record before it
-  returns. Release a `jni/v*` build from this source before the next Java release.
+  returns. The JNI ABI version is now 10. Release a `jni/v*` build from this source before the
+  next Java release.
 
 ### Breaking Changes
 
