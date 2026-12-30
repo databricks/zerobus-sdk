@@ -3066,8 +3066,6 @@ name = "zerobus-testing-harness-rust"
 version = "0.1.0"
 dependencies = [
  "apache-avro",
- "arrow-array",
- "arrow-ipc",
  "databricks-zerobus-ingest-sdk",
  "prost",
  "prost-reflect",
