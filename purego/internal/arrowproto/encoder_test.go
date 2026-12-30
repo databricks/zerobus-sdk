@@ -256,137 +256,43 @@ func assertInvalidIPC(t *testing.T, err error, want string) {
 	}
 }
 
-func TestEncodeIPCCanonicalizesOneAndMultipleBatches(t *testing.T) {
+func TestEncodeIPCCanonicalizesOneBatch(t *testing.T) {
 	schema := idSchema(nil)
 	protocol, err := New(schema, Options{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	first := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2})
-	defer first.Release()
-	second := idBatch(t, memory.DefaultAllocator, schema, []int32{3, 4})
-	defer second.Release()
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2})
+	defer record.Release()
 
-	for _, test := range []struct {
-		name    string
-		records []arrow.RecordBatch
-		want    []int32
-	}{{
-		name:    "one batch",
-		records: []arrow.RecordBatch{first},
-		want:    []int32{1, 2},
-	}, {
-		name:    "multiple batches",
-		records: []arrow.RecordBatch{first, second},
-		want:    []int32{1, 2, 3, 4},
-	}} {
-		t.Run(test.name, func(t *testing.T) {
-			input := serializeRecords(t, schema, test.records...)
-			payload, err := protocol.EncodeIPC(input)
-			if err != nil {
-				t.Fatalf("EncodeIPC: %v", err)
-			}
-			for index := range input {
-				input[index] = 0
-			}
-			if got := payload.UnitCount(); got != uint64(len(test.want)) {
-				t.Fatalf("UnitCount = %d, want %d", got, len(test.want))
-			}
-			if got := readIDs(t, payload.IPCBytes()); !equalInt32(got, test.want) {
-				t.Fatalf("canonical ids = %v, want %v", got, test.want)
-			}
-		})
-	}
-}
-
-func TestEncodeIPCMultipleBatchesPreservesMetadata(t *testing.T) {
-	schema := idSchema(nil)
-	protocol, err := New(schema, Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	firstPlain := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
-	defer firstPlain.Release()
-	secondPlain := idBatch(t, memory.DefaultAllocator, schema, []int32{2})
-	defer secondPlain.Release()
-	metadata := arrow.NewMetadata([]string{"source"}, []string{"same"})
-	first := array.NewRecordBatchWithMetadata(
-		schema,
-		firstPlain.Columns(),
-		firstPlain.NumRows(),
-		metadata,
-	)
-	defer first.Release()
-	second := array.NewRecordBatchWithMetadata(
-		schema,
-		secondPlain.Columns(),
-		secondPlain.NumRows(),
-		metadata,
-	)
-	defer second.Release()
-
-	input := serializeRecords(t, schema, first, second)
+	input := serializeRecords(t, schema, record)
 	payload, err := protocol.EncodeIPC(input)
 	if err != nil {
 		t.Fatalf("EncodeIPC: %v", err)
 	}
-	reader, err := ipc.NewReader(bytes.NewReader(payload.IPCBytes()))
-	if err != nil {
-		t.Fatalf("NewReader: %v", err)
+	for index := range input {
+		input[index] = 0
 	}
-	defer reader.Release()
-	if !reader.Next() {
-		t.Fatalf("read canonical batch: %v", reader.Err())
+	if got := payload.UnitCount(); got != 2 {
+		t.Fatalf("UnitCount = %d, want 2", got)
 	}
-	withMetadata, ok := reader.RecordBatch().(arrow.RecordBatchWithMetadata)
-	if !ok || !withMetadata.Metadata().Equal(metadata) {
-		t.Fatalf("canonical metadata = %#v, want %#v", withMetadata, metadata)
+	want := []int32{1, 2}
+	if got := readIDs(t, payload.IPCBytes()); !equalInt32(got, want) {
+		t.Fatalf("canonical ids = %v, want %v", got, want)
 	}
-}
-
-func TestEncodeIPCMultipleBatchesRejectDifferentMetadata(t *testing.T) {
-	schema := idSchema(nil)
-	protocol, err := New(schema, Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	plain := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
-	defer plain.Release()
-	firstMetadata := arrow.NewMetadata([]string{"source"}, []string{"first"})
-	secondMetadata := arrow.NewMetadata([]string{"source"}, []string{"second"})
-	first := array.NewRecordBatchWithMetadata(
-		schema,
-		plain.Columns(),
-		plain.NumRows(),
-		firstMetadata,
-	)
-	defer first.Release()
-	second := array.NewRecordBatchWithMetadata(
-		schema,
-		plain.Columns(),
-		plain.NumRows(),
-		secondMetadata,
-	)
-	defer second.Release()
-
-	input := serializeRecords(t, schema, first, second)
-	_, err = protocol.EncodeIPC(input)
-	assertInvalidIPC(
-		t,
-		err,
-		"arrow protocol: IPC RecordBatch metadata differs across batches",
-	)
 }
 
 func TestEncodeIPCInputValidation(t *testing.T) {
 	schema := idSchema(nil)
-	protocol, err := New(schema, Options{})
+	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	protocol, err := New(schema, Options{Allocator: allocator})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
 	defer record.Release()
 	stream := serializeRecords(t, schema, record)
+	twoBatches := serializeRecords(t, schema, record, record)
 
 	otherSchema := arrow.NewSchema([]arrow.Field{{
 		Name: "other", Type: arrow.PrimitiveTypes.Int32, Nullable: false,
@@ -408,9 +314,10 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name string
-		data []byte
-		want string
+		name      string
+		data      []byte
+		want      string
+		preflight bool
 	}{{
 		name: "empty",
 		data: nil,
@@ -419,10 +326,37 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 		name: "schema mismatch",
 		data: mismatch,
 		want: "arrow protocol: IPC schema does not exactly match stream schema",
+	}, {
+		name:      "no batch",
+		data:      serializeRecords(t, schema),
+		want:      "arrow protocol: IPC stream contains no RecordBatch",
+		preflight: true,
+	}, {
+		name:      "multiple batches",
+		data:      twoBatches,
+		want:      "arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
+		preflight: true,
+	}, {
+		name: "invalid stream header",
+		data: stream[:4],
+		want: "arrow protocol: IPC: invalid Arrow IPC stream: arrow/ipc: could not read message schema: arrow/ipc: could not read message length: EOF",
+	}, {
+		name: "truncated first batch",
+		data: stream[:len(stream)-9],
+		want: "arrow protocol: IPC: record batch read failed: arrow/ipc: could not read message body: unexpected EOF",
+	}, {
+		name: "truncated second batch",
+		data: twoBatches[:len(twoBatches)-9],
+		want: "arrow protocol: IPC: trailing message read failed: arrow/ipc: could not read message body: unexpected EOF",
 	}} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.preflight {
+				_, err := protocol.EstimateIPCRetainedSize(test.data)
+				assertInvalidIPC(t, err, test.want)
+			}
 			_, err := protocol.EncodeIPC(test.data)
 			assertInvalidIPC(t, err, test.want)
+			allocator.AssertSize(t, 0)
 		})
 	}
 

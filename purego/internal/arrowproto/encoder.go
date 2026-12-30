@@ -130,8 +130,8 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()))
 }
 
-// EncodeIPC parses caller-owned IPC bytes and canonicalizes their batches into
-// one self-contained payload.
+// EncodeIPC parses one RecordBatch from caller-owned IPC bytes and
+// canonicalizes it into a self-contained payload.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	batch, err := p.decodeIPC(data)
 	if err != nil {
@@ -651,23 +651,13 @@ func (p *Protocol) decodeOne(data []byte) (arrow.RecordBatch, error) {
 }
 
 func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) {
-	var batches []arrow.RecordBatch
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if result != nil {
-				result.Release()
-				result = nil
-			}
-			err = fmt.Errorf("arrow protocol: invalid IPC stream: %v", recovered)
+			err = fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %v", recovered)
 		}
-		if err != nil {
-			if result != nil {
-				result.Release()
-				result = nil
-			}
-			for _, batch := range batches {
-				batch.Release()
-			}
+		if err != nil && result != nil {
+			result.Release()
+			result = nil
 		}
 	}()
 	if len(data) == 0 {
@@ -677,89 +667,41 @@ func (p *Protocol) decodeIPC(data []byte) (result arrow.RecordBatch, err error) 
 	source := bytes.NewReader(data)
 	reader, err := ipc.NewReader(source, ipc.WithAllocator(p.allocator))
 	if err != nil {
-		return nil, fmt.Errorf("arrow protocol: invalid IPC stream: %w", err)
+		return nil, fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %w", err)
 	}
 	defer reader.Release()
 	if !exactSchemaEqual(reader.Schema(), p.schema) {
 		return nil, fmt.Errorf("arrow protocol: IPC schema does not exactly match stream schema")
 	}
-
-	var rows int64
-	for reader.Next() {
-		batch := reader.RecordBatch()
-		if batch == nil {
-			return nil, fmt.Errorf("arrow protocol: IPC stream contains an invalid RecordBatch")
+	if !reader.Next() {
+		if err := reader.Err(); err != nil {
+			return nil, fmt.Errorf("arrow protocol: IPC: record batch read failed: %w", err)
 		}
-		if batch.NumRows() < 0 || rows > math.MaxInt64-batch.NumRows() {
-			return nil, fmt.Errorf("arrow protocol: IPC RecordBatch row count overflows int64")
-		}
-		rows += batch.NumRows()
-		batch.Retain()
-		batches = append(batches, batch)
+		return nil, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
+	}
+	batch := reader.RecordBatch()
+	if batch == nil {
+		return nil, fmt.Errorf("arrow protocol: IPC stream contains an invalid RecordBatch")
+	}
+	batch.Retain()
+	result = batch
+	if reader.Next() {
+		return result, fmt.Errorf(
+			"arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
+		)
 	}
 	if err := reader.Err(); err != nil {
-		return nil, fmt.Errorf("arrow protocol: read IPC RecordBatch: %w", err)
+		return result, fmt.Errorf("arrow protocol: IPC: trailing message read failed: %w", err)
 	}
 	if source.Len() != 0 {
-		return nil, fmt.Errorf(
+		return result, fmt.Errorf(
 			"arrow protocol: IPC stream contains %d trailing bytes",
 			source.Len(),
 		)
 	}
-	if len(batches) == 0 {
-		return nil, fmt.Errorf("arrow protocol: IPC stream contains no RecordBatch")
+	if batch.NumRows() <= 0 {
+		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
 	}
-	if rows <= 0 {
-		return nil, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
-	}
-	if len(batches) == 1 {
-		result = batches[0]
-		batches = nil
-		return result, nil
-	}
-
-	metadata := arrow.Metadata{}
-	for batchIndex, batch := range batches {
-		batchMetadata := arrow.Metadata{}
-		if withMetadata, ok := batch.(arrow.RecordBatchWithMetadata); ok {
-			batchMetadata = withMetadata.Metadata()
-		}
-		if batchIndex == 0 {
-			metadata = batchMetadata
-		} else if !metadata.Equal(batchMetadata) {
-			return nil, fmt.Errorf(
-				"arrow protocol: IPC RecordBatch metadata differs across batches",
-			)
-		}
-	}
-
-	columns := make([]arrow.Array, len(p.schema.Fields()))
-	defer func() {
-		for _, column := range columns {
-			if column != nil {
-				column.Release()
-			}
-		}
-	}()
-	for columnIndex := range columns {
-		parts := make([]arrow.Array, len(batches))
-		for batchIndex, batch := range batches {
-			parts[batchIndex] = batch.Column(columnIndex)
-		}
-		columns[columnIndex], err = array.Concatenate(parts, p.allocator)
-		if err != nil {
-			return nil, fmt.Errorf(
-				"arrow protocol: concatenate IPC RecordBatch column %d: %w",
-				columnIndex,
-				err,
-			)
-		}
-	}
-	result = array.NewRecordBatchWithMetadata(p.schema, columns, rows, metadata)
-	for _, batch := range batches {
-		batch.Release()
-	}
-	batches = nil
 	return result, nil
 }
 

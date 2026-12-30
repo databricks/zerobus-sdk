@@ -178,6 +178,11 @@ func preflightIPCExpansion(data []byte) (expandedBytes int64, err error) {
 					"arrow protocol: IPC stream contains a RecordBatch before its schema",
 				)
 			}
+			if sawRecordBatch {
+				return 0, fmt.Errorf(
+					"arrow protocol: IPC stream must contain exactly one RecordBatch (found extra batch)",
+				)
+			}
 			sawRecordBatch = true
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
