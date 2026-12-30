@@ -318,31 +318,16 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 	return fetched, err
 }
 
-// tokenFailureReason names a token mint failure for a log field, so one log
-// query tells a rejected secret from a timeout. The reason is a fixed class:
-// the token endpoint's HTTP status code for an HTTP error response, else
-// canceled, timeout, network, or a generic class. Never the error text, which
-// can carry response bodies or credentials.
+// tokenFailureReason names a token mint failure for a log field, the shared
+// logutil class (see logutil.FailureReason). A token endpoint's HTTP status
+// code is the class for an HTTP error response.
 func tokenFailureReason(err error) string {
 	var te *TokenError
-	if errors.As(err, &te) && te.httpStatus != 0 {
-		return fmt.Sprintf("http_%d", te.httpStatus)
+	httpStatus := 0
+	if errors.As(err, &te) {
+		httpStatus = te.httpStatus
 	}
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "timeout"
-	}
-	var oe *net.OpError
-	if errors.As(err, &oe) {
-		return "network"
-	}
-	return "error"
+	return logutil.FailureReason(err, httpStatus)
 }
 
 // Invalidate drops the cached token for the given table so the next Token call

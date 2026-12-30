@@ -456,8 +456,17 @@ cannot stop a blocked callback, so a callback can keep running after `Close`
 returns.
 
 ```go
+// ackCallback implements zerobus.AckCallback (OnAck and OnError).
+type ackCallback struct{}
+
+func (ackCallback) OnAck(offset int64) { log.Printf("acked offset %d", offset) }
+func (ackCallback) OnError(offset int64, err error) {
+    log.Printf("offset %d failed: %v", offset, err)
+}
+
 stream, err := sdk.CreateStream(ctx, table, clientID, clientSecret,
     zerobus.WithJSON(),
+    zerobus.WithAckCallback(ackCallback{}),
     zerobus.WithCallbackMaxWait(time.Second),
 )
 ```

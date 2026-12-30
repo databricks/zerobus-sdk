@@ -60,9 +60,11 @@ func WithProducerID(id string) Option {
 
 // WithLogger sets the logger for SDK events: stream lifecycle (first-open
 // retries, reconnects, recovery exhaustion and terminal stream failures),
-// token mint outcomes, and recovered AckCallback panics, whose panic values
-// are included. A nil logger disables logging. By default, the SDK does not
-// log. See the Logging section of the README.
+// token mint outcomes, unary InsertRecords retries, and recovered AckCallback
+// panics, whose panic values are included. A nil logger disables logging. By
+// default, the SDK does not log. The handler runs inline on SDK goroutines, so
+// it must return quickly and must not panic. See the Logging section of the
+// README.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *sdkConfig) { c.logger = logger }
 }

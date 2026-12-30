@@ -284,30 +284,16 @@ func classifyHTTPError(op string, resp *http.Response) error {
 }
 
 // fetchFailureReason names a token mint failure for a log field, the same
-// classes the auth provider's mint failure log uses: the token endpoint's
-// HTTP status code for an HTTP error response, else canceled, timeout,
-// network, or a generic class. Never the error text, which can carry response
-// bodies or credentials.
+// classes the auth provider's mint failure log uses (see
+// logutil.FailureReason). The endpoint's HTTP status code is the class for an
+// HTTP error response.
 func fetchFailureReason(err error) string {
 	var fe *FetchError
-	if errors.As(err, &fe) && fe.httpStatus != 0 {
-		return fmt.Sprintf("http_%d", fe.httpStatus)
+	httpStatus := 0
+	if errors.As(err, &fe) {
+		httpStatus = fe.httpStatus
 	}
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "timeout"
-	}
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "timeout"
-	}
-	var oe *net.OpError
-	if errors.As(err, &oe) {
-		return "network"
-	}
-	return "error"
+	return logutil.FailureReason(err, httpStatus)
 }
 
 type responseReadError struct{ cause error }

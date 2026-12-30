@@ -23,6 +23,7 @@ import (
 
 	"github.com/databricks/zerobus-sdk/purego/internal/auth"
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -103,7 +104,7 @@ const defaultDynamicSchemaFetchTimeout = 10 * time.Second
 func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkConfig) *SDK {
 	logger := cfg.logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = logutil.Discard()
 	}
 	fetchTimeout := cfg.dynamicSchemaFetchTimeout
 	if fetchTimeout <= 0 {

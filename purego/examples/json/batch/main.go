@@ -84,9 +84,8 @@ func main() {
 		log.Fatalf("flush: %v", err)
 	}
 
-	// A batch produces one callback event, not one per record. Close() waits
-	// up to 5 seconds for callbacks; this loop also covers a callback slower
-	// than that.
+	// A batch produces one callback event, not one per record. This loop
+	// checks that the callback arrived before Close.
 	deadline := time.Now().Add(5 * time.Second)
 	for obs.acked.Load() < 1 && !obs.failed.Load() && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
