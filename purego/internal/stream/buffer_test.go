@@ -142,7 +142,7 @@ func TestBufferReservationReconciliationNeverOvercommits(t *testing.T) {
 	if items, usedBytes := b.usage(); items != 1 || usedBytes != 7 {
 		t.Fatalf("grown usage = (%d,%d), want (1,7)", items, usedBytes)
 	}
-	if err := b.appendUnits(0, "first", 1, 7); err != nil {
+	if err := b.appendUnits(0, "first", 1, 1, 7); err != nil {
 		t.Fatalf("append grown reservation: %v", err)
 	}
 
@@ -246,7 +246,7 @@ func TestBufferRecoverySlicesOutsideMutex(t *testing.T) {
 	if err := b.reserve(context.Background(), 10); err != nil {
 		t.Fatalf("reserve first: %v", err)
 	}
-	if err := b.appendUnits(0, "full", 5, 10); err != nil {
+	if err := b.appendUnits(0, "full", 5, 5, 10); err != nil {
 		t.Fatalf("append first: %v", err)
 	}
 	if _, err := b.next(context.Background()); err != nil {
@@ -290,7 +290,7 @@ func TestBufferRecoverySlicesOutsideMutex(t *testing.T) {
 			admitted <- err
 			return
 		}
-		admitted <- b.appendUnits(1, "later", 1, 10)
+		admitted <- b.appendUnits(1, "later", 1, 1, 10)
 	}()
 	select {
 	case err := <-admitted:
@@ -577,5 +577,93 @@ func TestNewBufferNormalizesNonPositiveCap(t *testing.T) {
 		if err := b.enqueue(context.Background(), 1, dummyMsg(1)); err != nil {
 			t.Fatalf("cap %d: enqueue should not block/fail, got %v", cap, err)
 		}
+	}
+}
+
+func TestBufferRecordsInFlightFollowAcknowledgedUnits(t *testing.T) {
+	ctx := context.Background()
+	b := newBuffer[string](3, 100)
+	if err := b.reserve(ctx, 10); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	if err := b.appendUnits(0, "batch", 4, 10, 10); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 10 {
+		t.Fatalf("outstanding after append = %d, want 10", got)
+	}
+	if _, err := b.next(ctx); err != nil {
+		t.Fatalf("next: %v", err)
+	}
+	// Two of four units make 5 of 10 records durable.
+	if _, _, err := b.acknowledge(AckResolution{
+		FullyAcknowledgedOffset: -1,
+		PartialOffset:           0,
+		PartialUnits:            2,
+		AcknowledgedUnits:       2,
+	}); err != nil {
+		t.Fatalf("partial acknowledge: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 5 {
+		t.Fatalf("outstanding after partial ack = %d, want 5", got)
+	}
+	// Requeueing slices the acknowledged prefix away without changing the count.
+	if err := b.requeueWithSlicer(func(p string, _ uint64) (string, error) { return p, nil }); err != nil {
+		t.Fatalf("requeue: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 5 {
+		t.Fatalf("outstanding after requeue = %d, want 5", got)
+	}
+	if _, err := b.next(ctx); err != nil {
+		t.Fatalf("next after requeue: %v", err)
+	}
+	if _, _, err := b.acknowledge(AckResolution{
+		FullyAcknowledgedOffset: 0,
+		PartialOffset:           -1,
+		AcknowledgedUnits:       4,
+	}); err != nil {
+		t.Fatalf("full acknowledge: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 0 {
+		t.Fatalf("outstanding after full ack = %d, want 0", got)
+	}
+}
+
+// A final ack that fully acknowledges a partially acknowledged item discards
+// it without a requeue in between, and the record count follows.
+func TestBufferRecordsInFlightFinalAckWithoutRequeue(t *testing.T) {
+	ctx := context.Background()
+	b := newBuffer[string](3, 100)
+	if err := b.reserve(ctx, 10); err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	if err := b.appendUnits(0, "batch", 4, 10, 10); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if _, err := b.next(ctx); err != nil {
+		t.Fatalf("next: %v", err)
+	}
+	// Two of four units make 5 of 10 records durable.
+	if _, _, err := b.acknowledge(AckResolution{
+		FullyAcknowledgedOffset: -1,
+		PartialOffset:           0,
+		PartialUnits:            2,
+		AcknowledgedUnits:       2,
+	}); err != nil {
+		t.Fatalf("partial acknowledge: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 5 {
+		t.Fatalf("outstanding after partial ack = %d, want 5", got)
+	}
+	// The final ack of offset 0 discards the remaining 5 records directly.
+	if _, _, err := b.acknowledge(AckResolution{
+		FullyAcknowledgedOffset: 0,
+		PartialOffset:           -1,
+		AcknowledgedUnits:       4,
+	}); err != nil {
+		t.Fatalf("final acknowledge: %v", err)
+	}
+	if got := b.outstandingRecords.Load(); got != 0 {
+		t.Fatalf("outstanding after final ack = %d, want 0", got)
 	}
 }

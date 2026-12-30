@@ -224,10 +224,13 @@ type watermark struct {
 	offset   int64 // highest fully-acked offset; -1 means none yet
 	err      error // terminal error set once and never cleared
 	terminal bool
+	// published mirrors offset for readers that must not take mu.
+	published atomic.Int64
 }
 
 func newWatermark() *watermark {
 	w := &watermark{offset: -1}
+	w.published.Store(-1)
 	w.cond = sync.NewCond(&w.mu)
 	return w
 }
@@ -237,6 +240,7 @@ func (w *watermark) advance(offset int64) {
 	w.mu.Lock()
 	if offset > w.offset {
 		w.offset = offset
+		w.published.Store(offset)
 	}
 	w.mu.Unlock()
 	w.cond.Broadcast()
@@ -343,6 +347,11 @@ type CoreStream[Req, Resp any] struct {
 	// opens counts successful transport opens, including the first. A
 	// reconnect count is opens minus one.
 	opens atomic.Uint64
+	// lastErr is the most recent error recorded for Stats. Only the supervisor
+	// writes it, on failure paths; Stats reads it under statsMu.
+	statsMu   sync.Mutex
+	lastErr   error
+	lastErrAt time.Time
 
 	// done is closed when the supervisor exits (terminal state).
 	done chan struct{}
@@ -366,6 +375,62 @@ type CoreStream[Req, Resp any] struct {
 	callbackWaitDeadline time.Time
 	// cancelSupervisor cancels the supervisor's context so Close unblocks it.
 	cancelSupervisor context.CancelFunc
+}
+
+// StreamCounters is a point-in-time view of the counters behind Stream.Stats.
+type StreamCounters struct {
+	// RecordsInFlight counts records appended and not yet acknowledged.
+	RecordsInFlight uint64
+	// LastAckedOffset is the highest fully acknowledged offset, or -1 before the
+	// first one.
+	LastAckedOffset int64
+	// Reconnects counts successful opens after the first one.
+	Reconnects uint64
+	// CallbackPanics counts panics recovered from AckCallback methods.
+	CallbackPanics uint64
+	// LastError is the most recent recorded error, or nil. LastErrorAt is when
+	// it was recorded.
+	LastError   error
+	LastErrorAt time.Time
+}
+
+// Counters returns the stream's counters. It takes no lock on the ingest or
+// acknowledgment paths.
+func (cs *CoreStream[Req, Resp]) Counters() StreamCounters {
+	c := StreamCounters{
+		RecordsInFlight: nonNegative(cs.buf.outstandingRecords.Load()),
+		LastAckedOffset: cs.wm.published.Load(),
+		// One counter counts opens; the reconnect count is opens minus one.
+		Reconnects:     nonNegative(int64(cs.opens.Load()) - 1),
+		CallbackPanics: cs.dispatcher.panicCount(),
+	}
+	cs.statsMu.Lock()
+	c.LastError = cs.lastErr
+	c.LastErrorAt = cs.lastErrAt
+	cs.statsMu.Unlock()
+	return c
+}
+
+func nonNegative(v int64) uint64 {
+	if v < 0 {
+		return 0
+	}
+	return uint64(v)
+}
+
+// recordError stores err as the last error for Stats. Routine server pauses
+// are not recorded; a server close without a close signal is; a failed open is
+// not, while a later attempt can still fix it. Every other failure is
+// recorded, recovered or terminal. The supervisor calls this once per failure
+// on its own goroutine, with the terminal cause last.
+func (cs *CoreStream[Req, Resp]) recordError(err error) {
+	if err == nil {
+		return
+	}
+	cs.statsMu.Lock()
+	defer cs.statsMu.Unlock()
+	cs.lastErr = err
+	cs.lastErrAt = time.Now()
 }
 
 // newClientStreamID mints the client-side stream identifier sent at handshake.
@@ -511,7 +576,7 @@ func (cs *CoreStream[Req, Resp]) Ingest(ctx context.Context, record []byte) (int
 		return -1, err
 	}
 	weight := cs.enc.retainedSize(len(record), 1)
-	return cs.enqueueEncoded(ctx, weight, func() (Req, error) {
+	return cs.enqueueEncoded(ctx, weight, 1, func() (Req, error) {
 		return cs.enc.encode(record)
 	})
 }
@@ -543,7 +608,7 @@ func (cs *CoreStream[Req, Resp]) IngestBatch(ctx context.Context, records [][]by
 		return -1, err
 	}
 	weight := cs.enc.retainedSize(total, len(records))
-	return cs.enqueueEncoded(ctx, weight, func() (Req, error) {
+	return cs.enqueueEncoded(ctx, weight, uint64(len(records)), func() (Req, error) {
 		return cs.enc.encodeBatch(records)
 	})
 }
@@ -561,9 +626,10 @@ func (cs *CoreStream[Req, Resp]) checkRawSize(size int) error {
 func (cs *CoreStream[Req, Resp]) enqueueEncoded(
 	ctx context.Context,
 	weight int64,
+	records uint64,
 	encodeFn func() (Req, error),
 ) (int64, error) {
-	return cs.enqueuePayload(ctx, weight, 0, encodeFn)
+	return cs.enqueuePayload(ctx, weight, 0, records, encodeFn)
 }
 
 // EnqueuePayload admits an already-built protocol payload. units is the number
@@ -585,7 +651,7 @@ func (cs *CoreStream[Req, Resp]) EnqueuePayload(
 			reported, units,
 		)
 	}
-	return cs.enqueuePayload(ctx, retainedBytes, units, func() (Req, error) {
+	return cs.enqueuePayload(ctx, retainedBytes, units, 0, func() (Req, error) {
 		return payload, nil
 	})
 }
@@ -609,6 +675,7 @@ func (cs *CoreStream[Req, Resp]) EnqueuePayloadBuilder(
 	return cs.enqueuePayloadReserved(
 		ctx,
 		estimatedRetainedBytes,
+		0,
 		func() (Req, uint64, int64, error) {
 			return build()
 		},
@@ -619,17 +686,21 @@ func (cs *CoreStream[Req, Resp]) enqueuePayload(
 	ctx context.Context,
 	weight int64,
 	explicitUnits uint64,
+	records uint64,
 	build func() (Req, error),
 ) (int64, error) {
-	return cs.enqueuePayloadReserved(ctx, weight, func() (Req, uint64, int64, error) {
+	return cs.enqueuePayloadReserved(ctx, weight, records, func() (Req, uint64, int64, error) {
 		payload, err := build()
 		return payload, explicitUnits, weight, err
 	})
 }
 
+// enqueuePayloadReserved admits one item. records is the number of records it
+// carries; zero means one record per durability unit.
 func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	ctx context.Context,
 	estimatedWeight int64,
+	records uint64,
 	build func() (Req, uint64, int64, error),
 ) (int64, error) {
 	if cs.isClosed() {
@@ -677,6 +748,9 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 		cs.buf.release(weight)
 		return -1, fmt.Errorf("stream: encoded payload contains no durability units")
 	}
+	if records == 0 {
+		records = units
+	}
 	if size := cs.enc.maxWireSize(msg); size > cs.cfg.MaxPayloadBytes {
 		cs.buf.release(weight)
 		return -1, fmt.Errorf("%w: encoded size %d exceeds MaxPayloadBytes=%d",
@@ -696,7 +770,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 	}
 	offset := cs.nextOffset
 	cs.enc.stampOffset(msg, offset)
-	if err := cs.buf.appendUnits(offset, msg, units, weight); err != nil {
+	if err := cs.buf.appendUnits(offset, msg, units, records, weight); err != nil {
 		cs.offsetMu.Unlock()
 		return -1, err
 	}

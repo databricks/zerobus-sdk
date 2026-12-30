@@ -438,6 +438,38 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
 `WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
 `WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
 
+## Stream stats
+
+`Stream.Stats()` returns a `StreamStats` snapshot. It takes no lock that
+ingest or acknowledgment holds, does not wait for I/O or teardown, and does
+not consume records. Use it to watch progress and recovery:
+
+```go
+s := stream.Stats()
+fmt.Println("in flight:", s.RecordsInFlight, "reconnects:", s.Reconnects)
+if s.LastAckedOffset != nil {
+    fmt.Println("last acked offset:", *s.LastAckedOffset)
+}
+if s.LastError != nil && s.LastError.Retryable {
+    fmt.Println("last error (retryable):", s.LastError.Message)
+}
+```
+
+- `RecordsInFlight` counts records queued and not yet acknowledged.
+- `LastAckedOffset` is nil until the first acknowledgment.
+- `Reconnects` counts each reopen after the first open, including a reopen
+  after a clean server close.
+- `LastError` is the most recent recoverable or terminal error. A
+  server-requested pause does not set it, and neither does a close you
+  requested. A server close without a close signal sets it to "stream: server
+  closed the stream". A failed open is not recorded while a later attempt can
+  still fix it; the final cause of a terminal failure always is. It is nil
+  when no error occurred. `GRPCCode()` and `RetryDelay()` return `(value, ok)`:
+  the gRPC status code, and the server's `RetryInfo` delay hint when the server
+  sent one. The SDK applies that hint to its own retry wait only for
+  `ResourceExhausted`.
+- `CallbackPanics` counts panics recovered from ack and error callbacks.
+
 ## Callbacks and Close
 
 Ack and error callbacks run on one worker goroutine, in order. A callback that

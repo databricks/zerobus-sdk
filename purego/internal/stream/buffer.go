@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,8 +28,25 @@ type item[Req any] struct {
 	payload    Req
 	units      uint64
 	ackedUnits uint64
-	weight     int64
-	pendingAt  time.Time
+	// records is the number of records the ingest call carried. Stats counts
+	// records, not durability units, so a batch on an atomic protocol counts
+	// every record while it has one unit.
+	records   uint64
+	weight    int64
+	pendingAt time.Time
+}
+
+// ackedRecords returns the records covered by the acknowledged unit prefix.
+// Every multi-unit item carries one record per unit (records == units), so
+// there the result is exactly ackedUnits; the multiply-and-divide only scales
+// a single-unit atomic batch, whose records count can exceed its one unit.
+// Integer division keeps the total exact: once every unit is acknowledged it
+// equals records.
+func (it item[Req]) ackedRecords() uint64 {
+	if it.units == 0 || it.ackedUnits == 0 {
+		return 0
+	}
+	return it.records * it.ackedUnits / it.units
 }
 
 type discardResult struct {
@@ -75,6 +93,9 @@ type buffer[Req any] struct {
 	accountingReset  bool
 	waiters          *list.List
 	flightRevision   uint64
+	// outstandingRecords counts records appended and not yet acknowledged.
+	// Writers update it under mu; Stats reads it without mu.
+	outstandingRecords atomic.Int64
 }
 
 func newBuffer[Req any](maxInflight int, byteLimit int64) *buffer[Req] {
@@ -218,7 +239,7 @@ func (b *buffer[Req]) reconcileReservation(estimated, actual int64) error {
 
 // appendUnits adds an item with its protocol durability-unit count after reserve
 // succeeds.
-func (b *buffer[Req]) appendUnits(offset int64, msg Req, units uint64, weight int64) error {
+func (b *buffer[Req]) appendUnits(offset int64, msg Req, units, records uint64, weight int64) error {
 	b.mu.Lock()
 	if b.closed {
 		if !b.accountingReset {
@@ -230,8 +251,9 @@ func (b *buffer[Req]) appendUnits(offset int64, msg Req, units uint64, weight in
 		return errClosed
 	}
 	b.queue = append(b.queue, item[Req]{
-		offset: offset, payload: msg, units: units, weight: weight,
+		offset: offset, payload: msg, units: units, records: records, weight: weight,
 	})
+	b.outstandingRecords.Add(int64(records))
 	b.mu.Unlock()
 	b.cond.Signal()
 	return nil
@@ -330,6 +352,7 @@ func (b *buffer[Req]) acknowledge(
 
 	var result discardResult
 	var releasedBytes int64
+	var releasedRecords uint64
 	for range discardCount {
 		if result.count == 0 {
 			result.first = b.flight[0].offset
@@ -337,6 +360,7 @@ func (b *buffer[Req]) acknowledge(
 		result.last = b.flight[0].offset
 		result.count++
 		releasedBytes += b.flight[0].weight
+		releasedRecords += b.flight[0].records - b.flight[0].ackedRecords()
 		b.flight[0] = item[Req]{} // release the acked payload for GC
 		b.flight = b.flight[1:]
 	}
@@ -344,7 +368,9 @@ func (b *buffer[Req]) acknowledge(
 	progressed := result.count > 0
 	if resolution.PartialOffset >= 0 &&
 		resolution.PartialUnits > b.flight[0].ackedUnits {
+		before := b.flight[0].ackedRecords()
 		b.flight[0].ackedUnits = resolution.PartialUnits
+		releasedRecords += b.flight[0].ackedRecords() - before
 		progressed = true
 	}
 	if progressed && len(b.flight) > 0 {
@@ -360,6 +386,7 @@ func (b *buffer[Req]) acknowledge(
 	}
 	b.usedItems -= result.count
 	b.usedBytes -= releasedBytes
+	b.outstandingRecords.Add(-int64(releasedRecords))
 	b.grantWaitersLocked()
 	return result, progressed, nil
 }
@@ -406,6 +433,7 @@ func (b *buffer[Req]) requeueWithSlicer(
 				)
 			}
 			snapshot[i].payload = payload
+			snapshot[i].records -= snapshot[i].ackedRecords()
 			snapshot[i].units -= snapshot[i].ackedUnits
 			snapshot[i].ackedUnits = 0
 			snapshot[i].pendingAt = time.Time{}

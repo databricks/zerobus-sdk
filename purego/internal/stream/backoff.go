@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"time"
@@ -24,8 +25,12 @@ func RetryDelay(base time.Duration, err error) time.Duration {
 // gives zero.
 func retryDelay(base time.Duration, err error) time.Duration {
 	floor := base
-	if server, ok := serverRetryDelay(err); ok && server > floor {
-		floor = server
+	// ResourceExhausted is the only code whose hint the SDK applies to its own
+	// wait.
+	if st, ok := status.FromError(err); ok && st.Code() == codes.ResourceExhausted {
+		if server, ok := retryInfoDelay(st); ok && server > floor {
+			floor = server
+		}
 	}
 	if floor <= 0 {
 		return 0
@@ -37,13 +42,37 @@ func retryDelay(base time.Duration, err error) time.Duration {
 	return floor + jitter
 }
 
-// serverRetryDelay returns the delay the server asked for in a google.rpc.RetryInfo
-// detail, for a ResourceExhausted status. It reports false otherwise.
-func serverRetryDelay(err error) (time.Duration, bool) {
+// ServerRetryDelay returns the RetryInfo delay the server sent with err, for
+// stats. The server can send the hint with any status, so this reads it from
+// any status; the SDK itself applies the hint only to ResourceExhausted (see
+// retryDelay). It reports false when the error carries no status or no
+// RetryInfo detail.
+func ServerRetryDelay(err error) (time.Duration, bool) {
 	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.ResourceExhausted {
+	if !ok {
 		return 0, false
 	}
+	return retryInfoDelay(st)
+}
+
+// StatusCode returns the numeric gRPC status code carried by err, if any. A
+// bare server close (errServerClosedStream) carries no wire status, but the
+// SDK models it as a gRPC OK status, the way the reference core records it, so
+// StatusCode reports OK for it.
+func StatusCode(err error) (uint32, bool) {
+	if errors.Is(err, errServerClosedStream) {
+		return uint32(codes.OK), true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return 0, false
+	}
+	return uint32(st.Code()), true
+}
+
+// retryInfoDelay returns the delay in the first google.rpc.RetryInfo detail of
+// st, and reports false when it carries none.
+func retryInfoDelay(st *status.Status) (time.Duration, bool) {
 	for _, detail := range st.Details() {
 		info, ok := detail.(*errdetails.RetryInfo)
 		if !ok || info.GetRetryDelay() == nil {

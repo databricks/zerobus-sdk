@@ -30,6 +30,7 @@ type callbackDispatcher struct {
 	streamID string
 	// workerID is the goroutine that runs callbacks, set when run starts.
 	workerID atomic.Uint64
+	panics   atomic.Uint64
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -95,6 +96,7 @@ func (d *callbackDispatcher) run() {
 func (d *callbackDispatcher) invoke(event callbackEvent, logPanic bool) (panicked bool) {
 	defer func() {
 		if value := recover(); value != nil {
+			d.panics.Add(1)
 			panicked = true
 			if logPanic {
 				kind := "OnAck"
@@ -133,6 +135,15 @@ func (d *callbackDispatcher) logSuppressedPanics(next callbackRange, extra int) 
 	d.logger.Warn("stream callback panics suppressed", "stream_id", d.streamID,
 		"callback", kind, "first_offset", next.first, "last_offset", next.last,
 		"suppressed", extra)
+}
+
+// panicCount returns the number of recovered callback panics. A nil dispatcher
+// has no callback and no panics.
+func (d *callbackDispatcher) panicCount() uint64 {
+	if d == nil {
+		return 0
+	}
+	return d.panics.Load()
 }
 
 // enqueueAcks queues and coalesces acknowledged offsets. Coalescing a range into
