@@ -82,6 +82,7 @@ impl RecordAcknowledgment {
     /// This method can only be called once.
     #[pyo3(signature = (_timeout_sec = None))]
     pub fn wait_for_ack(&mut self, py: Python, _timeout_sec: Option<f64>) -> PyResult<i64> {
+        crate::runtime::check_not_in_callback()?;
         if self.done {
             return Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
                 "wait_for_ack has already been called.",
@@ -92,7 +93,7 @@ impl RecordAcknowledgment {
         let offset = self.offset;
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.wait_for_offset(offset).await.map_err(map_error)
             })
@@ -151,13 +152,14 @@ impl ZerobusStream {
         py: Python,
         payload: &Bound<'_, PyAny>,
     ) -> PyResult<RecordAcknowledgment> {
+        crate::runtime::check_not_in_callback()?;
         let record_payload = extract_record_payload(payload, self.format)?;
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
         // Stage 1: enqueue and get the offset.
         let offset = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard
                     .ingest_record_offset(record_payload)
@@ -181,12 +183,13 @@ impl ZerobusStream {
 
     /// Ingest a single record and return the offset directly (optimized API)
     fn ingest_record_offset(&self, py: Python, payload: &Bound<'_, PyAny>) -> PyResult<i64> {
+        crate::runtime::check_not_in_callback()?;
         let record_payload = extract_record_payload(payload, self.format)?;
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard
                     .ingest_record_offset(record_payload)
@@ -215,6 +218,7 @@ impl ZerobusStream {
         py: Python,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Option<i64>> {
+        crate::runtime::check_not_in_callback()?;
         let record_payloads = extract_record_payloads(payloads, self.format)?;
         if record_payloads.is_empty() {
             return Ok(None);
@@ -224,7 +228,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard
                     .ingest_records_offset(record_payloads)
@@ -255,7 +259,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.wait_for_offset(offset).await.map_err(map_error)
             })
@@ -268,7 +272,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.flush().await.map_err(map_error)
             })
@@ -281,7 +285,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let mut guard = stream.write().await;
                 guard.close().await.map_err(map_error)
             })
@@ -294,7 +298,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 let records = guard.get_unacked_records().await.map_err(map_error)?;
 
@@ -314,7 +318,7 @@ impl ZerobusStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 let batches = guard.get_unacked_batches().await.map_err(map_error)?;
 
@@ -376,12 +380,13 @@ impl PersistentStream {
 
     /// Ingest a single record and return its offset once queued
     fn ingest_record_offset(&self, py: Python, payload: &Bound<'_, PyAny>) -> PyResult<i64> {
+        crate::runtime::check_not_in_callback()?;
         let record_payload = extract_record_payload(payload, self.format)?;
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard
                     .ingest_record_offset(record_payload)
@@ -398,6 +403,7 @@ impl PersistentStream {
         py: Python,
         payloads: &Bound<'_, PyAny>,
     ) -> PyResult<Option<i64>> {
+        crate::runtime::check_not_in_callback()?;
         let record_payloads = extract_record_payloads(payloads, self.format)?;
         if record_payloads.is_empty() {
             return Ok(None);
@@ -407,7 +413,7 @@ impl PersistentStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard
                     .ingest_records_offset(record_payloads)
@@ -423,7 +429,7 @@ impl PersistentStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.wait_for_offset(offset).await.map_err(map_error)
             })
@@ -436,7 +442,7 @@ impl PersistentStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.flush().await.map_err(map_error)
             })
@@ -449,7 +455,7 @@ impl PersistentStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let mut guard = stream.write().await;
                 guard.close().await.map_err(map_error)
             })
@@ -553,13 +559,14 @@ impl ZerobusSdk {
         settings: &PersistentStreamSettings,
         resume_stream_id: Option<String>,
     ) -> PyResult<PersistentStream> {
+        crate::runtime::check_not_in_callback()?;
         let config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
 
         let stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let sdk_guard = sdk.read().await;
                 config
                     .open(&sdk_guard, resume_stream_id)
@@ -587,6 +594,7 @@ impl ZerobusSdk {
         table_properties: TableProperties,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -596,7 +604,7 @@ impl ZerobusSdk {
         let runtime_for_stream = self.runtime.clone();
 
         let stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let sdk_guard = sdk.read().await;
                 let builder = sdk_guard.stream_builder().oauth(client_id, client_secret);
                 let builder = apply_table_and_format(builder, &table_properties);
@@ -622,6 +630,7 @@ impl ZerobusSdk {
         headers_provider: Py<PyAny>,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -632,7 +641,7 @@ impl ZerobusSdk {
         let runtime_for_stream = self.runtime.clone();
 
         let stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let sdk_guard = sdk.read().await;
                 let builder = sdk_guard.stream_builder().headers_provider(provider);
                 let builder = apply_table_and_format(builder, &table_properties);
@@ -658,6 +667,7 @@ impl ZerobusSdk {
         token: String,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
 
@@ -667,7 +677,7 @@ impl ZerobusSdk {
         let runtime_for_stream = self.runtime.clone();
 
         let stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let sdk_guard = sdk.read().await;
                 let builder = sdk_guard.stream_builder().personal_access_token(token);
                 let builder = apply_table_and_format(builder, &table_properties);
@@ -693,6 +703,7 @@ impl ZerobusSdk {
         table_properties: TableProperties,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         #[cfg(feature = "testing")]
         {
             let opts = options.unwrap_or_default();
@@ -704,7 +715,7 @@ impl ZerobusSdk {
             let runtime_for_stream = self.runtime.clone();
 
             let stream = py.detach(|| {
-                runtime.block_on(async move {
+                crate::runtime::block_on(&runtime, async move {
                     let sdk_guard = sdk.read().await;
                     let builder = sdk_guard.stream_builder().no_auth();
                     let builder = apply_table_and_format(builder, &table_properties);
@@ -747,6 +758,7 @@ impl ZerobusSdk {
         databricks_client_id: Option<String>,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let opts = options.unwrap_or_default();
         opts.validate()?;
         let format = table_properties.resolve_format(opts.record_type)?;
@@ -769,7 +781,7 @@ impl ZerobusSdk {
         let runtime_for_stream = self.runtime.clone();
 
         let stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let sdk_guard = sdk.read().await;
                 let builder = sdk_guard.stream_builder();
                 let builder = builder.federated_auth(supplier, databricks_client_id);
@@ -890,13 +902,14 @@ impl ZerobusSdk {
 
     /// Recreate a closed stream with the same configuration
     fn recreate_stream(&self, py: Python, old_stream: &ZerobusStream) -> PyResult<ZerobusStream> {
+        crate::runtime::check_not_in_callback()?;
         let sdk = self.inner.clone();
         let old_stream_inner = old_stream.inner.clone();
         let runtime = self.runtime.clone();
         let runtime_for_stream = self.runtime.clone();
 
         let new_stream = py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = old_stream_inner.read().await;
                 let sdk_guard = sdk.read().await;
                 sdk_guard.recreate_stream(&*guard).await.map_err(map_error)

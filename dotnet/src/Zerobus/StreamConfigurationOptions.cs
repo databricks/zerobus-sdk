@@ -18,7 +18,8 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
     /// <c>null</c> uses the SDK default.
-    /// Default: 1,000,000. Maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455
+    /// Default: 1,000,000. Minimum 1: zero fails stream creation with a non-retryable
+    /// <see cref="ZerobusException"/>. Maximum 576,460,752,303,423,487 on a 64-bit process and 268,435,455
     /// on a 32-bit process (a larger value fails stream creation with a non-retryable
     /// <see cref="ZerobusException"/>, and so does a value below the maximum whose memory
     /// cannot be reserved; on Linux, the OS can still kill the process later if it overcommits
@@ -80,9 +81,9 @@ public sealed record StreamConfigurationOptions
 
     /// <summary>
     /// Server acknowledgment timeout. <c>null</c> uses the native default of 60 seconds.
-    /// <see cref="TimeSpan.Zero"/> gives the server no time to respond before a timeout
-    /// when records are pending. Values are truncated to whole milliseconds; a positive value
-    /// below 1 ms becomes zero. Negative values are rejected when creating a stream.
+    /// Values are truncated to whole milliseconds. Zero, a positive value below 1 ms and
+    /// negative values are rejected when creating a stream; zero and values below 1 ms fail it
+    /// with a non-retryable <see cref="ZerobusException"/>.
     /// </summary>
     public TimeSpan? ServerLackOfAckTimeout { get; init; }
 

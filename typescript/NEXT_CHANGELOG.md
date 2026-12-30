@@ -50,6 +50,12 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): stream creation now rejects with a non-retryable
+  error when `StreamConfigurationOptions` sets `maxInflightRequests: 0` or
+  `serverLackOfAckTimeoutMs: 0`, or when `ArrowStreamConfigurationOptions` sets
+  `serverLackOfAckTimeoutMs: 0`. Before, a zero in-flight limit made the first ingest
+  wait until the stream closed, and a zero timeout failed every attempt. Migration:
+  use a value of at least 1.
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`

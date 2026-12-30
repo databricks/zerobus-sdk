@@ -172,6 +172,8 @@ impl<'a> UnaryClientBuilder<'a> {
 
     /// Set the timeout in milliseconds for each call attempt, from getting the
     /// headers until the server confirms the batch is durable.
+    ///
+    /// Must be greater than 0: `build()` and `validate()` reject 0.
     pub fn server_lack_of_ack_timeout_ms(mut self, ms: u64) -> Self {
         self.core.server_lack_of_ack_timeout_ms = ms;
         self
@@ -181,7 +183,8 @@ impl<'a> UnaryClientBuilder<'a> {
     /// the brackets and commas. Calls exceeding this limit fail fast with
     /// [`ZerobusError::InvalidArgument`] before any network I/O.
     ///
-    /// Defaults to slightly below the 10 MiB server limit.
+    /// Defaults to slightly below the 10 MiB server limit. Must be greater
+    /// than 0: `build()` and `validate()` reject 0.
     pub fn max_ingest_payload_bytes(mut self, bytes: usize) -> Self {
         self.core.max_ingest_payload_bytes = bytes;
         self
@@ -190,8 +193,9 @@ impl<'a> UnaryClientBuilder<'a> {
     /// Validate the builder configuration without building the client.
     ///
     /// Checks that table name, authentication, and format have been set, in
-    /// that order, like [`StreamBuilder::validate`](crate::StreamBuilder::validate).
-    /// Performs no network I/O.
+    /// that order, like [`StreamBuilder::validate`](crate::StreamBuilder::validate),
+    /// then that `server_lack_of_ack_timeout_ms` and `max_ingest_payload_bytes`
+    /// are above 0. Performs no network I/O.
     pub fn validate(&self) -> ZerobusResult<()> {
         self.core.validate_target()?;
         if self.core.format.is_none() {
@@ -199,7 +203,7 @@ impl<'a> UnaryClientBuilder<'a> {
                 "record format is required: call .json()".into(),
             ));
         }
-        Ok(())
+        self.core.validate_limits(true)
     }
 
     /// Build the client.
@@ -271,6 +275,30 @@ mod tests {
         let sdk = test_sdk();
         let builder = sdk.unary_client_builder().table("t").oauth("a", "b").json();
         assert!(builder.validate().is_ok());
+    }
+
+    #[tokio::test]
+    async fn rejects_zero_ack_timeout_and_payload_limit() {
+        let sdk = test_sdk();
+        let builder = || sdk.unary_client_builder().table("t").oauth("a", "b").json();
+        for (builder, name) in [
+            (
+                builder().server_lack_of_ack_timeout_ms(0),
+                "server_lack_of_ack_timeout_ms",
+            ),
+            (
+                builder().max_ingest_payload_bytes(0),
+                "max_ingest_payload_bytes",
+            ),
+        ] {
+            let expected = format!("{name} must be greater than 0");
+            assert_eq!(invalid_argument(builder.validate()), expected);
+            let Err(error) = builder.build().await else {
+                panic!("{name}: expected an error");
+            };
+            assert!(!error.is_retryable(), "{name}");
+            assert_eq!(invalid_argument(Err(error)), expected);
+        }
     }
 
     #[test]
