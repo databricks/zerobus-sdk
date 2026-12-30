@@ -558,7 +558,8 @@ func (s *ZerobusSdk) CreateStreamWithFederatedToken(
 //
 // The payload parameter accepts either:
 //   - []byte for Protocol Buffer encoded records
-//   - string for JSON encoded records
+//   - string for JSON encoded records; a string that contains a NUL byte fails
+//     with a non-retryable *ZerobusError
 //
 // Returns:
 //   - *RecordAck: An acknowledgment containing the offset (available immediately)
@@ -623,7 +624,8 @@ func (st *ZerobusStream) IngestRecord(payload interface{}) (*RecordAck, error) {
 //
 // The payload parameter accepts either:
 //   - []byte for Protocol Buffer encoded records
-//   - string for JSON encoded records
+//   - string for JSON encoded records; a string that contains a NUL byte fails
+//     with a non-retryable *ZerobusError
 //
 // Returns:
 //   - int64: The offset of the ingested record
@@ -682,9 +684,11 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //
 // The payload parameter accepts either:
 //   - []byte for Protocol Buffer encoded records
-//   - string for JSON encoded records
+//   - string for JSON encoded records; a string that contains a NUL byte fails
+//     with a non-retryable *ZerobusError
 //
-// Returns an error only for argument validation failures (e.g. nil stream, invalid payload type).
+// Returns an error only for argument validation failures (e.g. nil stream, invalid payload type,
+// a JSON record that contains a NUL byte).
 //
 // If the stream closes before the background task queues the record, the record
 // is dropped and nothing reports it.
@@ -727,10 +731,12 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //
 // The records parameter accepts a slice where each element is either:
 //   - []byte for Protocol Buffer encoded records
-//   - string for JSON encoded records
+//   - string for JSON encoded records; if one contains a NUL byte, the whole
+//     batch fails with a non-retryable *ZerobusError and nothing is queued
 //
 // All records in the batch must be of the same type.
-// Returns an error only for argument validation failures (nil stream, mixed types, invalid payload type).
+// Returns an error only for argument validation failures (nil stream, mixed types, invalid payload type,
+// a JSON record that contains a NUL byte).
 //
 // If the stream closes before the background task queues the batch, the batch is
 // dropped and nothing reports it.
@@ -800,7 +806,8 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 //
 // The records parameter accepts a slice where each element is either:
 //   - []byte for Protocol Buffer encoded records
-//   - string for JSON encoded records
+//   - string for JSON encoded records; if one contains a NUL byte, the whole
+//     batch fails with a non-retryable *ZerobusError and nothing is queued
 //
 // All records in the batch must be of the same type (all protobuf or all JSON).
 //
