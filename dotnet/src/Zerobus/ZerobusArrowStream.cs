@@ -499,10 +499,10 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
-    /// it. Batches stored before the failure can be written twice. Beta: if the stream ingested
-    /// batches with <see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>,
-    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/> fails with a non-retryable
-    /// <see cref="ZerobusErrorCode.InvalidArgument"/>, so send the batches to a new stream instead.
+    /// it. Batches stored before the failure can be written twice. A C Data ingest
+    /// (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that failed after export
+    /// started consumed its batch, which was not queued and is not returned here. Rebuild it from
+    /// your source data and send it on the new stream after the replayed batches.
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">
@@ -531,19 +531,18 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <para>
     /// The caller owns the returned batches and must dispose each one. If an entry cannot be read,
     /// call <see cref="GetUnackedIpcBatches()"/> for the raw bytes. To send the batches again, use
-    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native IPC bytes
+    /// <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>, which replays the native batches
     /// even when an entry cannot be read, or create a new stream and call <see cref="IngestBatch"/> for
     /// each. Use one path, not both, or the batches are sent twice. Then resume at the sync ingest call
     /// (<see cref="IngestBatch"/> or <see cref="IngestIpcBatch"/>) that threw, and resend the batch
     /// of each async ingest (<see cref="IngestBatchAsync(RecordBatch, CancellationToken)"/> or
     /// <see cref="IngestIpcBatchAsync"/>) whose task faulted: neither was queued. A canceled async
     /// ingest may or may not be queued, so resending it can write it twice and skipping it can lose
-    /// it. Batches that reached the server before the failure can be written twice by the replay.
+    /// it. Batches that reached the server before the failure can be written twice by the replay. A
+    /// C Data ingest (<see cref="IngestCDataBatch"/> or <see cref="IngestCDataBatchAsync"/>) that
+    /// failed after export started consumed its batch, which was not queued and is not returned here.
+    /// Rebuild it from your source data and send it on the new stream after the replayed batches.
     /// </para>
-    /// <para>Beta: if the stream ingested batches with <see cref="IngestCDataBatch"/> or
-    /// <see cref="IngestCDataBatchAsync"/>, <see cref="ZerobusSdk.RecreateStream(ZerobusArrowStream)"/>
-    /// fails with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>, so send the batches
-    /// to a new stream instead.</para>
     /// </remarks>
     /// <returns>The batches. Empty when none are unacknowledged.</returns>
     /// <exception cref="ZerobusException">

@@ -86,7 +86,7 @@ public class ArrowStreamConfigurationOptionsTests
                 _ => "RecreateStreamAsync",
             };
             AssertRequiresNewerFfi(ex!, operation == "recreate"
-                ? "zerobus_sdk_recreate_arrow_stream_async"
+                ? "zerobus_sdk_recreate_arrow_stream_with_copy_async"
                 : $"zerobus_arrow_stream_{operation}_async", method);
         }
         finally
