@@ -58,8 +58,11 @@ func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
 }
 
-// WithLogger sets the logger for SDK events. A nil logger disables logging.
-// By default, the SDK does not log.
+// WithLogger sets the logger for SDK events: stream lifecycle (first-open
+// retries, reconnects, recovery exhaustion and terminal stream failures),
+// token mint outcomes, and recovered AckCallback panics, whose panic values
+// are included. A nil logger disables logging. By default, the SDK does not
+// log. See the Logging section of the README.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *sdkConfig) { c.logger = logger }
 }

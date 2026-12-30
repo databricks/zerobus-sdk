@@ -3339,14 +3339,51 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 			}
 		case "stream recovery exhausted":
 			exhausted++
-			// After a lost stream: 2 reconnects made, 2 allowed.
+			// After a lost stream: 2 reconnects made, 2 allowed. The event
+			// names the failure class of the last attempt, a clean server EOF.
 			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("exhausted event = %v", event)
+			}
+			if event["reason"] != "server_closed" || event["retryable"] != true {
 				t.Fatalf("exhausted event = %v", event)
 			}
 		}
 	}
 	if retries != 2 || exhausted != 1 {
 		t.Fatalf("retries = %d, exhausted = %d", retries, exhausted)
+	}
+}
+
+// A terminal failure that no budget warning reports — here a non-retryable
+// status on the first open — still logs one warning that names the reason.
+func TestCoreStreamLogsTerminalFailureWithoutRetry(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	opener := newFakeOpener()
+	opener.openErr = status.Error(codes.InvalidArgument, "bad table")
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var failed int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "stream failed":
+			failed++
+			if event["reason"] != "InvalidArgument" || event["retryable"] != false {
+				t.Fatalf("stream failed event = %v", event)
+			}
+		case "stream recovery is disabled", "stream first open failed", "stream recovery exhausted":
+			t.Fatalf("unexpected budget warning: %v", event)
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("stream failed events = %d, want 1", failed)
 	}
 }
 
@@ -3431,8 +3468,12 @@ func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
 			}
 		case "stream first open failed":
 			firstFailures++
-			// One retry plus the first attempt: 2 made of 2 allowed.
+			// One retry plus the first attempt: 2 made of 2 allowed. The
+			// failure class is a generic error, still treated as transient.
 			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("first-open failure event = %v", event)
+			}
+			if event["reason"] != "error" || event["retryable"] != true {
 				t.Fatalf("first-open failure event = %v", event)
 			}
 		case "reconnecting stream":
@@ -3469,6 +3510,10 @@ func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
 			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) {
 				t.Fatalf("disabled event = %v", event)
 			}
+			// The failure was a clean server EOF on the one attempt.
+			if event["reason"] != "server_closed" || event["retryable"] != true {
+				t.Fatalf("disabled event = %v", event)
+			}
 		}
 	}
 	if disabled != 1 {
@@ -3489,7 +3534,7 @@ func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	rpc.closeSignal() // clean server EOF: no wait beyond the drawn backoff
-	waitCondition(t, func() bool { return cs.reconnects.Load() == 1 }, time.Second)
+	waitCondition(t, func() bool { return cs.opens.Load() == 2 }, time.Second)
 	if err := cs.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -3502,7 +3547,7 @@ func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
 		}
 		if event["msg"] == "reconnected stream" {
 			reconnected++
-			if event["attempt"] != float64(1) || event["stream_id"] != cs.ID() {
+			if event["reconnects"] != float64(1) || event["stream_id"] != cs.ID() {
 				t.Fatalf("reconnected event = %v", event)
 			}
 		}
@@ -3534,7 +3579,7 @@ func TestCoreStreamLogsServerReconnect(t *testing.T) {
 	}
 }
 
-func TestCallbackDispatcherLogsAndCountsPanics(t *testing.T) {
+func TestCallbackDispatcherLogsPanics(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	var errorsDelivered int
@@ -3547,9 +3592,6 @@ func TestCallbackDispatcherLogsAndCountsPanics(t *testing.T) {
 	dispatcher.enqueueErrors(4, 4, errors.New("failure"))
 	dispatcher.close()
 	dispatcher.wait(time.Second)
-	if got := dispatcher.panics.Load(); got != 2 {
-		t.Fatalf("panics = %d, want 2", got)
-	}
 	if errorsDelivered != 1 {
 		t.Fatalf("OnError calls = %d, want 1", errorsDelivered)
 	}
@@ -3572,8 +3614,8 @@ func TestCallbackDispatcherLogsAndCountsPanics(t *testing.T) {
 	}
 }
 
-// A panic on every OnError of one range logs the first panic and counts the
-// rest, so a large failed range does not log per offset.
+// A panic on every OnError of one range logs the first panic and suppresses
+// the rest, so a large failed range does not log per offset.
 func TestCallbackDispatcherLogsFirstPanicPerRange(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
@@ -3583,9 +3625,6 @@ func TestCallbackDispatcherLogsFirstPanicPerRange(t *testing.T) {
 	dispatcher.enqueueErrors(5, 8, errors.New("failure"))
 	dispatcher.close()
 	dispatcher.wait(time.Second)
-	if got := dispatcher.panics.Load(); got != 4 {
-		t.Fatalf("panics = %d, want 4", got)
-	}
 	decoder := json.NewDecoder(&logs)
 	var first map[string]any
 	if err := decoder.Decode(&first); err != nil {
@@ -3621,9 +3660,8 @@ func TestCallbackDispatcherSurvivesPanickingLogger(t *testing.T) {
 	dispatcher.enqueueAcks(0, 1)
 	dispatcher.close()
 	dispatcher.wait(time.Second)
-	if got := dispatcher.panics.Load(); got != 2 {
-		t.Fatalf("panics = %d, want 2", got)
-	}
+	// The test passes when it reaches here: a panic in the user's slog handler
+	// did not crash the worker.
 }
 
 // goroutineID parses the runtime's stack header. A parse failure returning 0

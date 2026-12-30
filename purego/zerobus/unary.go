@@ -365,7 +365,7 @@ func (c *UnaryClient) sendWithRetries(ctx context.Context, op string, body []byt
 		// fields match the stream reconnect log, minus stream_id, which a
 		// unary call does not have.
 		delay := stream.RetryDelay(c.cfg.backoff, err)
-		c.sdk.logger.InfoContext(ctx, "retrying InsertRecords",
+		c.sdk.logger.WarnContext(ctx, "retrying InsertRecords",
 			"table", c.tableName,
 			"attempt", attempt, "max_attempts", maxAttempts,
 			"retryable", retryable, "reason", stream.LogReason(err),

@@ -30,7 +30,6 @@ type callbackDispatcher struct {
 	streamID string
 	// workerID is the goroutine that runs callbacks, set when run starts.
 	workerID atomic.Uint64
-	panics   atomic.Uint64
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -96,7 +95,6 @@ func (d *callbackDispatcher) run() {
 func (d *callbackDispatcher) invoke(event callbackEvent, logPanic bool) (panicked bool) {
 	defer func() {
 		if value := recover(); value != nil {
-			d.panics.Add(1)
 			panicked = true
 			if logPanic {
 				kind := "OnAck"

@@ -1555,8 +1555,40 @@ func TestOAuthTokenProviderLoggerReceivesMint(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "minted UC OAuth token") || !strings.Contains(out, "reason=cold_miss") {
+	if !strings.Contains(out, "minted UC OAuth token") || !strings.Contains(out, "trigger=cold_miss") {
 		t.Fatalf("logger did not receive expected mint line: %q", out)
+	}
+}
+
+// A failed mint logs one warning: trigger says why the mint ran, reason is a
+// failure class — the token endpoint's HTTP status code for an HTTP error —
+// and the error text, which can carry response bodies or credentials, is
+// never logged.
+func TestMintFailureLogsTriggerAndReasonClass(t *testing.T) {
+	var buf strings.Builder
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	srv := httptest.NewServer(&tokenServer{statusCode: http.StatusUnauthorized})
+	defer srv.Close()
+
+	p, err := NewOAuthTokenProvider("id", "secret", "https://ws.zerobus.databricks.com", srv.URL,
+		WithHTTPClient(srv.Client()),
+		WithLogger(logger),
+	)
+	if err != nil {
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+	if _, err := p.Token(context.Background(), "c.s.t"); err == nil {
+		t.Fatal("Token: want an error from a 401 token endpoint")
+	}
+	out := buf.String()
+	if !strings.Contains(out, "failed to mint UC OAuth token") ||
+		!strings.Contains(out, "trigger=cold_miss") ||
+		!strings.Contains(out, "reason=http_401") {
+		t.Fatalf("mint failure log = %q, want trigger and reason class", out)
+	}
+	if strings.Contains(out, "HTTP 401") {
+		t.Fatalf("mint failure log carries error text: %q", out)
 	}
 }
 

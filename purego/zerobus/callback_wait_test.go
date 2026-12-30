@@ -66,7 +66,8 @@ func (c *sdkClosingCallback) OnError(int64, error) {}
 
 // A callback that calls SDK.Close must not wait on itself: Close waits for
 // pending callbacks on the calling goroutine, where the self-call skip
-// applies, so it returns well under the configured callback wait.
+// applies. With CallbackWaitUnbounded that skip is the only thing that lets
+// Close return, so it must do so well below a 5 s guard.
 func TestSDKCloseFromCallbackDoesNotWaitForItself(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "callback-sdkclose-self"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
@@ -81,7 +82,7 @@ func TestSDKCloseFromCallbackDoesNotWaitForItself(t *testing.T) {
 	}
 	defer close(cb.release)
 	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
-		zerobus.WithJSON(), zerobus.WithAckCallback(cb), zerobus.WithCallbackMaxWait(2*time.Second))
+		zerobus.WithJSON(), zerobus.WithAckCallback(cb), zerobus.WithCallbackMaxWait(zerobus.CallbackWaitUnbounded))
 	if err != nil {
 		t.Fatalf("CreateStreamWithProvider: %v", err)
 	}
@@ -108,7 +109,8 @@ func TestSDKCloseFromCallbackDoesNotWaitForItself(t *testing.T) {
 }
 
 // SDK.Close still waits, up to the configured bound, for a blocked callback on
-// another stream, and returns well below the 5 s default.
+// another stream: it stays pending while the callback blocks and returns once
+// the callback is released, well below the 5 s default.
 func TestSDKCloseWaitsForBlockedCallbackUpToBound(t *testing.T) {
 	conn := dialEcho(t, &echoServer{streamID: "callback-sdkclose-blocked"})
 	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
@@ -116,7 +118,6 @@ func TestSDKCloseWaitsForBlockedCallbackUpToBound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	blocked := &blockingCallback{entered: make(chan struct{}), release: make(chan struct{})}
-	defer close(blocked.release)
 	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
 		zerobus.WithJSON(), zerobus.WithAckCallback(blocked), zerobus.WithCallbackMaxWait(2*time.Second))
 	if err != nil {
@@ -129,19 +130,60 @@ func TestSDKCloseWaitsForBlockedCallbackUpToBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-blocked.entered
-	start := time.Now()
 	closed := make(chan error, 1)
 	go func() { closed <- sdk.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("SDK.Close returned while the callback was blocked: %v", err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	close(blocked.release)
 	select {
 	case err := <-closed:
 		if err != nil {
 			t.Fatalf("SDK.Close: %v", err)
 		}
-		if waited := time.Since(start); waited < 1500*time.Millisecond {
-			t.Fatalf("SDK.Close returned after %v, before the callback wait bound", waited)
+	case <-time.After(2 * time.Second):
+		t.Fatal("SDK.Close did not return after the callback was released")
+	}
+}
+
+// Stream.Close with a positive callback wait stays pending while a callback
+// blocks, and returns once the callback is released, before the wait bound.
+func TestStreamCloseWaitsForBlockedCallbackUntilReleased(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "callback-close-blocked"})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	blocked := &blockingCallback{entered: make(chan struct{}), release: make(chan struct{})}
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithAckCallback(blocked), zerobus.WithCallbackMaxWait(2*time.Second))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.FlushContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-blocked.entered
+	closed := make(chan error, 1)
+	go func() { closed <- stream.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while the callback was blocked: %v", err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+	close(blocked.release)
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
 		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("SDK.Close waited past its callback wait bound")
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the callback was released")
 	}
 }
 

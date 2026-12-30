@@ -59,10 +59,12 @@ Use `IngestRecordOffsetContext` / `IngestRecordsOffsetContext` to bound admissio
 
 The SDK is silent by default. Pass a `*slog.Logger` with `WithLogger` to log
 stream lifecycle events: first-open retries, reconnects and their outcome,
-server-requested reconnects, an exhausted recovery budget, token mint
-outcomes, and callback panics. Unary ingestion logs each retried
-`InsertRecords` attempt the same way. Each failure event names a reason (the
-gRPC code or an error class), never the raw error text. A nil logger disables
+server-requested reconnects, an exhausted recovery budget, terminal stream
+failures, token mint outcomes, and callback panics. Unary ingestion logs each
+retried `InsertRecords` attempt the same way. Each failure event names a
+reason (the gRPC code, an HTTP status code, or an error class), never the raw
+error text. A token mint failure event also names a trigger, the reason the
+mint ran (for example a cold cache or a schema fetch). A nil logger disables
 SDK logging. Callback panic values appear in the log.
 
 ```go
@@ -442,7 +444,8 @@ Ack and error callbacks run on one worker goroutine, in order. A callback that
 blocks delays the rest. `Stream.Close` flushes, releases the connection, then
 waits up to `WithCallbackMaxWait` for pending callbacks, 5 s by default. A
 whole `Close` call is bounded by the flush timeout, plus teardown, plus that
-wait. Repeated `Close` calls share one wait: its deadline is set at the first
+wait, unless `CallbackWaitUnbounded` is set. Repeated `Close` calls share one
+wait: its deadline is set at the first
 `Close`. `SDK.Close` terminates all streams and releases their connections
 first, then waits up to `WithCallbackMaxWait` for each stream's pending
 callbacks, in sequence; the waits share each stream's teardown deadline, so

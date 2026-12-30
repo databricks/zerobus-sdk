@@ -40,6 +40,11 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 
 	var err error
 	failedAttempts := 0
+	// Whether one of the budget-exhaustion warnings below already reported the
+	// terminal failure. When none ran, the terminal path logs one "stream
+	// failed" warning, so every failed stream logs at least one warning that
+	// names the reason.
+	loggedFailure := false
 	// Whether the current run of failures began with an established stream
 	// failing rather than with an Open failing. Like the Rust core
 	// (rust/sdk/src/stream/grpc/supervisor.rs), the loss of an established
@@ -92,11 +97,13 @@ superviseLoop:
 					// Recovery disabled allows one attempt and no reconnects.
 					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery is disabled",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
-						"attempt", failedAttempts, "max_attempts", 1)
+						"attempt", failedAttempts, "max_attempts", 1,
+						"reason", logReason(err), "retryable", isRetryable(err))
 				case !openedOnce:
 					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream first open failed",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
-						"attempt", failedAttempts, "max_attempts", budget+1)
+						"attempt", failedAttempts, "max_attempts", budget+1,
+						"reason", logReason(err), "retryable", isRetryable(err))
 				default:
 					attempts, maxAttempts := failedAttempts-1, budget
 					if !afterLostStream {
@@ -104,8 +111,10 @@ superviseLoop:
 					}
 					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery exhausted",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
-						"attempt", attempts, "max_attempts", maxAttempts)
+						"attempt", attempts, "max_attempts", maxAttempts,
+						"reason", logReason(err), "retryable", isRetryable(err))
 				}
+				loggedFailure = true
 				if !openedOnce && cs.cfg.CreateRetries != nil {
 					err = fmt.Errorf("stream: first open failed after %d attempt(s): %w",
 						failedAttempts, err)
@@ -132,7 +141,7 @@ superviseLoop:
 			if !openedOnce {
 				msg = "retrying first open"
 			}
-			cs.cfg.Logger.InfoContext(lifecycleCtx, msg,
+			cs.cfg.Logger.WarnContext(lifecycleCtx, msg,
 				"table", cs.params.TableName, "stream_id", cs.clientID,
 				"attempt", failedAttempts, "reason", logReason(err),
 				"retryable", isRetryable(err), "backoff_ms", delay.Milliseconds())
@@ -265,7 +274,14 @@ superviseLoop:
 		failedAttempts++
 	}
 
-	// Terminal failure path.
+	// Terminal failure path. When none of the budget warnings ran — a
+	// non-retryable status, an expired first-open context, a pause with
+	// recovery disabled — log one warning that names why the stream failed.
+	if !loggedFailure {
+		cs.cfg.Logger.WarnContext(lifecycleCtx, "stream failed",
+			"table", cs.params.TableName, "stream_id", cs.clientID,
+			"reason", logReason(err), "retryable", isRetryable(err))
+	}
 	cs.signalReady(err)
 	cs.wm.fail(err)
 	cs.setTerminalErr(err)

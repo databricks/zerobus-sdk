@@ -27,8 +27,11 @@ import (
 )
 
 func openStream(sdk *zerobus.SDK, cfg config.Settings) (*zerobus.Stream, error) {
+	// WithCallbackMaxWait(0) keeps Close() from waiting for callbacks; the
+	// Flush calls above already cover acknowledgement.
 	return sdk.CreateStream(context.Background(), cfg.TableName,
-		cfg.ClientID, cfg.ClientSecret, zerobus.WithJSON())
+		cfg.ClientID, cfg.ClientSecret,
+		zerobus.WithJSON(), zerobus.WithCallbackMaxWait(0))
 }
 
 func main() {

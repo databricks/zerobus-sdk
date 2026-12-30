@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
 )
 
@@ -34,6 +35,9 @@ type FetchError struct {
 	msg       string
 	cause     error
 	retryable bool
+	// httpStatus is the HTTP status code for an HTTP error response, 0
+	// otherwise. Logs report it as the failure class, never the error text.
+	httpStatus int
 }
 
 func (e *FetchError) Error() string {
@@ -95,7 +99,7 @@ func New(cfg Config) (*Fetcher, error) {
 	}
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = logutil.Discard()
 	}
 	return &Fetcher{
 		logger:            logger,
@@ -122,12 +126,13 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 	if err != nil {
 		// Same fields as the auth provider's mint failure, so one log query
 		// reads both. The error text can carry response bodies or credentials,
-		// so the log names the outcome class, never the error itself. The
-		// reason value says the mint served a schema fetch.
+		// so the log names the outcome class, never the error itself. trigger
+		// says the mint served a schema fetch; reason classifies the failure.
 		var fetchErr *FetchError
 		retryable := errors.As(err, &fetchErr) && fetchErr.IsRetryable()
 		f.logger.WarnContext(callCtx, "failed to mint UC OAuth token",
-			"table", tableFullName, "reason", "schema_fetch",
+			"table", tableFullName, "trigger", "schema_fetch",
+			"reason", fetchFailureReason(err),
 			"retryable", retryable, "elapsed", elapsed)
 		return nil, err
 	}
@@ -271,10 +276,38 @@ func classifyHTTPError(op string, resp *http.Response) error {
 		msg += ": " + trimmed
 	}
 	return &FetchError{
-		op:        op,
-		msg:       msg,
-		retryable: resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		op:         op,
+		msg:        msg,
+		retryable:  resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests,
+		httpStatus: resp.StatusCode,
 	}
+}
+
+// fetchFailureReason names a token mint failure for a log field, the same
+// classes the auth provider's mint failure log uses: the token endpoint's
+// HTTP status code for an HTTP error response, else canceled, timeout,
+// network, or a generic class. Never the error text, which can carry response
+// bodies or credentials.
+func fetchFailureReason(err error) string {
+	var fe *FetchError
+	if errors.As(err, &fe) && fe.httpStatus != 0 {
+		return fmt.Sprintf("http_%d", fe.httpStatus)
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	var oe *net.OpError
+	if errors.As(err, &oe) {
+		return "network"
+	}
+	return "error"
 }
 
 type responseReadError struct{ cause error }

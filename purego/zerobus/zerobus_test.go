@@ -2155,16 +2155,20 @@ func TestWithLoggerReportsOAuthAndSchemaTokenFailures(t *testing.T) {
 		if event["table"] != "main.sales.orders" || event["retryable"] != false {
 			t.Fatalf("event = %v", event)
 		}
-		// Both events share one field set. The reason value tells them apart,
-		// and no event ever carries the error text.
-		reason, ok := event["reason"].(string)
+		// Both events share one field set. The trigger tells them apart, and
+		// no event ever carries the error text.
+		trigger, ok := event["trigger"].(string)
 		if !ok {
-			t.Fatalf("event has no reason: %v", event)
+			t.Fatalf("event has no trigger: %v", event)
 		}
-		if reason == "schema_fetch" {
+		if trigger == "schema_fetch" {
 			schemaEvents++
 		} else {
 			authEvents++
+		}
+		// reason is the failure class, here the rejected HTTP status.
+		if got := event["reason"]; got != "http_401" {
+			t.Fatalf("reason = %v, want the HTTP status class", got)
 		}
 		if _, ok := event["elapsed"]; !ok {
 			t.Fatalf("event has no elapsed: %v", event)

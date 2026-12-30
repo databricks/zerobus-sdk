@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -159,7 +160,7 @@ func DefaultConfig() Config {
 // sanitizeConfig replaces invalid values with defaults.
 func sanitizeConfig(c Config) Config {
 	if c.Logger == nil {
-		c.Logger = slog.New(slog.DiscardHandler)
+		c.Logger = logutil.Discard()
 	}
 	if c.MaxInflight <= 0 {
 		c.MaxInflight = DefaultMaxInflight
@@ -208,7 +209,8 @@ func sanitizeConfig(c Config) Config {
 
 // AckCallback is called asynchronously once per acknowledged record/batch
 // offset. Implementations must return promptly; callbacks run on a dedicated
-// worker so they cannot block ingestion or stream shutdown.
+// worker so they cannot block ingestion. Close waits for pending callbacks
+// up to CallbackMaxWait.
 type AckCallback interface {
 	OnAck(offset int64)
 	OnError(offset int64, err error)
@@ -338,10 +340,9 @@ type CoreStream[Req, Resp any] struct {
 	// lets a partially acknowledged multi-unit item reset the recovery budget
 	// even though the public logical watermark cannot advance yet.
 	durableProgress atomic.Uint64
-	// opens counts successful transport opens, including the first.
+	// opens counts successful transport opens, including the first. A
+	// reconnect count is opens minus one.
 	opens atomic.Uint64
-	// reconnects counts successful opens after the first one.
-	reconnects atomic.Uint64
 
 	// done is closed when the supervisor exits (terminal state).
 	done chan struct{}
@@ -1010,13 +1011,12 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		stream.Close()
 		return wrapValidation(err), false
 	}
-	if cs.opens.Add(1) > 1 {
-		reconnected := cs.reconnects.Add(1)
+	if n := cs.opens.Add(1); n > 1 {
 		// A successful reconnect is the outcome the reconnect logs promise.
 		// Without it, a stream that recovers silently leaves no all-clear.
 		cs.cfg.Logger.InfoContext(lifecycleCtx, "reconnected stream",
 			"table", cs.params.TableName, "stream_id", cs.clientID,
-			"attempt", reconnected)
+			"reconnects", n-1)
 	}
 
 	// senderCtx controls only this connection's sender.

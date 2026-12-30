@@ -56,8 +56,10 @@
 - Add `WithLogger` to log SDK events through a `*slog.Logger`: first-open
   retries, stream reconnects and their outcome (with the backoff delay used
   and a failure reason), server-requested reconnects, an exhausted recovery
-  budget, unary `InsertRecords` retries, token mint outcomes and callback
-  panics. Failure events name the gRPC code or an error class, never the raw
-  error text. The SDK does not log by default.
+  budget, terminal stream failures, unary `InsertRecords` retries, token mint
+  outcomes and callback panics. Failure events name a reason — the gRPC code,
+  an HTTP status code, or an error class — never the raw error text. A token
+  mint failure event also names a trigger, the reason the mint ran. The SDK
+  does not log by default.
 - Add `WithCallbackMaxWait` and `CallbackWaitUnbounded` to bound how long
   `Stream.Close` waits for callbacks.
