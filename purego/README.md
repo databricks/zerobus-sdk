@@ -358,6 +358,7 @@ Dynamic JSON follows protobuf JSON value rules:
 Use `errors.Is` to check these error values:
 
 - `ErrClosed`: an operation was rejected because the stream or SDK was closed.
+  An ingest rejected after terminal stream failure also matches it.
 - `ErrPayloadTooLarge`: a stream or unary request exceeds a configured limit.
 - `ErrStreamStillActive`: unacknowledged records were requested on an active stream.
 - `ErrOffsetExhausted`: the stream has no logical offsets left.
@@ -368,7 +369,8 @@ Use `errors.Is` to check these error values:
 Use `zerobus.Retryable(err)` to check whether an error is retryable. If the
 server returned a gRPC status, `status.FromError(err)` and `status.Code(err)`
 from `google.golang.org/grpc/status` can read it through the error chain.
-Not all errors carry a gRPC status.
+Not all errors carry a gRPC status. For a server status, `st.Code()` is the
+server code; `st.Message()` is the full SDK error text.
 
 ```go
 for _, rec := range records {
@@ -401,7 +403,12 @@ the table, headers provider and options of a closed or failed stream, and
 queues its unacknowledged batches in order. Flush the new stream to wait for
 them. If queuing fails, the new stream is stopped and the old stream keeps its
 records, so you can try again. A replay is at-least-once: a record that was
-not acknowledged may already be durable.
+not acknowledged may already be durable. An open stream returns
+`ErrStreamStillActive`. After success, recreate only from the newest stream;
+reusing the old stream can duplicate records and miss newer ones. Close the
+old stream to release its registration and connection. Drop references to it
+when its retained records are no longer needed. The ack callback is shared,
+offsets restart at 0, and late callbacks from the old stream can still arrive.
 
 ```go
 if err := stream.Close(); err != nil {

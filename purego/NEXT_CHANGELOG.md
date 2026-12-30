@@ -4,11 +4,6 @@
 
 ### New Features and Improvements
 
-- Add error values for use with `errors.Is`: `ErrClosed`,
-  `ErrPayloadTooLarge`, `ErrStreamStillActive`, `ErrOffsetExhausted`, and
-  `ErrInvalidArgument`. Use grpc-go `status.FromError` or `status.Code` to
-  inspect a server gRPC status through an SDK error.
-
 ### Bug Fixes
 
 - A stream open attempt that times out after its stream RPC started on a dedicated
@@ -32,6 +27,10 @@
 
 ### API Changes
 
+- Add error values for use with `errors.Is`: `ErrClosed`,
+  `ErrPayloadTooLarge`, `ErrStreamStillActive`, `ErrOffsetExhausted`, and
+  `ErrInvalidArgument`. Use grpc-go `status.FromError` or `status.Code` to
+  inspect a server gRPC status through an SDK error.
 - Add `SDK.RecreateStream`, which opens a new stream with the table, headers
   provider and options of a closed or failed stream and queues its
-  unacknowledged records, as the Rust SDK's `recreate_stream` does.
+  unacknowledged records.
