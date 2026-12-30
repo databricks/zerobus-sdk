@@ -2036,6 +2036,34 @@ mod multiplexed_tests {
         (server_runtime, server, sdk, mux)
     }
 
+    #[test]
+    fn drain_timeout_reports_flush_timeout() {
+        let (_server_runtime, _server, sdk, mux) =
+            open_one_lane_mux("ffi.mux.drain_timeout", vec![]);
+        let handle = unsafe { &*(mux as *const MuxHandle) };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = runtime.block_on(async {
+            let stream = handle.stream.read().await;
+            drain_then_flush(Duration::ZERO, std::future::pending(), &stream)
+                .await
+                .unwrap_err()
+        });
+        match error {
+            ZerobusError::StreamClosedError(status) => {
+                assert_eq!(status.code(), GrpcCode::DeadlineExceeded);
+                assert_eq!(status.message(), "Flush timed out");
+            }
+            other => panic!("expected flush timeout, got {other:?}"),
+        }
+        let mut result = CResult::success();
+        assert!(close(mux, &mut result));
+        crate::zerobus_multiplexed_stream_free(mux);
+        crate::zerobus_sdk_free(sdk);
+    }
+
     /// Frees `mux` while a blocking call is inside its wait. The docs do not
     /// support this; it is a memory-safety check that the call keeps the mux
     /// alive until it returns.
