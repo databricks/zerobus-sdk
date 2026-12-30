@@ -2187,3 +2187,50 @@ func TestWithLoggerReportsOAuthAndSchemaTokenFailures(t *testing.T) {
 		}
 	}
 }
+
+// The SDK logger reaches the stream's callback dispatcher: a callback panic
+// surfaces as one event through WithLogger.
+func TestWithLoggerReportsCallbackPanics(t *testing.T) {
+	conn := dialEcho(t, &echoServer{streamID: "logger-panic"})
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com",
+		zerobus.WithLogger(logger))
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithAckCallback(panickingAckCallback{}))
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	defer stream.Close()
+	if _, err := stream.IngestRecordOffsetContext(ctx, []byte(`{"id":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.FlushContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return stream.Stats().CallbackPanics == 1 }, "one recovered callback panic")
+	// Close waits for the callback worker, so its log writes are complete.
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&logs)
+	var panics int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "stream callback panicked" {
+			panics++
+			if event["stream_id"] != stream.ID() || event["callback"] != "OnAck" {
+				t.Fatalf("panic event = %v", event)
+			}
+		}
+	}
+	if panics != 1 {
+		t.Fatalf("panic events = %d, want 1", panics)
+	}
+}
