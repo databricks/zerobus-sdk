@@ -50,6 +50,11 @@
 
 ### Bug Fixes
 
+- `ZerobusArrowStream.ingestBatch()` now rejects IPC bytes that continue after the
+  end-of-stream marker, for example a second IPC stream joined to the first. Before,
+  it queued the first batch, returned an offset, and dropped the rest without an
+  error ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
+
 - A `getHeadersCallback` passed to `createStream()` that throws, rejects, or returns
   (or resolves to) a value other than `[name, value]` string pairs no longer ends the
   Node process. Now `createStream()` rejects: with `Headers callback failed: <message>`

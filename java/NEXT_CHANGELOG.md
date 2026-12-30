@@ -15,6 +15,10 @@
 
 ### Internal Changes
 
+- The native Arrow ingest rejects IPC data with more than one batch or with bytes after
+  the end-of-stream marker; before, it ingested the first batch only. The SDK always
+  sends one batch, so ingest behavior does not change ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
+
 ### Breaking Changes
 
 ### Deprecations

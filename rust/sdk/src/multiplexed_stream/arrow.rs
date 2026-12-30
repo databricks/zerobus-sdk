@@ -76,6 +76,7 @@ impl MultiplexedArrowStream {
     /// # Errors
     ///
     /// * `InvalidArgument` for invalid IPC bytes, a mismatched schema, or zero rows.
+    ///   Bytes after the end-of-stream marker (such as a second IPC stream) are invalid.
     /// * `ConnectionTimeout` if the selected lane has no capacity after 30 seconds.
     ///   The decoded batch was not queued; clone `ipc_bytes` before this call if
     ///   you may retry (`Bytes::clone()` is cheap).

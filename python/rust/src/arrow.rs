@@ -40,6 +40,13 @@ fn ipc_bytes_to_record_batch(ipc_bytes: &[u8]) -> Result<arrow_array::RecordBatc
             "Expected exactly one RecordBatch in Arrow IPC data, found multiple".to_string(),
         ));
     }
+    // The reader stops at the end-of-stream marker; a second stream after it would be lost.
+    if !reader.get_ref().is_empty() {
+        return Err(RustError::InvalidArgument(format!(
+            "Arrow IPC data has {} bytes of trailing data after its end-of-stream marker",
+            reader.get_ref().len()
+        )));
+    }
 
     Ok(batch)
 }
@@ -760,4 +767,45 @@ pub fn recreate_arrow_stream_async<'py>(
             inner: Arc::new(RwLock::new(stream)),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::{Int64Array, RecordBatch};
+    use arrow_schema::{DataType, Field, Schema};
+
+    use super::{ipc_bytes_to_record_batch, record_batch_to_ipc_bytes, RustError};
+
+    fn one_batch_ipc_stream(ids: &[i64]) -> Vec<u8> {
+        let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(ids.to_vec()))]).unwrap();
+        record_batch_to_ipc_bytes(&batch).unwrap()
+    }
+
+    #[test]
+    fn ipc_decode_accepts_one_stream_with_one_batch() {
+        let batch = ipc_bytes_to_record_batch(&one_batch_ipc_stream(&[1, 2, 3])).unwrap();
+        assert_eq!(batch.num_rows(), 3);
+    }
+
+    #[test]
+    fn ipc_decode_rejects_a_second_concatenated_stream() {
+        let second = one_batch_ipc_stream(&[4, 5]);
+        let mut bytes = one_batch_ipc_stream(&[1, 2, 3]);
+        bytes.extend_from_slice(&second);
+
+        match ipc_bytes_to_record_batch(&bytes) {
+            Err(RustError::InvalidArgument(message)) => assert_eq!(
+                message,
+                format!(
+                    "Arrow IPC data has {} bytes of trailing data after its end-of-stream marker",
+                    second.len()
+                )
+            ),
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
 }
