@@ -83,10 +83,11 @@ if err := stream.Flush(); err != nil {
 `IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
 `WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
 `CloseContext` bounds the final flush wait and still closes the stream if the
-context ends. `Abort` stops without flushing. After terminal failure, close, or abort,
-`GetUnackedBatches` returns standalone IPC batches for replay. It keeps only the
-unacknowledged suffix of a partly acknowledged batch. Repeated calls return
-independent copies.
+context ends. It returns the context error unless all batches become durable
+during teardown. `Abort` stops without flushing. After terminal failure, close,
+or abort, `GetUnackedBatches` returns standalone IPC batches for replay. It keeps
+only the unacknowledged suffix of a partly acknowledged batch. Repeated calls
+return independent copies.
 
 The default is zstd IPC compression, 1,000 in-flight batches, a 64 MiB
 estimated buffer limit, and a `10 MiB - 64 KiB` message limit. The estimate

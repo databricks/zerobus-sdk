@@ -237,8 +237,9 @@ func (s *ArrowStream) closeConn() error {
 // Close flushes and closes the stream. It is idempotent.
 func (s *ArrowStream) Close() error { return s.CloseContext(context.Background()) }
 
-// CloseContext bounds the final flush wait with ctx. It still tears down the
-// stream if ctx ends first. GetUnackedBatches returns batches not made durable.
+// CloseContext bounds the final flush wait with ctx, then tears down the stream.
+// If ctx ends first, it returns the context error unless all batches become
+// durable during teardown. GetUnackedBatches returns batches not made durable.
 // Later Close or CloseContext calls return the first close result.
 func (s *ArrowStream) CloseContext(ctx context.Context) error {
 	err := errors.Join(s.core.CloseContext(ctx), s.closeConn())
