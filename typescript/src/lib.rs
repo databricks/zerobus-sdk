@@ -328,21 +328,22 @@ mod create_retries_tests {
     }
 }
 
-/// Returns the protobuf message class of a record object: its `constructor`, when
-/// that is a function whose `encode` property is a function. A `constructor` that is a data field (any
-/// other value) or missing (a null-prototype object) means a plain object, which
-/// both record converters send as JSON.
-fn protobuf_constructor(obj: &JsObject) -> Result<Option<JsObject>> {
+/// Returns the protobuf message class of a record object and its `encode` function:
+/// the record's `constructor`, when that is a function whose `encode` property is a
+/// function. A `constructor` that is a data field (any other value) or missing (a
+/// null-prototype object) means a plain object, which both record converters send
+/// as JSON. Each lookup runs once per record, so callers use the returned `encode`.
+fn protobuf_constructor(obj: &JsObject) -> Result<Option<(JsObject, JsFunction)>> {
     let constructor: JsUnknown = obj.get_named_property("constructor")?;
     if constructor.get_type()? != ValueType::Function {
         return Ok(None);
     }
     let constructor_obj = JsObject::from_unknown(constructor)?;
-    if !constructor_obj.has_named_property("encode")? {
+    let encode: JsUnknown = constructor_obj.get_named_property("encode")?;
+    if encode.get_type()? != ValueType::Function {
         return Ok(None);
     }
-    let encode: JsUnknown = constructor_obj.get_named_property("encode")?;
-    Ok((encode.get_type()? == ValueType::Function).then_some(constructor_obj))
+    Ok(Some((constructor_obj, JsFunction::from_unknown(encode)?)))
 }
 
 /// Calls the global `JSON.stringify` on `value` and returns its result.
@@ -399,8 +400,7 @@ fn convert_js_to_record_payload(
 
             let obj: JsObject = JsObject::from_unknown(payload)?;
 
-            if let Some(constructor_obj) = protobuf_constructor(&obj)? {
-                let encode_fn: JsFunction = constructor_obj.get_named_property("encode")?;
+            if let Some((constructor_obj, encode_fn)) = protobuf_constructor(&obj)? {
                 let obj_as_unknown = obj.into_unknown();
                 let encode_result: JsUnknown =
                     encode_fn.call::<JsUnknown>(Some(&constructor_obj), &[obj_as_unknown])?;
