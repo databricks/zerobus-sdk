@@ -462,13 +462,13 @@
 
 ### Bug Fixes
 
-- Behavior change (no API change): stream creation now fails with a
-  non-retryable `ZerobusException` when `MaxInflightRequests` is 0 (JSON and
-  protobuf streams), or when `ServerLackOfAckTimeout` is zero or positive but
-  shorter than 1 ms (JSON, protobuf and Arrow streams). A negative
-  `ServerLackOfAckTimeout` still throws `ArgumentOutOfRangeException`. Before,
-  with `MaxInflightRequests` 0 the first ingest waited until the stream closed,
-  and a zero timeout failed every attempt. Migration: set `MaxInflightRequests` to at least 1 and
+- Behavior change (no API change): stream creation now fails with a non-retryable
+  `ZerobusException` when `MaxInflightRequests` is 0 (JSON, protobuf and Avro
+  streams), or when `ServerLackOfAckTimeout` is zero or positive but shorter than
+  1 ms (JSON, protobuf, Avro and Arrow streams). A negative `ServerLackOfAckTimeout`
+  still throws `ArgumentOutOfRangeException`. Before, with `MaxInflightRequests` 0
+  the first ingest waited until the stream closed, and a zero timeout failed every
+  attempt. Migration: set `MaxInflightRequests` to at least 1 and
   `ServerLackOfAckTimeout` to at least 1 ms.
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
