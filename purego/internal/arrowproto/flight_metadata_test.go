@@ -9,6 +9,21 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
+// testProtocol builds an encoder over the shared id schema for one test.
+func testProtocol(t *testing.T) *Protocol {
+	t.Helper()
+	protocol, err := New(idSchema(nil), Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return protocol
+}
+
+// testAckHooks builds the ack hooks of a fresh test protocol.
+func testAckHooks(t *testing.T) stream.AckModelHooks[*flight.PutResult] {
+	return testProtocol(t).AckModelHooks()
+}
+
 func TestParseFlightAckMetadata(t *testing.T) {
 	const base = `"ack_up_to_offset":4,"ack_up_to_records":9`
 	tests := []struct {
@@ -103,14 +118,9 @@ func TestParseFlightBatchMetadataErrors(t *testing.T) {
 }
 
 func TestFlightAckHooksResolveSharedRanges(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	hooks := protocol.AckModelHooks()
+	hooks := testAckHooks(t)
 	response := &flight.PutResult{AppMetadata: []byte(
-		`{"ack_up_to_offset":99,"ack_up_to_records":4,"close_stream_duration_ms":2000}`,
-	)}
+		`{"ack_up_to_offset":99,"ack_up_to_records":4,"close_stream_duration_ms":2000}`)}
 	classified := hooks.Classify(response)
 	if classified.Status != stream.ResponseOK || !classified.HasAck ||
 		!classified.HasPause || classified.PauseDuration != 2*time.Second {
@@ -139,11 +149,7 @@ func TestFlightAckHooksResolveSharedRanges(t *testing.T) {
 }
 
 func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	hooks := protocol.AckModelHooks()
+	hooks := testAckHooks(t)
 	for _, test := range []struct {
 		name       string
 		duration   string
@@ -183,19 +189,14 @@ func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
 // skipped rather than failing the stream: the next good cumulative ack
 // resolves the records the unparsable one left in flight.
 func TestFlightAckHooksSkipUnparsableMetadata(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	hooks := protocol.AckModelHooks()
+	hooks := testAckHooks(t)
 	unparsable := &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":`)}
 	if classified := hooks.Classify(unparsable); classified.Status != stream.ResponseIgnore ||
 		classified.HasAck || classified.HasPause {
 		t.Fatalf("classification = %+v, want an ignored response", classified)
 	}
 	good := &flight.PutResult{AppMetadata: []byte(
-		`{"ack_up_to_offset":1,"ack_up_to_records":2}`,
-	)}
+		`{"ack_up_to_offset":1,"ack_up_to_records":2}`)}
 	if classified := hooks.Classify(good); classified.Status != stream.ResponseOK ||
 		!classified.HasAck {
 		t.Fatalf("classification = %+v, want an ack", classified)
@@ -214,36 +215,17 @@ func TestFlightAckHooksSkipUnparsableMetadata(t *testing.T) {
 }
 
 func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	hooks := protocol.AckModelHooks()
+	hooks := testAckHooks(t)
 	state := stream.AckState{SubmittedUnits: 5}
 	for _, test := range []struct {
 		name     string
 		response *flight.PutResult
 		want     string
 	}{
-		{
-			name:     "malformed metadata",
-			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1}`)},
-			want:     `stream: invalid acknowledgment: arrow protocol: Flight ack metadata is missing required field "ack_up_to_records"`,
-		},
-		{
-			name:     "ack beyond submitted rows",
-			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1,"ack_up_to_records":6}`)},
-			want:     "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted",
-		},
-		{
-			name:     "ready after setup",
-			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)},
-			want:     "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup",
-		},
-		{
-			name: "nil response",
-			want: "stream: invalid acknowledgment: arrow protocol: Flight ack PutResult is nil",
-		},
+		{name: "malformed metadata", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1}`)}, want: `stream: invalid acknowledgment: arrow protocol: Flight ack metadata is missing required field "ack_up_to_records"`},
+		{name: "ack beyond submitted rows", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":1,"ack_up_to_records":6}`)}, want: "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted"},
+		{name: "ready after setup", response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}, want: "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup"},
+		{name: "nil response", want: "stream: invalid acknowledgment: arrow protocol: Flight ack PutResult is nil"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := hooks.Resolve(test.response, state)
