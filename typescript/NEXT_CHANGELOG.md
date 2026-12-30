@@ -109,8 +109,18 @@
   type — `5` for `int`, `5n` for `long`; otherwise the wrapped form applies to every branch,
   though a logical branch isn't counted in that decision and can force an `ambiguous conversion`),
   in `examples/avro/README.md`. The pre-encoded datum contract was already documented there.
+- Documented the `applicationName` option of the `ZerobusSdk` constructor in a README section,
+  and `examples/json/single.ts` now sets it: the SDK appends it to the `user-agent` header, for
+  example `zerobus-sdk-ts/<version> my-app/1.0`. A test checks the header the server receives
+  ([#383](https://github.com/databricks/zerobus-sdk/issues/383)).
 
 ### Internal Changes
+
+- The native binding takes its Arrow crates from the Rust SDK's re-exports instead of
+  pinning `arrow-array`, `arrow-schema` and `arrow-ipc` itself, so it always builds against
+  the SDK's Arrow version. The SDK's `arrow-flight` feature still enables the IPC `lz4` and
+  `zstd` codecs. `parquet-variant` stays pinned to the SDK's Arrow major
+  ([#1654](https://github.com/databricks/zerobus-sdk/issues/1654)).
 
 ### Breaking Changes
 

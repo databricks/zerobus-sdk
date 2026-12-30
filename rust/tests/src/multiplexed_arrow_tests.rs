@@ -36,6 +36,24 @@ fn builder(sdk: &ZerobusSdk) -> databricks_zerobus_ingest_sdk::StreamBuilder<'_>
         .flush_timeout_ms(2_000)
 }
 
+/// An idle Arrow mux without recovery closes cleanly. The Arrow mux was not affected by
+/// #1125 (it closes through other code); this checks `close()` parity over a few rounds.
+#[tokio::test]
+async fn idle_close_without_recovery_succeeds_repeatedly() {
+    let (_server, endpoint) = start_mock_flight_server().await.unwrap();
+    let sdk = sdk(endpoint);
+    for attempt in 0..3 {
+        let mut mux = builder(&sdk)
+            .recovery(false)
+            .multiplexed(2)
+            .build_arrow()
+            .await
+            .unwrap();
+        let result = mux.close().await;
+        assert!(result.is_ok(), "close {attempt}: {result:?}");
+    }
+}
+
 #[tokio::test]
 async fn round_robin_ipc_message_ids() {
     let (server, endpoint) = start_mock_flight_server().await.unwrap();

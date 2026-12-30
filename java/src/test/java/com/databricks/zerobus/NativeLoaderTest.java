@@ -99,6 +99,19 @@ public class NativeLoaderTest {
   }
 
   @Test
+  void verifyAbiVersionRejectsAnOlderLibrary() {
+    NativeLoader.verifyAbiVersion(NativeLoader.EXPECTED_NATIVE_ABI);
+    // ABI 9 is what Java SDK 1.12.0's native library reports.
+    UnsatisfiedLinkError error =
+        assertThrows(UnsatisfiedLinkError.class, () -> NativeLoader.verifyAbiVersion(9));
+    assertEquals(
+        "zerobus native library ABI 9 does not match this SDK (expected "
+            + NativeLoader.EXPECTED_NATIVE_ABI
+            + "); use the JNI library built for this Java SDK release",
+        error.getMessage());
+  }
+
+  @Test
   void emptyOverrideFallsThroughToDetection() {
     assumeTrue(OS_NAME.contains("linux"), "Linux-only test");
     System.setProperty("zerobus.libc", "");

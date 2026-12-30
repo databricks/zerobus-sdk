@@ -2,6 +2,8 @@ package com.databricks.zerobus;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,8 +48,8 @@ import org.slf4j.LoggerFactory;
  *
  * <h3>Thread Safety</h3>
  *
- * <p>Streams are <b>not thread-safe</b>. Each stream instance should be used from a single thread.
- * Do not call methods on the same stream concurrently from multiple threads.
+ * <p>Streams are <b>not thread-safe</b>. Except for {@link #isClosed()}, do not call methods on the
+ * same stream concurrently from multiple threads.
  */
 abstract class BasePersistentStream implements AutoCloseable {
 
@@ -60,6 +62,9 @@ abstract class BasePersistentStream implements AutoCloseable {
 
   // Native handle to the Rust persistent stream object.
   protected volatile long nativeHandle;
+  // Protect isClosed() from a concurrent native handle destruction.
+  private final ReentrantReadWriteLock handleLock = new ReentrantReadWriteLock();
+  private final AtomicBoolean closing = new AtomicBoolean();
 
   // Stream properties.
   protected final String tableName;
@@ -204,36 +209,65 @@ abstract class BasePersistentStream implements AutoCloseable {
   public void close() throws ZerobusException {
     long handle = nativeHandle;
     if (handle != 0) {
-      ZerobusException closeFailure = null;
+      boolean ownsClosing = closing.compareAndSet(false, true);
       try {
-        // Close the stream first (flushes pending records).
-        nativeClose(handle);
-      } catch (ZerobusException e) {
-        // Closing marks the Rust stream closed even when flushing fails, and a persistent stream
-        // has no recovery data to copy out, so the native stream can still be destroyed.
-        closeFailure = e;
-      }
-      // Any other exception propagates before the handle is destroyed. For example, close() from
-      // an AckCallback throws IllegalStateException without closing anything, while the flush()
-      // or close() that fired the callback still uses the native stream.
+        ZerobusException closeFailure = null;
+        try {
+          // Close the stream first (flushes pending records).
+          nativeClose(handle);
+        } catch (ZerobusException e) {
+          // Closing marks the Rust stream closed even when flushing fails, and a persistent stream
+          // has no recovery data to copy out, so the native stream can still be destroyed.
+          closeFailure = e;
+        }
+        // Any other exception propagates before the handle is destroyed. For example, close() from
+        // an AckCallback throws IllegalStateException without closing anything, while the flush()
+        // or close() that fired the callback still uses the native stream.
 
-      nativeHandle = 0;
-      nativeDestroy(handle);
-      logger.info("Stream closed");
+        destroyHandle(handle);
+        logger.info("Stream closed");
 
-      if (closeFailure != null) {
-        throw closeFailure;
+        if (closeFailure != null) {
+          throw closeFailure;
+        }
+      } finally {
+        if (ownsClosing) {
+          closing.set(false);
+        }
       }
     }
   }
 
   /**
-   * Returns whether the stream is closed.
+   * Returns whether the stream is closed or closing, without waiting for stream operations. This
+   * method may be called from an {@link AckCallback} or concurrently with another stream operation.
+   * It may return true before {@link #close()} returns. Wait for close to return before calling
+   * other stream methods.
    *
-   * @return true if the stream is closed
+   * @return true if the stream is closed or closing
    */
   public boolean isClosed() {
-    return nativeHandle == 0 || nativeIsClosed(nativeHandle);
+    if (closing.get() || !handleLock.readLock().tryLock()) {
+      return true;
+    }
+    try {
+      long handle = nativeHandle;
+      return closing.get() || handle == 0 || nativeIsClosed(handle);
+    } finally {
+      handleLock.readLock().unlock();
+    }
+  }
+
+  private void destroyHandle(long handle) {
+    handleLock.writeLock().lock();
+    try {
+      if (nativeHandle == handle) {
+        nativeHandle = 0;
+        nativeDestroy(handle);
+      }
+    } finally {
+      handleLock.writeLock().unlock();
+    }
   }
 
   /**

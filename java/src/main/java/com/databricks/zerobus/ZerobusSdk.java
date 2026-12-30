@@ -697,11 +697,13 @@ public class ZerobusSdk implements AutoCloseable {
    *
    * @param closedStream the closed stream to recreate
    * @return a future that completes with the new stream after unacked records are re-ingested
-   * @throws IllegalStateException if the original stream is not closed
+   * @throws IllegalStateException if the original stream is not closed, or close() has not returned
+   *     yet
    */
   public CompletableFuture<ZerobusAvroStream> recreateStream(ZerobusAvroStream closedStream) {
-    if (!closedStream.isClosed()) {
-      throw new IllegalStateException("Stream must be closed before recreation");
+    if (!closedStream.isClosedForRecreation()) {
+      throw new IllegalStateException(
+          "Stream must be closed, and close() must have returned, before recreation");
     }
 
     ensureOpen();
@@ -990,11 +992,13 @@ public class ZerobusSdk implements AutoCloseable {
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
    *     re-ingested
-   * @throws IllegalStateException if the original stream is not closed
+   * @throws IllegalStateException if the original stream is not closed, or close() has not returned
+   *     yet
    */
   public CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream) {
-    if (!closedStream.isClosed()) {
-      throw new IllegalStateException("Stream must be closed before recreation");
+    if (!closedStream.isClosedForRecreation()) {
+      throw new IllegalStateException(
+          "Stream must be closed, and close() must have returned, before recreation");
     }
 
     ensureOpen();
@@ -1114,11 +1118,13 @@ public class ZerobusSdk implements AutoCloseable {
    * @param closedStream the closed stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked records are
    *     re-ingested
-   * @throws IllegalStateException if the original stream is not closed
+   * @throws IllegalStateException if the original stream is not closed, or close() has not returned
+   *     yet
    */
   public CompletableFuture<ZerobusJsonStream> recreateStream(ZerobusJsonStream closedStream) {
-    if (!closedStream.isClosed()) {
-      throw new IllegalStateException("Stream must be closed before recreation");
+    if (!closedStream.isClosedForRecreation()) {
+      throw new IllegalStateException(
+          "Stream must be closed, and close() must have returned, before recreation");
     }
 
     ensureOpen();
@@ -1236,12 +1242,14 @@ public class ZerobusSdk implements AutoCloseable {
    * @param closedStream the closed Arrow stream to recreate
    * @return a CompletableFuture that completes with the new stream after unacked batches are
    *     re-ingested
-   * @throws IllegalStateException if the original stream is not closed
+   * @throws IllegalStateException if the original stream is not closed, or close() has not returned
+   *     yet
    */
   public CompletableFuture<ZerobusArrowStream> recreateArrowStream(
       ZerobusArrowStream closedStream) {
-    if (!closedStream.isClosed()) {
-      throw new IllegalStateException("Arrow stream must be closed before recreation");
+    if (!closedStream.isClosedForRecreation()) {
+      throw new IllegalStateException(
+          "Arrow stream must be closed, and close() must have returned, before recreation");
     }
 
     ensureOpen();
@@ -1357,14 +1365,16 @@ public class ZerobusSdk implements AutoCloseable {
    * @param <RecordType> the Protocol Buffer message type
    * @return a CompletableFuture that completes with the new stream after unacked records are
    *     re-ingested
-   * @throws IllegalStateException if the original stream is not closed
+   * @throws IllegalStateException if the original stream is not closed, or close() has not returned
+   *     yet
    * @deprecated Use {@link #recreateStream(ZerobusProtoStream)} instead.
    */
   @Deprecated
   public <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> recreateStream(
       ZerobusStream<RecordType> closedStream) {
-    if (!closedStream.isClosed()) {
-      throw new IllegalStateException("Stream must be closed before recreation");
+    if (!closedStream.isClosedForRecreation()) {
+      throw new IllegalStateException(
+          "Stream must be closed, and close() must have returned, before recreation");
     }
 
     ensureOpen();

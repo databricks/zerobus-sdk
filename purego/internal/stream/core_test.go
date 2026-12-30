@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -350,6 +351,27 @@ func TestCoreStreamWaitForOffsetNoDeadlineStillTimesOut(t *testing.T) {
 	}
 	if time.Since(start) > 500*time.Millisecond {
 		t.Fatalf("WaitForOffset exceeded FlushTimeout hard cap: %v", time.Since(start))
+	}
+}
+
+// endedCallerCtx models a caller context that ends right after FlushTimeout
+// fires: Err already reports the end, but Done was still open when
+// WaitForOffset bounded it.
+type endedCallerCtx struct{ context.Context }
+
+func (endedCallerCtx) Err() error { return context.Canceled }
+
+func TestCoreStreamWaitForOffsetFlushTimeoutKeepsTypeAfterCallerEnds(t *testing.T) {
+	rpc := newFakeRPC()
+	cfg := testConfig()
+	cfg.FlushTimeout = 25 * time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	t.Cleanup(func() { cs.Close() })
+
+	err := cs.WaitForOffset(endedCallerCtx{context.Background()}, 42)
+	var timeout *deadlineExceeded
+	if !errors.As(err, &timeout) {
+		t.Fatalf("want the SDK's own timeout error, got %T %v", err, err)
 	}
 }
 
@@ -2110,6 +2132,46 @@ func TestWatermarkAlreadyCancelledContextReturnsImmediately(t *testing.T) {
 		}
 	case <-time.After(200 * time.Millisecond):
 		t.Fatal("waitFor missed context cancellation")
+	}
+}
+
+func TestWatermarkTargetReachedAsContextEndsReturnsNil(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWatermark()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() { done <- w.waitFor(ctx, 5) }()
+		// Wait until the waiter blocks in cond.Wait, then move the watermark to
+		// the target and end the context before the waiter can take the lock
+		// back. The waiter must re-check the offset after it wakes up.
+		synctest.Wait()
+		w.mu.Lock()
+		w.offset = 5
+		cancel()
+		w.mu.Unlock()
+		w.cond.Broadcast()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("waitFor did not return")
+		}
+	})
+}
+
+func TestWatermarkEndedContextWithReachedTargetReturnsNil(t *testing.T) {
+	w := newWatermark()
+	w.advance(5)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := w.waitFor(ctx, 5); err != nil {
+		t.Fatalf("waitFor = %v, want nil for an acknowledged target", err)
 	}
 }
 

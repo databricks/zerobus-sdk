@@ -29,6 +29,10 @@
   Migration: recreate the stream that the recreate returned instead of the original
   stream again.
 
+- `isClosed()` returns without waiting for stream operations, reports `true` while the stream is closing, and works from an `AckCallback`. It is safe to call while another thread uses the stream. It can return `true` before `close()` returns. Wait for `close()` to return before recreating the stream or calling `getUnacked*`. Other stream methods are still not thread-safe ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
+
+- The deprecated `ZerobusStream.ingestRecord()` waits for queue space before returning and no longer waits for the previous record's acknowledgment ([#1251](https://github.com/databricks/zerobus-sdk/issues/1251)).
+
 - Behavior change (no API change): stream creation now fails with a non-retryable
   exception when `StreamConfigurationOptions` sets `setMaxInflightRecords(0)` or
   `setServerLackOfAckTimeoutMs(0)`, or when `ArrowStreamConfigurationOptions` sets
@@ -41,7 +45,16 @@
 
 ### Documentation
 
+- Documented the application name option of the `ZerobusSdk` constructor in a README section, and
+  `examples/json/SingleRecordExample.java` now sets it: the SDK appends it to the `user-agent`
+  header, for example `zerobus-sdk-java/<version> my-app/1.0`
+  ([#384](https://github.com/databricks/zerobus-sdk/issues/384)).
+
 ### Internal Changes
+
+- Bumped the native JNI ABI version to 10 for the `isClosed` and deprecated `ingestRecord`
+  native changes. Release a `jni/v*` build from this source before the Java release. A native
+  library built for 1.12.0 or earlier (ABI 9) fails to load with this release.
 
 ### Breaking Changes
 
