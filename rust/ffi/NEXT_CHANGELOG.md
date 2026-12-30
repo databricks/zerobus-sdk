@@ -156,6 +156,15 @@
   `CStreamStats.struct_size` is 80 bytes on 64-bit targets, the end of
   `reserved0`. On success, bytes beyond `sizeof(CStreamStats)`, up to
   `struct_size`, are set to zero.
+- Added Beta multiplexed gRPC stream create, close, closed-state query, and free
+  functions. Create opens multiple sub-streams to one table and routes records
+  round-robin. The multiplexed create accepts only
+  `CStreamAuthKind_HEADERS_PROVIDER`; OAuth, PAT, and federated kinds fail with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+  Mux ack callbacks receive message IDs and can run concurrently across lanes.
+  Free closes the callback gate and waits for running ack callbacks. Mux create
+  uses the sized stream options, including create retries, payload limit, and
+  in-flight request cap; it rejects the persistent-only offset seed.
 
 - Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
   feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
@@ -432,6 +441,9 @@
 
 ### API Changes
 
+- Added `CZerobusMultiplexedStream`, `zerobus_sdk_create_multiplexed_stream`,
+  `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed`,
+  and `zerobus_multiplexed_stream_free` (Beta). The header change is additive.
 - Added `zerobus_proto_schema_fetch_async`, `ProtoSchemaFetchAsyncCallback`,
   `CSchemaFetchOptions`, and `ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS` (13) for
   `zerobus_ffi_struct_size`. The function fetches a Unity Catalog table schema

@@ -1005,7 +1005,9 @@ impl CStreamAuthKind {
 /// the last callback has returned, so `user_data` and the callbacks must then
 /// stay valid for the life of the process.
 /// Callbacks and the free hook may run on internal threads, must be thread-safe,
-/// and must not unwind across the C boundary.
+/// and must not unwind across the C boundary. The free hook may run on an FFI
+/// runtime thread, including inside the create call, so it must only release
+/// `user_data` and must not call any blocking `zerobus_*` function.
 /// Strings and the struct need only remain valid until the create call returns.
 #[repr(C)]
 #[derive(Clone, Copy)]
