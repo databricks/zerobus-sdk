@@ -1,4 +1,5 @@
-"""Tests for the testing-only ``_no_tls`` / ``_no_auth`` knobs of the sync SDK.
+"""Tests for the testing-only knobs of the sync SDK: ``_no_tls``, ``_no_auth`` and the
+AckCallback hook.
 
 The dispatch tests use a fake native ``_inner`` so no network or server is needed.
 """
@@ -6,14 +7,22 @@ The dispatch tests use a fake native ``_inner`` so no network or server is neede
 import pytest
 
 from zerobus import (
+    AckCallback,
     FederatedToken,
     NonRetriableException,
+    OAuthCredentials,
     StreamConfigurationOptions,
     TableProperties,
     ZerobusException,
     ZerobusSdk,
 )
 from zerobus import _zerobus_core as core
+
+BLOCKING_CALL_IN_CALLBACK_MESSAGE = (
+    "Blocking SDK methods (such as flush, close, wait_for_offset, ingest_record_offset and "
+    "create_stream) cannot be called from an AckCallback: callbacks run on SDK threads that "
+    "must not block. Hand the work to the thread that owns the stream instead."
+)
 
 
 class _FakeInner:
@@ -140,3 +149,37 @@ class TestNoTls:
             with pytest.raises(ZerobusException):
                 sdk.create_stream(table_properties=_props(), options=options, _no_auth=True)
             assert endpoint.attempts == expected
+
+
+class TestCallbackGuard:
+    @pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+    def test_blocking_calls_from_a_callback_raise(self):
+        # The testing hook runs the callback on an SDK worker thread, as a stream does.
+        # Without the guard, these calls would panic there or try to connect.
+        sdk = ZerobusSdk("http://127.0.0.1:1", "", _no_tls=True)
+        options = StreamConfigurationOptions(recovery=False)
+        calls = (
+            lambda: sdk.create_stream(table_properties=_props(), options=options, _no_auth=True),
+            lambda: sdk.create_unary_client("cat.sch.tbl", OAuthCredentials("id", "secret")),
+            lambda: core._block_on_noop(sdk._inner),
+        )
+        errors = []
+
+        class Callback(AckCallback):
+            def _check(self):
+                for call in calls:
+                    try:
+                        call()
+                    except BaseException as error:
+                        errors.append((type(error).__name__, str(error)))
+                    else:
+                        errors.append(("no error", ""))
+
+            def on_ack(self, offset):
+                self._check()
+
+            def on_error(self, offset, message):
+                self._check()
+
+        core._run_ack_callback(Callback(), 1, "error")
+        assert errors == [("NonRetriableException", BLOCKING_CALL_IN_CALLBACK_MESSAGE)] * 6

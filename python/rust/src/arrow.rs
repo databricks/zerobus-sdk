@@ -334,17 +334,20 @@ pub struct ZerobusArrowStream {
     /// Only `close()` takes this lock for writing; `is_closed` relies on that.
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
+    // Kept here so the getter needs no lock and works inside an `AckCallback`.
+    table_name: String,
 }
 
 #[pymethods]
 impl ZerobusArrowStream {
     /// Ingest a single Arrow RecordBatch (as IPC bytes) and return the offset.
     fn ingest_batch(&self, py: Python, ipc_bytes: &Bound<'_, PyBytes>) -> PyResult<i64> {
+        crate::runtime::check_not_in_callback()?;
         let batch = ipc_bytes_to_record_batch(ipc_bytes.as_bytes()).map_err(map_error)?;
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.ingest_batch(batch).await.map_err(map_error)
             })
@@ -357,7 +360,7 @@ impl ZerobusArrowStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.wait_for_offset(offset).await.map_err(map_error)
             })
@@ -370,7 +373,7 @@ impl ZerobusArrowStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 guard.flush().await.map_err(map_error)
             })
@@ -383,7 +386,7 @@ impl ZerobusArrowStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let mut guard = stream.write().await;
                 guard.close().await.map_err(map_error)
             })
@@ -398,15 +401,8 @@ impl ZerobusArrowStream {
 
     /// Get the table name.
     #[getter]
-    fn table_name(&self, py: Python) -> String {
-        let stream = self.inner.clone();
-        let runtime = self.runtime.clone();
-        py.detach(|| {
-            runtime.block_on(async move {
-                let guard = stream.read().await;
-                guard.table_name().to_string()
-            })
-        })
+    fn table_name(&self) -> String {
+        self.table_name.clone()
     }
 
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
@@ -415,7 +411,7 @@ impl ZerobusArrowStream {
         let runtime = self.runtime.clone();
 
         py.detach(|| {
-            runtime.block_on(async move {
+            crate::runtime::block_on(&runtime, async move {
                 let guard = stream.read().await;
                 let batches = guard.get_unacked_batches().await.map_err(map_error)?;
 
@@ -572,6 +568,7 @@ pub fn create_arrow_stream_sync(
     client_secret: String,
     options: Option<&ArrowStreamConfigurationOptions>,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let opts = options.cloned().unwrap_or_default();
     let sdk = sdk.clone();
     let runtime = runtime.clone();
@@ -579,7 +576,7 @@ pub fn create_arrow_stream_sync(
     let schema_bytes = schema_ipc_bytes.to_vec();
 
     let stream = py.detach(|| {
-        runtime.block_on(async move {
+        crate::runtime::block_on(&runtime, async move {
             let sdk_guard = sdk.read().await;
             let builder = build_arrow_builder(
                 &*sdk_guard,
@@ -595,6 +592,7 @@ pub fn create_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -610,6 +608,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     headers_provider: Py<PyAny>,
     options: Option<&ArrowStreamConfigurationOptions>,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let opts = options.cloned().unwrap_or_default();
     let sdk = sdk.clone();
     let runtime = runtime.clone();
@@ -617,7 +616,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     let schema_bytes = schema_ipc_bytes.to_vec();
 
     let stream = py.detach(|| {
-        runtime.block_on(async move {
+        crate::runtime::block_on(&runtime, async move {
             let sdk_guard = sdk.read().await;
             let builder = build_arrow_builder(
                 &*sdk_guard,
@@ -633,6 +632,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
@@ -645,13 +645,14 @@ pub fn recreate_arrow_stream_sync(
     py: Python,
     old_stream: &ZerobusArrowStream,
 ) -> PyResult<ZerobusArrowStream> {
+    crate::runtime::check_not_in_callback()?;
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
     let runtime = runtime.clone();
     let runtime_for_return = runtime.clone();
 
     let stream = py.detach(|| {
-        runtime.block_on(async move {
+        crate::runtime::block_on(&runtime, async move {
             let old_guard = old.read().await;
             let sdk_guard = sdk.read().await;
             sdk_guard
@@ -662,6 +663,7 @@ pub fn recreate_arrow_stream_sync(
     })?;
 
     Ok(ZerobusArrowStream {
+        table_name: stream.table_name().to_string(),
         inner: Arc::new(RwLock::new(stream)),
         runtime: runtime_for_return,
     })
