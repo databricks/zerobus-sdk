@@ -74,6 +74,7 @@ interface Mock {
     url: string;
     callCount: () => number;
     received: (callIndex: number) => number[]; // offset_ids the given call received
+    userAgent: (callIndex: number) => string | undefined; // the given call's user-agent header
     stop: () => void;
 }
 
@@ -86,10 +87,12 @@ async function startMock(plan: (callIndex: number) => (ingestIndex: number) => D
         s.on('close', () => sessions.delete(s));
     });
     const received: number[][] = [];
+    const userAgents: (string | undefined)[] = [];
     let calls = 0;
-    server.on('stream', (call) => {
+    server.on('stream', (call, headers) => {
         const callIndex = calls++;
         received[callIndex] = [];
+        userAgents[callIndex] = headers['user-agent'];
         const onIngest = plan(callIndex);
         let status = '0';
         let ingestIndex = 0;
@@ -132,6 +135,7 @@ async function startMock(plan: (callIndex: number) => (ingestIndex: number) => D
         url,
         callCount: () => calls,
         received: (i) => received[i] ?? [],
+        userAgent: (i) => userAgents[i],
         stop: () => {
             for (const s of sessions) s.destroy();
             server.close();
@@ -152,6 +156,25 @@ function newStream(mock: Mock, extraOptions: Record<string, unknown> = {}) {
 }
 
 const RECORDS = ['{"a":1}', '{"b":2}', '{"c":3}'];
+
+describe('applicationName', () => {
+    it('is appended to the user-agent header the server receives', { timeout: 15_000 }, async () => {
+        const mock = await startMock(() => () => 'ack');
+        try {
+            const sdk = new ZerobusSdk(mock.url, mock.url, { noTls: true, applicationName: 'my-app/1.0' } as any);
+            const stream = await sdk.createStream({ tableName: 'c.s.t' }, '', '', {
+                recordType: RecordType.Json,
+                noAuth: true,
+                recovery: false,
+            } as any);
+            await stream.close();
+            const userAgent = mock.userAgent(0) ?? '';
+            assert.match(userAgent, /^zerobus-sdk-ts\/\S+ my-app\/1\.0( |$)/, userAgent);
+        } finally {
+            mock.stop();
+        }
+    });
+});
 
 describe('ingestWithRecovery against a mock gRPC server', () => {
     it('requires a testing build', () => {
