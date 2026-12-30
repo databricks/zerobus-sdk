@@ -2177,16 +2177,14 @@ fn base64_decode(input: &str) -> std::result::Result<Vec<u8>, String> {
 // =============================================================================
 
 #[cfg(feature = "arrow-flight")]
-use databricks_zerobus_ingest_sdk::arrow_ipc::writer::StreamWriter;
+use bytes::Bytes;
 // The SDK's re-exports keep this binding on the SDK's Arrow version.
 #[cfg(feature = "arrow-flight")]
-use bytes::Bytes;
-#[cfg(feature = "arrow-flight")]
-use databricks_zerobus_ingest_sdk::{arrow_ipc, arrow_schema};
-#[cfg(feature = "arrow-flight")]
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType, Field as RustField,
-    RecordBatch as RustRecordBatch, ZerobusArrowStream as RustZerobusArrowStream,
+    arrow_ipc::{self, writer::StreamWriter},
+    arrow_schema, ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType,
+    Field as RustField, RecordBatch as RustRecordBatch,
+    ZerobusArrowStream as RustZerobusArrowStream,
 };
 
 /// IPC compression type for Arrow Flight streams.
