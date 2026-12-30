@@ -241,8 +241,8 @@ func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
 		wantMillis time.Duration
 		wantErr    bool
 	}{
-		{name: "duration omitted", wantAck: true, wantErr: true},
-		{name: "duration null", duration: `,"close_stream_duration_ms":null`, wantAck: true, wantErr: true},
+		{name: "duration omitted"},
+		{name: "duration null", duration: `,"close_stream_duration_ms":null`},
 		{name: "zero duration", duration: `,"close_stream_duration_ms":0`, wantPause: true},
 		{name: "positive duration", duration: `,"close_stream_duration_ms":2500`, wantPause: true, wantMillis: 2500 * time.Millisecond},
 	} {
@@ -291,8 +291,8 @@ func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 			want:     "stream: invalid acknowledgment: stream: server ack claims 6 units, but only 5 units were submitted",
 		},
 		{
-			name:     "ready after setup",
-			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)},
+			name:     "sentinel with rows but no rotation",
+			response: &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":1}`)},
 			want:     "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup",
 		},
 		{
@@ -318,3 +318,15 @@ func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 }
 
 func uint64Pointer(value uint64) *uint64 { return &value }
+
+func TestFlightAckNoProgressAfterSetup(t *testing.T) {
+	p, err := New(idSchema(nil), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := &flight.PutResult{AppMetadata: []byte(`{"ack_up_to_offset":-1,"ack_up_to_records":0}`)}
+	got := p.AckModelHooks().Classify(response)
+	if got.HasAck || got.HasPause || got.Status != stream.ResponseIgnore {
+		t.Fatalf("classification = %+v, want no ack or pause", got)
+	}
+}

@@ -476,3 +476,17 @@ func TestFlightCoreReingestsUnackedDictionaryIPC(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFlightCoreIgnoresNoProgressResponse(t *testing.T) {
+	ctx, s, fake := coreFlightSetup(t, coreConfig(), false)
+	c := coreConnection(t, ctx, fake)
+	coreBatch(t, s, ctx, 1, 2)
+	if event := coreEvent(t, ctx, c); event.err != nil {
+		t.Fatal(event.err)
+	}
+	c.commands <- coreFlightCommand{ack: `{"ack_up_to_offset":-1,"ack_up_to_records":0}`}
+	coreAck(c, 0, 2)
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

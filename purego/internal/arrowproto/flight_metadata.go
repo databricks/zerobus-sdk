@@ -136,8 +136,11 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 				// Resolve reports the exact parse error as a terminal acknowledgment.
 				return classified
 			}
-			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS != nil && metadata.AckUpToRecords == 0 {
+			if metadata.IsStreamReady() && metadata.AckUpToRecords == 0 {
 				classified.HasAck = false
+				if metadata.CloseStreamDurationMS == nil {
+					classified.Status = stream.ResponseIgnore
+				}
 			}
 			if metadata.CloseStreamDurationMS != nil {
 				classified.HasPause = true
@@ -159,7 +162,7 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			if err != nil {
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(err)
 			}
-			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS == nil {
+			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS == nil && metadata.AckUpToRecords != 0 {
 				return stream.AckResolution{}, stream.NewInvalidAcknowledgmentError(
 					fmt.Errorf("arrow protocol: stream-ready response received after setup"),
 				)
