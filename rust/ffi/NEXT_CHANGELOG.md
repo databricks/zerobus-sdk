@@ -176,17 +176,10 @@
 
 ### Bug Fixes
 
-- The OAuth token request no longer follows redirects, so the client secret is never
-  re-sent to another URL. A redirect now fails with a non-retryable error
-  (`CResult.is_retryable` false) that names the redirect target. Each token request
-  now times out after 30 seconds with a retryable error (`CResult.is_retryable` true);
-  before, a token endpoint that never answered held stream creation or recovery until
-  its own timeout. `zerobus_get_token` and `zerobus_proto_schema_fetch_async`, which
-  already refused redirects, now report one as `ZEROBUS_ERROR_INVALID_UC_ENDPOINT`
-  instead of `ZEROBUS_ERROR_INVALID_UC_TOKEN`
+- Each OAuth token request now times out after 30 seconds with a retryable error
+  (`CResult.is_retryable` true); before, a token endpoint that never answered held
+  stream creation or recovery until its own timeout
   ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
-  Migration: if the workspace URL redirects, set it to the base URL of the redirect
-  target (without `/oidc/v1/token`).
 
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
@@ -395,6 +388,16 @@
 
 ### Breaking Changes
 
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with a non-retryable error
+  (`CResult.is_retryable` false) that names the redirect target. `zerobus_get_token`
+  and `zerobus_proto_schema_fetch_async`, which already refused redirects, now report
+  one as `ZEROBUS_ERROR_INVALID_UC_ENDPOINT` instead of
+  `ZEROBUS_ERROR_INVALID_UC_TOKEN` ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, check that the target is your workspace
+  URL (see ["Connection URLs and Workspace ID"](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+  in the top-level README), then set the workspace URL to its base URL (without
+  `/oidc/v1/token`).
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
   only fields covered by the supplied size, set `struct_size` to the size
