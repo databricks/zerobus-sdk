@@ -35,9 +35,9 @@ callback, hand them to the thread that owns the stream, for example through a
 ``queue.Queue``. In async code, hand them to the event loop with
 ``loop.call_soon_threadsafe()`` or ``asyncio.run_coroutine_threadsafe()``.
 Getters such as ``is_closed`` and ``stream_id`` work. ``ingest_record_nowait()``
-and ``ingest_records_nowait()`` also work, but they drop enqueue errors, and
-``flush()`` can return before they queue the record, so a record can be lost
-with no error.
+and ``ingest_records_nowait()`` also work. They raise input errors at the call,
+but they drop enqueue errors, and ``flush()`` can return before they queue the
+record, so a record can be lost with no error.
 
 Example:
     >>> class MyCallback(AckCallback):
