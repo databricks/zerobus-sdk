@@ -14,7 +14,7 @@ var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET"
 
 await using var sdk = ZerobusSdk.CreateBuilder().Endpoint(serverEndpoint).UnityCatalogUrl(workspaceUrl).Build();
 var callback = new RecordingCallback();
-using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+await using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
@@ -24,7 +24,7 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
         stream.IngestRecord("""{"device_name":"sensor-001","temp":20,"humidity":60}""");
     }
     await stream.FlushAsync();
-    stream.Close();
+    await stream.CloseAsync();
 }
 Console.WriteLine($"Acknowledgments received: {callback.Acknowledgments}");
 foreach (var (id, message) in callback.Errors)

@@ -110,6 +110,11 @@ internal static partial class NativeMethods
     public static extern bool MultiplexedStreamFlushAsync(
         IntPtr mux, BoolAsyncCallback callback, IntPtr userData, ref CResult result);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_close_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MultiplexedStreamCloseAsync(
+        IntPtr mux, BoolAsyncCallback callback, IntPtr userData, ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_multiplexed_stream_get_unacked_records_async")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool MultiplexedStreamGetUnackedRecordsAsync(

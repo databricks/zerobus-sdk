@@ -31,6 +31,7 @@ public class MultiplexedAckCallbackTests
     {
         NativeInterop.MultiplexedIsClosedForTest = null;
         NativeInterop.MultiplexedCloseForTest = null;
+        NativeInterop.MultiplexedCloseAsyncForTest = null;
         NativeInterop.MultiplexedFreeForTest = null;
         NativeInterop.MultiplexedFlushAsyncForTest = null;
         NativeInterop.MultiplexedWaitForMessageIdForTest = null;
@@ -118,8 +119,7 @@ public class MultiplexedAckCallbackTests
         var errors = new List<Exception?>();
         try
         {
-            // One rejected blocking operation per trampoline covers the guard;
-            // the full rejected-call list is pinned in the integration tests.
+            // Check the blocking guard through both callback trampolines.
             callback.Hook = () =>
             {
                 try { stream.Flush(); errors.Add(null); }
@@ -134,7 +134,13 @@ public class MultiplexedAckCallbackTests
                 catch (Exception error) { errors.Add(error); }
             };
             onError(-2, IntPtr.Zero, native.UserData);
-            Assert.That(errors, Has.Count.EqualTo(2));
+            callback.Hook = () =>
+            {
+                try { _ = stream.DisposeAsync(); errors.Add(null); }
+                catch (Exception error) { errors.Add(error); }
+            };
+            onAck(-5, native.UserData);
+            Assert.That(errors, Has.Count.EqualTo(3));
             foreach (var error in errors)
             {
                 Assert.That(error, Is.TypeOf<ZerobusException>());
@@ -157,6 +163,40 @@ public class MultiplexedAckCallbackTests
 
 #if DEBUG
     private static readonly IntPtr FakeHandle = new(42);
+
+    [Test]
+    [NonParallelizable]
+    public async Task DisposeAsync_FromCallbackRejectsBeforeCloseAndFree()
+    {
+        var closes = 0;
+        var frees = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseAsyncForTest = _ => { closes++; return Task.CompletedTask; };
+        NativeInterop.MultiplexedFreeForTest = _ => frees++;
+        var stream = new ZerobusMultiplexedStream(); stream.Initialize(FakeHandle);
+        var callback = new Callback();
+        var registration = MultiplexedAckCallbackRegistration.Create(callback)!;
+        var native = registration.NativeParameters;
+        Exception? error = null;
+        callback.Hook = () =>
+        {
+            try { _ = stream.DisposeAsync(); }
+            catch (Exception ex) { error = ex; }
+        };
+        try
+        {
+            Marshal.GetDelegateForFunctionPointer<AckDelegate>(native.OnAck)(1, native.UserData);
+            Assert.That(error, Is.TypeOf<ZerobusException>());
+            Assert.That(((ZerobusException)error!).ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+            Assert.That(((ZerobusException)error).IsRetryable, Is.False);
+            Assert.That(closes, Is.Zero);
+            Assert.That(frees, Is.Zero);
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(closes, Is.EqualTo(1));
+            Assert.That(frees, Is.EqualTo(1));
+        }
+        finally { await stream.DisposeAsync(); ClearMuxTestHooks(); registration.Release(); }
+    }
 
     // IsClosed is allowed from a mux ack callback: it must not hit the callback
     // guard. The result is recorded inside the trampoline and asserted after it.
@@ -198,52 +238,85 @@ public class MultiplexedAckCallbackTests
 
     [Test]
     [NonParallelizable]
-    public async Task Dispose_DrainsPendingNativeFlushBeforeCloseAndFree()
+    public async Task DisposeAsync_DrainsPendingNativeFlushBeforeCloseAndFree()
     {
         var flushCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var freeCount = 0;
-        bool? flushDoneAtClose = null;
-        bool? flushDoneAtFree = null;
+        var events = new List<string>();
         NativeInterop.MultiplexedIsClosedForTest = _ => false;
-        NativeInterop.MultiplexedCloseForTest = _ =>
+        NativeInterop.MultiplexedCloseAsyncForTest = _ =>
         {
-            flushDoneAtClose = flushCompletion.Task.IsCompleted;
-            return new CResult { Success = true };
+            events.Add(flushCompletion.Task.IsCompleted ? "close" : "close before flush end");
+            return Task.CompletedTask;
         };
         NativeInterop.MultiplexedFreeForTest = _ =>
-        {
-            flushDoneAtFree = flushCompletion.Task.IsCompleted;
-            Interlocked.Increment(ref freeCount);
-        };
+            events.Add(flushCompletion.Task.IsCompleted ? "free" : "free before flush end");
         NativeInterop.MultiplexedFlushAsyncForTest = _ => flushCompletion.Task;
         var stream = new ZerobusMultiplexedStream();
         stream.Initialize(new IntPtr(1));
         try
         {
             var flush = stream.FlushAsync(CancellationToken.None);
-            var dispose = Task.Run(stream.Dispose);
+            var dispose = stream.DisposeAsync();
             Assert.That(dispose.IsCompleted, Is.False, "dispose must wait for the native flush task");
-            Assert.That(freeCount, Is.Zero, "the handle must stay alive while flush is pending");
+            Assert.That(events, Is.Empty, "the handle must stay alive while flush is pending");
             // The native mux is still open, but the draining dispose admits no new calls.
             Assert.That(SpinWait.SpinUntil(stream.IsClosed, TimeSpan.FromSeconds(30)), Is.True);
-            Assert.That(freeCount, Is.Zero, "the handle must stay alive while flush is pending");
+            Assert.That(events, Is.Empty, "the handle must stay alive while flush is pending");
 
             flushCompletion.TrySetResult();
             await flush;
             await dispose;
-            Assert.That(freeCount, Is.EqualTo(1));
-            Assert.That(flushDoneAtClose, Is.True, "close must run after the native flush ends");
-            Assert.That(flushDoneAtFree, Is.True, "free must run after the native flush ends");
+            Assert.That(events, Is.EqualTo(new[] { "close", "free" }));
         }
         finally
         {
             flushCompletion.TrySetResult();
-            stream.Dispose();
+            await stream.DisposeAsync();
             ClearMuxTestHooks();
         }
     }
 
+    [Test]
+    [NonParallelizable]
+    public async Task DisposeAsyncDoesNotBlockCallerWhileSyncCallHoldsLifetimeLock()
+    {
+        using var releaseWait = new ManualResetEventSlim();
+        var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeReturned = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freeCount = 0;
+        NativeInterop.MultiplexedIsClosedForTest = _ => true;
+        NativeInterop.MultiplexedCloseAsyncForTest = _ => Task.CompletedTask;
+        NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref freeCount);
+        NativeInterop.MultiplexedWaitForMessageIdForTest = (_, _) =>
+        {
+            waitEntered.TrySetResult();
+            releaseWait.Wait();
+        };
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(new IntPtr(1));
 
+        var wait = Task.Run(() => stream.WaitForMessageId(1));
+        try
+        {
+            await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var disposeCaller = Task.Run(() => disposeReturned.TrySetResult(stream.DisposeAsync().AsTask()));
+            var dispose = await disposeReturned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(dispose.IsCompleted, Is.False);
+            Assert.That(freeCount, Is.Zero);
+
+            releaseWait.Set();
+            await wait.WaitAsync(TimeSpan.FromSeconds(10));
+            await dispose.WaitAsync(TimeSpan.FromSeconds(10));
+            await disposeCaller.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(freeCount, Is.EqualTo(1));
+        }
+        finally
+        {
+            releaseWait.Set();
+            await stream.DisposeAsync();
+            ClearMuxTestHooks();
+        }
+    }
 #endif
 
     [Test]

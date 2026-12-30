@@ -179,13 +179,16 @@
   several sub-streams to one table. IDs are opaque and may be negative.
   The API uses `TableProperties` and `StreamAuth`. Set
   `MultiplexedStreamOptions.AckCallback` to receive message IDs on ack or error.
-  Every mux async method takes an optional `CancellationToken`; canceling stops
-  the wait, and the native call continues if it has started. Mux async creates and
-  ingests fault their returned task for bad arguments; disposed-state errors still
-  throw at the call. A mux stream's `Dispose()` waits for pending async stream calls
-  and logs a close error through `Trace` instead of throwing it; `Close()` still
-  throws. SDK `Dispose()` and `DisposeAsync()` do not wait for a pending async
-  create; the native SDK stays alive until it completes.
+  Every mux async method except `DisposeAsync` takes an optional `CancellationToken`;
+  canceling stops the wait, and the native call continues if it has started. Mux
+  async creates and ingests fault their returned task for bad arguments;
+  disposed-state errors still throw at the call. Disposal waits for pending async
+  stream calls. Stream `Dispose()` and `DisposeAsync()` log a close error through
+  `Trace`; stream `Close()` and `CloseAsync()` throw it. SDK `Dispose()` and
+  `DisposeAsync()` do not wait for a pending async create; the native SDK stays
+  alive until it completes.
+  Ordinary and Arrow stream `DisposeAsync()` no longer block the caller while a
+  close attempt is running.
 
 - Added `ProtoSchema` to build a protobuf descriptor from Unity Catalog table JSON
   and encode JSON records without a generated protobuf class.
@@ -599,7 +602,8 @@
 - Added `ZerobusSdk.CreateJsonMultiplexedStreamAsync` and
   `CreateProtoMultiplexedStreamAsync` (Beta), which take the sync creates'
   `TableProperties`, `StreamAuth`, stream count and optional options. Added async
-  forms of the multiplexed ingest, wait, flush and recovery methods (Beta).
+  forms of the multiplexed ingest, wait, flush, close and recovery methods, and
+  `DisposeAsync` on both typed multiplexed streams (Beta).
 - Added `CancellationToken` parameters to all `ZerobusSdk` async stream factories
   (including deprecated factories, but not `CreateAvroStreamAsync`) and the
   non-Avro `RecreateStreamAsync` overloads, to

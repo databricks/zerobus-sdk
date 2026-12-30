@@ -77,12 +77,12 @@ when one stream limits throughput. This Beta API may change in a minor release.
 ```csharp
 // Change the JSON to match your table.
 var records = new[] { "{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}" };
-using var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+await using var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4);
 foreach (var record in records)
     stream.IngestRecord(record);
 await stream.FlushAsync();
-stream.Close();
+await stream.CloseAsync();
 ```
 
 See [JsonMultiplexed](examples/JsonMultiplexed) for a complete example. For
@@ -105,8 +105,8 @@ may also be covered. Prefer one flush after an ingest loop over waiting for each
 
 The APIs also have async forms: `CreateJsonMultiplexedStreamAsync`,
 `CreateProtoMultiplexedStreamAsync`, `IngestRecordAsync`, `IngestRecordsAsync`,
-`WaitForMessageIdAsync`, `FlushAsync` and `GetUnackedRecordsAsync`. The async
-creates take the same `TableProperties`, `StreamAuth`,
+`WaitForMessageIdAsync`, `FlushAsync`, `CloseAsync`, `GetUnackedRecordsAsync` and
+`DisposeAsync`. The async creates take the same `TableProperties`, `StreamAuth`,
 stream count and options as the sync creates. Async ingests have no back-pressure,
 so cap the number outstanding; one that waits for lane capacity over 30 seconds
 fails. A task that fails before queueing its record does not include it in
@@ -130,19 +130,19 @@ async Task IngestAsync(string record)
 }
 ```
 
-Every mux async method takes an optional `CancellationToken`.
+Every mux async method except `DisposeAsync` takes an optional `CancellationToken`.
 Canceling stops the wait; the native call continues if it has started; an already
-canceled token prevents it. Later cancellation can leave an ingest queued or let
-an async create succeed after the caller stops waiting; a stream created after
-cancellation is closed and freed. After a canceled ingest, the
+canceled token prevents it. Later cancellation can leave an ingest queued, close
+the stream, or let a create succeed after the caller stops waiting; a stream
+created after cancellation is closed and freed. After a canceled ingest, the
 result is unknown. After `FlushAsync()` succeeds, the record was acknowledged or
 its ingest failed. Do not cancel an ingest if the record must not be lost.
-`Dispose()` waits for pending async stream calls, including native work after a
-caller cancels its wait. Each queued async ingest on a full sub-stream waits its
-turn and then up to 30 seconds for capacity, so `Dispose()` can wait up to
-30 seconds for each queued ingest on that sub-stream. Pending flush or message-ID
-waits take up to `StreamConfigurationOptions.FlushTimeout`, after which close
-performs its own flush with another timeout. `ZerobusSdk.Dispose()` and
+`Dispose()` and `DisposeAsync()` wait for pending async stream calls, including
+native work after a caller cancels its wait. Each queued async ingest on a full
+sub-stream waits its turn and then up to 30 seconds for capacity, so disposal can
+wait up to 30 seconds for each queued ingest on that sub-stream. Pending flush or
+message-ID waits take up to `StreamConfigurationOptions.FlushTimeout`, after which
+the close performs its own flush with another timeout. `ZerobusSdk.Dispose()` and
 `DisposeAsync()` do not wait for a pending async create; the create continues and
 the last pending create releases the native SDK.
 
@@ -167,9 +167,10 @@ waiting on their tasks. From a mux headers provider or a mux ack
 callback, every blocking multiplexed call (the sync creates, ingest, batch
 ingest, `WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and
 `Dispose`) fails at once with a non-retryable `ZerobusException`
-(`BlockingInAckCallback`), before it takes any lock. A rejected `Dispose` leaves
-the stream open, so dispose the stream later from another thread. Calls from
-other SDK callbacks are not checked, and they can deadlock.
+(`BlockingInAckCallback`), before it takes any lock; `DisposeAsync` is also
+rejected, and a rejected disposal leaves the stream open, so dispose the
+stream later from another thread. Calls from other SDK callbacks are not
+checked, and they can deadlock.
 `IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
 The SDK does not check the ordinary `IAckCallback` methods or a federated token
 supplier, but the same calls block there and must not be made.
@@ -187,9 +188,9 @@ as callback errors.
 A failed sub-stream closes the mux for new ingests. `GetUnackedRecords()` closes
 the mux and returns a snapshot of records not acknowledged. Repeated reads return
 the same records; resend them once on a new stream. Include records from failed
-ingest calls, which were not queued. `Close()` retains the handle for recovery;
-`Dispose()` closes and frees it; it logs a close error through `Trace`
-instead of throwing it, so call `Close()` first to check it. A separate `Flush`
+ingest calls, which were not queued. `Close()` and `CloseAsync()` retain the handle for recovery.
+`Dispose()` and `DisposeAsync()` close and free it. They log a close error through
+`Trace` instead of throwing it, so call `Close()` or `CloseAsync()` first to check it. A separate `Flush`
 and `Close` can each wait for their full timeout.
 
 ### Protobuf from a Unity Catalog table
