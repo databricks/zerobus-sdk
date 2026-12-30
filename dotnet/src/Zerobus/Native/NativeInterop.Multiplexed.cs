@@ -515,10 +515,44 @@ internal static partial class NativeInterop
         ScheduleMuxAsync<long?, (IntPtr Mux, byte[][] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
             static ((IntPtr Mux, byte[][] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
             {
+                // The FFI copies every record before the async call returns, so a small batch
+                // can pin and stack-allocate like the sync path, with no BatchBuffers.
+                if (call.Records.Length > 0 && call.Records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
+                    return ScheduleProtoRecordsSmall(call.Mux, call.Records, completion, userData, ref result);
                 using var batch = BatchBuffers.Proto(call.Records);
                 return NativeMethods.MultiplexedStreamIngestProtoRecordsAsync(
                     call.Mux, (byte**)batch.Pointers, batch.Lengths, batch.Count, completion, userData, ref result);
             }, "zerobus_multiplexed_stream_ingest_proto_records_async", "async multiplexed batch ingest");
+
+    // The pins and stack arrays last for this call only, which is enough: the FFI has copied
+    // the records when it returns.
+    private static unsafe bool ScheduleProtoRecordsSmall(
+        IntPtr mux, byte[][] records, OffsetAsyncCallback completion, IntPtr userData, ref CResult result)
+    {
+        var handles = new GCHandle[records.Length];
+        var ptrs = stackalloc IntPtr[records.Length];
+        var lens = stackalloc nuint[records.Length];
+        try
+        {
+            for (var i = 0; i < records.Length; i++)
+            {
+                var record = records[i] ?? throw NullBatchRecord(i);
+                handles[i] = GCHandle.Alloc(record.Length == 0 ? BatchBuffers.EmptyRecord : record, GCHandleType.Pinned);
+                ptrs[i] = handles[i].AddrOfPinnedObject();
+                lens[i] = (nuint)record.Length;
+            }
+            return NativeMethods.MultiplexedStreamIngestProtoRecordsAsync(
+                mux, (byte**)ptrs, lens, (nuint)records.Length, completion, userData, ref result);
+        }
+        finally
+        {
+            for (var i = 0; i < handles.Length; i++)
+            {
+                if (handles[i].IsAllocated)
+                    handles[i].Free();
+            }
+        }
+    }
 
     public static unsafe Task<long?> MultiplexedIngestJsonRecordsAsync(IntPtr mux, string[] records) =>
         ScheduleMuxAsync<long?, (IntPtr Mux, string[] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
