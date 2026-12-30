@@ -99,7 +99,10 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         byte[] payload = [0xff, 0x08, 0x01, 0xff];
         stream.IngestRecord(payload.AsSpan(1, 2));
         stream.IngestRecords([[0x08, 0x02], []]);
-        var expected = new byte[][] { [0x08, 0x01], [0x08, 0x02], [] };
+        Assert.That(stream.IngestRecords([]), Is.Null);
+        var records = Enumerable.Range(0, 257).Select(i => new byte[] { 0x08, (byte)(i % 128) }).ToArray();
+        Assert.That(stream.IngestRecords(records), Is.Not.Null);
+        var expected = new byte[][] { [0x08, 0x01], [0x08, 0x02], [] }.Concat(records).ToArray();
         Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
         Assert.That(stream.GetUnackedRecords().Select(x => x.ToArray()), Is.EqualTo(expected));
         Assert.That(() => stream.Dispose(), Throws.Nothing);
