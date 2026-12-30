@@ -8,6 +8,7 @@ import (
 )
 
 // ErrClosed matches operations rejected because the stream or SDK was closed.
+// An ingest rejected after terminal stream failure also matches it.
 var ErrClosed = sdkerrors.ErrClosed
 
 // ErrPayloadTooLarge matches a stream or unary request that exceeds a limit.
@@ -90,9 +91,8 @@ func wrapErr(op string, err error) error {
 	return &Error{Op: op, cause: err, retryable: stream.IsRetryable(err)}
 }
 
-// Retryable reports whether err (or any error it wraps) is transient. It is the
-// package-level counterpart to (*Error).Retryable and also classifies raw
-// core/transport errors that were not wrapped as an *Error.
+// Retryable reports whether err (or any error it wraps) is transient. It also
+// classifies core and transport errors that were not wrapped as an *Error.
 func Retryable(err error) bool {
 	if err == nil {
 		return false

@@ -138,8 +138,8 @@ func TestGetTokenHTTPErrorRetryability(t *testing.T) {
 				t.Fatalf("retryable = %v, want %v", zerr.Retryable(), tc.retryable)
 			}
 			var tokenErr *auth.TokenError
-			if !errors.As(err, &tokenErr) {
-				t.Fatalf("errors.As(*auth.TokenError) failed for %v", err)
+			if !errors.As(err, &tokenErr) || errors.Is(err, zerobus.ErrInvalidArgument) {
+				t.Fatalf("HTTP error lost its cause or matched local validation: %v", err)
 			}
 		})
 	}

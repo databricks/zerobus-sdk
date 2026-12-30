@@ -269,8 +269,14 @@ func (s *SDK) CreateStreamWithProvider(
 // options of old, and queues the records that old did not get acknowledged, in
 // their original batches and order. Use it after old failed, or after its
 // Close returned an error, to continue without losing records. The new stream
-// assigns offsets from 0 again. old must be closed or failed: for an open
-// stream RecreateStream returns an error and opens nothing.
+// assigns offsets from 0 again and shares old's ack callback. Late callbacks
+// from old can still arrive. old must be closed or failed: an open stream
+// returns ErrStreamStillActive and opens nothing.
+//
+// After a successful recreation, use only the newest stream for any later
+// recreation. Reusing old can write records twice and miss newer records.
+// Close old to release its registration and connection. Drop references to old
+// when its retained records are no longer needed.
 //
 // ctx bounds the creation as for CreateStream, and the wait for stream
 // capacity while the records are queued. RecreateStream does not flush: call
@@ -296,12 +302,22 @@ func (s *SDK) RecreateStream(ctx context.Context, old *Stream) (*Stream, error) 
 	if err != nil {
 		return nil, err
 	}
-	for _, batch := range batches {
-		if _, err := st.core.IngestBatch(ctx, batch); err != nil {
+	for i, batch := range batches {
+		var err error
+		if len(batch) == 1 {
+			_, err = st.core.Ingest(ctx, batch[0])
+		} else {
+			_, err = st.core.IngestBatch(ctx, batch)
+		}
+		if err != nil {
 			_ = st.terminate()
+			if terminal := st.core.Terminate(); terminal != nil {
+				err = terminal
+			}
 			s.forget(st)
 			return nil, wrapErr(op, err)
 		}
+		batches[i] = nil
 	}
 	return st, nil
 }
@@ -341,7 +357,7 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 func ColumnsFromDescriptor(raw []byte) (map[string]struct{}, error) {
 	columns, err := columnsFromDescriptor(raw)
 	if err != nil {
-		return nil, &Error{Op: "ColumnsFromDescriptor", cause: err, retryable: false}
+		return nil, &Error{Op: "ColumnsFromDescriptor", cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument), retryable: false}
 	}
 	return columns, nil
 }
@@ -404,6 +420,7 @@ func (s *SDK) createStreamConfigured(
 		}
 		return nil, wrapErr(op, err)
 	}
+	sc.descriptor = append([]byte(nil), sc.descriptor...)
 	st := &Stream{
 		core:                    core,
 		sdk:                     s,
@@ -419,6 +436,7 @@ func (s *SDK) createStreamConfigured(
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
+		st.jsonConverterErr = sdkerrors.Mark(st.jsonConverterErr, sdkerrors.ErrInvalidArgument)
 		st.conversionGate = make(chan struct{}, 1)
 	}
 	s.mu.Lock()
@@ -492,7 +510,7 @@ func (s *SDK) fetchProtoDescriptor(
 		RequestTimeout:    s.dynamicSchemaFetchTimeout,
 	})
 	if err != nil {
-		return nil, err
+		return nil, sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument)
 	}
 	tableSchema, err := fetcher.FetchTableSchema(ctx, tableName)
 	if err != nil {

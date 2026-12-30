@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -608,7 +609,7 @@ func (cs *CoreStream[Req, Resp]) enqueuePayloadReserved(
 ) (int64, error) {
 	if cs.isClosed() {
 		if err := cs.terminalErr(); err != nil {
-			return -1, err
+			return -1, sdkerrors.Mark(err, sdkerrors.ErrClosed)
 		}
 		return -1, errClosed
 	}

@@ -8,7 +8,6 @@ var (
 	ErrInvalidArgument = errors.New("zerobus: invalid argument")
 )
 
-// Mark associates a cause with a marker without changing its text or hiding it.
 type marked struct {
 	cause  error
 	marker error
@@ -18,6 +17,7 @@ func (e *marked) Error() string        { return e.cause.Error() }
 func (e *marked) Unwrap() error        { return e.cause }
 func (e *marked) Is(target error) bool { return target == e.marker }
 
+// Mark associates a cause with a marker without changing its text or hiding it.
 func Mark(err, marker error) error {
 	if err == nil || errors.Is(err, marker) {
 		return err

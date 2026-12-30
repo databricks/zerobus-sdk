@@ -20,6 +20,19 @@ import (
 
 const testPAT = "dapi-test-token"
 
+func init() {
+	extraInvalidArgumentCases = append(extraInvalidArgumentCases,
+		invalidCase{"PAT provider", func(*zerobus.SDK) error {
+			_, err := zerobus.NewPersonalAccessTokenHeadersProvider("")
+			return err
+		}},
+		invalidCase{"PAT stream", func(s *zerobus.SDK) error {
+			_, err := s.CreateStreamWithPersonalAccessToken(context.Background(), "main.sales.orders", "", zerobus.WithJSON())
+			return err
+		}},
+	)
+}
+
 func TestCreateStreamWithPersonalAccessTokenRejectsInvalidTokenBeforeDialing(t *testing.T) {
 	var dials atomic.Int64
 	dial := func() (*transport.Conn, error) {

@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/schema"
+	"github.com/databricks/zerobus-sdk/purego/internal/sdkerrors"
 )
 
 const (
@@ -103,7 +104,7 @@ func New(cfg Config) (*Fetcher, error) {
 func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*schema.UcTableSchema, error) {
 	tableFullName = strings.TrimSpace(tableFullName)
 	if err := validateTableName(tableFullName); err != nil {
-		return nil, &FetchError{op: "FetchTableSchema", msg: err.Error(), retryable: false, cause: err}
+		return nil, &FetchError{op: "FetchTableSchema", msg: err.Error(), retryable: false, cause: sdkerrors.Mark(err, sdkerrors.ErrInvalidArgument)}
 	}
 	callCtx, cancel := context.WithTimeoutCause(ctx, f.requestTimeout, errRequestTimeout)
 	defer cancel()

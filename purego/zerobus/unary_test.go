@@ -1226,7 +1226,7 @@ func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
 	sdk, _ := newUnarySDK(t, srv)
 	provider := &countingProvider{invalidHeader: true}
 	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
-	// Header retry classification is addressed in #1593 and #1650.
+	// Header retry classification still needs separate correction.
 	// The SDK's own check must reject the header, not gRPC.
 	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); !errors.Is(err, zerobus.ErrInvalidArgument) ||
 		!strings.Contains(err.Error(), "contains invalid value characters") {
