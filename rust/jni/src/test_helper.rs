@@ -8,8 +8,8 @@
 #![allow(non_snake_case)]
 
 use crate::async_bridge::{
-    complete_after_boxing_failed, complete_with_pending_exception, create_completable_future,
-    in_local_frame, spawn_and_complete, spawn_and_complete_void, TaskLabel,
+    complete_with_handle, complete_with_pending_exception, create_completable_future,
+    in_local_frame, spawn_and_complete, spawn_and_complete_void, RawHandle, TaskLabel,
 };
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
@@ -23,6 +23,7 @@ use databricks_zerobus_ingest_sdk::{
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -391,9 +392,7 @@ fn native_test_spawn_panic<'local>(
     };
     let label = TaskLabel::operation("testSpawnPanic");
     if returns_value != 0 {
-        spawn_and_complete(label, future_ref, panicking_operation::<i64>(), |value| {
-            value
-        });
+        spawn_and_complete(label, future_ref, panicking_operation::<CountedHandle>());
     } else {
         spawn_and_complete_void(label, future_ref, panicking_operation());
     }
@@ -422,6 +421,7 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
 
 /// Completes a future through the path for a failed `Long` boxing, with an
 /// `IllegalStateException("test pending exception")` pending if `pending`.
+/// Panics if that path does not release the handle it could not box.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCompleteAfterBoxingFailure<
     'local,
 >(
@@ -430,14 +430,48 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestCo
     pending: jboolean,
 ) -> JObject<'local> {
     guard(env, |env| {
-        complete_after_failed_build(env, pending, |env, future| {
-            complete_after_boxing_failed(
-                env,
-                future,
-                &jni::errors::Error::NullPtr("test boxing failure"),
-            )
-        })
+        let drops_before = COUNTED_HANDLE_DROPS.load(Ordering::SeqCst);
+        let mut ran = false;
+        let future = complete_after_failed_build(env, pending, |env, future| {
+            ran = true;
+            complete_with_handle(env, future, CountedHandle(7), |_, _| {
+                Err(jni::errors::Error::NullPtr("test boxing failure"))
+            })
+        });
+        if ran {
+            assert_eq!(
+                COUNTED_HANDLE_DROPS.load(Ordering::SeqCst) - drops_before,
+                1,
+                "the unboxed handle was not freed exactly once"
+            );
+        }
+        future
     })
+}
+
+/// Drops of [`CountedHandle`]; the boxing-failure test checks it frees one.
+static COUNTED_HANDLE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+/// A test handle that counts its drops, freed through the same
+/// [`RawHandle`] path as the stream handles.
+/// Not zero-sized, so the test frees a real allocation.
+struct CountedHandle(#[allow(dead_code)] u64);
+
+impl RawHandle for CountedHandle {
+    fn into_java_handle(self) -> jlong {
+        Box::into_raw(Box::new(self)) as jlong
+    }
+
+    unsafe fn drop_java_handle(raw: jlong) {
+        // Safety: the caller passes an unshared handle from `into_java_handle`.
+        drop(unsafe { Box::from_raw(raw as *mut Self) });
+    }
+}
+
+impl Drop for CountedHandle {
+    fn drop(&mut self) {
+        COUNTED_HANDLE_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// Runs a completion that leaves an `IllegalStateException` pending inside the

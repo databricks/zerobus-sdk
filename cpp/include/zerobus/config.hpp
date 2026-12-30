@@ -80,7 +80,8 @@ class CallbackWaitPolicy {
 /// to the FFI verbatim (see `to_c()`). `config_defaults_test` fails the build
 /// if they drift from `zerobus_get_default_config()`.
 struct StreamOptions {
-  /// Maximum number of in-flight (unacknowledged) requests. Maximum
+  /// Maximum number of in-flight (unacknowledged) requests. Minimum 1: 0 makes
+  /// stream creation throw a non-retryable `ZerobusException`. Maximum
   /// 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets (a
   /// larger value makes stream creation throw a non-retryable
   /// `ZerobusException`, and so does a value below the maximum whose memory
@@ -106,6 +107,8 @@ struct StreamOptions {
   /// unset and recovery is enabled. Default: 4.
   std::uint32_t recovery_retries = 4;
   /// How long to wait for a server ack before considering the stream stalled.
+  /// Minimum 1: 0 makes stream creation throw a non-retryable
+  /// `ZerobusException`.
   std::uint64_t server_lack_of_ack_timeout_ms = 60'000;
   /// Time budget for `flush()`.
   std::uint64_t flush_timeout_ms = 300'000;
@@ -176,6 +179,8 @@ struct ArrowStreamOptions {
   /// unset and recovery is enabled. Default: 4.
   std::uint32_t recovery_retries = 4;
   /// How long to wait for a server ack before considering the stream stalled.
+  /// Minimum 1: 0 makes stream creation throw a non-retryable
+  /// `ZerobusException`.
   std::uint64_t server_lack_of_ack_timeout_ms = 60'000;
   /// Time budget for `flush()`.
   std::uint64_t flush_timeout_ms = 300'000;

@@ -1596,6 +1596,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         ValidateArrowStream(tableProperties, auth, options);
 
         using var lease = new CreateLease(this);
+        // Copy the schema before the native create, so no managed work can fail after it.
+        var schema = new ArrowStreamSchema(tableProperties.SchemaIpc);
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
         var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
         NativeArrowInterop.AttachStats(ref nativeOpts, stats);
@@ -1613,7 +1615,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
 
-        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats, schema), tableProperties.TableName);
     }
 
     /// <inheritdoc cref="CreateArrowStream" path="/*[not(self::exception or self::returns or self::param)]"/>
@@ -1647,6 +1649,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     {
         using var lease = new CreateLease(this);
         cancellationToken.ThrowIfCancellationRequested();
+        var schema = new ArrowStreamSchema(tableProperties.SchemaIpc);
         var nativeOpts = NativeArrowInterop.ConvertConfig(options);
         var stats = StreamStatRecorder.TryCreate(tableProperties.TableName);
         NativeArrowInterop.AttachStats(ref nativeOpts, stats);
@@ -1669,9 +1672,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         GC.KeepAlive(this);
         GC.KeepAlive(tableProperties);
         var streamPtr = await AwaitStreamCreationAsync(
-            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats).DisposeAsync()).ConfigureAwait(false);
+            createTask, cancellationToken, ptr => new ZerobusArrowStream(ptr, stats, schema).DisposeAsync()).ConfigureAwait(false);
 
-        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats), tableProperties.TableName);
+        return RegisterMetrics(new ZerobusArrowStream(streamPtr, stats, schema), tableProperties.TableName);
     }
 
     private ZerobusStream CreateStreamWithAuthCore(
@@ -1901,6 +1904,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
+    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
+    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
+    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
@@ -1915,7 +1922,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
             throw BlockingRecreateFromCallback();
         // Allocate the wrapper before native recreation can produce an owned handle.
         var table = stream.MetricsTable;
-        var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        var replacement = new ZerobusArrowStream(IntPtr.Zero, schema: stream.Schema);
         var claimed = false;
         StreamStatRecorder? stats = null;
         IntPtr ptr;
@@ -1967,6 +1974,10 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// send them twice. Other calls on the source can fail with InvalidState while it is claimed.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
+    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
+    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
+    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
+    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
@@ -1989,7 +2000,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         // Allocate the wrapper before native recreation can produce an owned handle.
         var table = stream.MetricsTable;
-        var replacement = new ZerobusArrowStream(IntPtr.Zero);
+        var replacement = new ZerobusArrowStream(IntPtr.Zero, schema: stream.Schema);
         var claimed = false;
         StreamStatRecorder? stats = null;
         IntPtr ptr;

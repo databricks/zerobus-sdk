@@ -910,14 +910,14 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
-| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
+| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Minimum 1: 0 fails stream creation with a non-retryable error. On 32-bit targets, a value above 268,435,455 fails stream creation with a non-retryable error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | true | Enable reconnects after a stream is lost. When false and `createRetries` is unset, the first open also makes only one attempt |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery retries after a stream is lost; also caps first-open retries while `createRetries` is unset and `recovery` is on |
 | `createRetries` | undefined | Maximum retries of a stream's first open, even when `recovery` is off. For both gRPC and Arrow, it must be an integer from 0 to 4294967295 inclusive; otherwise the create call rejects with an invalid-argument error. `recreateStream` and `recreateArrowStream` open new streams using the original stream's options. Reconnects still follow `recovery` and `recoveryRetries`. With `0`, a retryable first-open error fails immediately, and an auth rejection fails without the one-time credential refresh |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
-| `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
+| `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms). Minimum 1: 0 fails stream creation with a non-retryable error |
 | `streamPausedMaxWaitTimeMs` | undefined | Max wait time during graceful stream close (ms) |
 
 ### Unary Client Options
@@ -1531,14 +1531,14 @@ Configuration options for stream behavior.
 ```typescript
 interface StreamConfigurationOptions {
     recordType?: RecordType;              // Optional; the schema on TableProperties selects the format. Default: RecordType.Proto
-    maxInflightRequests?: number;         // Default: 1,000,000; at most 268,435,455 on 32-bit targets
+    maxInflightRequests?: number;         // Default: 1,000,000; at least 1; at most 268,435,455 on 32-bit targets
     recovery?: boolean;                   // Default: true
     recoveryTimeoutMs?: number;           // Default: 15,000
     recoveryBackoffMs?: number;           // Default: 2,000
     recoveryRetries?: number;             // Default: 4
     createRetries?: number;               // Integer 0–4294967295; otherwise creation rejects. Default: undefined (follows recovery and recoveryRetries)
     flushTimeoutMs?: number;              // Default: 300,000
-    serverLackOfAckTimeoutMs?: number;    // Default: 60,000
+    serverLackOfAckTimeoutMs?: number;    // Default: 60,000; at least 1
     streamPausedMaxWaitTimeMs?: number;   // Default: undefined (wait for full server duration)
 }
 

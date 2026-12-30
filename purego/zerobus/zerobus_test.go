@@ -478,6 +478,9 @@ type echoServer struct {
 	rejectCode codes.Code
 	// createCount counts create-stream requests received, including rejected ones.
 	createCount atomic.Int64
+	// createHook, when set, runs for create-stream request N after its
+	// authorization is recorded; a non-nil result fails that open.
+	createHook func(n int64) error
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -503,6 +506,11 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	}
 	if s.openErr != nil {
 		return s.openErr
+	}
+	if s.createHook != nil {
+		if err := s.createHook(createNumber); err != nil {
+			return err
+		}
 	}
 	if s.rejectCode != codes.OK {
 		return status.Error(s.rejectCode, "credentials rejected")
@@ -1427,6 +1435,81 @@ func TestCreateStreamSharesTokenCacheAcrossStreams(t *testing.T) {
 	}
 	if got := uc.mints.Load(); got != 1 {
 		t.Errorf("token mints = %d, want 1 (cache shared across streams)", got)
+	}
+}
+
+// A late rejection of a token that another stream already replaced must not
+// drop the newer cached token.
+func TestCreateStreamLateAuthRejectionKeepsNewerToken(t *testing.T) {
+	uc, mints := newTokenEndpoint(t, http.StatusOK, 3600)
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCreate := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseCreate)
+	rejected := status.Error(codes.Unauthenticated, "credentials rejected")
+	// Create 1 (the older stream) is held, then rejected. Create 2 (the newer
+	// stream) is rejected, its retry (create 3) opens, and the older stream's
+	// retry (create 4) opens.
+	srv := &echoServer{
+		streamID:       "stream-late-rejection",
+		authorizations: make(chan []string, 8),
+		createHook: func(n int64) error {
+			switch n {
+			case 1:
+				close(arrived)
+				<-release
+				return rejected
+			case 2:
+				return rejected
+			}
+			return nil
+		},
+	}
+	sdk := zerobus.NewWithConn(dialEcho(t, srv), "https://ws.zerobus.databricks.com", uc.URL)
+	t.Cleanup(func() { _ = sdk.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	create := func() (*zerobus.Stream, error) {
+		return sdk.CreateStream(ctx, "main.sales.orders", "client-id", "client-secret",
+			zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithRecoveryBackoff(time.Millisecond))
+	}
+
+	older := make(chan error, 1)
+	go func() {
+		st, err := create()
+		if err == nil {
+			err = st.Close()
+		}
+		older <- err
+	}()
+	select {
+	case <-arrived:
+	case <-ctx.Done():
+		t.Fatal("the older stream's create never reached the server")
+	}
+
+	st, err := create()
+	if err != nil {
+		t.Fatalf("newer stream: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("newer stream close: %v", err)
+	}
+	releaseCreate()
+	if err := <-older; err != nil {
+		t.Fatalf("older stream: %v", err)
+	}
+
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("token mints = %d, want 2", n)
+	}
+	want := []string{"Bearer tok-1", "Bearer tok-1", "Bearer tok-2", "Bearer tok-2"}
+	for i, w := range want {
+		got := <-srv.authorizations
+		if len(got) != 1 || got[0] != w {
+			t.Errorf("create %d authorization = %v, want %q", i+1, got, w)
+		}
 	}
 }
 
