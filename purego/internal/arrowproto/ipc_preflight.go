@@ -64,17 +64,13 @@ type ipcExpansion struct {
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
-	var err error
-	if e.extraBytes, err = addInt64Saturating(e.extraBytes, other.extraBytes); err != nil {
-		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	if err := addDeclaredBufferBytes(&e.extraBytes, other.extraBytes); err != nil {
+		return err
 	}
-	if e.decodedBodyBytes, err = addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
-		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	if err := addDeclaredBufferBytes(&e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
+		return err
 	}
-	if e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries); err != nil {
-		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
-	}
-	return nil
+	return addDeclaredBufferBytes(&e.bufferEntries, other.bufferEntries)
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
@@ -335,9 +331,6 @@ func ipcTableField(
 	if vtableOffset >= vtableLength {
 		return 0, false, nil
 	}
-	if vtableLength-vtableOffset < 2 {
-		return 0, false, fmt.Errorf("arrow protocol: invalid IPC table bounds")
-	}
 	fieldOffset := uint64(binary.LittleEndian.Uint16(
 		table.Bytes[vtableStart+vtableOffset : vtableStart+vtableOffset+2],
 	))
@@ -512,17 +505,19 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	// body range is charged per entry this way. Compressed buffers add their
 	// decoded size in full.
 	extra := max(uncompressedDeclared-int64(len(body)), 0)
-	total, err := addInt64Saturating(compressedCharge, extra)
-	if err != nil {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	total := compressedCharge
+	if err := addDeclaredBufferBytes(&total, extra); err != nil {
+		return ipcExpansion{}, err
 	}
-	decoded, err := addInt64Saturating(compressedCharge, uncompressedBody)
-	if err != nil {
-		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
+	decoded := compressedCharge
+	if err := addDeclaredBufferBytes(&decoded, uncompressedBody); err != nil {
+		return ipcExpansion{}, err
 	}
 	return ipcExpansion{extraBytes: total, decodedBodyBytes: decoded, bufferEntries: int64(buffersLength)}, nil
 }
 
+// addDeclaredBufferBytes adds value to sum. It is the only place the declared
+// size overflow is reported.
 func addDeclaredBufferBytes(sum *int64, value int64) error {
 	total, err := addInt64Saturating(*sum, value)
 	if err != nil {
