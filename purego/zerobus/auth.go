@@ -8,7 +8,8 @@ import (
 
 // Auth selects how a stream or unary client authenticates. The interface is
 // sealed so more kinds can be added without a breaking change. Create one with
-// OAuth, Headers or, with the zerobus_pat build tag, PersonalAccessToken.
+// OAuth, Federated, Headers or, with the zerobus_pat build tag,
+// PersonalAccessToken.
 type Auth interface {
 	isAuth()
 }
@@ -54,6 +55,15 @@ type providerAuth interface {
 	headersProvider() (HeadersProvider, error)
 }
 
+// oauthOptions returns the options of the built-in token providers.
+func (s *SDK) oauthOptions() []auth.OAuthOption {
+	opts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
+	if s.httpClient != nil {
+		opts = append(opts, auth.WithHTTPClient(s.httpClient))
+	}
+	return opts
+}
+
 // resolveAuth preserves the provider validation and the caller's operation name.
 func (s *SDK) resolveAuth(op string, a Auth) (HeadersProvider, error) {
 	var provider HeadersProvider
@@ -62,11 +72,12 @@ func (s *SDK) resolveAuth(op string, a Auth) (HeadersProvider, error) {
 	case nil:
 		err = fmt.Errorf("auth is required")
 	case oauthAuth:
-		opts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
-		if s.httpClient != nil {
-			opts = append(opts, auth.WithHTTPClient(s.httpClient))
+		provider, err = auth.NewOAuthHeadersProvider(a.clientID, *a.clientSecret, s.zerobusEndpoint, s.ucEndpoint, s.oauthOptions()...)
+	case federatedAuth:
+		if err = a.validate(); err == nil {
+			provider, err = auth.NewFederatedHeadersProvider(*a.supplier, a.workloadClientID(), a.identity,
+				s.zerobusEndpoint, s.ucEndpoint, s.oauthOptions()...)
 		}
-		provider, err = auth.NewOAuthHeadersProvider(a.clientID, *a.clientSecret, s.zerobusEndpoint, s.ucEndpoint, opts...)
 	case headersAuth:
 		if a.provider != nil {
 			provider = *a.provider

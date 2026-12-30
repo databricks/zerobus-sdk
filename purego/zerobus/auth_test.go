@@ -16,9 +16,11 @@ func TestAuthFormatting(t *testing.T) {
 	oauth := zerobus.OAuth("client", secret)
 	// A value-type provider: fmt prints its fields unless Headers hides it.
 	headers := zerobus.Headers(secretHeaders{token: secret})
+	federated := zerobus.Federated(idpToken(secret), zerobus.WithClientID(secret))
 	for _, values := range [][]any{
 		{oauth, struct{ auth zerobus.Auth }{oauth}, struct{ Auth zerobus.Auth }{oauth}},
 		{headers, struct{ auth zerobus.Auth }{headers}, struct{ Auth zerobus.Auth }{headers}},
+		{federated, struct{ auth zerobus.Auth }{federated}, struct{ Auth zerobus.Auth }{federated}},
 	} {
 		for _, value := range values {
 			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
@@ -50,6 +52,8 @@ func TestAuthValidation(t *testing.T) {
 		{"nil headers", zerobus.Headers(nil), "headers provider is required"},
 		{"empty client ID", zerobus.OAuth("", "secret"), "auth: oauth: clientID is required"},
 		{"empty client secret", zerobus.OAuth("id", ""), "auth: oauth: clientSecret is required"},
+		{"nil supplier", zerobus.Federated(nil), "auth: oauth: IdP token supplier is required"},
+		{"empty federated client ID", zerobus.Federated(idpToken("jwt"), zerobus.WithClientID(" ")), "auth: oauth: federated client ID must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, streamErr := sdk.CreateStreamWithAuth(context.Background(), "main.sales.orders", tc.auth, zerobus.WithJSON())

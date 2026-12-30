@@ -72,10 +72,9 @@ func WithSDKIdentifier(id string) Option {
 }
 
 // WithTokenCacheEnabled enables or disables the shared token cache. Caching is
-// enabled by default. This option applies only to OAuth authentication
-// (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth). The cache is
-// shared by streams and unary clients from one SDK. Headers and
-// PersonalAccessToken authentication manage their own tokens.
+// enabled by default. This option applies only to OAuth and Federated
+// authentication. The cache is shared by streams and unary clients from one
+// SDK. Headers and PersonalAccessToken authentication manage their own tokens.
 func WithTokenCacheEnabled(enabled bool) Option {
 	return func(c *sdkConfig) {
 		c.tokenCacheEnabled = enabled
@@ -86,10 +85,10 @@ func WithTokenCacheEnabled(enabled bool) Option {
 // WithTokenRefreshBuffer sets how long before expiry a cached token is
 // proactively refreshed. The default is 5 minutes, and the buffer is capped at
 // half of the token lifetime. Zero disables proactive refresh but still
-// refreshes at expiry. The minimum is 0. This option applies only to OAuth
-// authentication (OAuth with CreateStreamWithAuth or NewUnaryClientWithAuth).
-// The cache is shared by streams and unary clients from one SDK. Headers and
-// PersonalAccessToken authentication manage their own tokens.
+// refreshes at expiry. The minimum is 0. This option applies only to OAuth and
+// Federated authentication. The cache is shared by streams and unary clients
+// from one SDK. Headers and PersonalAccessToken authentication manage their own
+// tokens.
 // Negative values make New fail with a non-retryable error.
 func WithTokenRefreshBuffer(d time.Duration) Option {
 	return func(c *sdkConfig) {
@@ -110,8 +109,8 @@ func WithProtoDescriptorFetchTimeout(d time.Duration) Option {
 	return func(c *sdkConfig) { c.dynamicSchemaFetchTimeout = d }
 }
 
-// WithHTTPClient overrides the HTTP client used for OAuth and Unity Catalog
-// schema requests.
+// WithHTTPClient overrides the HTTP client used for OAuth, token exchange and
+// Unity Catalog schema requests.
 // A nil client is ignored.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *sdkConfig) {

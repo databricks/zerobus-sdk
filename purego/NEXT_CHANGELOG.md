@@ -49,10 +49,16 @@
 
 - Add `WithAsyncOpen` to open streams in the background.
 
-- Add `Auth`, created with `OAuth`, `Headers` or `PersonalAccessToken`
-  (`zerobus_pat` build tag), and `CreateStreamWithAuth` and
+- Add `Federated` and `WithClientID` (type `FederatedOption`) for federated
+  authentication, for streams and unary clients. The SDK exchanges an identity
+  provider token for a Databricks token (RFC 8693). It supports account-level and
+  workload identity federation.
+- Add `Auth`, created with `OAuth`, `Federated`, `Headers` or
+  `PersonalAccessToken` (`zerobus_pat` build tag), and `CreateStreamWithAuth` and
   `NewUnaryClientWithAuth`, which take it.
-- Add `WithTokenCacheEnabled` to control the built-in OAuth token cache.
-- Add `WithTokenRefreshBuffer` to set the built-in OAuth token refresh buffer.
+- Add `WithTokenCacheEnabled` to control the built-in OAuth and Federated token
+  cache.
+- Add `WithTokenRefreshBuffer` to set the built-in OAuth and Federated token
+  refresh buffer.
 - Add `WithSDKIdentifier` to override the SDK prefix in the gRPC user-agent.
   The identifier is trimmed; an empty or blank identifier keeps the default.

@@ -119,10 +119,10 @@ stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
-The built-in OAuth client-credentials path shares a token cache across streams
-and unary clients from one SDK. Caching is enabled by default, with a 5-minute
-refresh buffer, capped at half of the token lifetime. Use
-`WithTokenCacheEnabled` to turn caching off, or `WithTokenRefreshBuffer` to
+The built-in OAuth and [federated](#federated-authentication) paths share a
+token cache across streams and unary clients from one SDK. Caching is enabled by
+default, with a 5-minute refresh buffer, capped at half of the token lifetime.
+Use `WithTokenCacheEnabled` to turn caching off, or `WithTokenRefreshBuffer` to
 change the buffer; zero refreshes only at expiry. These options do not affect
 custom headers or PAT authentication, which manage their own tokens:
 
@@ -142,6 +142,63 @@ On the first open, the SDK retries once so a refreshed credential can be sent,
 provided the first-open retry budget has a retry left. The built-in PAT provider
 is an exception: its credential cannot be refreshed, so it is never retried
 after an authentication rejection.
+
+### Federated authentication
+
+Use `Federated` to authenticate with a token from an external identity provider,
+such as Microsoft Entra ID, instead of a Databricks OAuth client secret. You
+supply a function that returns the current token. The SDK exchanges it for a
+Databricks token (RFC 8693 token exchange), caches the result, and refreshes it
+before it expires. A federation policy must already exist in Databricks.
+
+The token must be a JWT from the identity provider, such as an OIDC ID token or
+a JWT access token. The SDK sends it as a subject token of type `jwt`. The
+cached Databricks token never outlives the subject's `exp` claim. A token
+whose `exp` claim has passed is not sent: the call fails with a retryable
+error, and a retry asks the supplier again.
+
+- **Account-level federation** (no options): the token's subject resolves to an
+  identity in the Databricks account.
+- **Workload identity federation** (`WithClientID`): the SDK authenticates as a
+  service principal that has a federation policy and no secret. The
+  `json/federated` example reads its client ID from `DATABRICKS_SP_CLIENT_ID`.
+
+```go
+// Called only when the SDK must exchange a token, not for each record.
+fetchIDPToken := func(ctx context.Context) (string, error) {
+    return getTokenFromIdentityProvider(ctx)
+}
+// Omit WithClientID for account-level federation.
+auth := zerobus.Federated(fetchIDPToken, zerobus.WithClientID(servicePrincipalID))
+
+stream, err := sdk.CreateStreamWithAuth(ctx, "catalog.schema.table", auth, zerobus.WithJSON())
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+- Create the `Auth` once and reuse it. Tokens are cached per table. For
+  account-level federation, only uses of the same `Auth` value share them. For
+  workload identity federation, all uses of one client ID share them.
+- The function must be safe for concurrent use. It must return when its context
+  is done, and it should set its own timeouts.
+- A returned error is retried like a failed token request. For a permanent
+  failure, return an error that implements `IsRetryable() bool` and returns
+  `false`. An empty token or a panic is a permanent failure.
+- `FetchProtoDescriptorFromUC` and `GetToken` need OAuth client credentials (a
+  client ID and secret). Federated authentication does not cover them.
+
+See `examples/json/federated/main.go` for a complete example.
 
 ### Personal access token (Private Preview)
 
@@ -192,8 +249,8 @@ An empty or whitespace-only token, or one containing control or non-ASCII
 characters, is rejected before the SDK connects. Validation errors never contain
 the token, and the SDK never adds it to errors or logs. PAT authentication does
 not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
-string when you create only PAT streams. OAuth streams still
-need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
+string when you create only PAT streams. OAuth and federated
+streams still need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
 not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
 ingestion, so PAT authentication applies to its proto and JSON streams.
 

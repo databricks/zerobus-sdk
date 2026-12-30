@@ -12,6 +12,10 @@
 // reads DATABRICKS_TOKEN instead of the client id and secret, and
 // DATABRICKS_WORKSPACE_URL is optional for it; see LoadPAT.
 //
+// The federated example (json/federated) reads IDP_TOKEN_FILE instead of the
+// client id and secret, and the optional DATABRICKS_SP_CLIENT_ID; see
+// LoadFederated.
+//
 // Examples target an `orders` table; see the examples README.
 package config
 
@@ -49,5 +53,28 @@ func Load() Settings {
 		TableName:      RequireEnv("ZEROBUS_TABLE_NAME"),
 		ClientID:       RequireEnv("DATABRICKS_CLIENT_ID"),
 		ClientSecret:   RequireEnv("DATABRICKS_CLIENT_SECRET"),
+	}
+}
+
+// FederatedSettings is the connection configuration for the federated example.
+type FederatedSettings struct {
+	ServerEndpoint string
+	WorkspaceURL   string
+	TableName      string
+	// ClientID is the service principal of workload identity federation, or
+	// empty for account-level federation.
+	ClientID string
+	// TokenFile is a file that holds the identity provider's token.
+	TokenFile string
+}
+
+// LoadFederated reads the connection variables for federated authentication.
+func LoadFederated() FederatedSettings {
+	return FederatedSettings{
+		ServerEndpoint: RequireEnv("ZEROBUS_SERVER_ENDPOINT"),
+		WorkspaceURL:   RequireEnv("DATABRICKS_WORKSPACE_URL"),
+		TableName:      RequireEnv("ZEROBUS_TABLE_NAME"),
+		ClientID:       os.Getenv("DATABRICKS_SP_CLIENT_ID"),
+		TokenFile:      RequireEnv("IDP_TOKEN_FILE"),
 	}
 }

@@ -9,6 +9,7 @@ Runnable examples for `github.com/databricks/zerobus-sdk/purego`.
 | JSON single  | JSON             | Single-record loop, then `Flush` | `json/single`  |
 | JSON batch   | JSON             | One atomic batch                 | `json/batch`   |
 | JSON PAT auth (Private Preview) | JSON | Simple: single-record loop, then `Flush` | `json/pat` |
+| JSON federated auth | JSON | Single-record loop, then `Flush` | `json/federated` |
 | JSON unary   | JSON             | One batch per call, no stream (sparse traffic) | `json/unary` |
 | Proto single | Protocol Buffers | Single-record loop, then `Flush` | `proto/single` |
 | Proto batch  | Protocol Buffers | One atomic batch                 | `proto/batch`  |
@@ -69,6 +70,18 @@ table. Then export it:
 export DATABRICKS_TOKEN="<personal-access-token>"
 ```
 
+The `json/federated` example authenticates with a token from an external
+identity provider instead of the client secret. A federation policy must exist in
+Databricks. Point `IDP_TOKEN_FILE` at a file that holds the current token; the
+example reads it again for each token exchange:
+
+```bash
+export IDP_TOKEN_FILE="<path-to-idp-token>"
+```
+
+Set `DATABRICKS_SP_CLIENT_ID` to a service principal for workload identity
+federation. Unset it for account-level federation.
+
 ## Running
 
 From this directory:
@@ -78,6 +91,7 @@ go run ./json/single
 go run ./json/batch
 go run -tags zerobus_pat ./json/pat
 go run ./json/unary
+go run ./json/federated
 go run ./proto/single
 go run ./proto/batch
 go run ./proto/runtime
