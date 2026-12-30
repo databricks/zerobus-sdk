@@ -1385,9 +1385,10 @@ buffer's ownership and size. Column lengths must equal the batch length. Buffers
 must cover each array's offset and length, including the last string or list offset. The first
 string or list offset must be between 0 and the last offset, and no offset may be less than the
 one before it. Each non-null dictionary key must be at least 0 and less than the dictionary length.
-String values must be valid UTF-8, and no string offset may point inside a character. These checks
-make one pass over each offsets, dictionary-key and UTF-8 value buffer per batch. C Data currently
-rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A batch
+String values must be valid UTF-8, and no string offset may point inside a character. A
+non-nullable field must have no nulls, except in a struct or fixed-size list child under a null
+parent row. These checks make one pass over each offsets, dictionary-key and UTF-8 value buffer,
+and over the validity bitmap of each non-nullable field, per batch. C Data currently rejects unions, list views and binary/string views. Use `IngestBatch` for those types. A batch
 that fails a check throws, and it stays usable. A pre-export
 `ZerobusException` has `Data[ZerobusArrowStream.CDataBatchUsableKey]`
 (`"Zerobus.CDataBatchUsable"`) set to `true` (Beta). Errors after export starts do not have this
@@ -1413,7 +1414,7 @@ C Data batches are consumed by the call, so recovery differs from `IngestBatch`:
   may or may not be queued, so resending it can write it twice and skipping it can lose it.
 - A batch rejected before export stays usable: an empty batch, a schema that differs from the
   stream schema, a column type, length, ownership, size or layout (offsets, dictionary keys,
-  UTF-8) check (all `InvalidArgument`), or a recreate claim (`InvalidState`). If the SDK cannot
+  UTF-8, nulls in non-nullable fields) check (all `InvalidArgument`), or a recreate claim (`InvalidState`). If the SDK cannot
   read the stream schema, it skips the schema check, and the native ingest rejects a mismatch
   after export.
 - Any error after export starts consumes the batch, including an `InvalidArgument` from the native

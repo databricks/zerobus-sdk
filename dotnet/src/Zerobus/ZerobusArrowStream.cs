@@ -216,9 +216,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// last string or list offset. The first string or list offset must be between 0 and the last
     /// offset, and no offset may be less than the one before it. Each non-null dictionary key must be
     /// at least 0 and less than the dictionary length. String values must be valid UTF-8, and no
-    /// string offset may point inside a character. These checks make one pass over each offsets,
-    /// dictionary-key and UTF-8 value buffer per batch. Types without a supported size check are
-    /// rejected; use IngestBatch.
+    /// string offset may point inside a character. A non-nullable field must have no nulls, except
+    /// in a struct or fixed-size list child under a null parent row. These checks make one pass over
+    /// each offsets, dictionary-key and UTF-8 value buffer, and over the validity bitmap of each
+    /// non-nullable field, per batch. Types without a supported size check are rejected; use
+    /// IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. After export starts, the batch is
     /// consumed on success and on error, including a native ingest error such as a closed or failed
@@ -237,9 +239,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null.</exception>
     /// <exception cref="ZerobusException">
     /// The batch fails the pre-export schema, type, length, ownership, size or layout (offsets,
-    /// dictionary keys, UTF-8) checks (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable;
-    /// the batch stays usable), the stream
-    /// is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or the native
+    /// dictionary keys, UTF-8, nulls in non-nullable fields) checks
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), the
+    /// stream is claimed (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or the native
     /// ingest failed after export started, with any code (the batch is consumed).
     /// </exception>
     /// <exception cref="NotSupportedException">The Apache.Arrow version does not expose the ownership state needed for the pre-export check. The batch remains usable.</exception>
@@ -283,9 +285,11 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// the last string or list offset. The first string or list offset must be between 0 and the last
     /// offset, and no offset may be less than the one before it. Each non-null dictionary key must be
     /// at least 0 and less than the dictionary length. String values must be valid UTF-8, and no
-    /// string offset may point inside a character. These checks make one pass over each offsets,
-    /// dictionary-key and UTF-8 value buffer per batch. Types without a supported size check are
-    /// rejected; use IngestBatch.
+    /// string offset may point inside a character. A non-nullable field must have no nulls, except
+    /// in a struct or fixed-size list child under a null parent row. These checks make one pass over
+    /// each offsets, dictionary-key and UTF-8 value buffer, and over the validity bitmap of each
+    /// non-nullable field, per batch. Types without a supported size check are rejected; use
+    /// IngestBatch.
     /// If the SDK cannot read the stream schema, it skips the schema check; the native ingest then
     /// rejects a mismatch after export, which consumes the batch. The batch must use this stream's
     /// schema. Build it with Apache.Arrow's default native allocator and do not share or reuse its
@@ -320,9 +324,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// <exception cref="ArgumentNullException"><paramref name="batch"/> is null; thrown at the call.</exception>
     /// <exception cref="ZerobusException">
     /// The returned task reports a pre-export schema, type, length, ownership, size or layout
-    /// (offsets, dictionary keys, UTF-8) rejection (<see cref="ZerobusErrorCode.InvalidArgument"/>,
-    /// non-retryable; the batch stays usable), a claimed
-    /// stream (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or an operation
+    /// (offsets, dictionary keys, UTF-8, nulls in non-nullable fields) rejection
+    /// (<see cref="ZerobusErrorCode.InvalidArgument"/>, non-retryable; the batch stays usable), a
+    /// claimed stream (<see cref="ZerobusErrorCode.InvalidState"/>; the batch stays usable), or an operation
     /// failure after export started, with any code, including
     /// <see cref="ZerobusErrorCode.InvalidArgument"/> from the native import (the batch is consumed).
     /// </exception>
