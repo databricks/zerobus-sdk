@@ -14,9 +14,9 @@
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
 - A late auth rejection of an OAuth stream no longer drops a newer token that another
-  stream of the same SDK already fetched. The rejected attempt now invalidates only the
-  token it sent, so the next attempt reuses the newer token instead of fetching another
-  one ([#1332](https://github.com/databricks/zerobus-sdk/issues/1332)).
+  stream or unary client of the same SDK already fetched. The rejected attempt now
+  invalidates only the token it sent, so the next attempt reuses the newer token instead
+  of fetching another one ([#1332](https://github.com/databricks/zerobus-sdk/issues/1332)).
 
 ### Documentation
 

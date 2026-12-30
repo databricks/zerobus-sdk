@@ -11,18 +11,6 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
-// attemptHeadersProvider returns the provider for one open attempt. The SDK's
-// OAuth streams share one token cache, so each attempt gets its own view that
-// invalidates only the token it sent: a late rejection of an old token must not
-// drop a newer one that another stream already fetched. Other providers are
-// used as is.
-func attemptHeadersProvider(p transport.HeadersProvider) transport.HeadersProvider {
-	if oauth, ok := p.(*auth.OAuthHeadersProvider); ok {
-		return oauth.ForAttempt()
-	}
-	return p
-}
-
 // supervise runs the connect, stream, and recovery lifecycle. firstOpenCtx
 // bounds every attempt and backoff before the first successful open;
 // lifecycleCtx owns the live stream and every later reconnect.
@@ -129,7 +117,7 @@ superviseLoop:
 		if !openedOnce {
 			openingCtx = firstOpenCtx
 		}
-		provider := attemptHeadersProvider(cs.params.HeadersProvider)
+		provider := auth.ForAttempt(cs.params.HeadersProvider)
 		runErr, resetRecoveryBudget := cs.runOnce(lifecycleCtx, openingCtx, provider)
 
 		// Lifecycle cancellation is a clean exit via Close. Don't treat
