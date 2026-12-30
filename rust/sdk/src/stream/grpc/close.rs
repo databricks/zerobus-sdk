@@ -338,6 +338,40 @@ mod tests {
         drop(held);
     }
 
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[tokio::test(start_paused = true)]
+    async fn mux_ordered_flush_preserves_failure_variant_with_or_without_turn_expiry() {
+        let (stream, _errors) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let terminal_error = Arc::clone(&stream.terminal_error);
+        let mux = MultiplexedStream::from_streams(vec![stream]);
+        let held = mux.ffi_admission_ticket().wait().await;
+        let flush = mux.flush_ordered(tokio::time::Instant::now());
+        tokio::pin!(flush);
+        assert!(futures::poll!(&mut flush).is_pending());
+
+        terminal_error
+            .set(ZerobusError::CreateStreamError(
+                GrpcStatus::permission_denied("denied"),
+            ))
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(1_001)).await;
+        let expired_error = flush.await.unwrap_err();
+        drop(held);
+        let admitted_error = mux
+            .flush_ordered(tokio::time::Instant::now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(admitted_error, ZerobusError::CreateStreamError(_)),
+            "expected stored failure after admission, got {admitted_error:?}"
+        );
+        assert!(
+            matches!(expired_error, ZerobusError::CreateStreamError(_)),
+            "expected same stored failure after expiry, got {expired_error:?}"
+        );
+    }
+
     // The lane stores its cause before it sets `is_closed`. A turn that expires in
     // that window must still report the stored cause, not a retryable timeout.
     #[cfg(feature = "internal-arrow-c-data")]

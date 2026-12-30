@@ -13,14 +13,6 @@ use tracing::{error, info, warn};
 
 const CAPACITY_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[cfg(feature = "internal-arrow-c-data")]
-fn normalize_flush_error(error: ZerobusError) -> ZerobusError {
-    match error {
-        ZerobusError::CreateStreamError(status) => ZerobusError::StreamClosedError(status),
-        error => error,
-    }
-}
-
 pub(super) struct MuxCore<S: MuxLane> {
     streams: Vec<S>,
     #[cfg(feature = "internal-arrow-c-data")]
@@ -348,7 +340,7 @@ impl<S: MuxLane> MuxCore<S> {
                 return Err(self.closed_error());
             }
             if let Some(error) = self.failure.get() {
-                return Err(normalize_flush_error(error.clone()));
+                return Err(error.clone());
             }
             return Err(ZerobusError::StreamClosedError(
                 crate::GrpcStatus::deadline_exceeded("Flush timed out"),
