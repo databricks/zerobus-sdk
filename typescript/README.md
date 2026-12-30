@@ -901,6 +901,22 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 
 ## Configuration
 
+### Application Name
+
+Pass `applicationName` to the `ZerobusSdk` constructor to name your client and its version,
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` header of every
+request, so the server can attribute the traffic to your application:
+
+```typescript
+const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, {
+    applicationName: 'my-app/1.0',
+});
+// user-agent: zerobus-sdk-ts/<version> my-app/1.0
+```
+
+With a `producerId`, the header is `zerobus-sdk-ts/<version> producer/<id> my-app/1.0`. See
+[ZerobusSdk](#zerobussdk) for both options.
+
 ### Stream Configuration Options
 
 | Option | Default | Description |

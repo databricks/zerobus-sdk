@@ -1338,6 +1338,22 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 
 ## Configuration
 
+### Application Name
+
+Pass an application name to the `ZerobusSdk` constructor to name your client and its version,
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` header of every
+request, so the server can attribute the traffic to your application:
+
+```java
+try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl, "my-app/1.0")) {
+    // user-agent: zerobus-sdk-java/<version> my-app/1.0
+}
+```
+
+`ZerobusSdkBuilder.applicationName(String)` sets the same value. With a producer id, the header is
+`zerobus-sdk-java/<version> producer/<id> my-app/1.0`. Pass `null` to omit the name. See
+[ZerobusSdk](#zerobussdk) and [ZerobusSdkBuilder](#zerobussdkbuilder).
+
 ### Stream Configuration Options
 
 | Option | Default | Description |

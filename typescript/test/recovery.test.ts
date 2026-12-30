@@ -3,7 +3,7 @@ import * as assert from 'node:assert';
 import * as http2 from 'node:http2';
 import type { AddressInfo } from 'node:net';
 import { RecordType, ZerobusSdk } from '../wrapper';
-import type { ZerobusSdkError } from '../wrapper';
+import type { StreamConfigurationOptions, ZerobusSdkError, ZerobusSdkOptions } from '../wrapper';
 import { ingestWithRecovery } from '../examples/json/recovery';
 
 // Drives the real SDK through ingestWithRecovery() against a mock gRPC server that injects
@@ -161,12 +161,19 @@ describe('applicationName', () => {
     it('is appended to the user-agent header the server receives', { timeout: 15_000 }, async () => {
         const mock = await startMock(() => () => 'ack');
         try {
-            const sdk = new ZerobusSdk(mock.url, mock.url, { noTls: true, applicationName: 'my-app/1.0' } as any);
-            const stream = await sdk.createStream({ tableName: 'c.s.t' }, '', '', {
+            // `noTls` and `noAuth` exist only in the testing build, so they extend the public
+            // option types; `applicationName` is checked against `ZerobusSdkOptions`.
+            const sdkOptions: ZerobusSdkOptions & { noTls: boolean } = {
+                noTls: true,
+                applicationName: 'my-app/1.0',
+            };
+            const sdk = new ZerobusSdk(mock.url, mock.url, sdkOptions);
+            const streamOptions: StreamConfigurationOptions & { noAuth: boolean } = {
                 recordType: RecordType.Json,
                 noAuth: true,
                 recovery: false,
-            } as any);
+            };
+            const stream = await sdk.createStream({ tableName: 'c.s.t' }, '', '', streamOptions);
             await stream.close();
             const userAgent = mock.userAgent(0) ?? '';
             assert.match(userAgent, /^zerobus-sdk-ts\/\S+ my-app\/1\.0( |$)/, userAgent);

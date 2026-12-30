@@ -323,6 +323,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestIdpTokenSupplierCallbacks", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestIdpTokenSupplierCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestFederatedProviderSupplierError", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestFederatedProviderSupplierError, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestAgeFederatedToken", "(L$SDK_PACKAGE$/ZerobusSdk;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAgeFederatedToken, AbiStaticSdk2StringsObject),
+        static_method!("NativeTestHelper", "nativeTestSdkUserAgent", "(L$SDK_PACKAGE$/ZerobusSdk;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestSdkUserAgent, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestRegisteredMethods", "()[Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods, AbiStaticObjectArray),
     ]);
 

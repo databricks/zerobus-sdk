@@ -514,3 +514,12 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "test-hooks")]
+impl ZerobusSdk {
+    /// Test-only hook: the `user-agent` value this SDK's gRPC channels send.
+    #[doc(hidden)]
+    pub fn test_user_agent(&self) -> &str {
+        &self.sdk_identifier
+    }
+}
