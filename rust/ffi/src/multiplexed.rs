@@ -179,21 +179,28 @@ fn validate_mux_ptr<'a>(
     Ok(unsafe { &*(mux as *const MuxHandle) })
 }
 
-/// Clones the mux's stream handle so the caller can drop the borrow of the
-/// `MuxHandle` before the call blocks. On a null pointer, writes
-/// `ZEROBUS_ERROR_INVALID_POINTER` to `result` and returns `Err(failure)`.
-fn mux_stream<T>(
+/// Validates the handle and reports a null pointer in `result`.
+fn mux_handle<'a, T>(
     mux: *mut CZerobusMultiplexedStream,
     result: *mut CResult,
     failure: T,
-) -> Result<Arc<RwLock<MultiplexedStream>>, T> {
+) -> Result<&'a MuxHandle, T> {
     match validate_mux_ptr(mux) {
-        Ok(h) => Ok(Arc::clone(&h.stream)),
+        Ok(handle) => Ok(handle),
         Err(msg) => {
             write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             Err(failure)
         }
     }
+}
+
+/// Clones the stream so the handle borrow can end before the call blocks.
+fn mux_stream<T>(
+    mux: *mut CZerobusMultiplexedStream,
+    result: *mut CResult,
+    failure: T,
+) -> Result<Arc<RwLock<MultiplexedStream>>, T> {
+    mux_handle(mux, result, failure).map(|handle| Arc::clone(&handle.stream))
 }
 
 /// Writes the outcome with the sized CResult writer and returns the value, or
@@ -1096,12 +1103,8 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let pending = Arc::clone(&handle.pending);
         let timeout = handle.flush_timeout;
@@ -1361,12 +1364,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record_async(
             );
             return false;
         }
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let record = match unsafe { copy_bytes(data, data_len) } {
             Ok(bytes) => EncodedRecord::Proto(bytes),
@@ -1398,12 +1397,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record_async(
             write_null_callback(result);
             return false;
         };
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let record = match unsafe { c_str_to_string(json_data) } {
             Ok(json) => EncodedRecord::Json(json),
@@ -1453,12 +1448,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records_async(
             );
             return false;
         }
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let batch = match unsafe { copy_proto_records(records, record_lens, num_records) } {
             Ok(batch) => batch,
@@ -1500,12 +1491,8 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_records_async(
             );
             return false;
         }
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let batch = match unsafe { copy_json_records(json_records, num_records) } {
             Ok(batch) => batch,
@@ -1544,12 +1531,8 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id_async(
             write_null_callback(result);
             return false;
         };
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let stream = Arc::clone(&handle.stream);
         write_success_result(result);
@@ -1589,12 +1572,8 @@ pub extern "C" fn zerobus_multiplexed_stream_flush_async(
             write_null_callback(result);
             return false;
         };
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         // Fix the epoch now, so submissions accepted later are not waited for.
         let target = handle.pending.start_flush();
@@ -1639,12 +1618,8 @@ pub extern "C" fn zerobus_multiplexed_stream_close_async(
             write_null_callback(result);
             return false;
         };
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let stream = Arc::clone(&handle.stream);
         write_success_result(result);
@@ -1680,12 +1655,8 @@ pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records_async(
             write_null_callback(result);
             return false;
         };
-        let handle = match validate_mux_ptr(mux) {
-            Ok(h) => h,
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
+        let Ok(handle) = mux_handle(mux, result, false) else {
+            return false;
         };
         let stream = Arc::clone(&handle.stream);
         let panic_user_data = SendPtr::new(user_data);
