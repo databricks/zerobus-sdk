@@ -81,9 +81,10 @@ func (a *RecordAck) Offset() (int64, error) {
 // hand longer work to a goroutine: a slow callback holds a shared thread and
 // can delay Flush, Close and other streams' work.
 //
-// From a callback, call only IngestRecordNowait or IngestRecordsNowait. Every
-// other stream or SDK method, including CreateStream, returns an error, because
-// it blocks on the SDK's thread. Do not call Close from a callback: it frees
+// From a callback, call only IngestRecordNowait or IngestRecordsNowait. Other
+// stream and SDK methods, such as CreateStream, are not supported there: they
+// can block on the SDK's thread. Do not rely on any call returning an error
+// from a callback. Do not call Close from a callback: it frees
 // the stream without a flush, so its unacked records are lost, and it blocks
 // the SDK thread until calls that other goroutines are running on the stream
 // return (a Flush can take up to FlushTimeoutMs). If another goroutine is in
