@@ -13,6 +13,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	flatbuffers "github.com/google/flatbuffers/go"
@@ -1631,6 +1632,25 @@ func TestNestedSliceAdmissionCoversHeavyTailRows(t *testing.T) {
 			estimate,
 			payload.RetainedSize(),
 		)
+	}
+}
+
+func TestExtensionListWindowChargesOnlyItsRows(t *testing.T) {
+	lists := array.NewListBuilder(memory.DefaultAllocator, arrow.BinaryTypes.String)
+	defer lists.Release()
+	items := lists.ValueBuilder().(*array.StringBuilder)
+	lists.Append(true)
+	items.Append("x")
+	lists.Append(true)
+	items.Append(strings.Repeat("y", 1<<20))
+	storage := lists.NewArray()
+	defer storage.Release()
+	extType := extensions.NewOpaqueType(storage.DataType(), "list", "test")
+	column := array.NewExtensionArrayWithStorage(extType, storage)
+	defer column.Release()
+	window := rowWindow{offset: 0, length: 1}
+	if got := arrayDataSize(column.Data(), window, make(map[*memory.Buffer]struct{})); got >= 1<<10 {
+		t.Fatalf("one-row extension list size = %d, want only the first entry", got)
 	}
 }
 
