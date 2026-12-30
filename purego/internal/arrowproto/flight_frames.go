@@ -102,6 +102,7 @@ func schemaHasViewColumns(schema *arrow.Schema) bool {
 }
 
 // flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
+// A sink copies any frame it keeps past the call: the next frame rewrites offsetMetadata.
 type flightFrameEmitter struct {
 	frames         []*flight.FlightData
 	sink           func(*flight.FlightData) error
@@ -109,7 +110,7 @@ type flightFrameEmitter struct {
 	exhausted      bool
 	wantSchema     bool
 	directFrame    flight.FlightData
-	directMetadata [33]byte
+	offsetMetadata [33]byte
 }
 
 func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
@@ -161,7 +162,7 @@ func (e *flightFrameEmitter) deliver(frame *flight.FlightData) error {
 	if e.exhausted {
 		return fmt.Errorf("arrow protocol: Flight frame offset space exhausted")
 	}
-	frame.AppMetadata = appendOffsetMetadata(e.directMetadata[:0], e.nextOffset)
+	frame.AppMetadata = appendOffsetMetadata(e.offsetMetadata[:0], e.nextOffset)
 	if err := e.sink(frame); err != nil {
 		return err
 	}
