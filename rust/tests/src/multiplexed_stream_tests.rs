@@ -12,7 +12,10 @@ use databricks_zerobus_ingest_sdk::{
 };
 use futures::poll;
 use tracing::info;
-use utils::{create_test_descriptor_proto, setup_tracing, TestHeadersProvider};
+use utils::{
+    create_test_descriptor_proto, run_with_paused_time_watchdog_timeout, setup_tracing,
+    yield_until, TestHeadersProvider,
+};
 use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
 
 #[derive(Clone)]
@@ -452,28 +455,55 @@ mod multi_stream_tests {
             .expect(message)
     }
 
+    /// Parks the stream's sender after its half-close and returns a future that releases it
+    /// once the receiver tears down, so the receiver always reads the server's EOF first. A
+    /// fixed receiver tears down on that EOF; a regressed one records it as an error, which
+    /// fails the test at once.
+    async fn park_sender_until_receiver_teardown(
+        stream: &ZerobusStream,
+        lane: &'static str,
+    ) -> impl Future<Output = ()> {
+        let (reached, proceed) = stream.arm_after_half_close_barrier().await;
+        let teardown = stream.receiver_teardown_notify();
+        let stats = stream.stats_reader();
+        async move {
+            reached.notified().await;
+            tokio::select! {
+                biased;
+                _ = yield_until(|| stats.stats().last_error.is_some()) => {}
+                _ = teardown.notified() => {}
+            }
+            let last_error = stats.stats().last_error;
+            assert!(last_error.is_none(), "lane {lane} recorded {last_error:?}");
+            proceed.notify_one();
+        }
+    }
+
     /// An idle mux without recovery closes cleanly when each lane's receiver sees the
     /// server's EOF before its sender finishes: that EOF answers the caller's half-close
-    /// and is not a "closed by server without errors" failure (#1125).
-    #[tokio::test]
+    /// and is not a "closed by server without errors" failure (#1125). Virtual time moves
+    /// only when the test advances it, so no teardown timer can hide a recorded error.
+    #[tokio::test(start_paused = true)]
     async fn test_idle_close_without_recovery_succeeds_when_eof_precedes_sender_exit(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
         let (_mock_server, server_url) = start_mock_server().await?;
-        let sdk = create_test_sdk(&server_url).await?;
-        let stream_a = create_test_stream(&sdk, TABLE_A, default_options()).await?;
-        let stream_b = create_test_stream(&sdk, TABLE_B, default_options()).await?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = create_test_sdk(&server_url).await?;
+                let stream_a = create_test_stream(&sdk, TABLE_A, default_options()).await?;
+                let stream_b = create_test_stream(&sdk, TABLE_B, default_options()).await?;
+                let release_a = park_sender_until_receiver_teardown(&stream_a, "A").await;
+                let release_b = park_sender_until_receiver_teardown(&stream_b, "B").await;
+                let mut mux = MultiplexedStream::new(vec![stream_a, stream_b]);
 
-        // Each sender stops after its half-close, so the receiver gets EOF first.
-        let (reached_a, _proceed_a) = stream_a.arm_after_half_close_barrier().await;
-        let (reached_b, _proceed_b) = stream_b.arm_after_half_close_barrier().await;
-        let mut mux = MultiplexedStream::new(vec![stream_a, stream_b]);
-
-        let result = expect_completion(mux.close(), "close must finish").await;
-        assert!(result.is_ok(), "close: {result:?}");
-        expect_completion(reached_a.notified(), "sender A must half-close").await;
-        expect_completion(reached_b.notified(), "sender B must half-close").await;
-        Ok(())
+                let (result, (), ()) = tokio::join!(mux.close(), release_a, release_b);
+                assert!(result.is_ok(), "close: {result:?}");
+                Ok(())
+            },
+            COMPLETION_TIMEOUT,
+        )
+        .await
     }
 
     #[tokio::test]
