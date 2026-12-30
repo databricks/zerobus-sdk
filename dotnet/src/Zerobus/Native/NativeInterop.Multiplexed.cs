@@ -611,6 +611,21 @@ internal static partial class NativeInterop
             "zerobus_multiplexed_stream_close_async", "async multiplexed close", onScheduled);
     }
 
+    internal static async Task MultiplexedCloseForDisposeAsync(IntPtr mux)
+    {
+        var admitted = false;
+        try
+        {
+            await MultiplexedCloseAsync(mux, () => admitted = true).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!admitted && ex is not ZerobusException { ErrorCode: ZerobusErrorCode.BlockingInAckCallback })
+        {
+            // The dispose worker must try to drain the stream before it frees the handle.
+            // A scheduling failure (such as a missing export) has not started a close.
+            MultiplexedClose(mux);
+        }
+    }
+
     public static Task<ReadOnlyMemory<byte>[]> MultiplexedGetUnackedRecordsAsync(IntPtr mux) =>
         ScheduleMuxAsync<ReadOnlyMemory<byte>[], IntPtr, RecordArrayAsyncCallback>(mux, MuxRecordsCompletion,
             static (IntPtr call, RecordArrayAsyncCallback completion, IntPtr userData, ref CResult result) =>

@@ -24,7 +24,7 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
     internal ZerobusMultiplexedStream()
     {
         _lifetime = new StreamLifetime(this, IntPtr.Zero, NativeInterop.MultiplexedIsClosed,
-            NativeInterop.MultiplexedClose, ptr => NativeInterop.MultiplexedCloseAsync(ptr),
+            NativeInterop.MultiplexedClose, NativeInterop.MultiplexedCloseForDisposeAsync,
             NativeInterop.MultiplexedFree, closeAlreadyClosed: true, reportEachJoinedClose: false);
     }
 

@@ -286,6 +286,66 @@ public class StreamLifetimeTests
         Assert.That(frees, Is.EqualTo(1));
     }
 
+    [Test]
+    public async Task Close_JoinAfterFailureGetsSameError()
+    {
+        var timeout = TimeSpan.FromSeconds(5);
+        var beforeClaim = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var error = new ZerobusException("close failed", isRetryable: false);
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => true,
+            _ => throw error, _ => Task.FromException(error), _ => { }, closeAlreadyClosed: true);
+        Task? first = null;
+        // Pause the first observer until the second joins. The second then waits for the
+        // first to claim the error before it tries to read the same error.
+        StreamLifetime.BeforeCloseErrorClaimForTest = () =>
+        {
+            if (beforeClaim.TrySetResult())
+                release.Task.WaitAsync(timeout).GetAwaiter().GetResult();
+            else
+            {
+                release.TrySetResult();
+                try { first!.WaitAsync(timeout).GetAwaiter().GetResult(); } catch (ZerobusException) { }
+            }
+        };
+        first = Task.Run(lifetime.Close);
+        try
+        {
+            await beforeClaim.Task.WaitAsync(timeout);
+            var second = lifetime.CloseAsync(CancellationToken.None);
+            Assert.That(Assert.ThrowsAsync<ZerobusException>(() => first.WaitAsync(timeout)), Is.SameAs(error));
+            Assert.That(Assert.ThrowsAsync<ZerobusException>(() => second.WaitAsync(timeout)), Is.SameAs(error));
+        }
+        finally
+        {
+            release.TrySetResult();
+            StreamLifetime.BeforeCloseErrorClaimForTest = null;
+            try { await first.WaitAsync(timeout); } catch (ZerobusException) { }
+            await lifetime.DisposeAsync();
+        }
+    }
+
+    [Test]
+    public async Task CloseAsync_OrdinaryCallbackScopeClaimsFailure()
+    {
+        var closed = false;
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => closed, _ => { },
+            _ =>
+            {
+                closed = true;
+                return Task.FromException(new ZerobusException("close failed", isRetryable: false));
+            },
+            _ => frees++, closeAlreadyClosed: false);
+        Task close;
+        using (MultiplexedCallbackScope.Enter())
+            close = lifetime.CloseAsync(CancellationToken.None);
+
+        Assert.ThrowsAsync<ZerobusException>(() => close.WaitAsync(TimeSpan.FromSeconds(5)));
+        await lifetime.DisposeAsync();
+        Assert.That(frees, Is.EqualTo(1));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task DisposeAsync_DoesNotBlockCallerWhileCloseIsRunning(bool arrow)

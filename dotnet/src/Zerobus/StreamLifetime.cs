@@ -29,8 +29,8 @@ internal sealed class StreamLifetime
     // Close an already-closed Arrow or multiplexed stream to report a stored
     // background failure.
     private readonly bool _closeAlreadyClosed;
-    // Ordinary and Arrow streams report a close failure to every caller that joins a running
-    // close; a multiplexed stream reports it once.
+    // Ordinary and Arrow streams report a close failure to every caller that joins the attempt.
+    // A multiplexed stream reports it once outside SDK callbacks.
     private readonly bool _reportEachJoinedClose;
 
     internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
@@ -119,6 +119,7 @@ internal sealed class StreamLifetime
 
 #if DEBUG
     internal static Action? ClosePublishedForTest;
+    internal static Action? BeforeCloseErrorClaimForTest;
     internal Func<Task> CloseObserverForTest()
     {
         var attempt = Volatile.Read(ref _attempt)!;
@@ -152,8 +153,7 @@ internal sealed class StreamLifetime
             var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             current!.Handoffs.RemoveAll(static task => task.IsCompleted);
             current.Handoffs.Add(handoff.Task);
-            var reportEach = _reportEachJoinedClose && !current.Done.IsCompleted;
-            return (current, winner, retry, previousAdmitted, handoff, reportEach);
+            return (current, winner, retry, previousAdmitted, handoff, _reportEachJoinedClose);
         }
     }
 
@@ -197,15 +197,17 @@ internal sealed class StreamLifetime
 
     private async Task ObserveCloseAsync(CloseAttempt attempt, TaskCompletionSource handoff, CancellationToken token, bool reportEach)
     {
-        // Read before the first await, on the caller's thread. A close started from an SDK
-        // callback sees its failure but leaves it unclaimed, so a later main-path close
-        // still reports it.
-        var claim = !MultiplexedCallbackScope.InCallback;
+        // Check on the caller's thread before the first await. A mux close started in an
+        // SDK callback leaves its failure unclaimed so a later close can still report it.
+        var claim = _reportEachJoinedClose || !MultiplexedCallbackScope.InCallback;
         try
         {
             try { await WithCancellation(attempt.Done, token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { /* Claim the failure under the close lock. */ }
+#if DEBUG
+            if (attempt.Done.IsFaulted) BeforeCloseErrorClaimForTest?.Invoke();
+#endif
             var error = ClaimCloseError(attempt, claim);
             // A failure before admission (the native close never ran) goes to every caller
             // and stays unclaimed, so Dispose still closes the stream.

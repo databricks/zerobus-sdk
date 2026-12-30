@@ -820,12 +820,53 @@ public class MultiplexedStreamTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task DisposeAsync_FallsBackToBlockingCloseBeforeFreeWhenScheduleFails(bool scheduleThrows)
+    {
+        var calls = new List<string>();
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseScheduleForTest = (BoolAsyncCallback _, IntPtr _, ref CResult result) =>
+        {
+            calls.Add("schedule");
+            if (scheduleThrows) throw new EntryPointNotFoundException();
+            result.Success = false;
+            result.ErrorCode = 8;
+            return false;
+        };
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            calls.Add("close");
+            return new CResult { Success = true };
+        };
+        NativeInterop.MultiplexedFreeForTest = _ => calls.Add("free");
+        var stream = new ZerobusMultiplexedStream();
+        stream.Initialize(FakeHandle);
+        try
+        {
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.That(calls, Is.EqualTo(new[] { "schedule", "close", "free" }));
+        }
+        finally
+        {
+            stream.Dispose();
+            NativeInterop.MultiplexedCloseScheduleForTest = null;
+            ClearMuxHooks();
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task DisposeAsync_TracesAnyCloseFailureAndFrees(bool nonZerobus)
     {
         var frees = 0;
+        var blockingCloses = 0;
         NativeInterop.MultiplexedIsClosedForTest = _ => false;
         NativeInterop.MultiplexedCloseAsyncForTest = _ => Task.FromException(nonZerobus
             ? new InvalidOperationException("close failure") : new ZerobusException("close failure", false));
+        NativeInterop.MultiplexedCloseForTest = _ =>
+        {
+            Interlocked.Increment(ref blockingCloses);
+            return new CResult { Success = true };
+        };
         NativeInterop.MultiplexedFreeForTest = _ => Interlocked.Increment(ref frees);
         var stream = new ZerobusMultiplexedStream(); stream.Initialize(FakeHandle);
         var lines = new TraceLines(); Trace.Listeners.Add(lines);
@@ -834,6 +875,7 @@ public class MultiplexedStreamTests
             await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.That(lines.Lines, Has.Count.EqualTo(1));
             Assert.That(frees, Is.EqualTo(1));
+            Assert.That(blockingCloses, Is.Zero);
             Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
         }
         finally { Trace.Listeners.Remove(lines); stream.Dispose(); ClearMuxHooks(); }
