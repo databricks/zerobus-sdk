@@ -248,10 +248,10 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // stream with the input or hydrated schema and metadata, and one non-empty
 // RecordBatch. An end-of-stream marker is optional; no bytes may follow it.
 // It supports LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same
-// unmodified bytes.
-// It bounds dictionary hydration. For compressed binary or nested dictionaries,
-// it charges the full decoded dictionary per row and may reject small batches.
-// Invalid input is non-retryable; EncodeIPC does not retain data.
+// unmodified bytes. It bounds dictionary hydration. For compressed binary or
+// nested dictionaries, it charges the full decoded dictionary per row and may
+// reject small batches. Invalid input is non-retryable; EncodeIPC does not
+// retain data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	var schema *arrow.Schema
 	if p.dictionaryColumns > 0 {
