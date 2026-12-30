@@ -201,12 +201,11 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
 // including metadata, or the hydrated wire schema, and exactly one non-empty
-// RecordBatch. An end-of-stream
-// marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
-// ZSTD compression. Invalid inputs are non-retryable. Reserve
-// EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
-// returned payload keeps no reference to data. Top-level dictionary columns
-// are hydrated to their value types in the wire schema.
+// RecordBatch. An end-of-stream marker is optional; no bytes may follow it.
+// The stream can use LZ4_FRAME or ZSTD compression. Invalid inputs are
+// non-retryable. Reserve EstimateIPCRetainedSize(data) first, using the same
+// unmodified bytes. The returned payload keeps no reference to data. Top-level
+// dictionary columns are hydrated to their value types in the wire schema.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	expansion, err := preflightIPCExpansion(data, nil)
 	if err != nil {
@@ -247,9 +246,9 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
 // stream with the input or hydrated schema and metadata, and one non-empty
-// RecordBatch. An
-// end-of-stream marker is optional; no bytes may follow it. It supports
-// LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
+// RecordBatch. An end-of-stream marker is optional; no bytes may follow it.
+// It supports LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same
+// unmodified bytes.
 // It bounds dictionary hydration. For compressed binary or nested dictionaries,
 // it charges the full decoded dictionary per row and may reject small batches.
 // Invalid input is non-retryable; EncodeIPC does not retain data.
