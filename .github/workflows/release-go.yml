@@ -76,6 +76,8 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           targets: ${{ matrix.target }}
+          # llvm-objcopy strips the LLVM bitcode sections from the archive.
+          components: llvm-tools
 
       - name: Install Zig (macOS cross-builds)
         if: matrix.zigbuild
@@ -115,6 +117,21 @@ jobs:
             cp target/${{ matrix.target }}/release/zerobus_ffi.lib ../go/lib/${{ matrix.lib_dir }}/libzerobus_ffi.a
           fi
 
+      - name: Strip LLVM bitcode sections
+        # The precompiled compiler_builtins objects carry .llvmbc and .llvmcmd
+        # sections, which only LTO reads. Go 1.27.4 refuses to link an archive with
+        # them ("disallowed LTO section"). The macOS archives have none.
+        if: '!matrix.zigbuild'
+        shell: bash
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          sysroot=$(rustc --print sysroot)
+          # On Windows, rustc prints a C:\ path; Git Bash runs it in POSIX form.
+          if command -v cygpath >/dev/null; then sysroot=$(cygpath -u "$sysroot"); fi
+          objcopy="$sysroot/lib/rustlib/$host/bin/llvm-objcopy"
+          "$objcopy" --remove-section=.llvmbc --remove-section=.llvmcmd \
+            ../go/lib/${{ matrix.lib_dir }}/libzerobus_ffi.a
+
       - name: Verify artifact
         shell: bash
         run: |
@@ -123,6 +140,12 @@ jobs:
           echo "Archive size: $byte_size bytes"
           if [ "$byte_size" -ge 104857600 ]; then
             echo "Archive must be smaller than GitHub's 100 MiB file limit" >&2
+            exit 1
+          fi
+
+          # Go 1.27.4 refuses an archive with these sections.
+          if LC_ALL=C grep -aEq '\.llvm(bc|cmd)' "$archive"; then
+            echo "Archive still has an LLVM bitcode section (.llvmbc or .llvmcmd)" >&2
             exit 1
           fi
 
