@@ -1121,10 +1121,13 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
 /// Waits for any in-progress call on the handle and for accepted async ingests,
 /// then closes. Async completion callbacks can run after close returns.
 /// On error, recover records with `zerobus_multiplexed_stream_get_unacked_records`.
-/// A separate flush followed by close can take up to 3 x `flush_timeout_ms`,
-/// plus lock wait: flush can use two timeout periods, and close uses one. Close
-/// also waits for accepted async ingests; each waits at most 30 seconds for
-/// capacity, then fails.
+/// A separate flush followed by close can spend up to 3 x `flush_timeout_ms`
+/// in their flush phases: flush can use two timeout periods, and close uses
+/// one. Close also waits for the lock, supervisor shutdown and the ack callback
+/// drain. The drain has no limit when `has_callback_max_wait_time_ms` is false;
+/// otherwise it stops after `callback_max_wait_time_ms`. Close also waits for
+/// accepted async ingests; each waits at most 30 seconds for capacity, then
+/// fails.
 ///
 /// Call free after close and every other call on the handle return. Do not
 /// start a call while free is running. A free racing any other call is not

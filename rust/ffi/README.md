@@ -1291,10 +1291,13 @@ zerobus_multiplexed_stream_free(mux);
   using a recovery snapshot, wait for every pending ingest callback. Drop each
   kept copy on success; re-send it only on failure. Completion callbacks may
   run after close or free. Do not race free with the start of a call.
-- Calling flush then close can use up to 3 x `flush_timeout_ms`, plus lock wait.
-  Flush can use two timeout periods; close uses one. Close also waits for
-  earlier accepted async ingests; each waits at most 30 seconds for capacity,
-  then fails.
+- Calling flush then close can spend up to 3 x `flush_timeout_ms` in their
+  flush phases. Flush can use two timeout periods; close uses one. Close also
+  waits for the lock, supervisor shutdown and the ack callback drain. The drain
+  has no limit when `has_callback_max_wait_time_ms` is false; otherwise it
+  stops after `callback_max_wait_time_ms`. Close also waits for earlier
+  accepted async ingests; each waits at most 30 seconds for capacity, then
+  fails.
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
