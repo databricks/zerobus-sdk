@@ -3,6 +3,7 @@ package arrowproto
 import (
 	"encoding/binary"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -131,7 +132,20 @@ func TestFlightChunkSearchWithLargeValue(t *testing.T) {
 
 func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 	const rows = 10_500
-	schema, record := binaryBatch(t, memory.DefaultAllocator, rows, 256)
+	schema, original := binaryBatch(t, memory.DefaultAllocator, rows, 256)
+	builder := array.NewStringBuilder(memory.DefaultAllocator)
+	rng, value := rand.New(rand.NewPCG(42, 1)), make([]byte, 256)
+	for range rows {
+		for i := range value {
+			value[i] = byte(32 + rng.IntN(95))
+		}
+		builder.Append(string(value))
+	}
+	column := builder.NewArray()
+	builder.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{original.Column(0), column}, rows)
+	original.Release()
+	column.Release()
 	defer record.Release()
 	for _, test := range []struct {
 		name        string
@@ -150,7 +164,7 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 			if err != nil {
 				t.Fatalf("EncodeRecordBatch: %v", err)
 			}
-			if test.compression == CompressionNone && len(payload.chunkRows) < 2 {
+			if len(payload.chunkRows) < 2 {
 				t.Fatalf("planned chunks = %d, want multiple frames", len(payload.chunkRows))
 			}
 
@@ -187,7 +201,6 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 			}
 			defer reader.Release()
 			row := 0
-			wantValue := strings.Repeat("x", 256)
 			for reader.Next() {
 				batch := reader.RecordBatch()
 				ids, ok := batch.Column(0).(*array.Int32)
@@ -202,6 +215,7 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 					if ids.Value(index) != int32(row) {
 						t.Fatalf("decoded row %d id = %d", row, ids.Value(index))
 					}
+					wantValue := record.Column(1).(*array.String).Value(row)
 					if values.Value(index) != wantValue {
 						t.Fatalf("decoded row %d string length = %d, want %d",
 							row, len(values.Value(index)), len(wantValue))
@@ -235,7 +249,9 @@ func TestFlightSharedViewsAreMeasured(t *testing.T) {
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
 	column.Release()
 	defer record.Release()
-	protocol, err := New(schema, Options{})
+	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer allocator.AssertSize(t, 0)
+	protocol, err := New(schema, Options{Allocator: allocator})
 	if err != nil {
 		t.Fatal(err)
 	}
