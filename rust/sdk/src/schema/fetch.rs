@@ -10,7 +10,7 @@ use reqwest::header::ACCEPT;
 use reqwest::{StatusCode, Url};
 
 use super::UcTableSchema;
-use crate::default_token_factory::FetchedToken;
+use crate::default_token_factory::{no_redirect_client, FetchedToken};
 use crate::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -244,17 +244,13 @@ fn http_client(options: &SchemaFetchOptions) -> ZerobusResult<reqwest::Client> {
             "timeout must be greater than zero".into(),
         ));
     }
-    reqwest::Client::builder()
-        .timeout(options.timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| {
-            fetch_error(
-                format!("failed to build HTTP client: {}", describe(&e)),
-                None,
-                false,
-            )
-        })
+    no_redirect_client(options.timeout).map_err(|e| {
+        fetch_error(
+            format!("failed to build HTTP client: {}", describe(&e)),
+            None,
+            false,
+        )
+    })
 }
 
 fn fetch_error(message: String, status: Option<u16>, retryable: bool) -> ZerobusError {

@@ -1543,8 +1543,9 @@ Require manual intervention:
 - `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
+- `InvalidUCEndpointError` - The workspace URL isn't valid, or its token endpoint redirected the request (the SDK doesn't follow redirects)
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
-- `InvalidStateError` - Ingest attempted after the caller started closing the stream
+- `InvalidStateError` - Ingest attempted after the caller started closing the stream, or the HTTP client for a token request couldn't be built
 - `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions

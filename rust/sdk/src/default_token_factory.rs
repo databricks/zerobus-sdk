@@ -51,7 +51,19 @@ const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounds one token request of a stream's OAuth or federated provider, so a
 /// token endpoint that never answers fails the mint with a retryable error
 /// instead of holding it until the caller's own timeout, if it has one.
-const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const TOKEN_REQUEST_TIMEOUT: Duration = DIRECT_TOKEN_TIMEOUT;
+
+/// Builds an HTTP client for a request that carries credentials: bounded by
+/// `timeout` and not following redirects, so the credentials are never re-sent
+/// to another URL. Building it, unlike `reqwest::Client::new()`, returns an
+/// error when the TLS backend fails to start instead of panicking. Each caller
+/// maps the error to its own variant.
+pub(crate) fn no_redirect_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
 
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
 /// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
@@ -109,8 +121,9 @@ impl DefaultTokenFactory {
     /// # Errors
     ///
     /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
-    /// * `InvalidUCTokenError` - If the token request is rejected, redirected, or
-    ///   returns invalid data
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `InvalidUCEndpointError` - If the token endpoint redirects the request
+    /// * `InvalidStateError` - If the HTTP client for the request can't be built
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -174,6 +187,7 @@ impl DefaultTokenFactory {
     /// timeout. Otherwise:
     ///
     /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `InvalidUCEndpointError` - If the token endpoint redirects the request
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
@@ -568,15 +582,14 @@ impl DefaultTokenFactory {
         basic_auth: Option<(&str, &str)>,
     ) -> ZerobusResult<FetchedToken> {
         let token_endpoint = format!("{}/oidc/v1/token", uc_endpoint);
-        // `Client::new()` panics when the TLS backend fails to start; building
-        // the client turns that into an error.
-        let client = reqwest::Client::builder()
-            .timeout(TOKEN_REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| {
-                ZerobusError::InvalidUCTokenError(format!("Failed to build HTTP client: {}", e))
-            })?;
+        // A client that can't be built is a local fault, not a credential
+        // one, and retrying doesn't fix it.
+        let client = no_redirect_client(TOKEN_REQUEST_TIMEOUT).map_err(|e| {
+            ZerobusError::InvalidStateError(format!(
+                "Failed to build the HTTP client for the token request: {}",
+                e
+            ))
+        })?;
         Self::send_token_request(&client, &token_endpoint, params, basic_auth).await
     }
 
@@ -623,7 +636,7 @@ impl DefaultTokenFactory {
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("no Location header");
-                return Err(ZerobusError::InvalidUCTokenError(format!(
+                return Err(ZerobusError::InvalidUCEndpointError(format!(
                     "Token endpoint redirected ({}) to {}; the SDK doesn't follow redirects, so check the workspace URL",
                     status_code, location
                 )));

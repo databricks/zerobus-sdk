@@ -187,7 +187,7 @@ mod token_minting_and_caching_tests {
             .await
             .expect_err("a redirect must fail the mint");
         assert!(
-            matches!(err, ZerobusError::InvalidUCTokenError(ref msg)
+            matches!(err, ZerobusError::InvalidUCEndpointError(ref msg)
                 if msg.contains("redirected (307)") && msg.contains(&location)),
             "got {err:?}"
         );
@@ -202,22 +202,41 @@ mod token_minting_and_caching_tests {
 
     #[tokio::test(start_paused = true)]
     async fn hung_mint_times_out_as_retryable() {
-        setup_tracing();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        oauth.set_responses(vec![MockTokenResponse::Hang]).await;
-        let provider = oauth_provider(uc_url);
-
-        let started = tokio::time::Instant::now();
-        let err = tokio::time::timeout(Duration::from_secs(60), provider.get_headers())
-            .await
-            .expect("the token request must time out on its own")
-            .expect_err("a hung token endpoint must fail the mint");
-        assert_eq!(started.elapsed().as_secs(), 30, "token request timeout");
-        assert!(
-            matches!(err, ZerobusError::TokenFetchError(ref msg) if msg.contains("timed out")),
-            "got {err:?}"
-        );
-        assert!(err.is_retryable());
+        run_with_paused_time_watchdog_timeout(
+            async {
+                setup_tracing();
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let request_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![MockTokenResponse::Hang.signalling(&request_armed)])
+                    .await;
+                let provider = oauth_provider(uc_url);
+                let mint = provider.get_headers();
+                tokio::pin!(mint);
+                // Start the clock only once the mock holds the request.
+                tokio::select! {
+                    result = &mut mint => panic!("the mint ended before the request arrived: {result:?}"),
+                    () = request_armed.notified() => {}
+                }
+                tokio::time::advance(Duration::from_millis(29_999)).await;
+                assert!(
+                    futures::poll!(&mut mint).is_pending(),
+                    "the token request must wait for its 30 s timeout"
+                );
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let err = mint
+                    .await
+                    .expect_err("a hung token endpoint must fail the mint");
+                assert!(
+                    matches!(err, ZerobusError::TokenFetchError(ref msg) if msg.contains("timed out")),
+                    "got {err:?}"
+                );
+                assert!(err.is_retryable());
+                assert_eq!(oauth.mint_count(), 1);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]

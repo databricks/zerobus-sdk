@@ -428,6 +428,15 @@
 
 ### Bug Fixes
 
+- The OAuth token request no longer follows redirects, so the client secret is never
+  re-sent to another URL. A redirect now fails with a non-retryable `ZerobusException`
+  (`IsRetryable` false) that names the redirect target. Each token request now times
+  out after 30 seconds with a retryable `ZerobusException` (`IsRetryable` true);
+  before, a token endpoint that never answered held stream creation or recovery until
+  its own timeout ([#1210](https://github.com/databricks/zerobus-sdk/issues/1210)).
+  Migration: if the workspace URL redirects, set it to the redirect target that the
+  error names.
+
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async
