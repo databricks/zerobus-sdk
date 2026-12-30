@@ -20,7 +20,7 @@ import (
 const maxDictionaryOffsetsBytes = 1 << 20
 
 var dictionaryOffsetsDecoder = sync.OnceValues(func() (*zstd.Decoder, error) {
-	return zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+	return zstd.NewReader(nil,
 		zstd.WithDecoderMaxMemory(maxDictionaryOffsetsBytes), zstd.WithDecodeAllCapLimit(true))
 })
 
