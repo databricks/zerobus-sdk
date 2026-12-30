@@ -306,7 +306,3 @@ func (s *ArrowStream) IsClosed() bool { return s.core.IsClosed() }
 
 // ID returns the client-generated stream identifier.
 func (s *ArrowStream) ID() string { return s.core.ID() }
-
-// ServerID returns an empty string before the first open and "flight-stream"
-// afterward. Flight does not provide a server-assigned stream identifier.
-func (s *ArrowStream) ServerID() string { return s.core.ServerID() }

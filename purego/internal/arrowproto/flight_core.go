@@ -118,9 +118,6 @@ func (s *FlightCore) IsClosed() bool { return s.core.IsClosed() }
 // ID returns the logical stream identifier.
 func (s *FlightCore) ID() string { return s.core.ID() }
 
-// ServerID returns the current transport identifier.
-func (s *FlightCore) ServerID() string { return s.core.ServerID() }
-
 // WaitForOffset waits until the logical offset is durable.
 func (s *FlightCore) WaitForOffset(ctx context.Context, offset int64) error {
 	return s.core.WaitForOffset(ctx, offset)

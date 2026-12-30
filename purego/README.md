@@ -84,8 +84,7 @@ if err := stream.Flush(); err != nil {
 `Abort` stops without flushing. After terminal failure, close, or abort,
 `GetUnackedIPC` returns standalone IPC batches for replay. It keeps only the
 unacknowledged suffix of a partly acknowledged batch. Repeated calls return
-independent copies. Flight does not assign a server stream ID, so `ServerID`
-returns `flight-stream` after open.
+independent copies.
 
 The default is zstd IPC compression, 1,000 in-flight batches and a 64 MiB
 estimated buffer limit. The estimate includes space for recovery and can reject
