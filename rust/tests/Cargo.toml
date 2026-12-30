@@ -64,6 +64,10 @@ path = "src/log_callback_invalid_state_ffi_tests.rs"
 name = "stream_stats_tests"
 path = "src/stream_stats_tests.rs"
 
+[[test]]
+name = "avro_ffi_tests"
+path = "src/avro_ffi_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true
@@ -95,9 +99,9 @@ time = "=0.3.36"
 tempfile.workspace = true
 tokio-rustls.workspace = true
 
-# A dev-dependency so that only test builds turn on the FFI's `pat-auth` and
-# `eos`; as a normal dependency it would also turn them on in
+# A dev-dependency so that only test builds turn on the FFI's `pat-auth`,
+# `eos`, and `avro`; as a normal dependency it would also turn them on in
 # `cargo build --workspace`.
 [dev-dependencies]
 log.workspace = true
-zerobus-ffi = { path = "../ffi", features = ["pat-auth", "eos"] }
+zerobus-ffi = { path = "../ffi", features = ["pat-auth", "eos", "avro"] }
