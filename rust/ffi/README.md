@@ -1308,15 +1308,14 @@ zerobus_multiplexed_stream_free(mux);
   runs once and may run before the call returns. Keep its `user_data` valid
   until it ends. Do not block the runtime thread in a completion callback. A
   completion callback may call the async mux functions and
-  `zerobus_multiplexed_stream_is_closed`. A callback may free the mux only
-  after the call that started it returns.
-  Because the callback can run first, have the calling thread signal that the
-  call returned, or free the mux on the calling thread instead. Async ingests
-  copy their input before return and have no back-pressure. Limit outstanding
-  calls. Async calls follow the order rules above. Callbacks can run in a
-  different order. Keep a record until its ingest callback succeeds. A failed
-  ingest is not in the unacknowledged snapshot. An ack may precede its ingest
-  callback.
+  `zerobus_multiplexed_stream_is_closed`. A callback may free the mux only after
+  the call that started it returns. Because the callback can run first, have the
+  calling thread signal that the call returned, or free the mux on the calling
+  thread instead. Async ingests copy their input before return and have no
+  back-pressure. Limit outstanding calls. Async calls follow the order rules
+  above. Callbacks can run in a different order. Keep a record until its ingest
+  callback succeeds. A failed ingest is not in the unacknowledged snapshot. An
+  ack may precede its ingest callback.
 - Flush covers earlier async ingests that succeed, even if their callbacks have
   not run, and may also cover later ingests. Both flush variants wait for a
   close in progress, then report on the closed mux; the budget does not cut

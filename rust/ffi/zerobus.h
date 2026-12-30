@@ -1197,22 +1197,23 @@ typedef void (*CLogCallback)(const struct CLogRecord*, void*);
  *
  * Calls on one handle are safe from any thread, except `_free`.
  *
- * Async call order: each async ingest picks the next sub-stream, round robin,
- * when it is called. Async ingests and flushes on one sub-stream take effect in
- * call order. A sub-stream at capacity delays later async calls on that
- * sub-stream only; the 30-second capacity wait of an ingest starts when the
- * earlier async calls on its sub-stream are done. Overlapping calls have no
- * defined order, and callbacks can run in a different order. Blocking ingests,
- * message-ID waits, close and unacknowledged-record recovery are not ordered
- * with async calls. A flush, blocking or async, covers every blocking ingest
- * that returned and every successful async ingest called before it, and may
- * cover later ones. Its place on each sub-stream is fixed when it is called,
- * unless a close is in progress. One `flush_timeout_ms` budget, counted from
- * the flush call, covers its wait for earlier async calls on all sub-streams
- * and its acknowledgment waits. If the budget runs out before the earlier
- * async calls on some sub-stream are done, the flush covers nothing and fails
- * with the retryable timeout, or with the mux's own failure. Once a close is
- * in progress, new async ingests on every sub-stream fail as closing, and other
+ * Async call order: each non-empty async ingest picks the next sub-stream,
+ * round robin, when it is called; an empty async batch takes no sub-stream or
+ * turn. Async ingests and flushes on one sub-stream take effect in call order.
+ * A sub-stream at capacity delays later async calls on that sub-stream only;
+ * the 30-second capacity wait of an ingest starts when the earlier async calls
+ * on its sub-stream are done. Overlapping calls have no defined order, and
+ * callbacks can run in a different order. Blocking ingests, message-ID waits,
+ * close and unacknowledged-record recovery are not ordered with async calls. A
+ * flush, blocking or async, covers every blocking ingest that returned and
+ * every successful async ingest called before it, and may cover later ones.
+ * Its place on each sub-stream is fixed when it is called, unless a close is
+ * in progress. One `flush_timeout_ms` budget, counted from the flush call,
+ * covers its wait for earlier async calls on all sub-streams and its
+ * acknowledgment waits. If the budget runs out before the earlier async calls
+ * on some sub-stream are done, the flush covers nothing and fails with the
+ * retryable timeout, or with the mux's own failure. Once a close is in
+ * progress, new async ingests on every sub-stream fail as closing, and other
  * new calls wait for the close, then report on the closed mux.
  * Call `_free` after close and every other call on the handle return. Do not
  * start a call while `_free` is running. A free racing any other call is not
@@ -3819,13 +3820,13 @@ bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
  *
  * Waits for any in-progress call on the handle and for accepted async ingests
  * and flushes, then closes. Async completion callbacks can run after close
- * returns.
- * On error, recover records with `zerobus_multiplexed_stream_get_unacked_records`.
- * Close is not ordered with async calls. A separate flush followed by close can
- * spend up to 2 x `flush_timeout_ms` in their flush phases: each flush uses one
- * budget, and close uses one for its pre-close flush. Close also waits for the
- * lock, supervisor shutdown and the ack callback drain. The drain has no limit
- * when `has_callback_max_wait_time_ms` is false; otherwise it stops after
+ * returns. On error, recover records with
+ * `zerobus_multiplexed_stream_get_unacked_records`. Close is not ordered with
+ * async calls. A separate flush followed by close can spend up to 2 x
+ * `flush_timeout_ms` in their flush phases: each flush uses one budget, and
+ * close uses one for its pre-close flush. Close also waits for the lock,
+ * supervisor shutdown and the ack callback drain. The drain has no limit when
+ * `has_callback_max_wait_time_ms` is false; otherwise it stops after
  * `callback_max_wait_time_ms`. Close also waits for accepted async ingests.
  * Each capacity wait is at most 30 seconds after the earlier async calls on
  * its sub-stream are done, so several queued ingests on one sub-stream can
@@ -4016,14 +4017,13 @@ bool zerobus_multiplexed_stream_flush_async(struct CZerobusMultiplexedStream *mu
  * completion via `callback` (Beta).
  *
  * Behaves like `zerobus_multiplexed_stream_close`, waiting for in-flight calls
- * and accepted `_async` ingests first. Close is not ordered with async calls. The
- * close starts when its background task runs, so right after this returns
+ * and accepted `_async` ingests first. Close is not ordered with async calls.
+ * The close starts when its background task runs, so right after this returns
  * `zerobus_multiplexed_stream_is_closed` can still be false, and calls made
  * then are accepted and covered by the close. Once the close has started,
  * `_async` ingests report an error by callback. Other calls wait for it and
  * report on the closed mux. The handle must still be released with
- * `zerobus_multiplexed_stream_free`, which may happen before `callback`
- * runs.
+ * `zerobus_multiplexed_stream_free`, which may happen before `callback` runs.
  *
  * See `zerobus_multiplexed_stream_ingest_proto_record_async` for the
  * callback and lifetime rules.
