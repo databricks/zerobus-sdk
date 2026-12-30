@@ -247,7 +247,7 @@ const (
 	ResponseUnknown
 	// ResponseMalformed is a recognized response with invalid fields.
 	ResponseMalformed
-	// ResponseIgnore is a valid response with no progress or rotation.
+	// ResponseIgnore is a response the stream drops: no progress, no rotation, no failure.
 	ResponseIgnore
 )
 

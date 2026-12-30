@@ -13,6 +13,8 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
 type flightFrameReader struct {
@@ -27,6 +29,20 @@ func (r *flightFrameReader) Recv() (*flight.FlightData, error) {
 	frame := proto.Clone(r.frames[r.index]).(*flight.FlightData)
 	r.index++
 	return frame, nil
+}
+
+// readFlightFrames prepends the schema frame and opens a Flight reader over
+// the encoded frames.
+func readFlightFrames(t *testing.T, protocol *Protocol, frames []*flight.FlightData) *flight.Reader {
+	t.Helper()
+	reader, err := flight.NewRecordReader(&flightFrameReader{
+		frames: append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...),
+	})
+	if err != nil {
+		t.Fatalf("NewRecordReader: %v", err)
+	}
+	t.Cleanup(reader.Release)
+	return reader
 }
 
 func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
@@ -51,8 +67,7 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 		return 1_024, nil
 	}, &chunkSearch{})
 	if err != nil || rows != 1_000_000 || calls > 3 {
-		t.Fatalf("compressed batch: rows=%d probes=%d error=%v, want all rows in <=3 probes",
-			rows, calls, err)
+		t.Fatalf("compressed batch: rows=%d probes=%d error=%v, want <=3 probes", rows, calls, err)
 	}
 
 	rows, err = searchChunkRows(1, 1, func(int64) (int, error) {
@@ -197,12 +212,7 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 				}
 			}
 
-			readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
-			reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
-			if err != nil {
-				t.Fatalf("NewRecordReader: %v", err)
-			}
-			defer reader.Release()
+			reader := readFlightFrames(t, protocol, frames)
 			row := 0
 			for reader.Next() {
 				batch := reader.RecordBatch()
@@ -215,13 +225,10 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 					t.Fatalf("second Flight column = %T, want *array.String", batch.Column(1))
 				}
 				for index := 0; int64(index) < batch.NumRows(); index++ {
-					if ids.Value(index) != int32(row) {
-						t.Fatalf("decoded row %d id = %d", row, ids.Value(index))
-					}
 					wantValue := record.Column(1).(*array.String).Value(row)
-					if values.Value(index) != wantValue {
-						t.Fatalf("decoded row %d string length = %d, want %d",
-							row, len(values.Value(index)), len(wantValue))
+					if ids.Value(index) != int32(row) || values.Value(index) != wantValue {
+						t.Fatalf("decoded row %d = (%d, len %d), want (%d, len %d)", row,
+							ids.Value(index), len(values.Value(index)), int32(row), len(wantValue))
 					}
 					row++
 				}
@@ -236,19 +243,10 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 	}
 }
 
-func TestFlightSharedViewsAreMeasured(t *testing.T) {
+func TestFlightSharedViewBufferSentOnce(t *testing.T) {
 	const rows, valueBytes = 64, 512 * 1024
 	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.BinaryView}}, nil)
-	views, value := make([]byte, rows*16), make([]byte, valueBytes)
-	for row := range rows {
-		binary.LittleEndian.PutUint32(views[row*16:], valueBytes)
-	}
-	headers, data := memory.NewBufferBytes(views), memory.NewBufferBytes(value)
-	input := array.NewData(arrow.BinaryTypes.BinaryView, rows, []*memory.Buffer{nil, headers, data}, nil, 0, 0)
-	headers.Release()
-	data.Release()
-	column := array.NewBinaryViewData(input)
-	input.Release()
+	column := sharedViewColumn(rows, valueBytes)
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
 	column.Release()
 	defer record.Release()
@@ -262,22 +260,73 @@ func TestFlightSharedViewsAreMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every row references the same out-of-line buffer, so copying a chunk would
+	// duplicate it. Keeping the shared slice sends the buffer once, so the rows
+	// fit in a single frame.
 	frames, _, err := protocol.EncodeFlightData(payload, 0)
-	if err != nil || len(frames) < 2 {
-		t.Fatalf("frames=%d error=%v, want multiple frames", len(frames), err)
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("frames=%d error=%v, want one frame sharing the buffer", len(frames), err)
 	}
-	for _, frame := range frames {
-		if size := proto.Size(frame); size > TargetFlightDataBytes {
-			t.Fatalf("frame size=%d exceeds target", size)
-		}
+	if size := proto.Size(frames[0]); size > TargetFlightDataBytes {
+		t.Fatalf("frame size=%d exceeds target", size)
 	}
 }
 
+// sharedViewColumn returns rows that all reference one out-of-line value.
+func sharedViewColumn(rows, valueBytes int) *array.BinaryView {
+	views, value := make([]byte, rows*16), make([]byte, valueBytes)
+	for row := range rows {
+		binary.LittleEndian.PutUint32(views[row*16:], uint32(valueBytes))
+	}
+	headers, data := memory.NewBufferBytes(views), memory.NewBufferBytes(value)
+	input := array.NewData(arrow.BinaryTypes.BinaryView, rows, []*memory.Buffer{nil, headers, data}, nil, 0, 0)
+	headers.Release()
+	data.Release()
+	column := array.NewBinaryViewData(input)
+	input.Release()
+	return column
+}
+
+type countingAllocator struct {
+	memory.Allocator
+	calls int
+}
+
+func (a *countingAllocator) Allocate(n int) []byte { a.calls++; return a.Allocator.Allocate(n) }
+func (a *countingAllocator) Reallocate(n int, b []byte) []byte {
+	a.calls++
+	return a.Allocator.Reallocate(n, b)
+}
+
+func TestFlightSliceKeepsSharedViewBuffer(t *testing.T) {
+	parent := sharedViewColumn(64, 512*1024)
+	defer parent.Release()
+	slice := array.NewSlice(parent, 0, 32).(*array.BinaryView)
+	defer slice.Release()
+	allocator := &countingAllocator{Allocator: memory.DefaultAllocator}
+	protocol := &Protocol{allocator: allocator}
+	if rebuilt := protocol.compactView(slice); rebuilt != nil {
+		rebuilt.Release()
+		t.Fatal("slice of a shared view buffer was rebuilt, want the shared slice kept")
+	}
+	if allocator.calls != 0 {
+		t.Fatalf("shared slice made %d allocator calls, want none", allocator.calls)
+	}
+}
+
+func TestFlightViewCompactionChargesBufferFraming(t *testing.T) {
+	_, record := variadicBinaryViewBatch(20_000, 13)
+	defer record.Release()
+	protocol := &Protocol{allocator: memory.DefaultAllocator}
+	rebuilt := protocol.compactView(record.Column(0))
+	if rebuilt == nil {
+		t.Fatal("many small buffers were kept instead of compacted")
+	}
+	rebuilt.Release()
+}
+
 func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
-	const (
-		rows       = 8
-		valueBytes = 512 * 1024
-	)
+	const rows, valueBytes = 8, 512 * 1024
 	schema := arrow.NewSchema([]arrow.Field{{
 		Name: "value", Type: arrow.BinaryTypes.StringView, Nullable: false,
 	}}, nil)
@@ -312,12 +361,7 @@ func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
 			t.Fatalf("frame %d size = %d, exceeds split target", index, size)
 		}
 	}
-	readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
-	reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
-	if err != nil {
-		t.Fatalf("NewRecordReader: %v", err)
-	}
-	defer reader.Release()
+	reader := readFlightFrames(t, protocol, frames)
 	decodedRows := 0
 	for reader.Next() {
 		values, ok := reader.RecordBatch().Column(0).(*array.StringView)
@@ -326,8 +370,7 @@ func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
 		}
 		for row := 0; row < values.Len(); row++ {
 			if values.Value(row) != value {
-				t.Fatalf("decoded view row %d has length %d, want %d",
-					decodedRows, len(values.Value(row)), valueBytes)
+				t.Fatalf("decoded view row %d has length %d, want %d", decodedRows, len(values.Value(row)), valueBytes)
 			}
 			decodedRows++
 		}
@@ -427,6 +470,9 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	if offset != rows || !unaligned {
 		t.Fatalf("decoded %d rows, non-byte-aligned boundary = %t", offset, unaligned)
 	}
+	if stream.IsRetryable(err) {
+		t.Fatalf("New error %v is retryable", err)
+	}
 }
 
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
@@ -452,15 +498,9 @@ func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 		t.Fatalf("oversized row frame = %d, bound = %d", size, payload.maxWireBytes)
 	}
 	if size := proto.Size(frames[0]); size <= TargetFlightDataBytes {
-		t.Fatalf("frame size = %d, want one oversized row above target %d",
-			size, TargetFlightDataBytes)
+		t.Fatalf("frame size = %d, want one oversized row above target %d", size, TargetFlightDataBytes)
 	}
-	readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
-	reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
-	if err != nil {
-		t.Fatalf("NewRecordReader: %v", err)
-	}
-	defer reader.Release()
+	reader := readFlightFrames(t, protocol, frames)
 	if !reader.Next() {
 		t.Fatalf("read oversized Flight row: %v", reader.Err())
 	}
@@ -474,10 +514,7 @@ func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 }
 
 func TestFlightOversizedSchemaIsAllowedAboveSplitTarget(t *testing.T) {
-	metadata := arrow.NewMetadata(
-		[]string{"padding"},
-		[]string{strings.Repeat("m", 3*1024*1024)},
-	)
+	metadata := arrow.NewMetadata([]string{"padding"}, []string{strings.Repeat("m", 3*1024*1024)})
 	schema := arrow.NewSchema([]arrow.Field{{
 		Name: "id", Type: arrow.PrimitiveTypes.Int32, Nullable: false,
 	}}, &metadata)
@@ -487,8 +524,7 @@ func TestFlightOversizedSchemaIsAllowedAboveSplitTarget(t *testing.T) {
 	}
 	frame := protocol.SchemaFlightData()
 	if size := proto.Size(frame); size <= TargetFlightDataBytes {
-		t.Fatalf("schema frame size = %d, want above split target %d",
-			size, TargetFlightDataBytes)
+		t.Fatalf("schema frame size = %d, want above split target %d", size, TargetFlightDataBytes)
 	}
 }
 
@@ -509,12 +545,7 @@ func TestFlightSliceAndEncodeIPCPayloadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeFlightData for EncodeIPC payload: %v", err)
 	}
-	readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
-	reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames})
-	if err != nil {
-		t.Fatalf("NewRecordReader for EncodeIPC payload: %v", err)
-	}
-	defer reader.Release()
+	reader := readFlightFrames(t, protocol, frames)
 	decodedRows := 0
 	for reader.Next() {
 		batch := reader.RecordBatch()
@@ -548,12 +579,7 @@ func TestFlightSliceAndEncodeIPCPayloadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeFlightData for sliced suffix: %v", err)
 	}
-	suffixReaderFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, suffixFrames...)
-	suffixReader, err := flight.NewRecordReader(&flightFrameReader{frames: suffixReaderFrames})
-	if err != nil {
-		t.Fatalf("NewRecordReader for sliced suffix: %v", err)
-	}
-	defer suffixReader.Release()
+	suffixReader := readFlightFrames(t, protocol, suffixFrames)
 	if !suffixReader.Next() {
 		t.Fatalf("read sliced suffix: %v", suffixReader.Err())
 	}
@@ -564,11 +590,8 @@ func TestFlightSliceAndEncodeIPCPayloadRoundTrip(t *testing.T) {
 }
 
 func TestFlightFrameErrorsArePinned(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	_, _, err = protocol.EncodeFlightData(nil, 0)
+	protocol := testProtocol(t)
+	_, _, err := protocol.EncodeFlightData(nil, 0)
 	if err == nil || err.Error() != "arrow protocol: payload is nil" {
 		t.Fatalf("nil payload error = %v", err)
 	}
@@ -586,10 +609,7 @@ func TestFlightFrameErrorsArePinned(t *testing.T) {
 }
 
 func TestFlightChunkPlannerRejectsEmptyPayload(t *testing.T) {
-	protocol, err := New(idSchema(nil), Options{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	protocol := testProtocol(t)
 	empty := idBatch(t, memory.DefaultAllocator, protocol.schema, nil)
 	defer empty.Release()
 	if _, _, err := protocol.planChunks(empty, 0); err == nil ||

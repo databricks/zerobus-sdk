@@ -255,8 +255,8 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	inputBytes, err := addInt64Saturating(int64(len(data)), expansion.extraBytes)
-	if err != nil {
+	inputBytes := int64(len(data))
+	if err := addDeclaredBufferBytes(&inputBytes, expansion.extraBytes); err != nil {
 		return 0, invalidIPC(err)
 	}
 	if p.dictionaryColumns > 0 {
@@ -269,8 +269,7 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 		}
 	}
 	if p.compression != CompressionNone {
-		inputBytes, err = addInt64Saturating(inputBytes, expansion.bufferEntries*compressedBufferEntryBytes)
-		if err != nil {
+		if err := addDeclaredBufferBytes(&inputBytes, expansion.bufferEntries*compressedBufferEntryBytes); err != nil {
 			return 0, invalidIPC(err)
 		}
 	}
@@ -432,6 +431,27 @@ func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
 	}
 	if batch.NumRows() <= 0 {
 		return fmt.Errorf("arrow protocol: RecordBatch must contain at least one row")
+	}
+	return checkColumnRows(batch)
+}
+
+// checkColumnRows rejects a column whose length differs from the batch row
+// count, or a null in a non-nullable top-level field. NewRecordBatch only
+// rejects a column shorter than the batch.
+func checkColumnRows(batch arrow.RecordBatch) error {
+	for index, column := range batch.Columns() {
+		if int64(column.Len()) != batch.NumRows() {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d has %d rows, RecordBatch has %d",
+				index, column.Len(), batch.NumRows(),
+			))
+		}
+		if field := batch.Schema().Field(index); !field.Nullable && column.NullN() > 0 {
+			return invalidIPC(fmt.Errorf(
+				"arrow protocol: column %d (%q) is non-nullable but has %d nulls",
+				index, field.Name, column.NullN(),
+			))
+		}
 	}
 	return nil
 }
@@ -656,7 +676,11 @@ func childWindow(
 	child arrow.ArrayData,
 ) rowWindow {
 	base := int64(child.Offset())
-	switch dataType := parent.DataType().(type) {
+	parentType := parent.DataType()
+	for parentType.ID() == arrow.EXTENSION {
+		parentType = parentType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := parentType.(type) {
 	case *arrow.StructType:
 		return rowWindow{offset: base + window.offset, length: window.length}
 	case *arrow.ListType, *arrow.MapType:
@@ -695,7 +719,11 @@ func ownedBufferSize(
 	if len(buffers) > 0 && buffers[0] != nil {
 		validityBytes = bitmapBytes(rows)
 	}
-	switch dataType := data.DataType().(type) {
+	dataType := data.DataType()
+	for dataType.ID() == arrow.EXTENSION {
+		dataType = dataType.(arrow.ExtensionType).StorageType()
+	}
+	switch dataType := dataType.(type) {
 	case *arrow.StringType, *arrow.BinaryType:
 		if valueBytes, ok := variableWidthValueBytes(data, window, false); ok {
 			return validityBytes + (rows+1)*4 + valueBytes
@@ -950,6 +978,9 @@ func (p *Protocol) decodeIPCWithValidation(
 	result = batch
 	if batch.NumRows() <= 0 {
 		return result, fmt.Errorf("arrow protocol: IPC RecordBatch must contain at least one row")
+	}
+	if err := checkColumnRows(batch); err != nil {
+		return result, err
 	}
 	if validateRecord {
 		if err := array.ValidateRecordFull(batch); err != nil {

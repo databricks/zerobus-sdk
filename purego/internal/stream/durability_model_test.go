@@ -741,6 +741,10 @@ func TestHookAckModelClassifyTranslatesStatuses(t *testing.T) {
 			wantFailure: malformedResponse,
 		},
 		{
+			name: "ignored",
+			in:   ResponseClassification{Status: ResponseIgnore},
+		},
+		{
 			name:       "ack only",
 			in:         ResponseClassification{Status: ResponseOK, HasAck: true, LegacyOffset: 7},
 			wantAck:    true,
