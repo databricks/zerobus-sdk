@@ -143,7 +143,11 @@ class ZerobusStream:
         return self._inner.ingest_record_nowait(payload)
 
     async def ingest_records_offset(self, payloads):
-        """Submit batch of records and return final offset."""
+        """Submit batch of records and return final offset.
+
+        ``payloads`` may be any iterable. A batch over the payload limit raises
+        ``NonRetriableException``, and nothing is queued.
+        """
         payloads = self._encode_payloads(payloads)
         return await self._inner.ingest_records_offset(payloads)
 
@@ -354,7 +358,11 @@ class PersistentStream:
         return await self._inner.ingest_record_offset(payload)
 
     async def ingest_records_offset(self, payloads) -> Optional[int]:
-        """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+        ``payloads`` may be any iterable. A batch over ``max_ingest_payload_bytes``
+        raises ``NonRetriableException``, and nothing is queued.
+        """
         return await self._inner.ingest_records_offset(payloads)
 
     async def wait_for_offset(self, offset: int) -> None:

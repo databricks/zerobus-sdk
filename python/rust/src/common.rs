@@ -672,8 +672,8 @@ fn is_single_record(payloads: &Bound<'_, PyAny>) -> PyResult<bool> {
 pub(crate) const STREAM_MAX_INGEST_PAYLOAD_BYTES: usize = defaults::MAX_INGEST_PAYLOAD_BYTES;
 
 /// How a batch counts against `max_ingest_payload_bytes`. It counts the same bytes
-/// and gives the same error as the Rust core, which checks only after the whole
-/// input is converted.
+/// and gives the same error as the Rust core. The core checks the same limit, but
+/// only after this wrapper has built the whole `Vec`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PayloadLimit {
     /// A stream batch: the encoded records added up.

@@ -567,8 +567,12 @@ class sync:
             """Queue a record and return its offset. Does not wait for the acknowledgment."""
             ...
 
-        def ingest_records_offset(self, payloads: Any) -> Optional[int]:
-            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        def ingest_records_offset(self, payloads: Iterable[Any]) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+            Raises:
+                NonRetriableException: If the batch is over ``max_ingest_payload_bytes``.
+            """
             ...
 
         def wait_for_offset(self, offset: int) -> None:
@@ -962,8 +966,12 @@ class aio:
             """Queue a record and return its offset. Does not wait for the acknowledgment."""
             ...
 
-        async def ingest_records_offset(self, payloads: Any) -> Optional[int]:
-            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+        async def ingest_records_offset(self, payloads: Iterable[Any]) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch.
+
+            Raises:
+                NonRetriableException: If the batch is over ``max_ingest_payload_bytes``.
+            """
             ...
 
         async def wait_for_offset(self, offset: int) -> None:

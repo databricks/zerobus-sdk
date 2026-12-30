@@ -104,7 +104,11 @@ class ZerobusStream:
         return self._inner.ingest_record_nowait(payload)
 
     def ingest_records_offset(self, payloads):
-        """Submit batch of records and return final offset."""
+        """Submit batch of records and return final offset.
+
+        ``payloads`` may be any iterable. A batch over the payload limit raises
+        ``NonRetriableException``, and nothing is queued.
+        """
         payloads = self._encode_payloads(payloads)
         return self._inner.ingest_records_offset(payloads)
 
