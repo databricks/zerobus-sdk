@@ -32,6 +32,10 @@ if err != nil {
 defer stream.Close()
 ```
 
+`New` validates the Zerobus endpoint and any non-empty workspace URL before it
+returns. Invalid values produce a non-retryable configuration error. The SDK
+accepts HTTPS URLs, bare hosts, `host:port` values, and `dns:///` targets.
+
 ## Ingesting data
 
 Ingestion is asynchronous. `IngestRecordOffset` queues records and returns quickly.
@@ -72,6 +76,19 @@ connection, an open attempt that times out after its stream RPC started on a
 connection that was up at that moment makes the stream dial a new one.
 Unacknowledged records are resent in order either way, so ordering within the
 stream is unchanged.
+
+## Proxies and keepalive
+
+The SDK uses proxy environment variables for gRPC and SDK-managed HTTP requests.
+It checks `grpc_proxy`, `GRPC_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy`,
+then `HTTP_PROXY`. It checks bypass variables in this order:
+`no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A `*` bypasses
+all hosts. Other entries match a host or its subdomains. See the
+[top-level proxy guide](../README.md#http-proxy-support).
+
+On an open stream, the SDK sends an HTTP/2 keepalive ping after 30 seconds
+without received traffic. It waits 10 seconds for a reply before it closes the
+connection. An HTTP client passed to `WithHTTPClient` keeps its proxy settings.
 
 ## Producer id
 

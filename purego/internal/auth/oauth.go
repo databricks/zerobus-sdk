@@ -675,6 +675,17 @@ func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (strin
 	return ucEndpoint, nil
 }
 
+// ValidateWorkspaceEndpoint checks the workspace URL used for OAuth.
+func ValidateWorkspaceEndpoint(endpoint string) error {
+	return validateEndpoint(strings.TrimRight(strings.TrimSpace(endpoint), "/"))
+}
+
+// ValidateZerobusEndpoint checks that the host can supply an OAuth audience.
+func ValidateZerobusEndpoint(endpoint string) error {
+	_, err := deriveWorkspaceIDFromEndpoint(endpoint)
+	return err
+}
+
 // validateEndpoint requires an https UC endpoint so client credentials never
 // go over plaintext; plain http is allowed only for loopback hosts (local dev).
 func validateEndpoint(endpoint string) error {
