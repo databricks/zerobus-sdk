@@ -22,6 +22,10 @@ type FlightCore struct {
 // bounds IPC message bodies decoded by the encoder and overrides
 // options.MaxBufferedPayloadBytes.
 func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
+	return newFlightCore(ctx, conn, nil, params, cfg, schema, options, callback)
+}
+
+func newFlightCore(ctx context.Context, conn *transport.Conn, open *flightOpener, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
 	}
@@ -47,10 +51,14 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 		MaxWireSize:  func(p *Payload) int { return p.maxWireBytes },
 		RetainedSize: func(int, int) int64 { return 0 },
 	}
+	openWire := func(ctx context.Context, params stream.StreamParams) (stream.WireStream[*Payload, *flight.PutResult], error) {
+		if open != nil {
+			return open.open(ctx, params, protocol)
+		}
+		return OpenFlightWire(ctx, conn, params, protocol)
+	}
 	core, err := stream.NewCoreStreamWithHooks(ctx, params, cfg,
-		func(ctx context.Context, params stream.StreamParams) (stream.WireStream[*Payload, *flight.PutResult], error) {
-			return OpenFlightWire(ctx, conn, params, protocol)
-		}, hooks, protocol.AckModelHooks(), callback)
+		openWire, hooks, protocol.AckModelHooks(), callback)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +70,7 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBatch) (int64, error) {
 	estimate, err := s.protocol.EstimateRecordBatchRetainedSize(batch)
 	if err != nil {
-		return -1, err
+		return -1, invalidIPC(err)
 	}
 	return s.enqueue(ctx, estimate, func() (*Payload, error) {
 		return s.protocol.EncodeRecordBatch(batch)
@@ -97,6 +105,15 @@ func (s *FlightCore) enqueue(
 
 // WaitReady waits for the first connection.
 func (s *FlightCore) WaitReady(ctx context.Context) error { return s.core.WaitReady(ctx) }
+
+// IsClosed reports whether the stream has terminated.
+func (s *FlightCore) IsClosed() bool { return s.core.IsClosed() }
+
+// ID returns the logical stream identifier.
+func (s *FlightCore) ID() string { return s.core.ID() }
+
+// ServerID returns the current transport identifier.
+func (s *FlightCore) ServerID() string { return s.core.ServerID() }
 
 // WaitForOffset waits until the logical offset is durable.
 func (s *FlightCore) WaitForOffset(ctx context.Context, offset int64) error {

@@ -26,6 +26,10 @@ const payloadOverheadBytes = int64(64)
 // occupancy — a smaller MaxBufferedPayloadBytes rejects every batch.
 const admissionSlopBytes = int64(64 * 1024)
 
+// MinimumBufferedPayloadBytes is the minimum admission charge before schema
+// and batch data. Smaller limits cannot accept any batch.
+const MinimumBufferedPayloadBytes = admissionSlopBytes + payloadOverheadBytes
+
 // metadataEntryOverheadBytes covers the flatbuffer vector, table, and offset
 // overhead one custom metadata entry costs beyond its UTF-8 contents.
 const metadataEntryOverheadBytes = int64(32)
