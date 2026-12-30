@@ -29,9 +29,13 @@ internal sealed class StreamLifetime
     // Close an already-closed Arrow or multiplexed stream to report a stored
     // background failure.
     private readonly bool _closeAlreadyClosed;
+    // Ordinary and Arrow streams report a close failure to every caller that joins a running
+    // close; a multiplexed stream reports it once.
+    private readonly bool _reportEachJoinedClose;
 
     internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
-        Action<IntPtr> close, Func<IntPtr, Task> closeAsync, Action<IntPtr> free, bool closeAlreadyClosed)
+        Action<IntPtr> close, Func<IntPtr, Task> closeAsync, Action<IntPtr> free, bool closeAlreadyClosed,
+        bool reportEachJoinedClose = true)
     {
         _owner = owner;
         _ptr = ptr;
@@ -40,6 +44,7 @@ internal sealed class StreamLifetime
         _closeAsync = closeAsync;
         _free = free;
         _closeAlreadyClosed = closeAlreadyClosed;
+        _reportEachJoinedClose = reportEachJoinedClose;
     }
 
     // Only before the owner is published. Used when allocation must precede native creation.
@@ -147,7 +152,7 @@ internal sealed class StreamLifetime
             var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             current!.Handoffs.RemoveAll(static task => task.IsCompleted);
             current.Handoffs.Add(handoff.Task);
-            var reportEach = _owner is not ZerobusMultiplexedStream && !current.Done.IsCompleted;
+            var reportEach = _reportEachJoinedClose && !current.Done.IsCompleted;
             return (current, winner, retry, previousAdmitted, handoff, reportEach);
         }
     }
@@ -168,12 +173,22 @@ internal sealed class StreamLifetime
         return wait;
     }
 
+    // A retry after an admitted close that already closed the stream completes at once,
+    // with that close's result. Returns true when the retry completed.
+    private bool CompleteRetryIfClosed(CloseAttempt attempt, IntPtr ptr, bool retry, bool previousAdmitted)
+    {
+        if (!retry || !previousAdmitted || !_isClosed(ptr)) return false;
+        attempt.Admitted = true;
+        attempt.Completion.TrySetResult();
+        return true;
+    }
+
     private async Task RunMuxCloseAsync(CloseAttempt attempt, bool retry, bool previousAdmitted, Func<Action, Task> startClose)
     {
         try
         {
             // Disposal waits for Done, so the pointer stays live through this probe.
-            if (retry && _isClosed(_ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
+            if (CompleteRetryIfClosed(attempt, _ptr, retry, previousAdmitted)) return;
             await startClose(() => attempt.Admitted = true).ConfigureAwait(false);
             attempt.Completion.TrySetResult();
         }
@@ -182,12 +197,16 @@ internal sealed class StreamLifetime
 
     private async Task ObserveCloseAsync(CloseAttempt attempt, TaskCompletionSource handoff, CancellationToken token, bool reportEach)
     {
+        // Read before the first await, on the caller's thread. A close started from an SDK
+        // callback sees its failure but leaves it unclaimed, so a later main-path close
+        // still reports it.
+        var claim = !MultiplexedCallbackScope.InCallback;
         try
         {
             try { await WithCancellation(attempt.Done, token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { /* Claim the failure under the close lock. */ }
-            var error = ClaimCloseError(attempt);
+            var error = ClaimCloseError(attempt, claim);
             // A failure before admission (the native close never ran) goes to every caller
             // and stays unclaimed, so Dispose still closes the stream.
             if ((reportEach || !attempt.Admitted) && attempt.Done.IsFaulted)
@@ -197,12 +216,12 @@ internal sealed class StreamLifetime
         finally { handoff.TrySetResult(); }
     }
 
-    private Exception? ClaimCloseError(CloseAttempt attempt)
+    private Exception? ClaimCloseError(CloseAttempt attempt, bool claim = true)
     {
         lock (_closeLock)
         {
             if (!attempt.Admitted || !attempt.Done.IsFaulted || attempt.Reported) return null;
-            attempt.Reported = true;
+            if (claim) attempt.Reported = true;
             return attempt.Done.Exception!.InnerException!;
         }
     }
@@ -310,14 +329,22 @@ internal sealed class StreamLifetime
         catch (ZerobusException ex) when (!synchronous) { return Task.FromException(ex); }
         finally { _lifetimeLock.ExitWriteLock(); }
 
-        var wait = ObserveCloseAsync(election.Attempt, election.Handoff, cancellationToken, election.ReportEach);
-        if (election.Winner)
+        // A sync winner closes on this thread, before its observer exists, so the caller
+        // waits on the attempt without a thread-pool hop. The handoff is still registered.
+        if (synchronous && election.Winner)
         {
 #if DEBUG
             ClosePublishedForTest?.Invoke();
 #endif
-            if (synchronous) RunClose(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
-            else _ = RunCloseAsync(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
+            RunClose(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
+        }
+        var wait = ObserveCloseAsync(election.Attempt, election.Handoff, cancellationToken, election.ReportEach);
+        if (election.Winner && !synchronous)
+        {
+#if DEBUG
+            ClosePublishedForTest?.Invoke();
+#endif
+            _ = RunCloseAsync(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
         }
         return wait;
     }
@@ -326,7 +353,7 @@ internal sealed class StreamLifetime
     {
         try
         {
-            if (retry && _isClosed(ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
+            if (CompleteRetryIfClosed(attempt, ptr, retry, previousAdmitted)) return;
             _asyncOperationsDrained.Wait();
             BeginAsyncOperation();
             try
@@ -348,7 +375,7 @@ internal sealed class StreamLifetime
     {
         try
         {
-            if (retry && _isClosed(ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
+            if (CompleteRetryIfClosed(attempt, ptr, retry, previousAdmitted)) return;
             await WaitForDrainAsync().ConfigureAwait(false);
             BeginAsyncOperation();
             try
@@ -618,14 +645,21 @@ internal sealed class StreamLifetime
     private bool BeginDispose(out CloseAttempt? attempt, out Task[] handoffs)
     {
         RemoveMetrics();
-        lock (_closeLock)
+        // The write lock is the barrier: calls that hold the read lock finish before the
+        // dispose starts. The async dispose takes this lock on a pool thread (see the mux wrapper).
+        _lifetimeLock.EnterWriteLock();
+        try
         {
-            attempt = _attempt;
-            handoffs = attempt?.Handoffs.ToArray() ?? [];
-            if (_disposed != 0) return false;
-            Volatile.Write(ref _disposed, 1);
-            return true;
+            lock (_closeLock)
+            {
+                attempt = _attempt;
+                handoffs = attempt?.Handoffs.ToArray() ?? [];
+                if (_disposed != 0) return false;
+                Volatile.Write(ref _disposed, 1);
+                return true;
+            }
         }
+        finally { _lifetimeLock.ExitWriteLock(); }
     }
 
     private async Task<Exception?> UnobservedCloseErrorAsync(CloseAttempt? attempt, Task[] handoffs)

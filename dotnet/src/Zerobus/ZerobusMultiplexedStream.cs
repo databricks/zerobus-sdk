@@ -25,7 +25,7 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
     {
         _lifetime = new StreamLifetime(this, IntPtr.Zero, NativeInterop.MultiplexedIsClosed,
             NativeInterop.MultiplexedClose, ptr => NativeInterop.MultiplexedCloseAsync(ptr),
-            NativeInterop.MultiplexedFree, closeAlreadyClosed: true);
+            NativeInterop.MultiplexedFree, closeAlreadyClosed: true, reportEachJoinedClose: false);
     }
 
     internal void Initialize(IntPtr ptr) => _lifetime.Initialize(ptr);
@@ -317,6 +317,7 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
     private async Task DisposeAsyncCore(Task drained)
     {
         var rejected = false;
+        Exception? closeError = null;
         try
         {
             await drained.ConfigureAwait(false);
@@ -332,12 +333,14 @@ internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            TraceDisposeError("DisposeAsync", ex);
+            closeError = ex;
         }
         finally
         {
             if (!rejected) EndDispose();
         }
+        // After EndDispose, so a listener that disposes this stream here returns at once.
+        if (closeError is not null) TraceDisposeError("DisposeAsync", closeError);
     }
 
     private void EndDispose()
