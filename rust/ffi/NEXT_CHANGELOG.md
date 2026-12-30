@@ -169,8 +169,10 @@
   uses the sized stream options, including create retries, payload limit, and
   in-flight request cap; it rejects the persistent-only offset seed.
   `zerobus_sdk_create_multiplexed_stream_async` creates the mux on a runtime
-  task and reports the handle through a completion callback; like the other
-  async functions, it rejects a NULL callback.
+  task and reports the handle through a completion callback. Async ingest,
+  wait, flush, close, and unacknowledged-record recovery report completion by
+  callback. Flush and close cover earlier accepted async ingests. Async calls
+  reject a NULL callback.
 
 - Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
   feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
@@ -458,7 +460,16 @@
   `zerobus_multiplexed_stream_flush`,
   `zerobus_multiplexed_stream_get_unacked_records`,
   `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed`,
-  and `zerobus_multiplexed_stream_free` (Beta). The header change is additive.
+  `zerobus_multiplexed_stream_free`,
+  `zerobus_multiplexed_stream_ingest_proto_record_async`,
+  `zerobus_multiplexed_stream_ingest_json_record_async`,
+  `zerobus_multiplexed_stream_ingest_proto_records_async`,
+  `zerobus_multiplexed_stream_ingest_json_records_async`,
+  `zerobus_multiplexed_stream_wait_for_message_id_async`,
+  `zerobus_multiplexed_stream_flush_async`,
+  `zerobus_multiplexed_stream_close_async`,
+  `zerobus_multiplexed_stream_get_unacked_records_async`, and
+  `MessageIdAsyncCallback` (Beta). The header change is additive.
 - Added `zerobus_proto_schema_fetch_async`, `ProtoSchemaFetchAsyncCallback`,
   `CSchemaFetchOptions`, and `ZEROBUS_STRUCT_SCHEMA_FETCH_OPTIONS` (13) for
   `zerobus_ffi_struct_size`. The function fetches a Unity Catalog table schema

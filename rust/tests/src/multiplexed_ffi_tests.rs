@@ -1434,6 +1434,7 @@ struct Completion {
     retryable: bool,
     code: i32,
     message: String,
+    payloads: Vec<Vec<u8>>,
 }
 
 /// `callback_user_data` of an async create: records every completion.
@@ -1507,6 +1508,7 @@ extern "C" fn sink_create(mux: Mux, result: *const CResult, user_data: *mut c_vo
         retryable: result.is_retryable,
         code: result.error_code,
         message,
+        payloads: Vec::new(),
     });
 }
 
@@ -1771,4 +1773,581 @@ fn async_create_opens_mux_after_sdk_free() {
     ack_log.assert_freed_once();
     provider.assert_freed_once("async create and free");
     zerobus_sdk_free(sdk);
+}
+
+// Async call completions reuse the create sink; `mux` holds an ID or value.
+extern "C" fn sink_offset(id: i64, result: *const CResult, data: *mut c_void) {
+    sink_create(id as usize as Mux, result, data);
+}
+
+extern "C" fn sink_bool(value: bool, result: *const CResult, data: *mut c_void) {
+    sink_create(value as usize as Mux, result, data);
+}
+
+extern "C" fn sink_records(
+    records: zerobus_ffi::CRecordArray,
+    result: *const CResult,
+    data: *mut c_void,
+) {
+    let payloads = (0..records.len)
+        .map(|i| {
+            let record = unsafe { &*records.records.add(i) };
+            unsafe { std::slice::from_raw_parts(record.data, record.data_len) }.to_vec()
+        })
+        .collect();
+    let len = records.len;
+    zerobus_free_record_array(records);
+    let result = unsafe { &*result };
+    let message = if result.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let sink = unsafe { &*(data as *const AsyncSink) };
+    sink.completions.lock().unwrap().push(Completion {
+        mux: len,
+        success: result.success,
+        retryable: result.is_retryable,
+        code: result.error_code,
+        message,
+        payloads,
+    });
+}
+
+#[test]
+fn async_mux_ingests_wait_and_flush_cross_abi() {
+    use zerobus_ffi::*;
+    let (runtime, server, url) = start_server();
+    runtime.block_on(server.inject_responses("ffi.mux.async.proto", vec![ack(0), ack(1), ack(2)]));
+    let sdk = create_sdk(&url);
+    let descriptor = utils::create_test_descriptor_proto()
+        .unwrap()
+        .encode_to_vec();
+    let mux = create_mux_with(
+        sdk,
+        "ffi.mux.async.proto",
+        Some(&descriptor),
+        1,
+        ptr::null(),
+        MuxAck::none(),
+    );
+    let bytes = [b"a".as_slice(), b"b".as_slice()];
+    let ptrs = [bytes[0].as_ptr(), bytes[1].as_ptr()];
+    let lens = [bytes[0].len(), bytes[1].len()];
+    let a = AsyncSink::leaked();
+    let b = AsyncSink::leaked();
+    assert!(ok("proto", |r| {
+        zerobus_multiplexed_stream_ingest_proto_record_async(
+            mux,
+            ptrs[0],
+            lens[0],
+            Some(sink_offset),
+            a.user_data(),
+            r,
+        )
+    }));
+    assert!(ok("proto batch", |r| {
+        zerobus_multiplexed_stream_ingest_proto_records_async(
+            mux,
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            2,
+            Some(sink_offset),
+            b.user_data(),
+            r,
+        )
+    }));
+    let empty = AsyncSink::leaked();
+    assert!(ok("empty batch", |r| {
+        zerobus_multiplexed_stream_ingest_proto_records_async(
+            mux,
+            ptr::null(),
+            ptr::null(),
+            0,
+            Some(sink_offset),
+            empty.user_data(),
+            r,
+        )
+    }));
+    let done = empty.one("empty batch");
+    assert!(done.success && done.mux as i64 == -2, "{done:?}");
+    let flush = AsyncSink::leaked();
+    assert!(ok("flush", |r| zerobus_multiplexed_stream_flush_async(
+        mux,
+        Some(sink_bool),
+        flush.user_data(),
+        r
+    )));
+    let done = flush.one("flush");
+    assert!(done.success && done.mux == 1, "{done:?}");
+    assert_eq!(runtime.block_on(server.get_write_count()), 3);
+    let ids = [a.one("proto ingest"), b.one("proto batch")];
+    assert_ne!(ids[0].mux, ids[1].mux);
+    for id in ids {
+        assert!(id.success, "{id:?}");
+        let wait = AsyncSink::leaked();
+        assert!(ok("wait", |r| {
+            zerobus_multiplexed_stream_wait_for_message_id_async(
+                mux,
+                id.mux as i64,
+                Some(sink_bool),
+                wait.user_data(),
+                r,
+            )
+        }));
+        let done = wait.one("wait");
+        assert!(done.success && done.mux == 1, "{done:?}");
+    }
+    free_both(sdk, mux);
+
+    let f = Fixture::new(
+        "ffi.mux.async.json",
+        vec![ack(0), ack(1), ack(2)],
+        1,
+        &json_options(),
+        MuxAck::none(),
+    );
+    let json = CString::new("{}").unwrap();
+    let jsons = [json.as_ptr(), json.as_ptr()];
+    let single = AsyncSink::leaked();
+    let batch = AsyncSink::leaked();
+    assert!(ok("json", |r| {
+        zerobus_multiplexed_stream_ingest_json_record_async(
+            f.mux,
+            json.as_ptr(),
+            Some(sink_offset),
+            single.user_data(),
+            r,
+        )
+    }));
+    assert!(ok("json batch", |r| {
+        zerobus_multiplexed_stream_ingest_json_records_async(
+            f.mux,
+            jsons.as_ptr(),
+            2,
+            Some(sink_offset),
+            batch.user_data(),
+            r,
+        )
+    }));
+    let close = AsyncSink::leaked();
+    assert!(ok("close", |r| zerobus_multiplexed_stream_close_async(
+        f.mux,
+        Some(sink_bool),
+        close.user_data(),
+        r
+    )));
+    let done = close.one("close");
+    assert!(done.success && done.mux == 1, "{done:?}");
+    assert_eq!(f.runtime.block_on(f.server.get_write_count()), 3);
+    assert!(single.one("json").success);
+    assert!(batch.one("json batch").success);
+    f.free();
+}
+
+#[test]
+fn async_mux_ingest_failures_call_back_once_without_writes() {
+    use zerobus_ffi::*;
+
+    let gate = Arc::new(MockResponseGate::new());
+    let closing = Fixture::new(
+        "ffi.mux.async.closing_ingest",
+        vec![],
+        1,
+        &json_options(),
+        MuxAck::none(),
+    );
+    closing.runtime.block_on(
+        closing
+            .server
+            .script_half_close(Some(Arc::clone(&gate)), None, None),
+    );
+    let close = AsyncSink::leaked();
+    assert!(ok("close", |r| zerobus_multiplexed_stream_close_async(
+        closing.mux,
+        Some(sink_bool),
+        close.user_data(),
+        r
+    )));
+    closing.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
+            .await
+            .expect("close reached the mock gate");
+    });
+
+    let json = CString::new("{}").unwrap();
+    let while_closing = AsyncSink::leaked();
+    assert!(ok("ingest accepted during close", |r| {
+        zerobus_multiplexed_stream_ingest_json_record_async(
+            closing.mux,
+            json.as_ptr(),
+            Some(sink_offset),
+            while_closing.user_data(),
+            r,
+        )
+    }));
+    let done = while_closing.one("ingest during close");
+    assert!(!done.success && !done.retryable, "{done:?}");
+    assert_eq!(done.mux as i64, -1);
+    assert_eq!(done.code, ZEROBUS_ERROR_INVALID_STATE);
+    assert_eq!(
+        done.message,
+        "Stream is in invalid state: MultiplexedStream is closing"
+    );
+    assert_eq!(
+        closing.runtime.block_on(closing.server.get_write_count()),
+        0
+    );
+
+    // A wait and a flush queue behind the close in progress: their tasks call
+    // `read_owned()`, so they wait for the close's write lock and then report
+    // on the closed mux. Only ingest fails fast while the close holds the lock.
+    let wait = AsyncSink::leaked();
+    assert!(ok("wait accepted during close", |r| {
+        zerobus_multiplexed_stream_wait_for_message_id_async(
+            closing.mux,
+            0,
+            Some(sink_bool),
+            wait.user_data(),
+            r,
+        )
+    }));
+    let flush = AsyncSink::leaked();
+    assert!(ok("flush accepted during close", |r| {
+        zerobus_multiplexed_stream_flush_async(closing.mux, Some(sink_bool), flush.user_data(), r)
+    }));
+    // Settle before the negative check, as `assert_not_freed` does.
+    std::thread::sleep(Duration::from_millis(300));
+    wait.assert_never_called("wait while the close holds the mux");
+    flush.assert_never_called("flush while the close holds the mux");
+
+    gate.release();
+    let closed = close.one("close completion");
+    assert!(closed.success && closed.mux == 1, "{closed:?}");
+    assert_eq!(while_closing.count(), 0, "one ingest callback");
+    let waited = wait.one("wait on the closed mux");
+    assert!(!waited.success && waited.retryable, "{waited:?}");
+    assert_eq!(waited.code, ZEROBUS_ERROR_STREAM_CLOSED);
+    assert_eq!(
+        waited.message,
+        "Stream is closed: code: 'Internal error', message: \"Stream closed during waiting for acknowledgement\""
+    );
+    let flushed = flush.one("flush on the closed mux");
+    assert!(!flushed.success && !flushed.retryable, "{flushed:?}");
+    assert_eq!(flushed.code, ZEROBUS_ERROR_INVALID_STATE);
+    assert_eq!(
+        flushed.message,
+        "Stream is in invalid state: MultiplexedStream is closed"
+    );
+    assert_eq!(
+        closing.runtime.block_on(closing.server.get_write_count()),
+        0
+    );
+    closing.free();
+
+    let json_mux = Fixture::new(
+        "ffi.mux.async.proto_on_json",
+        vec![],
+        1,
+        &json_options(),
+        MuxAck::none(),
+    );
+    let bytes = b"proto";
+    let mismatch = AsyncSink::leaked();
+    assert!(ok("proto ingest accepted on JSON mux", |r| {
+        zerobus_multiplexed_stream_ingest_proto_record_async(
+            json_mux.mux,
+            bytes.as_ptr(),
+            bytes.len(),
+            Some(sink_offset),
+            mismatch.user_data(),
+            r,
+        )
+    }));
+    let done = mismatch.one("proto ingest on JSON mux");
+    assert!(!done.success && !done.retryable, "{done:?}");
+    assert_eq!(done.mux as i64, -1);
+    assert_eq!(done.code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(
+        done.message,
+        "Invalid argument: Record type does not match stream configuration."
+    );
+    assert_eq!(
+        json_mux.runtime.block_on(json_mux.server.get_write_count()),
+        0
+    );
+    close_ok(json_mux.mux);
+    assert_eq!(mismatch.count(), 0, "one ingest callback");
+    assert_eq!(
+        json_mux.runtime.block_on(json_mux.server.get_write_count()),
+        0
+    );
+    json_mux.free();
+}
+
+#[test]
+fn async_mux_argument_errors_return_without_callback() {
+    use zerobus_ffi::*;
+    let f = Fixture::new(
+        "ffi.mux.async.args",
+        vec![],
+        1,
+        &json_options(),
+        MuxAck::none(),
+    );
+    let sink = AsyncSink::leaked();
+    let text = CString::new("{}").unwrap();
+    let bytes = [1u8];
+    let ptrs = [bytes.as_ptr()];
+    let lens = [1usize];
+    // Every operation is checked with a NULL callback and a NULL handle.
+    for name in 0..8 {
+        for null_callback in [true, false] {
+            let mux = if null_callback {
+                f.mux
+            } else {
+                ptr::null_mut()
+            };
+            let oc = (!null_callback).then_some(sink_offset as _);
+            let bc = (!null_callback).then_some(sink_bool as _);
+            let rc = (!null_callback).then_some(sink_records as _);
+            let mut result = new_result();
+            let data = sink.user_data();
+            let accepted = match name {
+                0 => zerobus_multiplexed_stream_ingest_proto_record_async(
+                    mux,
+                    bytes.as_ptr(),
+                    1,
+                    oc,
+                    data,
+                    &mut result,
+                ),
+                1 => zerobus_multiplexed_stream_ingest_json_record_async(
+                    mux,
+                    text.as_ptr(),
+                    oc,
+                    data,
+                    &mut result,
+                ),
+                2 => zerobus_multiplexed_stream_ingest_proto_records_async(
+                    mux,
+                    ptrs.as_ptr(),
+                    lens.as_ptr(),
+                    1,
+                    oc,
+                    data,
+                    &mut result,
+                ),
+                3 => zerobus_multiplexed_stream_ingest_json_records_async(
+                    mux,
+                    &text.as_ptr(),
+                    1,
+                    oc,
+                    data,
+                    &mut result,
+                ),
+                4 => zerobus_multiplexed_stream_wait_for_message_id_async(
+                    mux,
+                    0,
+                    bc,
+                    data,
+                    &mut result,
+                ),
+                5 => zerobus_multiplexed_stream_flush_async(mux, bc, data, &mut result),
+                6 => zerobus_multiplexed_stream_close_async(mux, bc, data, &mut result),
+                _ => {
+                    zerobus_multiplexed_stream_get_unacked_records_async(mux, rc, data, &mut result)
+                }
+            };
+            assert!(
+                !accepted && !result.success && !result.is_retryable,
+                "row {name}"
+            );
+            assert_eq!(
+                result.error_code, ZEROBUS_ERROR_INVALID_POINTER,
+                "row {name}"
+            );
+            take_message(&mut result);
+        }
+    }
+    for which in 0..4 {
+        let mut result = new_result();
+        let accepted = match which {
+            0 => zerobus_multiplexed_stream_ingest_proto_record_async(
+                f.mux,
+                ptr::null(),
+                1,
+                Some(sink_offset),
+                sink.user_data(),
+                &mut result,
+            ),
+            1 => zerobus_multiplexed_stream_ingest_json_record_async(
+                f.mux,
+                ptr::null(),
+                Some(sink_offset),
+                sink.user_data(),
+                &mut result,
+            ),
+            2 => zerobus_multiplexed_stream_ingest_proto_records_async(
+                f.mux,
+                ptr::null(),
+                ptr::null(),
+                1,
+                Some(sink_offset),
+                sink.user_data(),
+                &mut result,
+            ),
+            _ => zerobus_multiplexed_stream_ingest_json_records_async(
+                f.mux,
+                ptr::null(),
+                1,
+                Some(sink_offset),
+                sink.user_data(),
+                &mut result,
+            ),
+        };
+        assert!(!accepted && !result.success);
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+        take_message(&mut result);
+    }
+    sink.assert_never_called("invalid async calls");
+    close_ok(f.mux);
+    f.free();
+}
+
+#[test]
+fn async_flush_and_close_cover_capacity_blocked_ingest() {
+    use zerobus_ffi::*;
+    for operation in [0, 1, 2, 3] {
+        let first_gate = Arc::new(MockResponseGate::new());
+        let second_gate = Arc::new(MockResponseGate::new());
+        let responses = vec![
+            lane_open(),
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: 0,
+                gate: Arc::clone(&first_gate),
+            },
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: 1,
+                gate: Arc::clone(&second_gate),
+            },
+        ];
+        let mut options = json_options();
+        options.max_inflight_requests = 1;
+        let f = Fixture::new(
+            "ffi.mux.async.capacity",
+            responses,
+            1,
+            &options,
+            MuxAck::none(),
+        );
+        let json = CString::new("{}").unwrap();
+        ok("first", |r| {
+            zerobus_multiplexed_stream_ingest_json_record(f.mux, json.as_ptr(), r)
+        });
+        f.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), first_gate.wait_until_entered())
+                .await
+                .expect("first ack gate")
+        });
+        let ingest = AsyncSink::leaked();
+        assert!(ok("second", |r| {
+            zerobus_multiplexed_stream_ingest_json_record_async(
+                f.mux,
+                json.as_ptr(),
+                Some(sink_offset),
+                ingest.user_data(),
+                r,
+            )
+        }));
+        let done = AsyncSink::leaked();
+        if operation == 0 {
+            assert!(ok("flush async", |r| {
+                zerobus_multiplexed_stream_flush_async(f.mux, Some(sink_bool), done.user_data(), r)
+            }));
+        } else if operation == 1 {
+            assert!(ok("close async", |r| {
+                zerobus_multiplexed_stream_close_async(f.mux, Some(sink_bool), done.user_data(), r)
+            }));
+        } else {
+            let mux = f.mux as usize;
+            std::thread::spawn(move || {
+                let mut result = new_result();
+                let value = if operation == 2 {
+                    zerobus_multiplexed_stream_flush(mux as Mux, &mut result)
+                } else {
+                    zerobus_multiplexed_stream_close(mux as Mux, &mut result)
+                };
+                sink_bool(value, &result, done.user_data());
+                take_message(&mut result);
+            });
+        }
+        first_gate.release();
+        f.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), second_gate.wait_until_entered())
+                .await
+                .expect("second ack gate")
+        });
+        done.assert_never_called("operation before second ack");
+        second_gate.release();
+        let result = done.one("flush or close");
+        assert!(result.success && result.mux == 1, "{result:?}");
+        assert!(ingest.one("second ingest").success);
+        if operation == 0 || operation == 2 {
+            close_ok(f.mux);
+        }
+        f.free();
+    }
+}
+
+#[test]
+fn async_flush_reports_terminal_error_and_unacked_records() {
+    use zerobus_ffi::*;
+    let f = Fixture::new(
+        "ffi.mux.async.terminal",
+        failing_lane(),
+        1,
+        &json_options_terminal(),
+        MuxAck::none(),
+    );
+    let mut json = b"{}\0".to_vec();
+    let ingest = AsyncSink::leaked();
+    assert!(ok("ingest", |r| {
+        zerobus_multiplexed_stream_ingest_json_record_async(
+            f.mux,
+            json.as_ptr().cast(),
+            Some(sink_offset),
+            ingest.user_data(),
+            r,
+        )
+    }));
+    // Input may be reused immediately after the call returns.
+    json[1] = b'0';
+    let flush = AsyncSink::leaked();
+    assert!(ok("flush", |r| zerobus_multiplexed_stream_flush_async(
+        f.mux,
+        Some(sink_bool),
+        flush.user_data(),
+        r
+    )));
+    assert!(ingest.one("ingest").success);
+    let done = flush.one("terminal flush");
+    assert!(!done.success && !done.retryable, "{done:?}");
+    assert_eq!(done.code, ZEROBUS_ERROR_STREAM_CLOSED);
+    assert!(done.message.contains("denied"), "{done:?}");
+    let records = AsyncSink::leaked();
+    assert!(ok("unacked", |r| {
+        zerobus_multiplexed_stream_get_unacked_records_async(
+            f.mux,
+            Some(sink_records),
+            records.user_data(),
+            r,
+        )
+    }));
+    let done = records.one("unacked");
+    assert!(done.success && done.mux == 1, "{done:?}");
+    assert_eq!(done.payloads, vec![b"{}".to_vec()]);
+    f.free();
 }

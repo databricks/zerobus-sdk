@@ -402,7 +402,7 @@ pub(crate) fn invoke_bool_async_callback(
     }
 }
 
-fn invoke_record_array_async_callback(
+pub(crate) fn invoke_record_array_async_callback(
     callback: extern "C" fn(CRecordArray, *const CResult, *mut std::ffi::c_void),
     records: CRecordArray,
     result: CResult,

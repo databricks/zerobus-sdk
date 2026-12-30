@@ -1178,7 +1178,8 @@ zerobus_multiplexed_stream_free(mux);
   it started. Call `_free` after close and every other call on the handle
   return. Do not start a call while `_free` runs. A free racing any other call
   is not supported. Ack callbacks still pending when their gates close are
-  skipped.
+  skipped. An async call that returned true keeps the mux alive, and its
+  completion callback can run after free.
 - Ack callbacks are create parameters (`ack_on_ack`, `ack_on_error`,
   `ack_user_data`, `free_ack_user_data`); the `ack_on_*` fields of
   `CStreamConfigurationOptions` must stay NULL, and its `ack_user_data` is
@@ -1262,6 +1263,33 @@ zerobus_multiplexed_stream_free(mux);
       zerobus_free_error_message(r.error_message);
   }
   ```
+- Mux ingest, wait, flush, close, and unacknowledged-record recovery also have
+  `_async` variants. They reject a NULL callback. On acceptance, the callback
+  runs once and may run before the call returns. Keep its `user_data` valid
+  until it ends. Do not block the runtime thread in a completion callback. A
+  completion callback may call the async mux functions and
+  `zerobus_multiplexed_stream_is_closed`. A callback may free the mux only
+  after the call that started it returns. Because the callback can run first,
+  have the calling thread signal that the call returned, or free the mux on the
+  calling thread instead. Async ingests copy their input before return and have
+  no back-pressure. Limit outstanding calls. Tasks can queue records in a
+  different order from calls. Keep a record until its ingest callback succeeds.
+  A failed ingest is not in the unacknowledged snapshot. An ack may precede its
+  ingest callback.
+- Both flush variants cover earlier accepted async ingests. They wait up to
+  `flush_timeout_ms` for those ingests to queue, then up to that value again for
+  acknowledgments. Lock wait is additional. If the first wait times out, the
+  flush still flushes queued records, then reports an error. A flush timeout
+  does not mean the records are lost; recover them with
+  `zerobus_multiplexed_stream_get_unacked_records`. Close and recovery also
+  wait for earlier accepted async ingests, but not for their callbacks. Before
+  using a recovery snapshot, wait for every pending ingest callback. Drop each
+  kept copy on success; re-send it only on failure. Completion callbacks may
+  run after close or free. Do not race free with the start of a call.
+- Calling flush then close can use up to 3 x `flush_timeout_ms`, plus lock wait.
+  Flush can use two timeout periods; close uses one. Close also waits for
+  earlier accepted async ingests; each waits at most 30 seconds for capacity,
+  then fails.
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
