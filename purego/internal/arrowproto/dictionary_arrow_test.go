@@ -3,11 +3,14 @@
 package arrowproto
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/extensions"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -311,5 +314,240 @@ func TestDictionaryHydrationRoundTrip(t *testing.T) {
 				t.Fatalf("finish reader: %v", reader.Err())
 			}
 		})
+	}
+}
+
+func TestDictionaryTypedAdmissionBoundsHydration(t *testing.T) {
+	for _, name := range []string{"int64", "bool", "string", "binary", "large string", "large binary", "list", "fixed list", "extension list", "extension fixed list"} {
+		t.Run(name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			var values arrow.Array
+			switch name {
+			case "int64":
+				b := array.NewInt64Builder(mem)
+				b.AppendValues([]int64{1, 2, 3}, []bool{true, false, true})
+				values = b.NewArray()
+				b.Release()
+			case "bool":
+				b := array.NewBooleanBuilder(mem)
+				b.AppendValues([]bool{true, false, true}, []bool{true, false, true})
+				values = b.NewArray()
+				b.Release()
+			case "fixed list", "extension fixed list":
+				b := array.NewFixedSizeListBuilder(mem, 200, arrow.BinaryTypes.String)
+				child := b.ValueBuilder().(*array.StringBuilder)
+				for j := 0; j < 3; j++ {
+					b.Append(true)
+					for i := 0; i < 200; i++ {
+						child.Append("x")
+					}
+				}
+				values = b.NewArray()
+				b.Release()
+				if name == "extension fixed list" {
+					storage := values
+					typ := extensions.NewOpaqueType(storage.DataType(), "fixed-list", "test")
+					values = array.NewExtensionArrayWithStorage(typ, storage)
+					storage.Release()
+				}
+			case "list", "extension list":
+				b := array.NewListBuilder(mem, arrow.BinaryTypes.String)
+				child := b.ValueBuilder().(*array.StringBuilder)
+				b.Append(true)
+				child.AppendValues([]string{strings.Repeat("a", 120), "b"}, nil)
+				b.AppendNull()
+				b.Append(true)
+				child.Append("short")
+				values = b.NewArray()
+				b.Release()
+				if name == "extension list" {
+					storage := values
+					typ := extensions.NewOpaqueType(storage.DataType(), "list", "test")
+					values = array.NewExtensionArrayWithStorage(typ, storage)
+					storage.Release()
+				}
+			default:
+				types := map[string]arrow.BinaryDataType{
+					"string": arrow.BinaryTypes.String, "binary": arrow.BinaryTypes.Binary,
+					"large string": arrow.BinaryTypes.LargeString, "large binary": arrow.BinaryTypes.LargeBinary,
+				}
+				b := array.NewBinaryBuilder(mem, types[name])
+				b.Append([]byte(strings.Repeat("x", 120)))
+				b.AppendNull()
+				b.Append([]byte("short"))
+				values = b.NewArray()
+				b.Release()
+			}
+			defer values.Release()
+			indices := array.NewInt32Builder(mem)
+			for i := 0; i < 259; i++ {
+				if i%7 == 0 {
+					indices.AppendNull()
+				} else {
+					indices.Append(int32(i % 3))
+				}
+			}
+			indexArray := indices.NewArray()
+			indices.Release()
+			defer indexArray.Release()
+			dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: values.DataType()}
+			column := array.NewDictionaryArray(dictType, indexArray, values)
+			defer column.Release()
+			// Exercise an index array with a non-zero offset.
+			slice := array.NewSlice(column, 1, 258)
+			defer slice.Release()
+			schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType, Nullable: true}}, nil)
+			batch := array.NewRecordBatch(schema, []arrow.Array{slice}, 257)
+			defer batch.Release()
+			var p *Protocol
+			var err error
+			if strings.HasPrefix(name, "extension ") {
+				// Arrow's schema writer panics for this extension layout. Test the
+				// size bound and take directly, without the schema writer.
+				hydrated, count := hydratedSchema(schema)
+				p = &Protocol{inputSchema: schema, schema: hydrated, dictionaryColumns: count, allocator: mem}
+			} else {
+				p, err = New(schema, Options{Allocator: mem})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			estimate, err := p.EstimateRecordBatchRetainedSize(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hydrated, err := p.hydrateBatch(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hydrated.Release()
+			actual := totalRecordBufferSize(hydrated)
+			bound := dictionaryTypedExpansion(slice.Data())
+			if bound < actual {
+				t.Fatalf("bound %d, hydrated buffers %d", bound, actual)
+			}
+			if !strings.HasPrefix(name, "extension ") {
+				payload, err := p.EncodeRecordBatch(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if estimate < payload.RetainedSize() {
+					t.Fatalf("estimate %d, retained %d", estimate, payload.RetainedSize())
+				}
+			}
+		})
+	}
+}
+
+func TestDictionaryTypedAdmissionCommonShape(t *testing.T) {
+	const rows, distinct = 100000, 1000
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	values := array.NewStringBuilder(mem)
+	for i := 0; i < distinct; i++ {
+		values.Append(fmt.Sprintf("%020d", i))
+	}
+	dictionary := values.NewArray()
+	values.Release()
+	defer dictionary.Release()
+	indices := array.NewInt32Builder(mem)
+	for i := 0; i < rows; i++ {
+		indices.Append(int32(i % distinct))
+	}
+	indexArray := indices.NewArray()
+	indices.Release()
+	defer indexArray.Release()
+	dictType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	column := array.NewDictionaryArray(dictType, indexArray, dictionary)
+	defer column.Release()
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: dictType}}, nil)
+	batch := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	defer batch.Release()
+	p, err := New(schema, Options{Allocator: mem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := p.EstimateRecordBatchRetainedSize(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := p.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if estimate < payload.RetainedSize() || estimate < 4<<20 || estimate > 8<<20 {
+		t.Fatalf("estimate %d, retained %d; want an estimate between 4 and 8 MiB", estimate, payload.RetainedSize())
+	}
+	var bytes int64
+	for _, buffer := range dictionary.Data().Buffers() {
+		if buffer != nil {
+			bytes += int64(buffer.Len())
+		}
+	}
+	oldInput := totalRecordBufferSize(batch) + dictionaryExpansionBound(rows, bytes, bufferEntryCount(dictionary.Data())) + recordBatchBufferEntries(batch)*uncompressedBufferEntryBytes
+	t.Logf("previous estimate = %d, new estimate = %d, retained = %d", p.admissionEstimate(oldInput), estimate, payload.RetainedSize())
+	if allocations := testing.AllocsPerRun(5, func() { _ = dictionaryTypedExpansion(column.Data()) }); allocations != 0 {
+		t.Fatalf("binary dictionary scan made %v allocations", allocations)
+	}
+}
+
+func TestDictionaryStringExpansionUsesSelectedLengths(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	b := array.NewStringBuilder(mem)
+	b.AppendValues([]string{"unused", "", strings.Repeat("x", 4096), "short"}, nil)
+	all := b.NewArray()
+	b.Release()
+	defer all.Release()
+	values := array.NewSlice(all, 1, 4)
+	defer values.Release()
+	indices := array.NewInt8Builder(mem)
+	indices.AppendValues([]int8{0, 2, 1, 2}, []bool{true, true, true, false})
+	indexArray := indices.NewArray()
+	indices.Release()
+	defer indexArray.Release()
+	typ := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String}
+	column := array.NewDictionaryArray(typ, indexArray, values)
+	defer column.Release()
+	if got, want := dictionaryTypedExpansion(column.Data()), int64(1+5*4+5+4096); got != want {
+		t.Fatalf("expansion = %d, want %d", got, want)
+	}
+
+	invalid := array.NewInt8Builder(mem)
+	invalid.Append(-1)
+	invalidArray := invalid.NewArray()
+	invalid.Release()
+	defer invalidArray.Release()
+	invalidColumn := array.NewDictionaryArray(typ, invalidArray, values)
+	defer invalidColumn.Release()
+	if got := dictionaryTypedExpansion(invalidColumn.Data()); got != math.MaxInt64 {
+		t.Fatalf("invalid index expansion = %d, want MaxInt64", got)
+	}
+
+	empty := array.NewStringBuilder(mem)
+	empty.Append("")
+	emptyValues := empty.NewArray()
+	empty.Release()
+	defer emptyValues.Release()
+	emptyColumn := array.NewDictionaryArray(typ, indexArray, emptyValues)
+	defer emptyColumn.Release()
+	// Only the first index is in range; the rest must still be checked.
+	if got := dictionaryTypedExpansion(emptyColumn.Data()); got != math.MaxInt64 {
+		t.Fatalf("out-of-range empty value expansion = %d, want MaxInt64", got)
+	}
+	oneIndex := array.NewSlice(indexArray, 0, 1)
+	defer oneIndex.Release()
+	emptyColumn = array.NewDictionaryArray(typ, oneIndex, emptyValues)
+	defer emptyColumn.Release()
+	if got, want := dictionaryTypedExpansion(emptyColumn.Data()), int64(1+2*4); got != want {
+		t.Fatalf("empty value expansion = %d, want %d", got, want)
+	}
+}
+
+func TestDictionaryExpansionSaturates(t *testing.T) {
+	if saturatingProduct(math.MaxInt64, 2) != math.MaxInt64 ||
+		saturatingSum(math.MaxInt64, 1) != math.MaxInt64 {
+		t.Fatal("dictionary size arithmetic did not saturate")
 	}
 }
