@@ -904,14 +904,15 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 ### Application Name
 
 Pass `applicationName` to the `ZerobusSdk` constructor to name your client and its version,
-conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` header of every
-request, so the server can attribute the traffic to your application:
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` of its Zerobus gRPC
+requests, so the server can attribute the traffic to your application. The gRPC library adds its
+own suffix after the SDK value:
 
 ```typescript
 const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, {
     applicationName: 'my-app/1.0',
 });
-// user-agent: zerobus-sdk-ts/<version> my-app/1.0
+// user-agent: zerobus-sdk-ts/<version> my-app/1.0 <gRPC library suffix>
 ```
 
 With a `producerId`, the header is `zerobus-sdk-ts/<version> producer/<id> my-app/1.0`. See

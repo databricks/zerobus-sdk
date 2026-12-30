@@ -1341,12 +1341,13 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 ### Application Name
 
 Pass an application name to the `ZerobusSdk` constructor to name your client and its version,
-conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` header of every
-request, so the server can attribute the traffic to your application:
+conventionally `"<product>/<version>"`. The SDK appends it to the `user-agent` of its Zerobus gRPC
+requests, so the server can attribute the traffic to your application. The gRPC library adds its
+own suffix after the SDK value:
 
 ```java
 try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl, "my-app/1.0")) {
-    // user-agent: zerobus-sdk-java/<version> my-app/1.0
+    // user-agent: zerobus-sdk-java/<version> my-app/1.0 <gRPC library suffix>
 }
 ```
 
