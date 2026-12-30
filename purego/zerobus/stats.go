@@ -88,11 +88,12 @@ func (s *Stream) Stats() StreamStats {
 }
 
 func newLastStreamError(err error, at time.Time) *LastStreamError {
+	retryable := stream.IsRetryable(err)
 	e := &LastStreamError{
 		Message:   err.Error(),
-		Retryable: stream.IsRetryable(err),
+		Retryable: retryable,
 		Time:      at,
-		Err:       &Error{cause: err, retryable: stream.IsRetryable(err)},
+		Err:       &Error{cause: err, retryable: retryable},
 	}
 	if code, ok := stream.StatusCode(err); ok {
 		e.grpcCode, e.hasGRPCCode = code, true

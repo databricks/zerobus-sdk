@@ -3744,6 +3744,9 @@ func TestCoreStreamCountersRecordBareServerEOF(t *testing.T) {
 	if got == nil || !errors.Is(got, errServerClosedStream) {
 		t.Fatalf("LastError after a bare server EOF = %v, want the server-closed error", got)
 	}
+	if got.Error() != "stream: server closed the stream" {
+		t.Fatalf("LastError text = %q, want %q", got.Error(), "stream: server closed the stream")
+	}
 	if code, ok := StatusCode(got); !ok || code != uint32(codes.OK) {
 		t.Fatalf("StatusCode(LastError) = %d, %v; want OK, true", code, ok)
 	}
