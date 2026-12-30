@@ -155,6 +155,19 @@ public class MultiplexedStreamTests
                     new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret")));
                 AssertRejected(() => sdk.CreateAvroStream(
                     new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret")));
+                // The string-argument and provider/token overloads are obsolete; they still
+                // reach the sync create guards that these rows cover.
+#pragma warning disable ZEROBUS0001 // Covers the legacy create guards.
+                AssertRejected(() => sdk.CreateStream(
+                    new TableProperties("catalog.schema.table"), "id", "secret"));
+                AssertRejected(() => sdk.CreateJsonStreamWithHeadersProvider(
+                    "catalog.schema.table", NSubstitute.Substitute.For<IHeadersProvider>()));
+                AssertRejected(() => sdk.CreateJsonStreamWithPersonalAccessToken(
+                    new TableProperties("catalog.schema.table"), "token"));
+#pragma warning restore ZEROBUS0001
+                AssertRejected(() => sdk.CreateArrowStream(
+                    new ArrowTableProperties("catalog.schema.table", new byte[] { 1, 2, 3 }),
+                    StreamAuth.OAuth("id", "secret")));
             }
             // Outside the scope the calls are allowed again (they run against the
             // test hooks, not the native library).

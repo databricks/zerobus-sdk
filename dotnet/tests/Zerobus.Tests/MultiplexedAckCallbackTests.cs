@@ -135,6 +135,52 @@ public class MultiplexedAckCallbackTests
         finally { registration.Release(); stream.Dispose(); }
     }
 
+    private sealed class OrdinaryHookCallback : IAckCallback
+    {
+        public Action? Hook { get; set; }
+        public void OnAck(long offset) => Hook?.Invoke();
+        public void OnError(long offset, string message) => Hook?.Invoke();
+    }
+
+    // Same check as CallbackGuard_RejectsMuxOperationsBeforeLock, but the hook runs from the
+    // ordinary IAckCallback trampoline. That trampoline sets only AckCallbackRegistration's
+    // thread flag, so the guard must read that term to reject these calls.
+    [Test]
+    public void CallbackGuard_RejectsMuxOperationsFromOrdinaryAckTrampoline()
+    {
+        var stream = new ZerobusMultiplexedStream();
+        var callback = new OrdinaryHookCallback();
+        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
+        var registration = AckCallbackRegistration.Attach(callback, ref native)!;
+        var errors = new List<Exception?>();
+        try
+        {
+            callback.Hook = () =>
+            {
+                try { stream.Flush(); errors.Add(null); }
+                catch (Exception error) { errors.Add(error); }
+            };
+            var onAck = Marshal.GetDelegateForFunctionPointer<AckDelegate>(native.AckOnAck);
+            var onError = Marshal.GetDelegateForFunctionPointer<ErrorDelegate>(native.AckOnError);
+            onAck(-1, native.AckUserData);
+            callback.Hook = () =>
+            {
+                try { stream.Dispose(); errors.Add(null); }
+                catch (Exception error) { errors.Add(error); }
+            };
+            onError(-2, IntPtr.Zero, native.AckUserData);
+            Assert.That(errors, Has.Count.EqualTo(2));
+            foreach (var error in errors)
+            {
+                Assert.That(error, Is.TypeOf<ZerobusException>());
+                Assert.That(((ZerobusException)error!).ErrorCode, Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
+                Assert.That(((ZerobusException)error).IsRetryable, Is.False);
+            }
+            Assert.That(MultiplexedCallbackScope.InCallback, Is.False);
+        }
+        finally { registration.Release(); stream.Dispose(); }
+    }
+
 #if DEBUG
     private static readonly IntPtr FakeHandle = new(42);
 
