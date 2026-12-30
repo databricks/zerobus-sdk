@@ -237,15 +237,37 @@ func (c grpcTLSCredentials) ClientHandshake(ctx context.Context, authority strin
 // Clone returns c. The credentials hold no per-connection state.
 func (c grpcTLSCredentials) Clone() credentials.TransportCredentials { return c }
 
+// sdkHTTPTimeout bounds each OAuth and Unity Catalog request, and each dial.
+const sdkHTTPTimeout = 30 * time.Second
+
+// newHTTPTransport clones http.DefaultTransport when it is an *http.Transport.
+// An application may replace it, for example with a tracing RoundTripper, so
+// otherwise the SDK builds its own transport with the same defaults.
+func newHTTPTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+}
+
 // newHTTPClient returns the client for OAuth and Unity Catalog requests. Each
 // direct TLS connection is verified against the host it dials, IP addresses
 // included. Requests through an HTTP proxy go through TLSClientConfig, which
 // does not see the dialed address, so they fail closed for an IP endpoint.
+// The caller owns the client and should call CloseIdleConnections when done.
 func newHTTPClient(m managedTLS) *http.Client {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := newHTTPTransport()
 	dial := tr.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		dial = (&net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}).DialContext
 	}
 	tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, err := net.SplitHostPort(addr)
@@ -282,7 +304,7 @@ func newHTTPClient(m managedTLS) *http.Client {
 	if m.identity != nil {
 		tr.TLSClientConfig.GetClientCertificate = m.clientCertificate
 	}
-	return &http.Client{Timeout: 30 * time.Second, Transport: tr}
+	return &http.Client{Timeout: sdkHTTPTimeout, Transport: tr}
 }
 func parseCertificates(data []byte, option string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate

@@ -521,6 +521,75 @@ func TestWithHTTPClientKeepsItsTLSSettings(t *testing.T) {
 	}
 }
 
+// wrappedRoundTripper stands in for an application that wraps
+// http.DefaultTransport, for example with tracing.
+type wrappedRoundTripper struct{ next http.RoundTripper }
+
+func (w wrappedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return w.next.RoundTrip(req)
+}
+
+func TestNewWithWrappedDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	http.DefaultTransport = wrappedRoundTripper{next: original}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	ca := newTestCA(t, "test-ca")
+	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example",
+		zerobus.WithCACertificatePEM(ca.certPEM))
+	if err != nil {
+		t.Fatalf("New with a wrapped http.DefaultTransport: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Close must release idle connections of the HTTP client the SDK built, so
+// the server sees them close without waiting for the idle timeout.
+func TestCloseReleasesSDKHTTPConnections(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "oauth-client", false)
+	grpcAddr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	closed := make(chan struct{}, 4)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert.cert},
+	}
+	httpServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
+		zerobus.WithCACertificatePEM(ca.certPEM),
+		zerobus.WithClientCertificatePEM(clientCert.certPEM, clientCert.keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiveWithin(t, closed)
+}
+
 func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	first := ca.issue(t, "first", false)

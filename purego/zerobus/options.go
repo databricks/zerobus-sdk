@@ -18,6 +18,7 @@ type sdkConfig struct {
 	tlsConfig                 *tls.Config
 	tlsSources                tlsSources
 	httpClient                *http.Client
+	ownsHTTPClient            bool
 	dynamicSchemaFetchTimeout time.Duration
 	connectionPerStream       bool
 	// insecureForTesting disables TLS on the data-plane connection. TESTING ONLY.

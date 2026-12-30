@@ -80,8 +80,11 @@ type SDK struct {
 	// used by streams. Guarded by mu.
 	unaryConn *transport.Conn
 	// Shared OAuth token cache across streams and unary clients.
-	tokenCache                *auth.SharedTokenCache
-	httpClient                *http.Client
+	tokenCache *auth.SharedTokenCache
+	httpClient *http.Client
+	// ownsHTTPClient is true when the SDK built httpClient, so Close may release
+	// its idle connections. A client from WithHTTPClient is never touched.
+	ownsHTTPClient            bool
 	dynamicSchemaFetchTimeout time.Duration
 
 	// mu guards the open-stream set, unaryConn and the closed flag.
@@ -111,6 +114,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		connectionPerStream:       cfg.connectionPerStream,
 		tokenCache:                auth.NewSharedTokenCache(),
 		httpClient:                cfg.httpClient,
+		ownsHTTPClient:            cfg.ownsHTTPClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
 		streams:                   make(map[*Stream]struct{}),
 		closeCtx:                  closeCtx,
@@ -151,6 +155,7 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		managed = &m
 		if cfg.httpClient == nil {
 			cfg.httpClient = newHTTPClient(m)
+			cfg.ownsHTTPClient = true
 		}
 	}
 
@@ -222,6 +227,9 @@ func (s *SDK) Close() error {
 	s.conn = nil
 	s.unaryConn = nil
 	s.mu.Unlock()
+	if s.ownsHTTPClient {
+		s.httpClient.CloseIdleConnections()
+	}
 
 	errs := make([]error, len(open)+2)
 	// No stream uses the unary connection, so it need not wait for teardown.
