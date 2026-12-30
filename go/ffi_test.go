@@ -4,7 +4,9 @@ import (
 	"errors"
 	"runtime/cgo"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -515,6 +517,71 @@ func TestDispatchErrorPassesMessageUnchanged(t *testing.T) {
 	}
 	if errs[0] != "boom: stream failed" || errs[1] != "" {
 		t.Fatalf("messages = %q, want [\"boom: stream failed\" \"\"]", errs)
+	}
+}
+
+// blockingAckCallback blocks OnAck until release is closed, and reports entry.
+type blockingAckCallback struct {
+	entered chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (c *blockingAckCallback) OnAck(int64) {
+	c.calls.Add(1)
+	c.entered <- struct{}{}
+	<-c.release
+}
+
+func (c *blockingAckCallback) OnError(int64, error) {}
+
+// TestAckCloseWaitsForRunningDispatch checks the running count: closeKey
+// returns a channel that closes only after the running callback returns, and
+// a dispatch after close runs nothing.
+func TestAckCloseWaitsForRunningDispatch(t *testing.T) {
+	cb := &blockingAckCallback{entered: make(chan struct{}), release: make(chan struct{})}
+	key := ackCallbacks.register(cb)
+	done := make(chan struct{})
+	go func() {
+		dispatchAck(key, 0)
+		close(done)
+	}()
+	<-cb.entered
+
+	drained := ackCallbacks.closeKey(key)
+	if drained == nil {
+		t.Fatal("closeKey with a running callback must return a channel")
+	}
+	select {
+	case <-drained:
+		t.Fatal("drained closed while OnAck still runs")
+	case <-time.After(20 * time.Millisecond):
+	}
+	if ackCallbacks.closeKey(key) != nil {
+		t.Fatal("a second closeKey must return nil")
+	}
+
+	close(cb.release)
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("drained did not close after OnAck returned")
+	}
+	<-done
+
+	dispatchAck(key, 1) // the key is gone: no callback runs
+	dispatchError(key, 2, "late")
+	if n := cb.calls.Load(); n != 1 {
+		t.Fatalf("OnAck calls = %d, want 1", n)
+	}
+
+	idle := &recordingAckCallback{}
+	idleKey := ackCallbacks.register(idle)
+	if ch := ackCallbacks.closeKey(idleKey); ch != nil {
+		t.Fatal("closeKey with no running callback must return nil")
+	}
+	if ch := ackCallbacks.closeKey(0); ch != nil {
+		t.Fatal("closeKey(0) must return nil")
 	}
 }
 

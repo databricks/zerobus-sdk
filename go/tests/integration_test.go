@@ -1349,7 +1349,78 @@ func TestAckCallbackBlockedPastWaitBudget(t *testing.T) {
 			if n := lateCalls.Load(); n != 0 {
 				t.Fatalf("%d OnAck calls started after Close returned", n)
 			}
+			// Later calls on the closed stream fail with the closed error.
+			if _, err := stream.IngestRecordOffset([]byte("late record")); err == nil {
+				t.Fatal("IngestRecordOffset after Close succeeded")
+			}
+			if err := stream.Flush(); err == nil {
+				t.Fatal("Flush after Close succeeded")
+			}
+			if err := stream.WaitForOffset(0); err == nil {
+				t.Fatal("WaitForOffset after Close succeeded")
+			}
 		})
+	}
+}
+
+// TestAckCallbackCloseFromCallbackDuringClose: an OnAck calls Close while
+// another goroutine is in Close and waits for that callback. Both calls return
+// (the callback's Close at once, with nil), and the outer Close returns after
+// the callback does.
+func TestAckCallbackCloseFromCallbackDuringClose(t *testing.T) {
+	const records = 1
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(records-1, 0),
+	}})
+	var stream atomic.Pointer[zerobus.ZerobusStream]
+	entered, callerReady := make(chan struct{}), make(chan struct{})
+	innerClose := make(chan error, 1)
+	var first atomic.Bool
+	cb := &nowaitLoopCallback{onAck: func(int64) {
+		if !first.CompareAndSwap(false, true) {
+			return
+		}
+		close(entered)
+		// Wait until the outer Close is in progress, so the callback's Close is
+		// not the first one.
+		<-callerReady
+		innerClose <- stream.Load().Close()
+	}}
+	forever := zerobus.CallbackWaitForever
+	s := createAckStream(t, sdk, testTableName, cb, func(o *zerobus.StreamConfigurationOptions) {
+		o.CallbackMaxWaitTimeMs = &forever
+	})
+	stream.Store(s)
+	ingestRecords(t, s, 0, records)
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the OnAck did not start")
+	}
+	outerClose := make(chan error, 1)
+	go func() { outerClose <- s.Close() }()
+	// No hook shows when the outer Close is waiting for the callback; give it
+	// time to get there.
+	time.Sleep(100 * time.Millisecond)
+	close(callerReady)
+
+	select {
+	case err := <-innerClose:
+		if err != nil {
+			t.Fatalf("Close from the callback failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close from the callback did not return while another Close waited for it")
+	}
+	select {
+	case err := <-outerClose:
+		if err != nil {
+			t.Fatalf("outer Close failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the outer Close did not return after the callback returned")
 	}
 }
 
@@ -1401,10 +1472,10 @@ func TestAckCallbackCloseDrainsPendingCallbacks(t *testing.T) {
 	}
 }
 
-// TestAckCallbackConcurrentCloseWaitsForFirst: a second Close made while the
-// first one waits for callbacks waits too, so no callback starts after either
-// Close returned.
-func TestAckCallbackConcurrentCloseWaitsForFirst(t *testing.T) {
+// TestAckCallbackConcurrentCloseReturnsAtOnce: a second Close made while the
+// first one waits for callbacks returns nil at once. The first Close still
+// waits, and no callback starts after it returns.
+func TestAckCallbackConcurrentCloseReturnsAtOnce(t *testing.T) {
 	const records = 3
 	// One server ack covers all records, so both callbacks after the first
 	// are queued behind it, and Close's flush never waits behind it.
@@ -1437,33 +1508,39 @@ func TestAckCallbackConcurrentCloseWaitsForFirst(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first OnAck did not start")
 	}
-	closeDone := make(chan error, 2)
-	closeOnce := func() {
+	firstDone := make(chan error, 1)
+	go func() {
 		err := stream.Close()
 		closeReturned.Store(true)
-		closeDone <- err
-	}
-	go closeOnce()
+		firstDone <- err
+	}()
 	// No hook shows when the first Close is inside its callback wait; give
 	// it time to get there before the second Close starts.
 	time.Sleep(100 * time.Millisecond)
-	go closeOnce()
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- stream.Close() }()
 	select {
-	case err := <-closeDone:
-		t.Fatalf("a Close returned (%v) while a callback was still pending", err)
+	case err := <-secondDone:
+		if err != nil {
+			t.Fatalf("second Close = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a second Close waited for the first one's callback")
+	}
+	select {
+	case err := <-firstDone:
+		t.Fatalf("the first Close returned (%v) while a callback was still pending", err)
 	case <-time.After(300 * time.Millisecond):
 	}
 
 	releaseCallback()
-	for i := 0; i < 2; i++ {
-		select {
-		case err := <-closeDone:
-			if err != nil {
-				t.Fatalf("Close failed: %v", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("Close did not return after the callback was released")
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatalf("Close failed: %v", err)
 		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after the callback was released")
 	}
 	if n := lateCalls.Load(); n != 0 {
 		t.Fatalf("%d OnAck calls started after a Close returned", n)

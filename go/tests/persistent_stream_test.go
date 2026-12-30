@@ -2,7 +2,10 @@ package tests
 
 import (
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	zerobus "github.com/databricks/zerobus-sdk/go"
 )
@@ -472,6 +475,64 @@ func TestPersistentStreamDeliversAcks(t *testing.T) {
 	acks = append(acks, drain(cb.acks)...)
 	if want := []int64{0, 1}; len(acks) != len(want) || acks[0] != want[0] || acks[1] != want[1] {
 		t.Fatalf("OnAck offsets = %v, want %v", acks, want)
+	}
+}
+
+// TestPersistentCloseWhileCallbackBlocked: with an OnAck blocked past
+// CallbackMaxWaitTimeMs, Close returns, a second Close returns nil at once, and
+// no OnAck starts after Close returns.
+func TestPersistentCloseWhileCallbackBlocked(t *testing.T) {
+	env := newPersistentEnv(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCallback()
+	var closeReturned atomic.Bool
+	var lateCalls atomic.Int32
+	var first atomic.Bool
+	cb := &nowaitLoopCallback{onAck: func(int64) {
+		if closeReturned.Load() {
+			lateCalls.Add(1)
+		}
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}}
+	opts := persistentJSONOpts()
+	opts.AckCallback = cb
+	wait := uint64(200)
+	opts.CallbackMaxWaitTimeMs = &wait
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("create persistent stream: %v", err)
+	}
+	if _, err := stream.IngestRecordOffset(`{"id":1}`); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the OnAck did not start")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- stream.Close() }()
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return while the OnAck was blocked past its budget")
+	}
+	closeReturned.Store(true)
+	if err := stream.Close(); err != nil {
+		t.Fatalf("second Close = %v, want nil", err)
+	}
+	releaseCallback()
+	time.Sleep(300 * time.Millisecond)
+	if n := lateCalls.Load(); n != 0 {
+		t.Fatalf("%d OnAck calls started after Close returned", n)
 	}
 }
 

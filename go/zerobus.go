@@ -168,15 +168,16 @@ type ZerobusStream struct {
 	ptr unsafe.Pointer
 	// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
 	ackKey uint64
-	// closeMu serializes Close, so a second Close waits for the first one to
-	// finish draining callbacks and removing ackKey.
+	// closeMu serializes the first Close with the rest of the Close calls that
+	// reach it. A Close that finds closed set returns without taking it, so a
+	// callback that calls Close never waits for the Close that is draining it.
 	closeMu sync.Mutex
 	// closed is set by Close before its FFI drain, so a call that starts
 	// during the drain (for example, from an AckCallback) fails fast.
 	closed atomic.Bool
 	// mu guards the native pointer's lifetime. Each method holds the read side
-	// across its FFI call (see enter). Close takes the write side only before
-	// streamFree, so it never waits on the callback drain while holding it.
+	// across its FFI call (see enter). Close takes the write side only to clear
+	// ptr, never around streamFree, which can wait for a callback.
 	mu sync.RWMutex
 }
 
@@ -1051,15 +1052,17 @@ func (st *ZerobusStream) Flush() error {
 // Note: This is automatically called by the garbage collector, but should be called explicitly
 // when done with the stream to ensure timely resource cleanup and proper error handling.
 //
-// With an AckCallback, Close also waits for pending callbacks, for up to
-// CallbackMaxWaitTimeMs, and no new callback starts after it returns. Call Close
-// explicitly then: the SDK keeps the callback reachable until Close, so a
-// callback that refers to its stream keeps the stream from being collected,
+// With an AckCallback, Close waits for running callbacks for up to
+// CallbackMaxWaitTimeMs (CallbackWaitForever: no limit). If a callback still
+// runs then, Close returns, and the SDK frees the native stream in the
+// background once that callback returns. If the callback never returns, the
+// native stream is never freed. No callback starts after Close returns.
+// Call Close explicitly then: the SDK keeps the callback reachable until Close,
+// so a callback that refers to its stream keeps the stream from being collected,
 // and a finalizer-run Close would hold Go's finalizer goroutine during the
-// wait. A concurrent second Close waits for the first and returns nil.
-// Close frees the native stream only after the calls already running on it
-// return. Calls that start after Close, including an AckCallback's Nowait
-// calls, return a non-retryable "Stream has been closed" error.
+// wait. A second Close, including one from a callback, returns nil at once.
+// Calls that start after Close, including an AckCallback's Nowait calls,
+// return a non-retryable "Stream has been closed" error.
 //
 // Returns an error if:
 //   - Flush fails
@@ -1073,6 +1076,12 @@ func (st *ZerobusStream) Flush() error {
 //
 //	defer stream.Close()
 func (st *ZerobusStream) Close() error {
+	// A second Close returns at once, even while the first one waits for a
+	// callback that may be the caller. The check under closeMu covers a Close
+	// that started before the first one set closed.
+	if st.closed.Load() {
+		return nil
+	}
 	st.closeMu.Lock()
 	defer st.closeMu.Unlock()
 	if st.closed.Load() {
@@ -1088,19 +1097,18 @@ func (st *ZerobusStream) Close() error {
 	ptr := st.ptr
 
 	// The FFI close flushes and waits for callbacks without holding st.mu, so
-	// a callback's Nowait call can take the read side and see closed. The
-	// write lock then waits for the calls still in progress, so no native call
-	// is in flight when streamFree runs.
+	// a callback's Nowait call can take the read side and see closed.
 	err := streamClose(ptr)
+	// Take the write side only to clear the pointer. Calls in progress hold the
+	// read side, so none is in flight once the lock is ours. The free runs
+	// after the unlock: it can wait for a callback, and a callback's Nowait call
+	// needs the read side.
 	st.mu.Lock()
 	st.ptr = nil
+	st.mu.Unlock()
 	// Always free, even if close fails; the FFI cleans up pending acks and
 	// aborts background tasks.
-	streamFree(ptr)
-	st.mu.Unlock()
-	// Close waited for pending AckCallback calls (up to CallbackMaxWaitTimeMs)
-	// and free dropped the rest; any call still arriving now misses the lookup.
-	ackCallbacks.remove(st.ackKey)
+	releaseNative(st.ackKey, ptr, streamFree)
 	st.ackKey = 0
 
 	return err

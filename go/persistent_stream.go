@@ -2,6 +2,7 @@ package zerobus
 
 import (
 	"runtime"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -25,10 +26,18 @@ type ZerobusPersistentStream struct {
 	ptr unsafe.Pointer
 	// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
 	ackKey uint64
+	// closed is set by Close. ptr is never cleared, so an AckCallback that
+	// calls Close while another Close runs reads it without a race.
+	closed atomic.Bool
 
 	streamID           string
 	resumeWatermark    int64
 	hasResumeWatermark bool
+}
+
+// live reports whether the stream has a native handle and Close has not started.
+func (st *ZerobusPersistentStream) live() bool {
+	return st.ptr != nil && !st.closed.Load()
 }
 
 // newPersistentStream wraps an open native persistent stream. It captures the
@@ -270,7 +279,7 @@ func (st *ZerobusPersistentStream) ResumeWatermark() (int64, bool) {
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusPersistentStream) IngestRecordOffset(payload interface{}) (int64, error) {
-	if st.ptr == nil {
+	if !st.live() {
 		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
@@ -302,7 +311,7 @@ func (st *ZerobusPersistentStream) IngestRecordOffset(payload interface{}) (int6
 // have the same type: all []byte, or all string. An empty batch returns -1 and no
 // error.
 func (st *ZerobusPersistentStream) IngestRecordsOffset(records []interface{}) (int64, error) {
-	if st.ptr == nil {
+	if !st.live() {
 		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
@@ -355,7 +364,7 @@ func (st *ZerobusPersistentStream) IngestRecordsOffset(records []interface{}) (i
 // Acks are ordered, so waiting on the last offset confirms all earlier offsets too.
 // Prefer Flush for bulk durability.
 func (st *ZerobusPersistentStream) WaitForOffset(offset int64) error {
-	if st.ptr == nil {
+	if !st.live() {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
@@ -373,7 +382,7 @@ func (st *ZerobusPersistentStream) WaitForOffset(offset int64) error {
 //	    log.Printf("Flush failed: %v", err)
 //	}
 func (st *ZerobusPersistentStream) Flush() error {
-	if st.ptr == nil {
+	if !st.live() {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
@@ -386,7 +395,7 @@ func (st *ZerobusPersistentStream) Flush() error {
 // IsClosed reports whether the stream is closed: Close was called, or a stream
 // failure closed it.
 func (st *ZerobusPersistentStream) IsClosed() bool {
-	if st.ptr == nil {
+	if !st.live() {
 		return true
 	}
 	closed := persistentIsClosed(st.ptr)
@@ -397,6 +406,13 @@ func (st *ZerobusPersistentStream) IsClosed() bool {
 // Close flushes all pending records and closes the stream. The stream cannot be
 // used after Close, and calling Close again returns nil. The native handle is
 // freed even if the flush fails.
+//
+// With an AckCallback, Close waits for running callbacks for up to
+// CallbackMaxWaitTimeMs (CallbackWaitForever: no limit). If a callback still
+// runs then, Close returns, and the SDK frees the native stream in the
+// background once that callback returns. If the callback never returns, the
+// native stream is never freed. No callback starts after Close returns. A
+// second Close, including one from a callback, returns nil at once.
 //
 // Close must not overlap other calls on the stream. Wait for the goroutines
 // that ingest, flush, or wait on this stream to return before you call Close:
@@ -413,17 +429,14 @@ func (st *ZerobusPersistentStream) IsClosed() bool {
 //
 //	defer stream.Close()
 func (st *ZerobusPersistentStream) Close() error {
-	if st.ptr == nil {
-		return nil // Already closed
+	if st.closed.Swap(true) || st.ptr == nil {
+		return nil // Already closed, or zero-value
 	}
 
-	ptr := st.ptr
-	st.ptr = nil // Mark as closed immediately to prevent double-close
-
-	err := persistentClose(ptr)
-	persistentFree(ptr) // Always free, even if close failed
-	// Free drops the native callback state; a late callback misses the lookup.
-	ackCallbacks.remove(st.ackKey)
+	err := persistentClose(st.ptr)
+	// Always free, even if close failed. Free waits for a running callback
+	// in the background, so Close does not wait for it again.
+	releaseNative(st.ackKey, st.ptr, persistentFree)
 	st.ackKey = 0
 
 	return err
