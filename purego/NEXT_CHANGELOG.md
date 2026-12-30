@@ -26,6 +26,8 @@
   stream creation, a stream reconnect, or the unary call with a non-retryable error
   ([#1299](https://github.com/databricks/zerobus-sdk/issues/1299)). Migration:
   base64-encode the value your provider returned to send the same bytes as before.
+  Trim surrounding spaces from it first: before, the SDK trimmed them from `-bin` values
+  too.
 
 ### Deprecations
 

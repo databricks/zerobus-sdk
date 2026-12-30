@@ -111,7 +111,8 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 For every `HeadersProvider`, on streams and unary calls, give the value of a key
 that ends in `-bin` (in any case) as standard base64, padded or unpadded, with no
 surrounding spaces. The SDK decodes it and sends the bytes. Invalid base64 fails
-the call without retry.
+stream creation or the unary call without retry. On a stream reconnect, it ends
+the stream.
 
 When the server rejects credentials, the SDK calls the provider's `Invalidate`.
 On the first open, the SDK retries once so a refreshed credential can be sent,
