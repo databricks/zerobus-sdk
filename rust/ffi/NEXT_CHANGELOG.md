@@ -176,10 +176,11 @@
 
 ### Bug Fixes
 
-- The released Linux (glibc and musl) and MinGW Windows static archives no longer
-  carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`). Go 1.27.4 refuses to link an
-  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `.lib` and the
-  macOS archives are unchanged
+- The released `libzerobus_ffi.a` static archives (Linux glibc and musl, macOS, and
+  MinGW Windows) no longer carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`, or
+  `__LLVM,__bitcode` and `__LLVM,__cmdline` on macOS). Go 1.27.4 refuses to link an
+  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `zerobus_ffi.lib`
+  is unchanged
   ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
 
 - Async functions now reject a NULL callback with a non-retryable

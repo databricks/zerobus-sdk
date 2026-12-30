@@ -153,9 +153,9 @@ jobs:
       - name: Strip LLVM bitcode sections
         # Go users link these archives too (for example the musl ones on Alpine).
         # cgo never uses these LTO-only sections; strip them so a Go release
-        # that refuses them (1.27.4 does) can link the archive. The macOS
-        # archives have none, and Go doesn't link the MSVC .lib.
-        if: "!contains(matrix.target, 'apple') && matrix.static_lib == 'libzerobus_ffi.a'"
+        # that refuses them (1.27.4 does) can link the archive. Go doesn't link
+        # the MSVC .lib.
+        if: matrix.static_lib == 'libzerobus_ffi.a'
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/strip-llvm-bitcode.sh" artifacts/${{ matrix.artifact_dir }}/${{ matrix.static_lib }}
 

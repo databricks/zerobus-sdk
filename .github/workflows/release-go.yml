@@ -119,9 +119,7 @@ jobs:
 
       - name: Strip LLVM bitcode sections
         # cgo never uses these LTO-only sections; strip them so a Go release
-        # that refuses them (1.27.4 does) can link the archive. The macOS
-        # archives have none.
-        if: '!matrix.zigbuild'
+        # that refuses them (1.27.4 does) can link the archive.
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/strip-llvm-bitcode.sh" ../go/lib/${{ matrix.lib_dir }}/libzerobus_ffi.a
 
