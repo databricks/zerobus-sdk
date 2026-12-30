@@ -1912,10 +1912,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
-    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
-    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
-    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
-    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged batches, so sending them again can duplicate them.</exception>
@@ -1990,10 +1986,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// same way; then rebuild the batches from your source data.</para>
     /// <para>The replacement reports Arrow event counters only if the source did; the listener
     /// state at recreate time has no effect. See <see cref="ZerobusMetrics"/>.</para>
-    /// <para>Beta: a source that ingested batches with <see cref="ZerobusArrowStream.IngestCDataBatch"/>
-    /// or <see cref="ZerobusArrowStream.IngestCDataBatchAsync"/> can't be recreated yet; this call fails
-    /// with a non-retryable <see cref="ZerobusErrorCode.InvalidArgument"/>. Send its
-    /// <see cref="ZerobusArrowStream.GetUnackedIpcBatches()"/> to a new stream instead.</para>
     /// </remarks>
     /// <param name="stream">The closed Arrow source stream.</param>
     /// <param name="cancellationToken">Cancels only before native recreation is scheduled.</param>
