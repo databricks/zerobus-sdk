@@ -5,7 +5,6 @@ package arrowproto
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
@@ -56,23 +55,33 @@ func (w *flightWire) SendWithReceipt(payload *Payload) (stream.SubmissionReceipt
 	if w.exhausted {
 		return receipt, invalidIPC(fmt.Errorf("arrow protocol: Flight frame offset space exhausted"))
 	}
-	frames, _, err := w.protocol.EncodeFlightData(payload, w.nextOffset)
+	if payload == nil {
+		return receipt, invalidIPC(fmt.Errorf("arrow protocol: payload is nil"))
+	}
+	var sendErr error
+	index := 0
+	emitter := &flightFrameEmitter{nextOffset: w.nextOffset, wantSchema: true}
+	emitter.sink = func(frame *flight.FlightData) error {
+		if index >= len(payload.chunkRows) {
+			return fmt.Errorf("arrow protocol: Flight frame count exceeds chunk count")
+		}
+		if sendErr = w.rpc.Send(frame); sendErr != nil {
+			return sendErr
+		}
+		receipt.SubmittedUnits += uint64(payload.chunkRows[index])
+		index++
+		return nil
+	}
+	err := w.protocol.writeFlightPayload(payload, emitter)
+	w.nextOffset, w.exhausted = emitter.nextOffset, emitter.exhausted
+	if sendErr != nil {
+		return receipt, sendErr
+	}
 	if err != nil {
 		return receipt, invalidIPC(err)
 	}
-	if len(frames) != len(payload.chunkRows) {
-		return receipt, invalidIPC(fmt.Errorf("arrow protocol: Flight frame count %d differs from chunk count %d", len(frames), len(payload.chunkRows)))
-	}
-	for i, frame := range frames {
-		if err := w.rpc.Send(frame); err != nil {
-			return receipt, err
-		}
-		receipt.SubmittedUnits += uint64(payload.chunkRows[i])
-		if w.nextOffset == math.MaxInt64 {
-			w.exhausted = true
-		} else {
-			w.nextOffset++
-		}
+	if index != len(payload.chunkRows) {
+		return receipt, invalidIPC(fmt.Errorf("arrow protocol: Flight frame count %d differs from chunk count %d", index, len(payload.chunkRows)))
 	}
 	return receipt, nil
 }

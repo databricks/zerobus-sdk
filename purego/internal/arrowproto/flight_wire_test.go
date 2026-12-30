@@ -15,6 +15,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
+	"google.golang.org/protobuf/proto"
 )
 
 type testFlightRPC struct {
@@ -28,7 +29,7 @@ func (r *testFlightRPC) Send(frame *flight.FlightData) error {
 	if r.err != nil && len(r.frames) == r.failAfter {
 		return r.err
 	}
-	r.frames = append(r.frames, frame)
+	r.frames = append(r.frames, proto.Clone(frame).(*flight.FlightData))
 	return nil
 }
 func (*testFlightRPC) Recv() (*flight.PutResult, error) { return nil, io.EOF }
@@ -130,5 +131,15 @@ func TestFlightWireOpenRejectsMissingInputs(t *testing.T) {
 	_, err := OpenFlightWire(context.Background(), nil, stream.StreamParams{}, nil)
 	if !errors.Is(err, transport.ErrInvalidParams) || err.Error() != "arrow protocol: Flight connection and protocol are required: transport: invalid stream parameters" {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestFlightWireSendsBeforeEncodingLaterChunks(t *testing.T) {
+	p, payload := wirePayload(t, []int32{1, 2, 3, 4}, 2, 10)
+	rpc := &testFlightRPC{}
+	w := &flightWire{rpc: rpc, protocol: p}
+	receipt, err := w.SendWithReceipt(payload)
+	if err == nil || receipt.SubmittedUnits != 2 || len(rpc.frames) != 1 {
+		t.Fatalf("receipt = %+v, frames = %d, error = %v", receipt, len(rpc.frames), err)
 	}
 }

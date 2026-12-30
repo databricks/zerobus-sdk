@@ -77,64 +77,66 @@ func (c *Conn) Open(ctx context.Context, p StreamParams) (*Stream, error) {
 	if p.RecordType == zerobuspb.RecordType_PROTO && len(p.DescriptorProto) == 0 {
 		return nil, fmt.Errorf("transport: open %q: descriptor proto required for PROTO records: %w", p.TableName, ErrInvalidParams)
 	}
+	var result *Stream
+	err := c.openLifecycle(ctx, p, func(hctx, streamCtx context.Context, cancel context.CancelFunc) error {
+		var err error
+		result, err = c.open(hctx, streamCtx, cancel, p)
+		if err == nil {
+			result.cancel = cancel
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// openLifecycle shares the header and handshake budgets and cancellation bridge.
+func (c *Conn) openLifecycle(ctx context.Context, p StreamParams, start func(context.Context, context.Context, context.CancelFunc) error) error {
 	headersCtx := ctx
 	useDefaultBudgets := false
 	if _, ok := ctx.Deadline(); !ok {
 		useDefaultBudgets = true
-		var cancelHeaders context.CancelFunc
-		// Tag the budget so a HeadersProvider can tell this internal timeout
-		// apart from a caller cancel via context.Cause.
-		headersCtx, cancelHeaders = context.WithTimeoutCause(ctx, defaultHeadersTimeout, errHeadersBudgetExceeded)
-		defer cancelHeaders()
+		var cancel context.CancelFunc
+		headersCtx, cancel = context.WithTimeoutCause(ctx, defaultHeadersTimeout, errHeadersBudgetExceeded)
+		defer cancel()
 	}
-
 	headers, err := p.resolveHeaders(headersCtx)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// A provider may return cached headers after its context expires; the attempt
-	// is still over, so don't start an RPC that can only fail.
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
+		return fmt.Errorf("transport: open %q: %w", p.TableName, err)
 	}
-
-	handshakeCtx := ctx
+	hctx := ctx
 	if useDefaultBudgets {
-		var cancelHandshake context.CancelFunc
-		handshakeCtx, cancelHandshake = context.WithTimeout(ctx, defaultHandshakeTimeout)
-		defer cancelHandshake()
+		var cancel context.CancelFunc
+		hctx, cancel = context.WithTimeout(ctx, defaultHandshakeTimeout)
+		defer cancel()
 	}
-
-	// Detach the live stream from ctx's cancel/deadline (WithoutCancel keeps its
-	// values, so caller metadata survives); Close is its only canceller.
 	streamCtx := withStreamMetadataHeaders(context.WithoutCancel(ctx), p.TableName, headers)
 	streamCtx, cancelStream := context.WithCancel(streamCtx)
-
-	// Until the handshake succeeds, bridge handshakeCtx to cancelStream so a caller
-	// cancel/timeout unblocks the in-progress RPC start, first Send, and readiness
-	// wait. stopBridge removes it on success so the live stream is fully detached.
-	stopBridge := context.AfterFunc(handshakeCtx, cancelStream)
-
+	stopBridge := context.AfterFunc(hctx, cancelStream)
 	if p.OnRPCStart != nil {
 		p.OnRPCStart()
 	}
-	stream, err := c.open(handshakeCtx, streamCtx, cancelStream, p)
-	if err != nil {
-		// Deregister the bridge before returning so its AfterFunc doesn't linger
-		// until handshakeCtx ends (which, on the default-budget path, is bounded,
-		// but on a caller-supplied long-lived ctx would otherwise stay pinned).
+	if err := start(hctx, streamCtx, cancelStream); err != nil {
+		// Direct auth rejections are preserved for the lifecycle layer, which owns
+		// normal invalidation. Only the timeout race path (expired hctx) invalidates
+		// here so a preserved rejection cannot be lost to deadline masking.
+		if p.HeadersProvider != nil && IsAuthRejection(err) && hctx.Err() != nil {
+			p.HeadersProvider.Invalidate(hctx, p.TableName)
+		}
 		stopBridge()
 		cancelStream()
-		return nil, err
+		return fmt.Errorf("transport: open %q: %w", p.TableName, err)
 	}
-	// If the bridge already fired, the stream is being torn down: fail rather than
-	// return one racing cancellation.
 	if !stopBridge() {
 		cancelStream()
-		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, handshakeCtx.Err())
+		return fmt.Errorf("transport: open %q: %w", p.TableName, hctx.Err())
 	}
-	stream.cancel = cancelStream
-	return stream, nil
+	return nil
 }
 
 // open starts the RPC on streamCtx and runs the handshake bounded by hctx.
@@ -143,7 +145,7 @@ func (c *Conn) Open(ctx context.Context, p StreamParams) (*Stream, error) {
 func (c *Conn) open(hctx, streamCtx context.Context, teardown context.CancelFunc, p StreamParams) (*Stream, error) {
 	rpc, err := c.client.EphemeralStream(streamCtx)
 	if err != nil {
-		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
+		return nil, err
 	}
 
 	s := &Stream{}
@@ -157,13 +159,7 @@ func (c *Conn) open(hctx, streamCtx context.Context, teardown context.CancelFunc
 		},
 		confirmCreateStream,
 	); err != nil {
-		// Direct auth rejections are preserved for the lifecycle layer, which owns
-		// normal invalidation. Only the timeout race path (expired hctx) invalidates
-		// here so a preserved rejection cannot be lost to deadline masking.
-		if p.HeadersProvider != nil && IsAuthRejection(err) && hctx.Err() != nil {
-			p.HeadersProvider.Invalidate(hctx, p.TableName)
-		}
-		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
+		return nil, err
 	}
 	return s, nil
 }

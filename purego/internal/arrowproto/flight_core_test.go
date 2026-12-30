@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/memory"
@@ -60,8 +61,17 @@ func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
 	}
 	reads := make(chan coreFlightEvent)
 	go func() {
+		var nextOffset int64
 		for {
 			frame, err := rpc.Recv()
+			if err == nil {
+				metadata, parseErr := ParseFlightBatchMetadata(frame.GetAppMetadata())
+				if parseErr != nil || metadata.OffsetID != nextOffset {
+					err = fmt.Errorf("frame offset = %d, want %d: %v", metadata.OffsetID, nextOffset, parseErr)
+				} else {
+					nextOffset++
+				}
+			}
 			select {
 			case reads <- coreFlightEvent{frame: frame, err: err}:
 			case <-rpc.Context().Done():
@@ -100,6 +110,11 @@ func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
 
 func coreFlightSetup(t *testing.T, cfg stream.Config, holdEOF bool, options ...Options) (context.Context, *FlightCore, *coreFlightServer) {
 	t.Helper()
+	return coreFlightSetupSchema(t, cfg, holdEOF, idSchema(nil), options...)
+}
+
+func coreFlightSetupSchema(t *testing.T, cfg stream.Config, holdEOF bool, schema *arrow.Schema, options ...Options) (context.Context, *FlightCore, *coreFlightServer) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	listener := bufconn.Listen(1 << 20)
@@ -120,7 +135,7 @@ func coreFlightSetup(t *testing.T, cfg stream.Config, holdEOF bool, options ...O
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	core, err := NewFlightCore(ctx, conn, stream.StreamParams{TableName: "c.s.t"}, cfg, idSchema(nil), opts, nil)
+	core, err := NewFlightCore(ctx, conn, stream.StreamParams{TableName: "c.s.t"}, cfg, schema, opts, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,21 +229,15 @@ func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
 	if err := s.WaitForOffset(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	flushDone := make(chan error, 1)
-	go func() { flushDone <- s.Flush(ctx) }()
-	select {
-	case err := <-flushDone:
-		t.Fatalf("Flush returned before second ack: %v", err)
-	default:
+	flushCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	err = s.Flush(flushCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush before second ack = %v, want deadline exceeded", err)
 	}
 	coreAck(c, 1, 5)
-	select {
-	case err := <-flushDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("Flush blocked")
+	if err := s.Flush(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.WaitForOffset(ctx, second); err != nil {
 		t.Fatal(err)
@@ -241,7 +250,7 @@ func TestFlightCoreCumulativeAckFlushAndCloseDrain(t *testing.T) {
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned before EOF: %v", err)
-	default:
+	case <-time.After(100 * time.Millisecond):
 	}
 	c.commands <- coreFlightCommand{finish: true}
 	select {
@@ -433,5 +442,37 @@ func TestFlightPayloadBoundsIncludeReplayAndWire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFlightCoreReingestsUnackedDictionaryIPC(t *testing.T) {
+	schema, batch := dictionaryBatch(t, memory.DefaultAllocator, 4, 2, 8)
+	defer batch.Release()
+	ctx, first, server := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	connection := coreConnection(t, ctx, server)
+	if _, err := first.IngestRecordBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if event := coreEvent(t, ctx, connection); event.err != nil {
+		t.Fatal(event.err)
+	}
+	if err := first.Terminate(); err != nil {
+		t.Fatal(err)
+	}
+	unacked, err := first.GetUnackedIPC()
+	if err != nil || len(unacked) != 1 {
+		t.Fatalf("unacked = %d, error = %v", len(unacked), err)
+	}
+	ctx2, second, server2 := coreFlightSetupSchema(t, coreConfig(), false, schema)
+	connection2 := coreConnection(t, ctx2, server2)
+	if _, err := second.IngestIPC(ctx2, unacked[0]); err != nil {
+		t.Fatal(err)
+	}
+	if event := coreEvent(t, ctx2, connection2); event.err != nil {
+		t.Fatal(event.err)
+	}
+	coreAck(connection2, 0, 4)
+	if err := second.Flush(ctx2); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -167,7 +167,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err := array.ValidateRecordFull(batch); err != nil {
 		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
 	}
-	if p.dictionaryColumns > 0 {
+	if p.dictionaryColumns > 0 && !exactSchemaEqual(batch.Schema(), p.schema) {
 		hydrated, err := p.hydrateBatch(batch)
 		if err != nil {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
@@ -187,7 +187,8 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 }
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
-// including metadata, and exactly one non-empty RecordBatch. An end-of-stream
+// including metadata, or the hydrated wire schema, and exactly one non-empty
+// RecordBatch. An end-of-stream
 // marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
 // ZSTD compression. Invalid inputs are non-retryable. Reserve
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
@@ -227,7 +228,8 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 }
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
-// stream with the exact schema and metadata, and one non-empty RecordBatch. An
+// stream with the input or hydrated schema and metadata, and one non-empty
+// RecordBatch. An
 // end-of-stream marker is optional; no bytes may follow it. It supports
 // LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
 // It bounds dictionary hydration. For compressed binary or nested dictionaries,
@@ -896,7 +898,8 @@ func (p *Protocol) decodeIPCWithValidation(
 	if validateRecord {
 		schema = p.inputSchema
 	}
-	if !exactSchemaEqual(reader.Schema(), schema) {
+	if !exactSchemaEqual(reader.Schema(), schema) &&
+		(!validateRecord || !exactSchemaEqual(reader.Schema(), p.schema)) {
 		return nil, fmt.Errorf("arrow protocol: IPC schema does not exactly match stream schema")
 	}
 	if !reader.Next() {

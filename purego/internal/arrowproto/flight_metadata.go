@@ -26,7 +26,7 @@ type FlightAckMetadata struct {
 	CloseStreamDurationMS *uint64
 }
 
-// IsStreamReady reports whether the server sent the setup-ready sentinel.
+// IsStreamReady reports whether the offset is the -1 sentinel.
 func (m FlightAckMetadata) IsStreamReady() bool {
 	return m.AckUpToOffset == FlightStreamReadyOffset
 }
@@ -118,7 +118,9 @@ func ParseFlightAckMetadata(data []byte) (FlightAckMetadata, error) {
 }
 
 // AckModelHooks parses Flight responses and resolves cumulative row counts with
-// the stream package's shared submitted-range validator.
+// the stream package's shared submitted-range validator. After setup, offset -1
+// with zero records and no duration is no progress. With a duration it pauses;
+// with a duration and records it acknowledges those records and pauses.
 func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 	return stream.AckModelHooks[*flight.PutResult]{
 		Classify: func(response *flight.PutResult) stream.ResponseClassification {

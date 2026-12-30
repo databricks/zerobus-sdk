@@ -33,67 +33,37 @@ func (c *Conn) OpenFlight(
 		return nil, fmt.Errorf("transport: open %q: Flight schema and readiness check are required: %w", p.TableName, ErrInvalidParams)
 	}
 
-	headersCtx := ctx
-	defaultBudgets := false
-	if _, ok := ctx.Deadline(); !ok {
-		defaultBudgets = true
-		var cancel context.CancelFunc
-		headersCtx, cancel = context.WithTimeoutCause(ctx, defaultHeadersTimeout, errHeadersBudgetExceeded)
-		defer cancel()
-	}
-	headers, err := p.resolveHeaders(headersCtx)
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
-	}
-
-	hctx := ctx
-	if defaultBudgets {
-		var cancel context.CancelFunc
-		hctx, cancel = context.WithTimeout(ctx, defaultHandshakeTimeout)
-		defer cancel()
-	}
-	streamCtx := withStreamMetadataHeaders(context.WithoutCancel(ctx), p.TableName, headers)
-	streamCtx, cancelStream := context.WithCancel(streamCtx)
-	stopBridge := context.AfterFunc(hctx, cancelStream)
-	if p.OnRPCStart != nil {
-		p.OnRPCStart()
-	}
-	rpc, err := flight.NewFlightServiceClient(c.cc).DoPut(streamCtx)
-	if err == nil {
+	var result *FlightStream
+	err := c.openLifecycle(ctx, p, func(hctx, streamCtx context.Context, cancel context.CancelFunc) error {
+		rpc, err := flight.NewFlightServiceClient(c.cc).DoPut(streamCtx)
+		if err != nil {
+			return err
+		}
 		s := &FlightStream{}
 		s.rpc = rpc
 		s.setID("flight-stream")
-		err = s.handshake(hctx, cancelStream,
+		if err := s.handshake(hctx, cancel,
 			func(rpc bidiRPC[flight.FlightData, flight.PutResult]) error {
 				if err := rpc.Send(schema); err != nil {
 					return fmt.Errorf("send Flight schema: %w", err)
 				}
 				return nil
 			},
-			func(resp *flight.PutResult) (string, error) {
-				return "", confirmReady(resp)
-			},
-		)
-		if err == nil {
-			if !stopBridge() {
-				cancelStream()
-				return nil, fmt.Errorf("transport: open %q: %w", p.TableName, hctx.Err())
-			}
-			s.cancel = cancelStream
-			return s, nil
+			func(resp *flight.PutResult) (string, error) { return "", confirmReady(resp) },
+		); err != nil {
+			return err
 		}
-		if p.HeadersProvider != nil && IsAuthRejection(err) && hctx.Err() != nil {
-			p.HeadersProvider.Invalidate(hctx, p.TableName)
-		}
+		s.cancel = cancel
+		result = s
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	stopBridge()
-	cancelStream()
-	return nil, fmt.Errorf("transport: open %q: %w", p.TableName, err)
+	return result, nil
 }
 
+// ServerID returns a placeholder because Flight does not assign a stream ID.
 func (s *FlightStream) ServerID() string                        { return s.name() }
 func (s *FlightStream) Send(frame *flight.FlightData) error     { return s.send(frame) }
 func (s *FlightStream) Recv() (*flight.PutResult, error)        { return s.recv() }

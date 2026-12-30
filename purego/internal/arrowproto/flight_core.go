@@ -19,7 +19,8 @@ type FlightCore struct {
 }
 
 // NewFlightCore starts an internal Flight stream. The core's buffer limit also
-// bounds IPC message bodies decoded by the encoder.
+// bounds IPC message bodies decoded by the encoder and overrides
+// options.MaxBufferedPayloadBytes.
 func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.StreamParams, cfg stream.Config, schema *arrow.Schema, options Options, callback stream.AckCallback) (*FlightCore, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("arrow protocol: Flight connection is required: %w", transport.ErrInvalidParams)
@@ -50,7 +51,8 @@ func NewFlightCore(ctx context.Context, conn *transport.Conn, params stream.Stre
 	return &FlightCore{core: core, protocol: protocol}, nil
 }
 
-// IngestRecordBatch reserves capacity before serializing the batch.
+// IngestRecordBatch reserves capacity before serializing the batch. It returns
+// the logical offset, or -1 on error.
 func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBatch) (int64, error) {
 	estimate, err := s.protocol.EstimateRecordBatchRetainedSize(batch)
 	if err != nil {
@@ -67,6 +69,7 @@ func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBa
 }
 
 // IngestIPC reserves capacity before decoding and canonicalizing the IPC data.
+// It returns the logical offset, or -1 on error.
 func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) {
 	estimate, err := s.protocol.EstimateIPCRetainedSize(data)
 	if err != nil {
@@ -82,13 +85,22 @@ func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) 
 	})
 }
 
+// WaitReady waits for the first connection.
 func (s *FlightCore) WaitReady(ctx context.Context) error { return s.core.WaitReady(ctx) }
+
+// WaitForOffset waits until the logical offset is durable.
 func (s *FlightCore) WaitForOffset(ctx context.Context, offset int64) error {
 	return s.core.WaitForOffset(ctx, offset)
 }
+
+// Flush waits until all previously ingested batches are durable.
 func (s *FlightCore) Flush(ctx context.Context) error { return s.core.Flush(ctx) }
-func (s *FlightCore) Close() error                    { return s.core.Close() }
-func (s *FlightCore) Terminate() error                { return s.core.Terminate() }
+
+// Close flushes and closes the stream.
+func (s *FlightCore) Close() error { return s.core.Close() }
+
+// Terminate stops the stream without flushing.
+func (s *FlightCore) Terminate() error { return s.core.Terminate() }
 
 // GetUnackedIPC snapshots each remaining batch as a standalone IPC stream.
 func (s *FlightCore) GetUnackedIPC() ([][]byte, error) { return s.core.GetUnacked() }

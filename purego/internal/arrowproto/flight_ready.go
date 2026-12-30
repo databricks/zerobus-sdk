@@ -9,6 +9,7 @@ import (
 )
 
 // ValidateFlightReady checks the first DoPut response before the stream opens.
+// It accepts offset -1 with a duration and discards that duration.
 func ValidateFlightReady(result *flight.PutResult) error {
 	if result == nil {
 		return &flightSetupError{fmt.Errorf("arrow protocol: Flight setup response is nil")}

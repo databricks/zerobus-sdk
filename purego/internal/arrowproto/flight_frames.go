@@ -1,7 +1,6 @@
 package arrowproto
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -48,24 +47,36 @@ func (p *Protocol) EncodeFlightData(
 		)
 	}
 	emitter := &flightFrameEmitter{nextOffset: startOffset, wantSchema: true}
-	options, err := p.flightWriterOptions()
-	if err != nil {
-		return nil, startOffset, err
+	emitter.sink = func(frame *flight.FlightData) error {
+		emitter.frames = append(emitter.frames, proto.Clone(frame).(*flight.FlightData))
+		return nil
 	}
-	writer := flight.NewRecordWriter(emitter, options...)
-	if err := p.emitPayload(payload, writer, emitter); err != nil {
-		_ = writer.Close()
+	if err := p.writeFlightPayload(payload, emitter); err != nil {
 		return nil, startOffset, err
-	}
-	if err := writer.Close(); err != nil {
-		return nil, startOffset, fmt.Errorf("arrow protocol: close Flight encoder: %w", err)
 	}
 	return emitter.frames, emitter.nextOffset, nil
 }
 
-// flightFrameEmitter stamps record-batch offsets and collects owned frames.
+func (p *Protocol) writeFlightPayload(payload *Payload, emitter *flightFrameEmitter) error {
+	options, err := p.flightWriterOptions()
+	if err != nil {
+		return err
+	}
+	writer := flight.NewRecordWriter(emitter, options...)
+	if err := p.emitPayload(payload, writer, emitter); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("arrow protocol: close Flight encoder: %w", err)
+	}
+	return nil
+}
+
+// flightFrameEmitter stamps record-batch offsets and sends each frame to its sink.
 type flightFrameEmitter struct {
 	frames     []*flight.FlightData
+	sink       func(*flight.FlightData) error
 	nextOffset int64
 	exhausted  bool
 	wantSchema bool
@@ -106,12 +117,10 @@ func (e *flightFrameEmitter) Send(frame *flight.FlightData) error {
 	if err != nil {
 		return fmt.Errorf("arrow protocol: marshal Flight frame metadata: %w", err)
 	}
-	e.frames = append(e.frames, &flight.FlightData{
-		FlightDescriptor: frame.GetFlightDescriptor(),
-		DataHeader:       bytes.Clone(frame.GetDataHeader()),
-		AppMetadata:      metadata,
-		DataBody:         bytes.Clone(frame.GetDataBody()),
-	})
+	frame.AppMetadata = metadata
+	if err := e.sink(frame); err != nil {
+		return err
+	}
 	if e.nextOffset == math.MaxInt64 {
 		e.exhausted = true
 	} else {
