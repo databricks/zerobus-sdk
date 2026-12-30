@@ -87,7 +87,7 @@ internal static partial class NativeInterop
             }
         }
 
-        public static BatchBuffers Json(string[] records)
+        public static BatchBuffers Json(string[] records, bool checkedNul = false)
         {
             ArgumentNullException.ThrowIfNull(records);
             var batch = new BatchBuffers(records.Length, proto: false);
@@ -98,7 +98,7 @@ internal static partial class NativeInterop
                     var record = records[i];
                     if (record is null)
                         throw new ArgumentNullException(nameof(records), $"Batch record at index {i} is null.");
-                    if (record.Contains('\0'))
+                    if (!checkedNul && record.Contains('\0'))
                         throw new ArgumentException($"Batch record at index {i} must not contain a NUL character.", nameof(records));
                     // Null-terminated UTF-8; the FFI needs no length array for JSON.
                     var size = Encoding.UTF8.GetByteCount(record);
@@ -368,9 +368,8 @@ internal static partial class NativeInterop
 
     // --- Async calls ---
 
-    // Each async call passes one static completion callback and its task in
-    // user_data, as a GCHandle that the callback frees. So a call allocates
-    // only the task and the handle.
+    // Each async call passes one static completion callback and its task in user_data, as a
+    // GCHandle that the callback frees. So a call allocates only the task and the handle.
     private delegate bool ScheduleMuxCall<TState, TCallback>(
         TState state, TCallback callback, IntPtr userData, ref CResult result)
         where TCallback : Delegate;
@@ -473,8 +472,7 @@ internal static partial class NativeInterop
 #if DEBUG
         if (SdkCreateMultiplexedStreamAsyncForTest is { } test) return test();
 #endif
-        // A schedule lambda cannot capture the ref and span parameters; copy them once.
-        // A create runs once per stream, so this lambda may capture.
+        // A schedule lambda cannot capture ref and span parameters; copy them (once per create).
         var descriptorCopy = descriptor.ToArray();
         var optionsCopy = options;
         // A JSON create has no descriptor; a proto create needs one.
@@ -515,7 +513,6 @@ internal static partial class NativeInterop
         ScheduleMuxAsync<long?, (IntPtr Mux, byte[][] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
             static ((IntPtr Mux, byte[][] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
             {
-                // The FFI copies the records before returning, so small batches pin on the stack.
                 if (call.Records.Length > 0 && call.Records.Length <= StackAllocThresholdBytes / (IntPtr.Size + sizeof(nuint)))
                     return ScheduleProtoRecordsSmall(call.Mux, call.Records, completion, userData, ref result);
                 using var batch = BatchBuffers.Proto(call.Records);
@@ -556,7 +553,7 @@ internal static partial class NativeInterop
         ScheduleMuxAsync<long?, (IntPtr Mux, string[] Records), OffsetAsyncCallback>((mux, records), MuxBatchIdCompletion,
             static ((IntPtr Mux, string[] Records) call, OffsetAsyncCallback completion, IntPtr userData, ref CResult result) =>
             {
-                using var batch = BatchBuffers.Json(call.Records);
+                using var batch = BatchBuffers.Json(call.Records, checkedNul: true);
                 return NativeMethods.MultiplexedStreamIngestJsonRecordsAsync(
                     call.Mux, batch.Pointers, batch.Count, completion, userData, ref result);
             }, "zerobus_multiplexed_stream_ingest_json_records_async", "async multiplexed batch ingest");

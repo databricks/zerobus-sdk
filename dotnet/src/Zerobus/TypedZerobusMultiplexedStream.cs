@@ -113,8 +113,7 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     public void Flush() => _inner.Flush();
 
     /// <summary>Asynchronously waits until every queued record is acknowledged.</summary>
-    /// <remarks>Covers the same ingests, with the same
-    /// <see cref="StreamConfigurationOptions.FlushTimeout"/> budget, as <see cref="Flush"/>.</remarks>
+    /// <remarks>Covers the same ingests, with the same flush budget, as <see cref="Flush"/>.</remarks>
     /// <param name="cancellationToken">Cancels the wait, not the native operation.</param>
     /// <exception cref="ZerobusException">The stream is closed, a sub-stream failed, or the flush timed out.</exception>
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
