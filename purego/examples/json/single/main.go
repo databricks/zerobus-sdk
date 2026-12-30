@@ -82,6 +82,9 @@ func main() {
 		recoverUnacked(sdk, cfg, stream, unacked)
 		return
 	}
+	stats := stream.Stats()
+	log.Printf("Stream stats: %d records in flight, %d reconnects, last acked offset: %d",
+		stats.RecordsInFlight, stats.Reconnects, *stats.LastAckedOffset)
 	if err := stream.Close(); err != nil {
 		log.Fatalf("close: %v", err)
 	}
