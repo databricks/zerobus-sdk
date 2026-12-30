@@ -242,13 +242,14 @@ func (c grpcTLSCredentials) Clone() credentials.TransportCredentials { return c 
 // sdkHTTPTimeout bounds each OAuth and Unity Catalog request, and each dial.
 const sdkHTTPTimeout = 30 * time.Second
 
-// newHTTPTransport clones http.DefaultTransport when it is an *http.Transport.
-// An application may replace it, for example with a tracing RoundTripper, so
-// otherwise the SDK builds its own transport with the same defaults.
+// newSDKHTTPDialer returns the dialer for SDK-built HTTP transports.
 func newSDKHTTPDialer() *net.Dialer {
 	return &net.Dialer{Timeout: sdkHTTPTimeout, KeepAlive: sdkHTTPTimeout}
 }
 
+// newHTTPTransport clones http.DefaultTransport when it is an *http.Transport.
+// An application may replace it, for example with a tracing RoundTripper, so
+// otherwise the SDK builds its own transport with the same defaults.
 func newHTTPTransport() *http.Transport {
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		return base.Clone()
