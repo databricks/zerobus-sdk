@@ -43,6 +43,7 @@ const (
 	messageCustomMetadataSlot = uint64(12)
 	schemaFieldsSlot          = uint64(6)
 	schemaCustomMetadataSlot  = uint64(8)
+	fieldNameSlot             = uint64(4)
 	fieldCustomMetadataSlot   = uint64(16)
 	fieldChildrenSlot         = uint64(14)
 	fieldDictionarySlot       = uint64(12)
@@ -75,8 +76,9 @@ func invalidIPC(err error) error {
 
 // ipcExpansion sizes the buffers an IPC stream declares.
 type ipcExpansion struct {
-	// extraBytes is the declared size the wire input does not hold. Compressed
-	// buffers count in full; uncompressed ones count beyond the body.
+	// extraBytes is what decoding allocates beyond the wire input: compressed
+	// buffers in full, uncompressed ones beyond the body, and custom metadata
+	// once per entry.
 	extraBytes int64
 	// decodedBodyBytes bounds the body an uncompressed writer emits.
 	decodedBodyBytes int64
@@ -134,13 +136,14 @@ func (d ipcDemand) required(legacy bool) int64 {
 	return d.entries
 }
 
-// ipcShape is what the protocol schema requires of a stream: the key and value
-// bytes of its schema metadata, the demand of its columns, and the demand of
-// each dictionary-encoded field's value type in schema walk order.
+// ipcShape is what the protocol schema requires of a stream: its schema
+// summary, the walk budget for a stream schema, the demand of its columns, and
+// the demand of each dictionary-encoded field's value type in schema walk order.
 type ipcShape struct {
-	metadataBytes int64
-	columns       ipcDemand
-	dictionaries  []ipcDemand
+	schema       ipcSchemaSummary
+	schemaWork   int64
+	columns      ipcDemand
+	dictionaries []ipcDemand
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
@@ -217,7 +220,7 @@ func preflightIPCExpansion(data []byte, shape ipcShape) (expansion ipcExpansion,
 		}
 		// arrow-go copies every entry into its own strings, so the charge
 		// counts each entry even when entries alias one another.
-		messageMetadata, keyValueErr := ipcKeyValueBytes(message, messageCustomMetadataSlot)
+		messageMetadata, _, keyValueErr := ipcKeyValueBytes(message, messageCustomMetadataSlot, math.MaxInt64)
 		if keyValueErr != nil {
 			return ipcExpansion{}, keyValueErr
 		}
@@ -267,16 +270,21 @@ func preflightIPCExpansion(data []byte, shape ipcShape) (expansion ipcExpansion,
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
 			}
-			schemaMetadata, schemaErr := ipcSchemaMetadataBytes(header)
+			summary, schemaErr := summarizeIPCSchema(header, shape.schemaWork)
 			if schemaErr != nil {
 				return ipcExpansion{}, schemaErr
 			}
-			if schemaMetadata != shape.metadataBytes {
+			// arrow-go copies every field name before the schemas are compared,
+			// so a stream whose field tables alias one another is rejected here.
+			if summary.fields != shape.schema.fields || summary.nameBytes != shape.schema.nameBytes {
 				return ipcExpansion{}, fmt.Errorf(
 					"arrow protocol: IPC schema does not exactly match stream schema",
 				)
 			}
-			dictionaries, schemaErr = ipcDictionaryDemandByID(header, shape.dictionaries)
+			if err = expansion.add(ipcExpansion{extraBytes: summary.metadataBytes}); err != nil {
+				return ipcExpansion{}, err
+			}
+			dictionaries, schemaErr = ipcDictionaryDemandByID(summary.dictionaryIDs, shape.dictionaries)
 			if schemaErr != nil {
 				return ipcExpansion{}, schemaErr
 			}
@@ -688,62 +696,78 @@ func ipcStringBytes(table flatbuffers.Table, slot uint64) (int64, error) {
 	return int64(length), nil
 }
 
-// ipcKeyValueBytes sums the key and value bytes of the KeyValue vector at slot.
-func ipcKeyValueBytes(table flatbuffers.Table, slot uint64) (int64, error) {
+// ipcKeyValueBytes sums the key and value bytes of the KeyValue vector at slot
+// and returns its entry count. A vector of more than limit entries is rejected
+// before its entries are read.
+func ipcKeyValueBytes(table flatbuffers.Table, slot uint64, limit int64) (total, entries int64, err error) {
 	start, count, _, err := ipcVectorField(table, slot, 4)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	var total int64
+	if count > uint64(limit) {
+		return 0, 0, errIPCSchemaWork
+	}
 	for index := range count {
 		entry, err := ipcIndirectTable(table.Bytes, start+index*4)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		for _, fieldSlot := range []uint64{keyValueKeySlot, keyValueValueSlot} {
 			size, err := ipcStringBytes(entry, fieldSlot)
 			if err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 			if total, err = addInt64Saturating(total, size); err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 		}
 	}
-	return total, nil
+	return total, int64(count), nil
 }
 
-// ipcSchemaMetadataBytes sums the key and value bytes of the schema's custom
-// metadata and of every field's, nested children included.
-func ipcSchemaMetadataBytes(schema flatbuffers.Table) (int64, error) {
-	total, err := ipcKeyValueBytes(schema, schemaCustomMetadataSlot)
+var errIPCSchemaWork = errors.New("arrow protocol: IPC schema has too many field or metadata references")
+
+// ipcSchemaSummary is what the schema walk reads from an IPC Schema table:
+// the field count, name bytes and custom metadata bytes, the work spent, and
+// each dictionary-encoded field's id in walk order.
+type ipcSchemaSummary struct {
+	fields, nameBytes, metadataBytes, work int64
+	dictionaryIDs                          []int64
+}
+
+// summarizeIPCSchema walks every field of schema, depth first, parents first,
+// the order arrow-go assigns dictionary ids in. budget caps the field visits
+// plus field metadata entries read, so fields or metadata shared by many
+// parents cannot blow up the walk.
+func summarizeIPCSchema(schema flatbuffers.Table, budget int64) (ipcSchemaSummary, error) {
+	var summary ipcSchemaSummary
+	var err error
+	summary.metadataBytes, _, err = ipcKeyValueBytes(schema, schemaCustomMetadataSlot, math.MaxInt64)
 	if err != nil {
-		return 0, err
+		return summary, err
 	}
-	err = walkIPCSchemaFields(schema, func(field flatbuffers.Table) error {
-		size, err := ipcKeyValueBytes(field, fieldCustomMetadataSlot)
+	start, count, _, err := ipcVectorField(schema, schemaFieldsSlot, 4)
+	if err != nil {
+		return summary, err
+	}
+	err = walkIPCFields(schema.Bytes, start, count, 0, func(field flatbuffers.Table) error {
+		summary.fields++
+		if summary.work++; summary.work > budget {
+			return errIPCSchemaWork
+		}
+		name, err := ipcStringBytes(field, fieldNameSlot)
 		if err != nil {
 			return err
 		}
-		total, err = addInt64Saturating(total, size)
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-	return total, nil
-}
-
-// ipcDictionaryDemandByID maps each dictionary id in the stream schema to the
-// demand of its value type. Fields pair with demands in walk order, so a stream
-// whose dictionary fields differ in count from the protocol schema is rejected.
-func ipcDictionaryDemandByID(
-	schema flatbuffers.Table,
-	demands []ipcDemand,
-) (map[int64]ipcDemand, error) {
-	byID := make(map[int64]ipcDemand, len(demands))
-	next := 0
-	err := walkIPCSchemaFields(schema, func(field flatbuffers.Table) error {
+		summary.nameBytes += name
+		size, entries, err := ipcKeyValueBytes(field, fieldCustomMetadataSlot, budget-summary.work)
+		if err != nil {
+			return err
+		}
+		summary.work += entries
+		if summary.metadataBytes, err = addInt64Saturating(summary.metadataBytes, size); err != nil {
+			return err
+		}
 		encodingPosition, present, err := ipcTableField(field, fieldDictionarySlot, 4)
 		if err != nil || !present {
 			return err
@@ -753,60 +777,38 @@ func ipcDictionaryDemandByID(
 			return err
 		}
 		id, err := ipcID(encoding)
-		if err != nil {
-			return err
-		}
-		if next == len(demands) {
-			return fmt.Errorf("arrow protocol: IPC schema has more dictionary fields than the protocol schema")
-		}
-		if _, repeated := byID[id]; repeated {
-			return fmt.Errorf("arrow protocol: IPC schema repeats dictionary id %d", id)
-		}
-		byID[id] = demands[next]
-		next++
-		return nil
+		summary.dictionaryIDs = append(summary.dictionaryIDs, id)
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	if next != len(demands) {
+	return summary, err
+}
+
+// ipcDictionaryDemandByID maps each dictionary id in the stream schema to the
+// demand of its value type. Fields pair with demands in walk order, so a stream
+// whose dictionary fields differ in count from the protocol schema is rejected.
+// Fields may share an id, as arrow-go allows, only with an equal demand.
+func ipcDictionaryDemandByID(ids []int64, demands []ipcDemand) (map[int64]ipcDemand, error) {
+	if len(ids) != len(demands) {
 		return nil, fmt.Errorf(
 			"arrow protocol: IPC schema has %d dictionary fields, protocol schema has %d",
-			next,
+			len(ids),
 			len(demands),
 		)
+	}
+	byID := make(map[int64]ipcDemand, len(demands))
+	for index, id := range ids {
+		if existing, repeated := byID[id]; repeated && existing != demands[index] {
+			return nil, fmt.Errorf("arrow protocol: IPC schema gives dictionary id %d two value types", id)
+		}
+		byID[id] = demands[index]
 	}
 	return byID, nil
 }
 
-// walkIPCSchemaFields visits every field of schema, depth first, parents first.
-func walkIPCSchemaFields(schema flatbuffers.Table, visit func(flatbuffers.Table) error) error {
-	start, count, _, err := ipcVectorField(schema, schemaFieldsSlot, 4)
-	if err != nil {
-		return err
-	}
-	budget := len(schema.Bytes)
-	return walkIPCFields(schema.Bytes, start, count, 0, &budget, visit)
-}
-
 // walkIPCFields visits the count field offsets at start, then each field's
-// children. budget caps the fields visited, so a child shared by many parents
-// cannot blow up the walk. depth caps the nesting.
-func walkIPCFields(
-	data []byte,
-	start, count uint64,
-	depth int,
-	budget *int,
-	visit func(flatbuffers.Table) error,
-) error {
-	if depth > ipcMaxSchemaDepth {
-		return fmt.Errorf("arrow protocol: IPC schema nests deeper than %d levels", ipcMaxSchemaDepth)
-	}
+// children. depth caps the nesting.
+func walkIPCFields(data []byte, start, count uint64, depth int, visit func(flatbuffers.Table) error) error {
 	for index := range count {
-		*budget--
-		if *budget < 0 {
-			return fmt.Errorf("arrow protocol: IPC schema has too many field references")
-		}
 		field, err := ipcIndirectTable(data, start+index*4)
 		if err != nil {
 			return err
@@ -818,7 +820,13 @@ func walkIPCFields(
 		if err != nil {
 			return err
 		}
-		if err := walkIPCFields(data, childStart, childCount, depth+1, budget, visit); err != nil {
+		if childCount == 0 {
+			continue
+		}
+		if depth == ipcMaxSchemaDepth {
+			return fmt.Errorf("arrow protocol: IPC schema nests deeper than %d levels", ipcMaxSchemaDepth)
+		}
+		if err := walkIPCFields(data, childStart, childCount, depth+1, visit); err != nil {
 			return err
 		}
 	}
@@ -849,25 +857,25 @@ func ipcLegacyMetadata(message flatbuffers.Table) (bool, error) {
 	return version < ipcMetadataV5, nil
 }
 
-// ipcStreamSchemaMetadata returns the schema metadata bytes of a schema-only
-// IPC stream written by this package.
-func ipcStreamSchemaMetadata(data []byte) (int64, error) {
+// ipcStreamSchemaSummary summarizes the schema of a schema-only IPC stream
+// written by this package.
+func ipcStreamSchemaSummary(data []byte) (ipcSchemaSummary, error) {
 	if len(data) < 8 {
-		return 0, fmt.Errorf("arrow protocol: schema IPC is %d bytes, need at least 8", len(data))
+		return ipcSchemaSummary{}, fmt.Errorf("arrow protocol: schema IPC is %d bytes, need at least 8", len(data))
 	}
 	metadata, _, err := takeIPCBytes(data, 8, int64(binary.LittleEndian.Uint32(data[4:8])))
 	if err != nil {
-		return 0, err
+		return ipcSchemaSummary{}, err
 	}
 	message, err := ipcRootTable(metadata)
 	if err != nil {
-		return 0, err
+		return ipcSchemaSummary{}, err
 	}
 	header, err := ipcMessageHeader(message)
 	if err != nil {
-		return 0, err
+		return ipcSchemaSummary{}, err
 	}
-	return ipcSchemaMetadataBytes(header)
+	return summarizeIPCSchema(header, math.MaxInt64)
 }
 
 // ipcBufferDemand returns the RecordBatch buffer entries arrow-go's reader takes
@@ -975,7 +983,9 @@ func structFieldTypes(fields []arrow.Field) []arrow.DataType {
 func ipcDictionaryDemands(dt arrow.DataType, out []ipcDemand) []ipcDemand {
 	switch t := dt.(type) {
 	case *arrow.DictionaryType:
-		return append(out, newIPCDemand(t.ValueType))
+		// arrow-go numbers a dictionary before the dictionaries in its values.
+		out = append(out, newIPCDemand(t.ValueType))
+		dt = t.ValueType
 	case arrow.ExtensionType:
 		return ipcDictionaryDemands(t.StorageType(), out)
 	}

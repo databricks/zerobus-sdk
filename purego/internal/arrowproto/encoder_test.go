@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -788,37 +789,248 @@ func TestRecordBatchRejectsRowMismatch(t *testing.T) {
 	assertInvalidIPC(t, err, "arrow protocol: column 0 has 2 rows, RecordBatch has 1")
 }
 
-// TestIPCBufferDemandRejectsInconsistentBatch pins that a RecordBatch whose
-// buffer vector or variadic counts disagree with the schema is rejected before
-// decode. arrow-go reads buffer entries without a bounds check.
-func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
-	binarySchema, binaryRecord := binaryBatch(t, memory.DefaultAllocator, 4, 8)
-	defer binaryRecord.Release()
-	viewSchema, viewRecord := variadicBinaryViewBatch(2, 32)
-	defer viewRecord.Release()
+// ipcTestFrame is one message of an IPC stream: its byte range and header.
+type ipcTestFrame struct {
+	start, end int64
+	headerType byte
+	header     flatbuffers.Table
+}
 
+// ipcTestFrames splits an IPC stream into its messages, end marker excluded.
+func ipcTestFrames(t *testing.T, data []byte) []ipcTestFrame {
+	t.Helper()
+	var frames []ipcTestFrame
+	position := int64(0)
+	for position < int64(len(data)) {
+		if binary.LittleEndian.Uint32(data[position:position+4]) != ipcContinuationToken {
+			t.Fatal("test stream lacks continuation markers")
+		}
+		metadataLength := int64(binary.LittleEndian.Uint32(data[position+4 : position+8]))
+		if metadataLength == 0 {
+			break
+		}
+		metadata, next, err := takeIPCBytes(data, position+8, metadataLength)
+		if err != nil {
+			t.Fatalf("read IPC metadata: %v", err)
+		}
+		message, err := ipcRootTable(metadata)
+		if err != nil {
+			t.Fatalf("read IPC message table: %v", err)
+		}
+		headerTypePosition, _, err := ipcTableField(message, messageHeaderTypeSlot, 1)
+		if err != nil {
+			t.Fatalf("read IPC header type: %v", err)
+		}
+		var bodyLength int64
+		if bodyPosition, present, err := ipcTableField(message, messageBodyLengthSlot, 8); err != nil {
+			t.Fatalf("read IPC body length: %v", err)
+		} else if present {
+			bodyLength = int64(binary.LittleEndian.Uint64(message.Bytes[bodyPosition : bodyPosition+8]))
+		}
+		header, err := ipcMessageHeader(message)
+		if err != nil {
+			t.Fatalf("read IPC header: %v", err)
+		}
+		frames = append(frames, ipcTestFrame{position, next + bodyLength, message.Bytes[headerTypePosition], header})
+		position = next + bodyLength
+	}
+	return frames
+}
+
+// ipcTestDictionaryHeaders returns the two DictionaryBatch headers in data.
+func ipcTestDictionaryHeaders(t *testing.T, data []byte) []flatbuffers.Table {
+	t.Helper()
+	var headers []flatbuffers.Table
+	for _, frame := range ipcTestFrames(t, data) {
+		if frame.headerType == ipcHeaderDictionaryBatch {
+			headers = append(headers, frame.header)
+		}
+	}
+	if len(headers) != 2 {
+		t.Fatalf("dictionary messages = %d, want 2", len(headers))
+	}
+	return headers
+}
+
+// ipcTestSchemaFields returns the stream's Schema table and its top-level fields.
+func ipcTestSchemaFields(t *testing.T, data []byte) (flatbuffers.Table, []flatbuffers.Table) {
+	t.Helper()
+	schema := ipcTestFrames(t, data)[0].header
+	start, count := ipcTestVector(t, schema, schemaFieldsSlot)
+	fields := make([]flatbuffers.Table, count)
+	for index := range fields {
+		field, err := ipcIndirectTable(schema.Bytes, start+uint64(index)*4)
+		if err != nil {
+			t.Fatalf("schema field %d: %v", index, err)
+		}
+		fields[index] = field
+	}
+	return schema, fields
+}
+
+// ipcTestPointAt points the offset at position to target, both absolute.
+func ipcTestPointAt(table flatbuffers.Table, position, target uint64) {
+	binary.LittleEndian.PutUint32(table.Bytes[position:position+4], uint32(target-position))
+}
+
+// ipcTestSetDictionaryID sets the dictionary id of a dictionary-encoded field
+// whose id the writer stored.
+func ipcTestSetDictionaryID(t *testing.T, field flatbuffers.Table, id int64) {
+	t.Helper()
+	position, _, err := ipcTableField(field, fieldDictionarySlot, 4)
+	if err != nil {
+		t.Fatalf("dictionary encoding: %v", err)
+	}
+	encoding, err := ipcIndirectTable(field.Bytes, position)
+	if err != nil {
+		t.Fatalf("dictionary encoding: %v", err)
+	}
+	idPosition, present, err := ipcTableField(encoding, idSlot, 8)
+	if err != nil || !present {
+		t.Fatalf("dictionary id: present=%t err=%v", present, err)
+	}
+	binary.LittleEndian.PutUint64(encoding.Bytes[idPosition:idPosition+8], uint64(id))
+}
+
+// nullableSchema returns a schema of nullable fields a, b, ... of types.
+func nullableSchema(types ...arrow.DataType) *arrow.Schema {
+	fields := make([]arrow.Field, 0, len(types))
+	for index, dt := range types {
+		fields = append(fields, arrow.Field{Name: string(rune('a' + index)), Type: dt, Nullable: true})
+	}
+	return arrow.NewSchema(fields, nil)
+}
+
+// oneRowBatch returns a one-row batch of schema built by oneRowColumn.
+func oneRowBatch(schema *arrow.Schema) arrow.RecordBatch {
+	columns := make([]arrow.Array, 0, schema.NumFields())
+	for _, field := range schema.Fields() {
+		columns = append(columns, oneRowColumn(field.Type))
+	}
+	record := array.NewRecordBatch(schema, columns, 1)
+	for _, column := range columns {
+		column.Release()
+	}
+	return record
+}
+
+// oneRowColumn returns a one-row column of type dt: a valid row for a
+// dictionary or struct, so their children stay valid, and a null otherwise.
+func oneRowColumn(dt arrow.DataType) arrow.Array {
+	switch t := dt.(type) {
+	case *arrow.DictionaryType:
+		values := oneRowColumn(t.ValueType)
+		defer values.Release()
+		indices := array.NewBuilder(memory.DefaultAllocator, t.IndexType)
+		defer indices.Release()
+		indices.AppendEmptyValue()
+		index := indices.NewArray()
+		defer index.Release()
+		return array.NewDictionaryArray(t, index, values)
+	case *arrow.StructType:
+		children := make([]arrow.Array, 0, t.NumFields())
+		for _, field := range t.Fields() {
+			child := oneRowColumn(field.Type)
+			defer child.Release()
+			children = append(children, child)
+		}
+		column, err := array.NewStructArrayWithFields(children, t.Fields())
+		if err != nil {
+			panic(err)
+		}
+		return column
+	}
+	builder := array.NewBuilder(memory.DefaultAllocator, dt)
+	defer builder.Release()
+	builder.AppendNull()
+	return builder.NewArray()
+}
+
+// testExtension is a registered extension type over 16-byte values.
+type testExtension struct{ arrow.ExtensionBase }
+
+type testExtensionArray struct{ array.ExtensionArrayBase }
+
+func newTestExtension() *testExtension {
+	return &testExtension{arrow.ExtensionBase{Storage: &arrow.FixedSizeBinaryType{ByteWidth: 16}}}
+}
+func (*testExtension) ExtensionName() string { return "zerobus.test" }
+func (*testExtension) Serialize() string     { return "" }
+func (*testExtension) Deserialize(arrow.DataType, string) (arrow.ExtensionType, error) {
+	return newTestExtension(), nil
+}
+func (e *testExtension) ExtensionEquals(other arrow.ExtensionType) bool {
+	return other.ExtensionName() == e.ExtensionName()
+}
+func (*testExtension) ArrayType() reflect.Type { return reflect.TypeOf(testExtensionArray{}) }
+
+func registerTestExtension(t *testing.T) *testExtension {
+	t.Helper()
+	extension := newTestExtension()
+	if err := arrow.RegisterExtensionType(extension); err != nil && arrow.GetExtensionType(extension.ExtensionName()) == nil {
+		t.Fatalf("register extension: %v", err)
+	}
+	return extension
+}
+
+// TestIPCBufferDemandRejectsInconsistentBatch pins that a RecordBatch whose
+// buffer vector, field nodes or variadic counts disagree with the schema is
+// rejected before decode. arrow-go reads buffer entries without a bounds check.
+func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
+	union := arrow.SparseUnionOf([]arrow.Field{{Name: "i", Type: arrow.PrimitiveTypes.Int32}}, []int8{0})
+	setLength := func(slot uint64, length uint32) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, _, batch flatbuffers.Table) {
+			start, _ := ipcTestVector(t, batch, slot)
+			binary.LittleEndian.PutUint32(batch.Bytes[start-4:start], length)
+		}
+	}
+	setVariadic := func(count int64) func(*testing.T, flatbuffers.Table, flatbuffers.Table) {
+		return func(t *testing.T, _, batch flatbuffers.Table) {
+			start, _ := ipcTestVector(t, batch, recordBatchVariadicSlot)
+			binary.LittleEndian.PutUint64(batch.Bytes[start:start+8], uint64(count))
+		}
+	}
 	for _, test := range []struct {
-		name   string
-		schema *arrow.Schema
-		record arrow.RecordBatch
-		slot   uint64
-		value  uint32
-		want   string
+		name  string
+		dt    arrow.DataType
+		patch func(t *testing.T, message, batch flatbuffers.Table)
+		want  string
 	}{
-		{"short buffer vector", binarySchema, binaryRecord, recordBatchBuffersSlot, 4,
-			"declares 4 buffer entries, schema needs 5"},
-		{"missing variadic count", viewSchema, viewRecord, recordBatchVariadicSlot, 0,
+		{"short buffer vector", arrow.BinaryTypes.Binary, setLength(recordBatchBuffersSlot, 2),
+			"declares 2 buffer entries, schema needs 3"},
+		{"missing field node", arrow.BinaryTypes.Binary, setLength(recordBatchNodesSlot, 0),
+			"has 0 field nodes, schema needs 1"},
+		{"missing variadic count", arrow.BinaryTypes.StringView, setLength(recordBatchVariadicSlot, 0),
 			"has 0 variadic buffer counts, schema has 1 view columns"},
-		{"missing field node", binarySchema, binaryRecord, recordBatchNodesSlot, 0,
-			"has 0 field nodes, schema needs 2"},
+		{"negative variadic count", arrow.BinaryTypes.StringView, setVariadic(-1),
+			"variadic buffer count -1 is invalid"},
+		{"variadic count past buffers", arrow.BinaryTypes.StringView, setVariadic(99),
+			"variadic buffer count 99 is invalid"},
+		{"variadic total past buffers", arrow.BinaryTypes.StringView, setVariadic(1),
+			"declares 2 buffer entries, schema needs 3"},
+		// Before metadata V5 a union has a validity slot, so a V5 vector is short.
+		{"pre-V5 union", union, func(t *testing.T, message, _ flatbuffers.Table) {
+			position, present, err := ipcTableField(message, messageVersionSlot, 2)
+			if err != nil || !present {
+				t.Fatalf("message version: present=%t err=%v", present, err)
+			}
+			binary.LittleEndian.PutUint16(message.Bytes[position:position+2], ipcMetadataV5-1)
+		}, "declares 3 buffer entries, schema needs 4"},
+		// arrow-go loads dictionaries with pre-V5 rules and cannot read this one.
+		{"union dictionary", &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: union}, nil,
+			"declares 3 buffer entries, schema needs 4"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
-			protocol := newProtocol(t, test.schema, Options{Allocator: allocator})
-			data := serializeRecords(t, test.schema, test.record)
-			_, batch, _ := ipcBatchParts(t, data)
-			start, _ := ipcTestVector(t, batch, test.slot)
-			binary.LittleEndian.PutUint32(batch.Bytes[start-4:start], test.value)
+			schema := nullableSchema(test.dt)
+			record := oneRowBatch(schema)
+			defer record.Release()
+			protocol := newProtocol(t, schema, Options{Allocator: allocator})
+			data := serializeRecords(t, schema, record)
+			if test.patch != nil {
+				message, batch, _ := ipcBatchParts(t, data)
+				test.patch(t, message, batch)
+			}
 			_, err := protocol.EncodeIPC(data)
 			assertInvalidIPCPrefix(t, err, "arrow protocol:")
 			if !strings.Contains(err.Error(), test.want) {
@@ -831,48 +1043,194 @@ func TestIPCBufferDemandRejectsInconsistentBatch(t *testing.T) {
 
 // TestIPCMetadataAliasesAreCharged pins that custom metadata is charged per
 // entry. arrow-go copies each entry, so offsets that alias one entry cost more
-// than their wire bytes. A schema whose metadata differs is rejected up front.
+// than their wire bytes, in the schema, in a nested field and in a batch.
 func TestIPCMetadataAliasesAreCharged(t *testing.T) {
 	big := strings.Repeat("m", 512<<10)
-
-	schemaMetadata := arrow.NewMetadata([]string{"k", "j"}, []string{big, "x"})
-	schema := idSchema(&schemaMetadata)
-	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1})
-	defer record.Release()
-	data := serializeRecords(t, schema, record)
-	schemaMessage, err := ipcRootTable(data[8 : 8+binary.LittleEndian.Uint32(data[4:8])])
-	if err != nil {
-		t.Fatalf("schema message: %v", err)
-	}
-	schemaTable, err := ipcMessageHeader(schemaMessage)
-	if err != nil {
-		t.Fatalf("schema header: %v", err)
-	}
-	start, _ := ipcTestVector(t, schemaTable, schemaCustomMetadataSlot)
-	binary.LittleEndian.PutUint32(schemaTable.Bytes[start+4:start+8],
-		binary.LittleEndian.Uint32(schemaTable.Bytes[start:start+4])-4)
-	_, err = newProtocol(t, idSchema(&schemaMetadata), Options{}).EstimateIPCRetainedSize(data)
-	assertInvalidIPCPrefix(t, err, "arrow protocol:")
-	if !strings.Contains(err.Error(), "does not exactly match") {
-		t.Fatalf("error = %q, want schema mismatch", err)
-	}
-
-	batchMetadata := arrow.NewMetadata([]string{"k", "j"}, []string{big, "x"})
+	metadata := arrow.NewMetadata([]string{"k", "j"}, []string{big, "x"})
+	longKey := arrow.NewMetadata([]string{big, "j"}, []string{"v", "x"})
+	nested := nullableSchema(arrow.StructOf(arrow.Field{
+		Name: "c", Type: arrow.PrimitiveTypes.Int32, Nullable: true, Metadata: longKey,
+	}))
 	plain := idSchema(nil)
-	withMetadata := array.NewRecordBatchWithMetadata(plain, record.Columns(), 1, batchMetadata)
-	input := serializeRecords(t, plain, withMetadata)
-	protocol := newProtocol(t, plain, Options{})
-	original := estimateIPC(t, protocol, input)
-	aliased := bytes.Clone(input)
-	message, _, _ := ipcBatchParts(t, aliased)
-	start, _ = ipcTestVector(t, message, messageCustomMetadataSlot)
-	binary.LittleEndian.PutUint32(message.Bytes[start+4:start+8],
-		binary.LittleEndian.Uint32(message.Bytes[start:start+4])-4)
-	// The second entry now repeats the first: the wire grows by big-1 bytes
-	// of copies that arrow-go's decoder allocates.
-	want := 2 * (int64(len(big)) - 1)
-	if got := estimateIPC(t, protocol, aliased) - original; got != want {
-		t.Fatalf("aliased metadata raised estimate by %d, want %d", got, want)
+	ids := idBatch(t, memory.DefaultAllocator, plain, []int32{1})
+	defer ids.Release()
+	for _, test := range []struct {
+		name   string
+		schema *arrow.Schema
+		record arrow.RecordBatch
+		vector func(t *testing.T, data []byte) (flatbuffers.Table, uint64)
+	}{
+		{"schema", idSchema(&metadata), ids, func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+			schema, _ := ipcTestSchemaFields(t, data)
+			return schema, schemaCustomMetadataSlot
+		}},
+		{"nested field", nested, oneRowBatch(nested), func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+			_, fields := ipcTestSchemaFields(t, data)
+			start, _ := ipcTestVector(t, fields[0], fieldChildrenSlot)
+			child, err := ipcIndirectTable(fields[0].Bytes, start)
+			if err != nil {
+				t.Fatalf("child field: %v", err)
+			}
+			return child, fieldCustomMetadataSlot
+		}},
+		{"batch", plain, array.NewRecordBatchWithMetadata(plain, ids.Columns(), 1, metadata),
+			func(t *testing.T, data []byte) (flatbuffers.Table, uint64) {
+				message, _, _ := ipcBatchParts(t, data)
+				return message, messageCustomMetadataSlot
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			defer test.record.Release()
+			input := serializeRecords(t, test.schema, test.record)
+			protocol := newProtocol(t, test.schema, Options{})
+			original := estimateIPC(t, protocol, input)
+			table, slot := test.vector(t, input)
+			start, _ := ipcTestVector(t, table, slot)
+			binary.LittleEndian.PutUint32(table.Bytes[start+4:start+8],
+				binary.LittleEndian.Uint32(table.Bytes[start:start+4])-4)
+			// The second entry now repeats the first: arrow-go allocates big-1
+			// more bytes, and the estimate doubles its input.
+			want := 2 * (int64(len(big)) - 1)
+			if got := estimateIPC(t, protocol, input) - original; got != want {
+				t.Fatalf("aliased metadata raised estimate by %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestIPCSchemaShapesDecodeEqual pins stream schemas whose IPC form differs
+// from ours but that arrow-go decodes to the protocol schema: a dictionary in
+// a dictionary's values, two fields sharing one dictionary id, and an
+// extension field without its empty extension metadata entry.
+func TestIPCSchemaShapesDecodeEqual(t *testing.T) {
+	extension := registerTestExtension(t)
+	stringDict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	nested := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.StructOf(
+		arrow.Field{Name: "child", Type: stringDict, Nullable: true},
+	)}
+	nameOnly := arrow.NewMetadata([]string{ipc.ExtensionTypeKeyName}, []string{extension.ExtensionName()})
+	for _, test := range []struct {
+		name           string
+		protocol, wire *arrow.Schema
+		patch          func(t *testing.T, data []byte) []byte
+	}{
+		{"nested dictionary", nullableSchema(nested), nil, nil},
+		{"shared dictionary id", nullableSchema(stringDict, stringDict), nil, func(t *testing.T, data []byte) []byte {
+			_, fields := ipcTestSchemaFields(t, data)
+			ipcTestSetDictionaryID(t, fields[1], 0)
+			frames := ipcTestFrames(t, data)
+			if id, err := ipcID(frames[2].header); err != nil || id != 1 {
+				t.Fatalf("third message has dictionary id %d (%v), want 1", id, err)
+			}
+			// Both fields now read the first dictionary.
+			return append(data[:frames[2].start:frames[2].start], data[frames[2].end:]...)
+		}},
+		{"extension without empty metadata", nullableSchema(extension), arrow.NewSchema([]arrow.Field{{
+			Name: "a", Type: extension.StorageType(), Nullable: true, Metadata: nameOnly,
+		}}, nil), nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire := test.wire
+			if wire == nil {
+				wire = test.protocol
+			}
+			record := oneRowBatch(wire)
+			defer record.Release()
+			data := serializeRecords(t, wire, record)
+			if test.patch != nil {
+				data = test.patch(t, data)
+			}
+			protocol := newProtocol(t, test.protocol, Options{})
+			estimateIPC(t, protocol, data)
+			if _, err := protocol.EncodeIPC(data); err != nil {
+				t.Fatalf("EncodeIPC: %v", err)
+			}
+		})
+	}
+}
+
+// TestIPCSchemaRejectsInconsistentFields pins the stream schema checks that run
+// in EstimateIPCRetainedSize, before arrow-go decodes the schema: field tables or metadata vectors that alias one
+// another, dictionary fields that do not pair with the protocol's, and the
+// nesting limit.
+func TestIPCSchemaRejectsInconsistentFields(t *testing.T) {
+	int32s := arrow.PrimitiveTypes.Int32
+	stringDict := &arrow.DictionaryType{IndexType: int32s, ValueType: arrow.BinaryTypes.String}
+	numberDict := &arrow.DictionaryType{IndexType: int32s, ValueType: arrow.PrimitiveTypes.Int64}
+	entries := func(count int) arrow.Metadata {
+		keys, values := make([]string, count), make([]string, count)
+		for index := range keys {
+			keys[index], values[index] = fmt.Sprint(index), "v"
+		}
+		return arrow.NewMetadata(keys, values)
+	}
+	metadataFields := arrow.NewSchema([]arrow.Field{
+		{Name: "a", Type: int32s, Nullable: true, Metadata: entries(8)},
+		{Name: "b", Type: int32s, Nullable: true, Metadata: entries(1)},
+		{Name: "c", Type: int32s, Nullable: true, Metadata: entries(1)},
+	}, nil)
+	for _, test := range []struct {
+		name           string
+		protocol, wire *arrow.Schema
+		patch          func(t *testing.T, schema flatbuffers.Table, fields []flatbuffers.Table)
+		want           string
+	}{
+		{"aliased field table", arrow.NewSchema([]arrow.Field{
+			{Name: "a", Type: int32s, Nullable: true}, {Name: "bb", Type: int32s, Nullable: true},
+		}, nil), nil, func(t *testing.T, schema flatbuffers.Table, fields []flatbuffers.Table) {
+			start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
+			ipcTestPointAt(schema, start+4, uint64(fields[0].Pos))
+		}, "does not exactly match"},
+		{"dropped field", nullableSchema(int32s, int32s), nil,
+			func(t *testing.T, schema flatbuffers.Table, _ []flatbuffers.Table) {
+				start, _ := ipcTestVector(t, schema, schemaFieldsSlot)
+				binary.LittleEndian.PutUint32(schema.Bytes[start-4:start], 1)
+			}, "does not exactly match"},
+		{"shared metadata vector", metadataFields, nil,
+			func(t *testing.T, _ flatbuffers.Table, fields []flatbuffers.Table) {
+				first, _, _ := ipcTableField(fields[0], fieldCustomMetadataSlot, 4)
+				vector := first + uint64(binary.LittleEndian.Uint32(fields[0].Bytes[first:first+4]))
+				for _, field := range fields[1:] {
+					position, _, _ := ipcTableField(field, fieldCustomMetadataSlot, 4)
+					ipcTestPointAt(field, position, vector)
+				}
+			}, "too many field or metadata references"},
+		{"fewer dictionary fields", nullableSchema(stringDict, stringDict), nullableSchema(stringDict, arrow.BinaryTypes.String),
+			nil, "has 1 dictionary fields, protocol schema has 2"},
+		{"more dictionary fields", nullableSchema(stringDict, arrow.BinaryTypes.String), nullableSchema(stringDict, stringDict),
+			nil, "has 2 dictionary fields, protocol schema has 1"},
+		{"shared id with another value type", nullableSchema(stringDict, numberDict), nil,
+			func(t *testing.T, _ flatbuffers.Table, fields []flatbuffers.Table) {
+				ipcTestSetDictionaryID(t, fields[1], 0)
+			}, "gives dictionary id 0 two value types"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire := test.wire
+			if wire == nil {
+				wire = test.protocol
+			}
+			record := oneRowBatch(wire)
+			defer record.Release()
+			data := serializeRecords(t, wire, record)
+			if test.patch != nil {
+				schema, fields := ipcTestSchemaFields(t, data)
+				test.patch(t, schema, fields)
+			}
+			_, err := newProtocol(t, test.protocol, Options{}).EstimateIPCRetainedSize(data)
+			assertInvalidIPCPrefix(t, err, "arrow protocol:")
+			if !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %q, want substring %q", err, test.want)
+			}
+		})
+	}
+
+	nestedType := arrow.DataType(int32s)
+	for depth := 1; depth <= ipcMaxSchemaDepth+1; depth++ {
+		nestedType = arrow.StructOf(arrow.Field{Name: "s", Type: nestedType, Nullable: true})
+		_, err := New(nullableSchema(nestedType), Options{})
+		if (err != nil) != (depth > ipcMaxSchemaDepth) {
+			t.Fatalf("leaf at depth %d: New error = %v", depth, err)
+		}
 	}
 }
 
@@ -882,27 +1240,9 @@ func TestIPCMetadataAliasesAreCharged(t *testing.T) {
 // same unchecked buffer reads it uses for RecordBatches.
 func TestIPCDictionaryDemandRejectsInconsistentBatch(t *testing.T) {
 	// Two dictionary fields: the writer omits id 0, so the second id is set.
-	dictionaryType := &arrow.DictionaryType{
-		IndexType: arrow.PrimitiveTypes.Int32,
-		ValueType: arrow.BinaryTypes.String,
-	}
-	schema := arrow.NewSchema([]arrow.Field{
-		{Name: "a", Type: dictionaryType},
-		{Name: "b", Type: dictionaryType},
-	}, nil)
-	columns := make([]arrow.Array, 0, 2)
-	for _, value := range []string{"x", "y"} {
-		builder := array.NewBuilder(memory.DefaultAllocator, dictionaryType).(*array.BinaryDictionaryBuilder)
-		if err := builder.AppendString(value); err != nil {
-			t.Fatalf("append dictionary value: %v", err)
-		}
-		columns = append(columns, builder.NewArray())
-		builder.Release()
-	}
-	record := array.NewRecordBatch(schema, columns, 1)
-	for _, column := range columns {
-		column.Release()
-	}
+	dictionaryType := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int32, ValueType: arrow.BinaryTypes.String}
+	schema := nullableSchema(dictionaryType, dictionaryType)
+	record := oneRowBatch(schema)
 	defer record.Release()
 
 	for _, test := range []struct {
@@ -941,76 +1281,11 @@ func TestIPCDictionaryDemandRejectsInconsistentBatch(t *testing.T) {
 	}
 }
 
-// ipcTestDictionaryHeaders returns the DictionaryBatch headers in data, in order.
-func ipcTestDictionaryHeaders(t *testing.T, data []byte) []flatbuffers.Table {
-	t.Helper()
-	var headers []flatbuffers.Table
-	position := int64(0)
-	for position < int64(len(data)) {
-		if binary.LittleEndian.Uint32(data[position:position+4]) != ipcContinuationToken {
-			t.Fatal("test stream lacks continuation markers")
-		}
-		metadataLength := int64(binary.LittleEndian.Uint32(data[position+4 : position+8]))
-		if metadataLength == 0 {
-			break
-		}
-		metadata, next, err := takeIPCBytes(data, position+8, metadataLength)
-		if err != nil {
-			t.Fatalf("read IPC metadata: %v", err)
-		}
-		message, err := ipcRootTable(metadata)
-		if err != nil {
-			t.Fatalf("read IPC message table: %v", err)
-		}
-		headerTypePosition, _, err := ipcTableField(message, messageHeaderTypeSlot, 1)
-		if err != nil {
-			t.Fatalf("read IPC header type: %v", err)
-		}
-		var bodyLength int64
-		if bodyPosition, present, err := ipcTableField(message, messageBodyLengthSlot, 8); err != nil {
-			t.Fatalf("read IPC body length: %v", err)
-		} else if present {
-			bodyLength = int64(binary.LittleEndian.Uint64(message.Bytes[bodyPosition : bodyPosition+8]))
-		}
-		if message.Bytes[headerTypePosition] == ipcHeaderDictionaryBatch {
-			header, err := ipcMessageHeader(message)
-			if err != nil {
-				t.Fatalf("read DictionaryBatch header: %v", err)
-			}
-			headers = append(headers, header)
-		}
-		position = next + bodyLength
-	}
-	if len(headers) != 2 {
-		t.Fatalf("dictionary messages = %d, want 2", len(headers))
-	}
-	return headers
-}
-
-// oneRowColumn returns a one-row null column of type dt. arrow-go's
-// MakeArrayOfNull cannot build dense unions or run-end arrays, so those are
-// built directly.
-func oneRowColumn(dt arrow.DataType) arrow.Array {
-	switch t := dt.(type) {
-	case *arrow.DenseUnionType:
-		builder := array.NewDenseUnionBuilder(memory.DefaultAllocator, t)
-		defer builder.Release()
-		builder.Append(t.TypeCodes()[0])
-		builder.Child(0).AppendNull()
-		return builder.NewArray()
-	case *arrow.RunEndEncodedType:
-		builder := array.NewRunEndEncodedBuilder(memory.DefaultAllocator, t.RunEnds(), t.Encoded())
-		defer builder.Release()
-		builder.AppendNull()
-		return builder.NewArray()
-	}
-	return array.MakeArrayOfNull(memory.DefaultAllocator, dt, 1)
-}
-
 // TestIPCBufferDemandMatchesWriter pins ipcBufferDemand against the buffer
 // entries and variadic counts arrow-go's writer emits for each type. The reader
 // consumes the same slots, so a mismatch means the preflight check is wrong.
 func TestIPCBufferDemandMatchesWriter(t *testing.T) {
+	extension := registerTestExtension(t)
 	union := []arrow.Field{
 		{Name: "i", Type: arrow.PrimitiveTypes.Int32},
 		{Name: "s", Type: arrow.BinaryTypes.StringView},
@@ -1037,12 +1312,16 @@ func TestIPCBufferDemandMatchesWriter(t *testing.T) {
 		arrow.DenseUnionOf(union, []int8{0, 1}),
 		arrow.RunEndEncodedOf(arrow.PrimitiveTypes.Int32, arrow.BinaryTypes.StringView),
 		&arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String},
+		arrow.ListViewOf(arrow.PrimitiveTypes.Int32),
+		arrow.LargeListViewOf(arrow.BinaryTypes.StringView),
+		extension,
+		arrow.StructOf(arrow.Field{Name: "d", Nullable: true, Type: &arrow.DictionaryType{
+			IndexType: arrow.PrimitiveTypes.Int8, ValueType: arrow.BinaryTypes.String,
+		}}),
 	} {
 		t.Run(dt.String(), func(t *testing.T) {
-			schema := arrow.NewSchema([]arrow.Field{{Name: "c", Type: dt, Nullable: true}}, nil)
-			column := oneRowColumn(dt)
-			record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
-			column.Release()
+			schema := nullableSchema(dt)
+			record := oneRowBatch(schema)
 			defer record.Release()
 			data := serializeRecords(t, schema, record)
 			_, batch, _ := ipcBatchParts(t, data)

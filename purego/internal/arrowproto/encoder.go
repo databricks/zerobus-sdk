@@ -114,12 +114,19 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		return nil, err
 	}
 	shape := ipcShape{}
-	if shape.metadataBytes, err = ipcStreamSchemaMetadata(schemaIPC); err != nil {
+	if shape.schema, err = ipcStreamSchemaSummary(schemaIPC); err != nil {
 		return nil, err
 	}
+	// A stream schema may spell metadata differently from ours, so the walk
+	// gets twice the protocol schema's work.
+	shape.schemaWork = 2 * shape.schema.work
 	for _, field := range ownedSchema.Fields() {
 		shape.columns = shape.columns.add(newIPCDemand(field.Type))
 		shape.dictionaries = ipcDictionaryDemands(field.Type, shape.dictionaries)
+	}
+	if len(shape.dictionaries) != len(shape.schema.dictionaryIDs) {
+		return nil, fmt.Errorf("arrow protocol: schema has %d dictionary fields, its IPC form has %d",
+			len(shape.dictionaries), len(shape.schema.dictionaryIDs))
 	}
 	return &Protocol{
 		schema:      ownedSchema,
