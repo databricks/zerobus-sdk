@@ -77,7 +77,11 @@ public class TlsIntegrationTests : IntegrationTestBase
             .TlsWithoutNativeRoots()
             .Build();
 
-        AssertCreateFailsWithInvalidArgument(sdk);
+        var ex = AssertCreateFailsWithInvalidArgument(sdk);
+        // The message names settings, not Rust methods that the .NET SDK does not have.
+        Assert.That(ex.RawMessage, Is.EqualTo(
+            "Invalid argument: TLS settings trust no CA certificates: add a PEM CA certificate"
+            + " or keep the system CA certificates."));
     }
 
     [Test]
@@ -355,13 +359,14 @@ public class TlsIntegrationTests : IntegrationTestBase
         Assert.That(ex.IsRetryable, Is.True);
     }
 
-    private static void AssertCreateFailsWithInvalidArgument(ZerobusSdk sdk)
+    private static ZerobusException AssertCreateFailsWithInvalidArgument(ZerobusSdk sdk)
     {
         var ex = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStream(
             CreateTableProperties(), Auth(), CreateDefaultOptions()));
 
         Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.IsRetryable, Is.False);
+        return ex;
     }
 
     private static StreamAuth Auth() =>

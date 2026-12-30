@@ -449,6 +449,11 @@
 
 ### Bug Fixes
 
+- With `TlsWithoutNativeRoots()` and no CA entry that holds a certificate, stream
+  creation fails with a message that names the settings: "TLS settings trust no CA
+  certificates: add a PEM CA certificate or keep the system CA certificates". Before,
+  it named Rust methods that the .NET SDK does not have
+  ([#1524](https://github.com/databricks/zerobus-sdk/issues/1524)).
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async

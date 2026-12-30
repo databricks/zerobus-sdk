@@ -176,6 +176,11 @@
 
 ### Bug Fixes
 
+- With the system CA certificates turned off and no CA entry that holds a
+  certificate, stream creation fails with a message that names the settings: "TLS
+  settings trust no CA certificates: add a PEM CA certificate or keep the system CA
+  certificates". Before, it named Rust methods that C callers do not have
+  ([#1524](https://github.com/databricks/zerobus-sdk/issues/1524)).
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
