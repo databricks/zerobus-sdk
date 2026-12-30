@@ -50,12 +50,15 @@
 
 ### Bug Fixes
 
-- `ZerobusArrowStream.isClosed` is now `true` from the moment `close()` is called.
-  Before, it was `false` while `close()` or any other call on the stream ran. From
-  that moment, `ingestBatch()`, `flush()` and `waitForOffset()` reject with
-  "Arrow stream has been closed". It is now also `true` for a stream that failed
-  for good, when no other call on the stream runs
+- Behavior change (no API change): `ZerobusArrowStream.isClosed` is now `true` from
+  the moment `close()` is called. Before, it was `false` while `close()` or any other
+  call on the stream ran. From that moment, `ingestBatch()`, `flush()` and
+  `waitForOffset()` reject with "Arrow stream has been closed". It is now also `true`
+  for a stream that failed for good, when no other call on the stream runs
   ([#1635](https://github.com/databricks/zerobus-sdk/issues/1635)).
+  Migration: `isClosed` no longer tells whether `close()` was called. A stream that
+  failed for good can still be passed to `recreateArrowStream()` unless `close()` was
+  called, so don't skip the recreate only because `isClosed` is `true`.
 - Behavior change (no API change): stream creation now rejects with a non-retryable
   error when `StreamConfigurationOptions` sets `maxInflightRequests: 0` or
   `serverLackOfAckTimeoutMs: 0`, or when `ArrowStreamConfigurationOptions` sets

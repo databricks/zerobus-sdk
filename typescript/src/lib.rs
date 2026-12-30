@@ -2488,8 +2488,8 @@ fn build_arrow_schema(
 pub struct ZerobusArrowStream {
     inner: Arc<Mutex<Option<RustZerobusArrowStream>>>,
     schema: Arc<RustArrowSchema>,
-    /// Set by `close()` before it waits for `inner`. Every call holds that mutex,
-    /// so `isClosed` reads this flag instead of the mutex.
+    /// Set by `close()` before it waits for `inner`. `isClosed` reads this flag first,
+    /// then only tries the mutex, so it never waits for another call.
     closing: AtomicBool,
 }
 
@@ -2671,15 +2671,17 @@ impl ZerobusArrowStream {
     }
 
     /// Returns whether the stream is closed. A close that is in progress counts as closed,
-    /// and so does a stream that failed for good.
+    /// and so does a stream that failed for good. While another call on the stream runs,
+    /// a failed stream reads `false`.
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
         // Only `close()` takes the stream out of `inner`, and it sets the flag first.
         if self.closing.load(Ordering::Acquire) {
             return true;
         }
-        // Never wait for `inner`: while another call holds it, that call returns
-        // the stream's terminal error when it fails.
+        // Never wait for `inner`. While another call holds it, report the stream as
+        // open; most calls then return its terminal error, but `getUnackedBatches`
+        // and `recreateArrowStream` succeed on a failed stream.
         match self.inner.try_lock() {
             Ok(guard) => guard.as_ref().is_none_or(|stream| stream.is_closed()),
             Err(_) => false,
@@ -2869,7 +2871,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `stream` - The terminally failed Arrow stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle.
+    ///   must not have been closed because `close()` releases its native handle. A stream
+    ///   that failed for good can be recreated even though `isClosed` is `true`.
     ///
     /// # Returns
     ///
