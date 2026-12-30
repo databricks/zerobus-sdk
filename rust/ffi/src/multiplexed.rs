@@ -1192,8 +1192,8 @@ where
 
 /// Queues an ingest on a background task and reports its message ID.
 ///
-/// The read guard and admission ticket are taken before the call returns.
-/// Both are released before `callback` runs.
+/// The read guard is taken before the call returns. Non-empty ingests also
+/// take an admission ticket. Both are released before `callback` runs.
 fn spawn_ingest_async(
     handle: &MuxHandle,
     payload: IngestPayload,
@@ -1205,17 +1205,28 @@ fn spawn_ingest_async(
     // A closing mux has no guard; then the task reports the error and keeps
     // the mux alive until the callback.
     let admitted = read_now(Arc::clone(&handle.stream)).map(|guard| {
-        let (lane, ticket) = mux_ingest_ticket(&guard);
-        (guard, lane, ticket)
+        let ticket = if matches!(&payload, IngestPayload::Batch(batch) if batch.is_empty()) {
+            None
+        } else {
+            Some(mux_ingest_ticket(&guard))
+        };
+        (guard, ticket)
     });
     let closing_stream = admitted.is_err().then(|| Arc::clone(&handle.stream));
     spawn_with_panic_report(
         async move {
             let res = match admitted {
-                Ok((guard, lane, ticket)) => {
-                    let admission = ticket.wait().await;
-                    let res = payload.ingest(&guard, lane).await;
-                    drop(admission);
+                Ok((guard, ticket)) => {
+                    let res = if let Some((lane, ticket)) = ticket {
+                        let admission = ticket.wait().await;
+                        let res = payload.ingest(&guard, lane).await;
+                        drop(admission);
+                        res
+                    } else {
+                        // The empty batch still reaches the core's closed check,
+                        // but it takes no lane or admission turn.
+                        payload.ingest(&guard, 0).await
+                    };
                     drop(guard);
                     res
                 }
@@ -3164,6 +3175,83 @@ mod multiplexed_tests {
     extern "C" fn ordered_ingest_done(id: i64, result: *const CResult, data: *mut c_void) {
         let sender = unsafe { Box::from_raw(data.cast::<mpsc::Sender<(i64, bool)>>()) };
         let _ = sender.send((id, unsafe { (*result).success }));
+    }
+
+    extern "C" fn ingest_result_done(id: i64, result: *const CResult, data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(data.cast::<mpsc::Sender<(i64, bool, i32)>>()) };
+        let result = unsafe { &*result };
+        let _ = sender.send((id, result.success, result.error_code));
+    }
+
+    #[test]
+    fn empty_async_batches_do_not_advance_lane_round_robin() {
+        let (_runtime, _server, sdk, mux) = open_mux_with(
+            "ffi.mux.empty_batch_order",
+            vec![],
+            600_000,
+            (8, 2),
+            (None, None),
+            ptr::null_mut(),
+            None,
+        );
+        let json = std::ffi::CString::new("{}").unwrap();
+        let records = [json.as_ptr()];
+        let (tx, rx) = mpsc::channel::<(i64, bool)>();
+        let mut result = CResult::success();
+        for batch_len in [0, 1, 0, 1] {
+            assert!(zerobus_multiplexed_stream_ingest_json_records_async(
+                mux,
+                if batch_len == 0 {
+                    ptr::null()
+                } else {
+                    records.as_ptr()
+                },
+                batch_len,
+                Some(ordered_ingest_done),
+                Box::into_raw(Box::new(tx.clone())).cast(),
+                &mut result,
+            ));
+            assert!(result.success);
+        }
+
+        let mut lanes = Vec::new();
+        let mut empty_batches = 0;
+        for _ in 0..4 {
+            let (id, success) = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+            assert!(success);
+            if id == EMPTY_BATCH {
+                empty_batches += 1;
+            } else {
+                lanes.push(MessageId::from_raw(id).stream_index());
+            }
+        }
+        lanes.sort_unstable();
+        assert_eq!(empty_batches, 2);
+        assert_eq!(lanes, [0, 1]);
+        zerobus_multiplexed_stream_free(mux);
+        crate::zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn empty_async_batch_on_closed_mux_reports_closed_error() {
+        let (_runtime, _server, sdk, mux) = open_one_lane_mux("ffi.mux.empty_batch_closed", vec![]);
+        let mut result = CResult::success();
+        assert!(close(mux, &mut result));
+        let (tx, rx) = mpsc::channel::<(i64, bool, i32)>();
+        assert!(zerobus_multiplexed_stream_ingest_json_records_async(
+            mux,
+            ptr::null(),
+            0,
+            Some(ingest_result_done),
+            Box::into_raw(Box::new(tx)).cast(),
+            &mut result,
+        ));
+        let (id, success, code) = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+        assert_eq!(id, INGEST_ERROR);
+        assert!(!success);
+        assert_eq!(code, ZEROBUS_ERROR_INVALID_STATE);
+        zerobus_multiplexed_stream_free(mux);
+        crate::zerobus_sdk_free(sdk);
     }
 
     #[test]
