@@ -508,13 +508,13 @@ the FFI defaults.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails stream creation with a non-retryable error, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory |
+| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight. Minimum 1: 0 fails stream creation with a non-retryable error. Maximum 576,460,752,303,423,487 on 64-bit targets and lower on 32-bit targets: a larger value fails stream creation with a non-retryable error, and so does a value below the maximum whose memory cannot be reserved; on Linux, the OS can still kill the process later if it overcommits memory |
 | `recovery` | `bool` | `true` | Enable reconnects; when `create_retries` is unset, disabling recovery also disables retries on the first open. An explicit `create_retries` still applies when recovery is disabled |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries` | `std::uint32_t` | 4 | Reconnect retries; also first-open retries when `create_retries` is unset and recovery is enabled |
 | `create_retries` | `std::optional<std::uint32_t>` | `nullopt` | Allows up to this many first-open retries independently of recovery; unset uses `recovery_retries` when recovery is enabled, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
-| `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
+| `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms). Minimum 1: 0 fails stream creation with a non-retryable error |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Wire format; must match the stream's table (`Proto` or `Json`) |
 | `stream_paused_max_wait_time_ms` | `std::optional<std::uint64_t>` | `nullopt` | Max wait during a server-initiated pause before recovering (`nullopt` = full server duration, `0` = recover immediately, `>0` = min(this, server duration)) |
@@ -531,7 +531,7 @@ the FFI defaults.
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recovery_retries` | `std::uint32_t` | 4 | Reconnect retries; also first-open retries when `create_retries` is unset and recovery is enabled |
 | `create_retries` | `std::optional<std::uint32_t>` | `nullopt` | Allows up to this many first-open retries independently of recovery; unset uses `recovery_retries` when recovery is enabled, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
-| `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
+| `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms). Minimum 1: 0 fails stream creation with a non-retryable error |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `connection_timeout_ms` | `std::uint64_t` | 30,000 | Connection establishment timeout (ms) |
 | `ipc_compression` | `IpcCompression` | `IpcCompression::Zstd` | Arrow IPC compression codec (`Zstd`, `Lz4Frame`, or `NoCompression`) |
