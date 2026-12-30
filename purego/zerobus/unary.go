@@ -39,7 +39,7 @@ import (
 // it.
 type UnaryClient struct {
 	sdk       *SDK
-	conn      *transport.Conn
+	conns     *transport.Shared
 	tableName string
 	provider  HeadersProvider
 	cfg       unaryConfig
@@ -202,35 +202,35 @@ func (s *SDK) newUnaryClient(op, tableName string, provider HeadersProvider, opt
 			retryable: false,
 		}
 	}
-	conn, err := s.unaryConnection()
+	conns, err := s.unaryConnection()
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	return &UnaryClient{sdk: s, conn: conn, tableName: tableName, provider: provider, cfg: cfg}, nil
+	return &UnaryClient{sdk: s, conns: conns, tableName: tableName, provider: provider, cfg: cfg}, nil
 }
 
 // unaryConnection returns the connection shared by every unary client of this
 // SDK, dialing it on first use. It is never the stream connection, whatever
 // WithConnectionPerStream says.
-func (s *SDK) unaryConnection() (*transport.Conn, error) {
+func (s *SDK) unaryConnection() (*transport.Shared, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, fmt.Errorf("SDK is closed")
 	}
-	if s.unaryConn != nil {
-		return s.unaryConn, nil
+	if s.unaryConns != nil {
+		return s.unaryConns, nil
 	}
 	dial := s.dialUnaryConn
 	if dial == nil {
 		return nil, fmt.Errorf("connection dialer is unavailable")
 	}
-	conn, err := dial()
+	conns, err := s.dialShared(dial)
 	if err != nil {
 		return nil, err
 	}
-	s.unaryConn = conn
-	return conn, nil
+	s.unaryConns = conns
+	return conns, nil
 }
 
 // IngestRecord sends one record; the same as IngestRecords with one record.
@@ -399,7 +399,12 @@ func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 	defer stopOnClose()
 	attemptDeadline, _ := attemptCtx.Deadline()
 	provider := auth.ForAttempt(c.provider)
-	err := c.conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
+	lease, err := c.conns.Acquire()
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	err = lease.Conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
 	if err == nil {
 		return nil
 	}

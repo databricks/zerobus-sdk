@@ -73,42 +73,44 @@ func (o hookOpener[Req, Resp]) Open(
 // StreamParams aliases the transport parameters.
 type StreamParams = transport.StreamParams
 
-// ephemeralOpener adapts a transport connection and can replace it after a timeout.
+// ephemeralOpener takes a lease on a connection for each open attempt. It
+// keeps the lease until the next attempt or Close, so a replaced connection
+// stays up while the stream is on it.
 type ephemeralOpener struct {
-	mu   sync.Mutex
-	conn *transport.Conn
-	dial func() (*transport.Conn, error)
+	conns *transport.Shared
+	// owned marks a dedicated connection: a timed-out attempt can discard it, and
+	// Close closes it. Otherwise Close only releases the lease.
+	owned bool
+
+	mu     sync.Mutex
+	lease  *transport.Lease
+	closed bool
 	// upAtRPCStart is the conn the latest attempt's stream RPC started on while that
 	// conn was up. Only that conn is discarded on timeout, so an attempt that timed
 	// out waiting for headers or on a conn still dialing leaves it for the retry.
 	upAtRPCStart *transport.Conn
-	// closing tracks connections dropped by OpenTimedOut that are still closing.
-	closing sync.WaitGroup
-}
-
-// NewEphemeralOpener returns an opener backed by conn.
-func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
-	return &ephemeralOpener{conn: conn}
 }
 
 func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
-	o.mu.Lock()
-	o.upAtRPCStart = nil
-	if o.conn == nil {
-		if o.dial == nil {
-			o.mu.Unlock()
-			return nil, fmt.Errorf("stream: transport connection is unavailable")
-		}
-		conn, err := o.dial()
-		if err != nil {
-			o.mu.Unlock()
-			return nil, err
-		}
-		o.conn = conn
+	lease, err := o.conns.Acquire()
+	if err != nil {
+		return nil, err
 	}
-	conn := o.conn
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		lease.Release()
+		return nil, fmt.Errorf("stream: transport connection is unavailable")
+	}
+	previous := o.lease
+	o.lease = lease
+	o.upAtRPCStart = nil
 	o.mu.Unlock()
+	if previous != nil {
+		previous.Release()
+	}
 
+	conn := lease.Conn
 	p.OnRPCStart = func() {
 		o.mu.Lock()
 		if conn.Ready() {
@@ -123,70 +125,58 @@ func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[
 	return s, nil
 }
 
-// OpenTimedOut discards the connection when the timed-out attempt's stream RPC
-// started on it while it was up and it is still up. Other connections are kept,
-// so the next attempt reuses or completes them.
+// OpenTimedOut discards a dedicated connection when the timed-out attempt's
+// stream RPC started on it while it was up and it is still up. Other
+// connections are kept, so the next attempt reuses or completes them.
 func (o *ephemeralOpener) OpenTimedOut() {
-	if o.dial == nil {
+	if !o.owned {
 		return
 	}
 	o.mu.Lock()
-	conn := o.conn
-	if conn == nil || conn != o.upAtRPCStart || !conn.Ready() {
+	lease := o.lease
+	if lease == nil || lease.Conn != o.upAtRPCStart || !lease.Conn.Ready() {
 		o.mu.Unlock()
 		return
 	}
-	o.conn = nil
-	o.closing.Add(1)
+	o.lease = nil
 	o.mu.Unlock()
-	// ClientConn.Close can wait on a stalled writer, so close off the retry path.
-	go func() {
-		defer o.closing.Done()
-		_ = conn.Close()
-	}()
+	o.conns.Discard(lease.Conn)
+	lease.Release()
 }
 
-// Close closes the current connection and waits for connections dropped by
-// OpenTimedOut to finish closing.
+// Close releases the lease. For a dedicated connection it also closes the
+// connection and waits for discarded ones to finish closing.
 func (o *ephemeralOpener) Close() error {
 	o.mu.Lock()
-	conn := o.conn
-	o.conn = nil
+	lease := o.lease
+	o.lease = nil
+	o.closed = true
 	o.mu.Unlock()
-	defer o.closing.Wait()
-	if conn == nil {
+	if lease != nil {
+		lease.Release()
+	}
+	if !o.owned {
 		return nil
 	}
-	return conn.Close()
+	return o.conns.Close()
 }
 
 var _ wireStream[encodedMsg, ephemeralResp] = (*transport.Stream)(nil)
 
-// NewProtoJSONStream builds a proto or JSON ingestion stream.
+// NewProtoJSONStream builds a proto or JSON ingestion stream on conns. With
+// owned, conns is the stream's dedicated connection: an open timeout after the
+// attempt's RPC started on a connection that was up discards it, so the retry
+// dials a new one. The returned closer releases the stream's connection, and
+// closes conns if owned.
 func NewProtoJSONStream(
 	openingCtx context.Context,
-	conn *transport.Conn,
-	params StreamParams,
-	cfg Config,
-	callback AckCallback,
-) (*CoreStream[encodedMsg, ephemeralResp], error) {
-	return newProtoJSONStream(
-		openingCtx, NewEphemeralOpener(conn), params, cfg, callback,
-	)
-}
-
-// NewProtoJSONStreamWithDial redials a dedicated connection after an open timeout
-// when the attempt's RPC started on a connection that was up. The returned closer
-// owns whichever connection the stream currently uses.
-func NewProtoJSONStreamWithDial(
-	openingCtx context.Context,
-	conn *transport.Conn,
-	dial func() (*transport.Conn, error),
+	conns *transport.Shared,
+	owned bool,
 	params StreamParams,
 	cfg Config,
 	callback AckCallback,
 ) (*CoreStream[encodedMsg, ephemeralResp], io.Closer, error) {
-	opener := &ephemeralOpener{conn: conn, dial: dial}
+	opener := &ephemeralOpener{conns: conns, owned: owned}
 	core, err := newProtoJSONStream(openingCtx, opener, params, cfg, callback)
 	if err != nil {
 		return nil, nil, err

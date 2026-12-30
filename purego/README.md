@@ -106,9 +106,18 @@ file fails only then. For gRPC,
 stream creation and recovery retry that failure, because grpc-go reports it as
 `Unavailable`. An OAuth or Unity Catalog request fails with a non-retryable
 error. Use absolute paths: a relative path is resolved again for each
-connection. An existing connection keeps the TLS session that it already
-opened. Replace a client certificate and key as one pair, such as by switching
-a symlink after writing both files.
+connection.
+
+Before each stream open, stream recovery and unary attempt, the SDK also reads
+the files again. If they changed, that open or attempt gets a new gRPC
+connection, both for a connection per stream and for the shared connection of
+`WithConnectionPerStream(false)` and of unary clients. A stream or call that is
+already on the old connection keeps it until it ends; then the SDK closes it. A
+stream that does not reconnect keeps its connection. If the SDK cannot read or
+use the files at that point, it keeps the current connection. Each check reads
+and parses the files, so with file options every unary attempt reads them.
+Replace a client certificate and key as one pair, such as by switching a
+symlink after writing both files.
 
 The CA and client-certificate helpers apply to both gRPC and the HTTP client
 that the SDK creates for OAuth and Unity Catalog schema requests. A client passed

@@ -3,8 +3,10 @@ package zerobus
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -13,9 +15,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/credentials"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
 const maxTLSFileBytes = 1 << 20
@@ -163,6 +168,88 @@ func (m managedTLS) currentRoots() (*x509.CertPool, error) {
 		}
 	}
 	return pool, nil
+}
+
+// hasFiles reports whether a CA or the client identity is read from a file.
+func (m managedTLS) hasFiles() bool {
+	return len(m.caFiles) != 0 ||
+		(m.identity != nil && (m.identity.cert.fromFile || m.identity.key.fromFile))
+}
+
+// fingerprint hashes the current contents of the CA and client identity
+// sources. ok is false when a file cannot be read or holds content that a
+// handshake cannot use.
+func (m managedTLS) fingerprint() (sum [sha256.Size]byte, ok bool) {
+	h := sha256.New()
+	add := func(data []byte) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(data)))
+		h.Write(size[:])
+		h.Write(data)
+	}
+	for _, ca := range m.caFiles {
+		data, err := ca.read()
+		if err != nil {
+			return sum, false
+		}
+		if _, err := parseCertificates(data, ca.option); err != nil {
+			return sum, false
+		}
+		add(data)
+	}
+	if m.identity != nil {
+		certPEM, keyPEM, err := m.identity.readPair()
+		if err != nil {
+			return sum, false
+		}
+		if _, err := parseCertificates(certPEM, m.identity.option); err != nil {
+			return sum, false
+		}
+		if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+			return sum, false
+		}
+		add(certPEM)
+		add(keyPEM)
+	}
+	h.Sum(sum[:0])
+	return sum, true
+}
+
+// tlsWatch tells a connection source when the TLS files changed since its
+// latest dial. A file that cannot be read or used keeps the connection, so a
+// rotation in progress does not drop a connection that still works.
+type tlsWatch struct {
+	tls managedTLS
+
+	mu     sync.Mutex
+	dialed [sha256.Size]byte
+	known  bool
+}
+
+// dialer wraps dial so each dial records the files it used.
+func (w *tlsWatch) dialer(dial func() (*transport.Conn, error)) func() (*transport.Conn, error) {
+	return func() (*transport.Conn, error) {
+		sum, ok := w.tls.fingerprint()
+		conn, err := dial()
+		if err == nil {
+			w.mu.Lock()
+			w.dialed, w.known = sum, ok
+			w.mu.Unlock()
+		}
+		return conn, err
+	}
+}
+
+// changed reports whether the files can be used and differ from the latest
+// dial.
+func (w *tlsWatch) changed() bool {
+	sum, ok := w.tls.fingerprint()
+	if !ok {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return !w.known || sum != w.dialed
 }
 
 // clientConfig returns the settings for one gRPC or direct HTTP handshake. It
