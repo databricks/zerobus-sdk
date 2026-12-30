@@ -131,10 +131,11 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 }
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
-// including metadata, and exactly one non-empty RecordBatch. The stream must
-// end at EOS, and it can use LZ4_FRAME or ZSTD compression. Invalid inputs are
-// non-retryable. Reserve EstimateIPCRetainedSize(data) first, using the same
-// unmodified bytes. The returned payload keeps no reference to data.
+// including metadata, and exactly one non-empty RecordBatch. An end-of-stream
+// marker is optional; no bytes may follow it. The stream can use LZ4_FRAME or
+// ZSTD compression. Invalid inputs are non-retryable. Reserve
+// EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
+// returned payload keeps no reference to data.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	expandedBytes, err := preflightIPCExpansion(data)
 	if err != nil {
@@ -157,10 +158,11 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 }
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
-// stream with the exact schema and metadata, one non-empty RecordBatch, and no
-// bytes after EOS. It supports LZ4_FRAME and ZSTD. Call it before EncodeIPC with
-// the same unmodified bytes. Invalid input is non-retryable, and EncodeIPC does
-// not retain a reference to data.
+// stream with the exact schema and metadata, and one non-empty RecordBatch. An
+// end-of-stream marker is optional; no bytes may follow it. It supports
+// LZ4_FRAME and ZSTD. Call it before EncodeIPC with the same unmodified bytes.
+// Invalid input is non-retryable, and EncodeIPC does not retain a reference to
+// data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	expandedBytes, err := preflightIPCExpansion(data)
 	if err != nil {

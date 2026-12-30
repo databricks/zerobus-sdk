@@ -567,6 +567,34 @@ func TestEncodeIPCInputValidation(t *testing.T) {
 			allocator.AssertSize(t, 0)
 		})
 	}
+
+	// An end-of-stream marker is optional. The writer's 8-byte marker and the
+	// legacy 4-byte zero marker are both valid when they end the stream.
+	const eosBytes = 8
+	withoutEOS := stream[:len(stream)-eosBytes]
+	for _, test := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "EOS removed", data: bytes.Clone(withoutEOS)},
+		{name: "legacy zero marker", data: append(bytes.Clone(withoutEOS), 0, 0, 0, 0)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			estimate, err := protocol.EstimateIPCRetainedSize(test.data)
+			if err != nil {
+				t.Fatalf("EstimateIPCRetainedSize: %v", err)
+			}
+			payload, err := protocol.EncodeIPC(test.data)
+			if err != nil {
+				t.Fatalf("EncodeIPC: %v", err)
+			}
+			if estimate < payload.RetainedSize() {
+				t.Fatalf("estimate %d under-reserves payload size %d", estimate, payload.RetainedSize())
+			}
+			assertPayloadMatchesRecord(t, protocol, payload, record)
+			allocator.AssertSize(t, 0)
+		})
+	}
 }
 
 func TestEncodeIPCClassifiesCanonicalizationErrors(t *testing.T) {
