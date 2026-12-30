@@ -10,6 +10,21 @@ import (
 // It wraps the underlying cause and reports whether reconnecting or retrying
 // the operation could succeed.
 //
+// When one of the SDK's own timeouts expires, status.Code reports
+// codes.DeadlineExceeded: a stream open or reconnect attempt past
+// WithRecoveryTimeout, a unary attempt past WithUnaryLackOfAckTimeout, no
+// acknowledgment within WithLackOfAckTimeout (all retryable), and Flush,
+// WaitForOffset or Close past WithFlushTimeout (not retryable). On a stream, an
+// error from a caller context that ended first keeps that context's error
+// instead. A unary call also wraps its last attempt's error, so status.Code can
+// report that attempt's code, codes.DeadlineExceeded included; use
+// errors.Is(err, ctx.Err()) to detect your own deadline. Use
+// status.Code, not errors.Is(err, context.DeadlineExceeded), to detect these
+// timeouts: the lack-of-acknowledgment error does not wrap
+// context.DeadlineExceeded. When the server's own status arrives as an open
+// attempt times out, status.Code reports that status. Use Retryable to check
+// the error's classification.
+//
 // Not every error returned by the SDK is an *Error; wrapped standard-library
 // and context errors also flow through. Use errors.As to test for it, or the
 // package-level Retryable helper, which handles both cases:
