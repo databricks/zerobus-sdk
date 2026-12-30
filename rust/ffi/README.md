@@ -1183,12 +1183,12 @@ zerobus_multiplexed_stream_free(mux);
   the shared flush budget and calls made during a close. A flush timeout does
   not mean records are lost; recover them with `get_unacked_records`.
 - `wait_for_message_id`, `close`, and `get_unacked_records` are not ordered with
-  async calls. Close still waits for accepted async ingests, including capacity waits.
-  `get_unacked_records` closes the mux and returns a snapshot on every call.
-  Re-send the snapshot only once. Some returned records can already be durable
-  on the server: acks are cumulative, so a lane that fails before its ack still
-  returns them. Re-sending them can write them twice. A returned JSON buffer has
-  no NUL terminator; add one before passing it to a JSON ingest.
+  async calls. Close still waits for accepted async ingests, including capacity
+  waits. `get_unacked_records` closes the mux and returns a snapshot on every
+  call. Re-send the snapshot only once. Some returned records can already be
+  durable on the server: acks are cumulative, so a lane that fails before its
+  ack still returns them. Re-sending them can write them twice. A returned JSON
+  buffer has no NUL terminator; add one before passing it to a JSON ingest.
 - All calls except `_free` are thread-safe on one handle. Overlapping ingests
   have no defined order. A flush can also cover later ingests. Call `_free`
   after close and every other call on the handle return. Do not start a call

@@ -1521,9 +1521,10 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id_async(
 /// before this call. Later ingests may also be covered. Its place in the async
 /// call order is fixed before this call returns, unless a close is in progress,
 /// and its `flush_timeout_ms` budget counts from this call; see
-/// `CZerobusMultiplexedStream`. A flush timeout does not mean the records are lost; recover them with
-/// `zerobus_multiplexed_stream_get_unacked_records`. Like the blocking flush, it
-/// waits for a close in progress, then reports on the closed mux.
+/// `CZerobusMultiplexedStream`. A flush timeout does not mean the records are
+/// lost; recover them with `zerobus_multiplexed_stream_get_unacked_records`.
+/// Like the blocking flush, it waits for a close in progress, then reports on
+/// the closed mux.
 ///
 /// See `zerobus_multiplexed_stream_ingest_proto_record_async` for the
 /// callback and lifetime rules.
