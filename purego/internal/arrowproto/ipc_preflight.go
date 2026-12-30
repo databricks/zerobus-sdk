@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	flatbuffers "github.com/google/flatbuffers/go"
 )
 
@@ -18,10 +19,17 @@ const (
 	ipcHeaderDictionaryBatch = byte(2)
 	ipcHeaderRecordBatch     = byte(3)
 
+	messageVersionSlot    = uint64(4)
 	messageHeaderTypeSlot = uint64(6)
 	messageHeaderSlot     = uint64(8)
 	messageBodyLengthSlot = uint64(10)
 
+	// ipcMetadataV5 is the first metadata version without union and
+	// run-end validity bitmaps.
+	ipcMetadataV5 = uint16(4)
+
+	// idSlot is the id field of DictionaryBatch and DictionaryEncoding.
+	idSlot                    = uint64(4)
 	dictionaryRecordBatchSlot = uint64(6)
 
 	recordBatchLengthSlot      = uint64(4)
@@ -31,6 +39,19 @@ const (
 
 	compressionCodecSlot  = uint64(4)
 	compressionMethodSlot = uint64(6)
+
+	messageCustomMetadataSlot = uint64(12)
+	schemaFieldsSlot          = uint64(6)
+	schemaCustomMetadataSlot  = uint64(8)
+	fieldCustomMetadataSlot   = uint64(16)
+	fieldChildrenSlot         = uint64(14)
+	fieldDictionarySlot       = uint64(12)
+	recordBatchVariadicSlot   = uint64(12)
+	keyValueKeySlot           = uint64(4)
+	keyValueValueSlot         = uint64(6)
+
+	// ipcMaxSchemaDepth bounds the field nesting the schema walk follows.
+	ipcMaxSchemaDepth = 64
 )
 
 type invalidIPCInput struct {
@@ -73,9 +94,58 @@ func (e *ipcExpansion) add(other ipcExpansion) error {
 	return addDeclaredBufferBytes(&e.bufferEntries, other.bufferEntries)
 }
 
+// ipcDemand is the buffer entries and variadic-count slots arrow-go reads for
+// one or more columns.
+type ipcDemand struct {
+	// entries counts buffer entries for metadata V5 and later.
+	entries int64
+	// legacyEntries counts them for earlier metadata, which gives unions and
+	// run-end arrays a validity slot.
+	legacyEntries int64
+	views         int64
+	// nodes counts the field nodes arrow-go reads, one per type node.
+	nodes int64
+}
+
+func newIPCDemand(dt arrow.DataType) ipcDemand {
+	entries, views := ipcBufferDemand(dt, false)
+	legacyEntries, _ := ipcBufferDemand(dt, true)
+	return ipcDemand{
+		entries:       entries,
+		legacyEntries: legacyEntries,
+		views:         views,
+		nodes:         ipcNodes(dt),
+	}
+}
+
+func (d ipcDemand) add(other ipcDemand) ipcDemand {
+	return ipcDemand{
+		entries:       d.entries + other.entries,
+		legacyEntries: d.legacyEntries + other.legacyEntries,
+		views:         d.views + other.views,
+		nodes:         d.nodes + other.nodes,
+	}
+}
+
+func (d ipcDemand) required(legacy bool) int64 {
+	if legacy {
+		return d.legacyEntries
+	}
+	return d.entries
+}
+
+// ipcShape is what the protocol schema requires of a stream: the key and value
+// bytes of its schema metadata, the demand of its columns, and the demand of
+// each dictionary-encoded field's value type in schema walk order.
+type ipcShape struct {
+	metadataBytes int64
+	columns       ipcDemand
+	dictionaries  []ipcDemand
+}
+
 // preflightIPCExpansion reads IPC framing and buffer declarations without
 // materializing Arrow arrays.
-func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
+func preflightIPCExpansion(data []byte, shape ipcShape) (expansion ipcExpansion, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("arrow protocol: invalid IPC metadata: %v", recovered)
@@ -92,6 +162,7 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 	position := int64(0)
 	sawSchema := false
 	sawRecordBatch := false
+	var dictionaries map[int64]ipcDemand
 	for position < int64(len(data)) {
 		first, next, takeErr := takeIPCBytes(data, position, 4)
 		if takeErr != nil {
@@ -144,6 +215,16 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 		if messageErr != nil {
 			return ipcExpansion{}, messageErr
 		}
+		// arrow-go copies every entry into its own strings, so the charge
+		// counts each entry even when entries alias one another.
+		messageMetadata, keyValueErr := ipcKeyValueBytes(message, messageCustomMetadataSlot)
+		if keyValueErr != nil {
+			return ipcExpansion{}, keyValueErr
+		}
+		err = expansion.add(ipcExpansion{extraBytes: messageMetadata})
+		if err != nil {
+			return ipcExpansion{}, err
+		}
 		headerTypePosition, hasHeaderType, fieldErr := ipcTableField(message, messageHeaderTypeSlot, 1)
 		if fieldErr != nil {
 			return ipcExpansion{}, fieldErr
@@ -182,6 +263,23 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 				)
 			}
 			sawSchema = true
+			header, headerErr := ipcMessageHeader(message)
+			if headerErr != nil {
+				return ipcExpansion{}, headerErr
+			}
+			schemaMetadata, schemaErr := ipcSchemaMetadataBytes(header)
+			if schemaErr != nil {
+				return ipcExpansion{}, schemaErr
+			}
+			if schemaMetadata != shape.metadataBytes {
+				return ipcExpansion{}, fmt.Errorf(
+					"arrow protocol: IPC schema does not exactly match stream schema",
+				)
+			}
+			dictionaries, schemaErr = ipcDictionaryDemandByID(header, shape.dictionaries)
+			if schemaErr != nil {
+				return ipcExpansion{}, schemaErr
+			}
 		case ipcHeaderDictionaryBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC dictionary message is out of order")
@@ -194,9 +292,26 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			if recordErr != nil {
 				return ipcExpansion{}, recordErr
 			}
+			id, idErr := ipcID(header)
+			if idErr != nil {
+				return ipcExpansion{}, idErr
+			}
+			demand, known := dictionaries[id]
+			if !known {
+				return ipcExpansion{}, fmt.Errorf(
+					"arrow protocol: IPC dictionary batch id %d matches no dictionary field",
+					id,
+				)
+			}
 			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {
 				return ipcExpansion{}, expansionErr
+			}
+			// arrow-go loads dictionaries with version 0, so the legacy
+			// validity slots always apply.
+			err = checkIPCBufferDemand(recordBatch, batchExpansion.bufferEntries, demand, true)
+			if err != nil {
+				return ipcExpansion{}, err
 			}
 			err = expansion.add(batchExpansion)
 			if err != nil {
@@ -221,6 +336,14 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {
 				return ipcExpansion{}, expansionErr
+			}
+			legacy, legacyErr := ipcLegacyMetadata(message)
+			if legacyErr != nil {
+				return ipcExpansion{}, legacyErr
+			}
+			err = checkIPCBufferDemand(recordBatch, batchExpansion.bufferEntries, shape.columns, legacy)
+			if err != nil {
+				return ipcExpansion{}, err
 			}
 			err = expansion.add(batchExpansion)
 			if err != nil {
@@ -524,5 +647,387 @@ func addDeclaredBufferBytes(sum *int64, value int64) error {
 		return fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
 	*sum = total
+	return nil
+}
+
+// ipcVectorField returns the first element and element count of the vector at
+// slot, with width bytes per element. present is false when the field is absent.
+func ipcVectorField(table flatbuffers.Table, slot, width uint64) (uint64, uint64, bool, error) {
+	position, present, err := ipcTableField(table, slot, 4)
+	if err != nil || !present {
+		return 0, 0, false, err
+	}
+	size := uint64(len(table.Bytes))
+	vector := position + uint64(binary.LittleEndian.Uint32(table.Bytes[position:position+4]))
+	if vector > size || size-vector < 4 {
+		return 0, 0, false, fmt.Errorf("arrow protocol: invalid IPC vector position")
+	}
+	count := uint64(binary.LittleEndian.Uint32(table.Bytes[vector : vector+4]))
+	start := vector + 4
+	if count > (size-start)/width {
+		return 0, 0, false, fmt.Errorf("arrow protocol: invalid IPC vector bounds")
+	}
+	return start, count, true, nil
+}
+
+// ipcStringBytes returns the length of the string at slot, or 0 when absent.
+func ipcStringBytes(table flatbuffers.Table, slot uint64) (int64, error) {
+	position, present, err := ipcTableField(table, slot, 4)
+	if err != nil || !present {
+		return 0, err
+	}
+	size := uint64(len(table.Bytes))
+	text := position + uint64(binary.LittleEndian.Uint32(table.Bytes[position:position+4]))
+	if text > size || size-text < 4 {
+		return 0, fmt.Errorf("arrow protocol: invalid IPC string position")
+	}
+	length := uint64(binary.LittleEndian.Uint32(table.Bytes[text : text+4]))
+	if length > size-text-4 {
+		return 0, fmt.Errorf("arrow protocol: invalid IPC string bounds")
+	}
+	return int64(length), nil
+}
+
+// ipcKeyValueBytes sums the key and value bytes of the KeyValue vector at slot.
+func ipcKeyValueBytes(table flatbuffers.Table, slot uint64) (int64, error) {
+	start, count, _, err := ipcVectorField(table, slot, 4)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for index := range count {
+		entry, err := ipcIndirectTable(table.Bytes, start+index*4)
+		if err != nil {
+			return 0, err
+		}
+		for _, fieldSlot := range []uint64{keyValueKeySlot, keyValueValueSlot} {
+			size, err := ipcStringBytes(entry, fieldSlot)
+			if err != nil {
+				return 0, err
+			}
+			if total, err = addInt64Saturating(total, size); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return total, nil
+}
+
+// ipcSchemaMetadataBytes sums the key and value bytes of the schema's custom
+// metadata and of every field's, nested children included.
+func ipcSchemaMetadataBytes(schema flatbuffers.Table) (int64, error) {
+	total, err := ipcKeyValueBytes(schema, schemaCustomMetadataSlot)
+	if err != nil {
+		return 0, err
+	}
+	err = walkIPCSchemaFields(schema, func(field flatbuffers.Table) error {
+		size, err := ipcKeyValueBytes(field, fieldCustomMetadataSlot)
+		if err != nil {
+			return err
+		}
+		total, err = addInt64Saturating(total, size)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ipcDictionaryDemandByID maps each dictionary id in the stream schema to the
+// demand of its value type. Fields pair with demands in walk order, so a stream
+// whose dictionary fields differ in count from the protocol schema is rejected.
+func ipcDictionaryDemandByID(
+	schema flatbuffers.Table,
+	demands []ipcDemand,
+) (map[int64]ipcDemand, error) {
+	byID := make(map[int64]ipcDemand, len(demands))
+	next := 0
+	err := walkIPCSchemaFields(schema, func(field flatbuffers.Table) error {
+		encodingPosition, present, err := ipcTableField(field, fieldDictionarySlot, 4)
+		if err != nil || !present {
+			return err
+		}
+		encoding, err := ipcIndirectTable(field.Bytes, encodingPosition)
+		if err != nil {
+			return err
+		}
+		id, err := ipcID(encoding)
+		if err != nil {
+			return err
+		}
+		if next == len(demands) {
+			return fmt.Errorf("arrow protocol: IPC schema has more dictionary fields than the protocol schema")
+		}
+		if _, repeated := byID[id]; repeated {
+			return fmt.Errorf("arrow protocol: IPC schema repeats dictionary id %d", id)
+		}
+		byID[id] = demands[next]
+		next++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if next != len(demands) {
+		return nil, fmt.Errorf(
+			"arrow protocol: IPC schema has %d dictionary fields, protocol schema has %d",
+			next,
+			len(demands),
+		)
+	}
+	return byID, nil
+}
+
+// walkIPCSchemaFields visits every field of schema, depth first, parents first.
+func walkIPCSchemaFields(schema flatbuffers.Table, visit func(flatbuffers.Table) error) error {
+	start, count, _, err := ipcVectorField(schema, schemaFieldsSlot, 4)
+	if err != nil {
+		return err
+	}
+	budget := len(schema.Bytes)
+	return walkIPCFields(schema.Bytes, start, count, 0, &budget, visit)
+}
+
+// walkIPCFields visits the count field offsets at start, then each field's
+// children. budget caps the fields visited, so a child shared by many parents
+// cannot blow up the walk. depth caps the nesting.
+func walkIPCFields(
+	data []byte,
+	start, count uint64,
+	depth int,
+	budget *int,
+	visit func(flatbuffers.Table) error,
+) error {
+	if depth > ipcMaxSchemaDepth {
+		return fmt.Errorf("arrow protocol: IPC schema nests deeper than %d levels", ipcMaxSchemaDepth)
+	}
+	for index := range count {
+		*budget--
+		if *budget < 0 {
+			return fmt.Errorf("arrow protocol: IPC schema has too many field references")
+		}
+		field, err := ipcIndirectTable(data, start+index*4)
+		if err != nil {
+			return err
+		}
+		if err := visit(field); err != nil {
+			return err
+		}
+		childStart, childCount, _, err := ipcVectorField(field, fieldChildrenSlot, 4)
+		if err != nil {
+			return err
+		}
+		if err := walkIPCFields(data, childStart, childCount, depth+1, budget, visit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ipcID reads the id field of a DictionaryBatch or DictionaryEncoding table.
+// An absent id reads as 0.
+func ipcID(table flatbuffers.Table) (int64, error) {
+	position, present, err := ipcTableField(table, idSlot, 8)
+	if err != nil || !present {
+		return 0, err
+	}
+	return int64(binary.LittleEndian.Uint64(table.Bytes[position : position+8])), nil
+}
+
+// ipcLegacyMetadata reports whether a message predates metadata V5. An absent
+// version reads as V1.
+func ipcLegacyMetadata(message flatbuffers.Table) (bool, error) {
+	position, present, err := ipcTableField(message, messageVersionSlot, 2)
+	if err != nil {
+		return false, err
+	}
+	if !present {
+		return true, nil
+	}
+	version := binary.LittleEndian.Uint16(message.Bytes[position : position+2])
+	return version < ipcMetadataV5, nil
+}
+
+// ipcStreamSchemaMetadata returns the schema metadata bytes of a schema-only
+// IPC stream written by this package.
+func ipcStreamSchemaMetadata(data []byte) (int64, error) {
+	if len(data) < 8 {
+		return 0, fmt.Errorf("arrow protocol: schema IPC is %d bytes, need at least 8", len(data))
+	}
+	metadata, _, err := takeIPCBytes(data, 8, int64(binary.LittleEndian.Uint32(data[4:8])))
+	if err != nil {
+		return 0, err
+	}
+	message, err := ipcRootTable(metadata)
+	if err != nil {
+		return 0, err
+	}
+	header, err := ipcMessageHeader(message)
+	if err != nil {
+		return 0, err
+	}
+	return ipcSchemaMetadataBytes(header)
+}
+
+// ipcBufferDemand returns the RecordBatch buffer entries arrow-go's reader takes
+// for a column of type dt, and its variadic-count slots. legacy selects the
+// reader's pre-V5 validity slots. Each variadic count is one more entry, added
+// by the caller.
+func ipcBufferDemand(dt arrow.DataType, legacy bool) (entries, views int64) {
+	switch t := dt.(type) {
+	case *arrow.DictionaryType:
+		// arrow-go reads a dictionary-encoded column as its index type.
+		return ipcBufferDemand(t.IndexType, legacy)
+	case arrow.ExtensionType:
+		return ipcBufferDemand(t.StorageType(), legacy)
+	}
+	entries, views = ipcOwnDemand(dt, legacy)
+	for _, child := range ipcChildTypes(dt) {
+		childEntries, childViews := ipcBufferDemand(child, legacy)
+		entries += childEntries
+		views += childViews
+	}
+	return entries, views
+}
+
+// ipcOwnDemand returns the buffer entries and variadic-count slots a column of
+// type dt reads itself, before its children.
+func ipcOwnDemand(dt arrow.DataType, legacy bool) (own, views int64) {
+	switch t := dt.(type) {
+	case *arrow.NullType:
+		return 0, 0
+	case arrow.BinaryViewDataType:
+		return 2, 1
+	case *arrow.BinaryType, *arrow.StringType, *arrow.LargeBinaryType, *arrow.LargeStringType:
+		return 3, 0
+	case *arrow.FixedSizeBinaryType:
+		return 2, 0
+	case *arrow.ListType, *arrow.LargeListType, *arrow.MapType:
+		return 2, 0
+	case *arrow.ListViewType, *arrow.LargeListViewType:
+		return 3, 0
+	case *arrow.FixedSizeListType, *arrow.StructType:
+		return 1, 0
+	case *arrow.RunEndEncodedType:
+		if legacy {
+			return 1, 0
+		}
+		return 0, 0
+	case arrow.UnionType:
+		// Unions have no validity bitmap from V5: type ids, plus offsets when dense.
+		own = 1
+		if t.Mode() == arrow.DenseMode {
+			own = 2
+		}
+		if legacy {
+			own++
+		}
+		return own, 0
+	default:
+		// Fixed-width values: a validity bitmap and the values buffer.
+		return 2, 0
+	}
+}
+
+// ipcNodes returns the field nodes arrow-go reads for a column of type dt.
+// Every type reads one node, a dictionary's index read included.
+func ipcNodes(dt arrow.DataType) int64 {
+	switch t := dt.(type) {
+	case arrow.ExtensionType:
+		return ipcNodes(t.StorageType())
+	case *arrow.DictionaryType:
+		return 1
+	}
+	nodes := int64(1)
+	for _, child := range ipcChildTypes(dt) {
+		nodes += ipcNodes(child)
+	}
+	return nodes
+}
+
+// ipcChildTypes returns the child types arrow-go loads after a column's own
+// buffers, in load order.
+func ipcChildTypes(dt arrow.DataType) []arrow.DataType {
+	switch t := dt.(type) {
+	case arrow.ListLikeType:
+		return []arrow.DataType{t.Elem()}
+	case *arrow.StructType:
+		return structFieldTypes(t.Fields())
+	case arrow.UnionType:
+		return structFieldTypes(t.Fields())
+	case *arrow.RunEndEncodedType:
+		return []arrow.DataType{t.RunEnds(), t.Encoded()}
+	}
+	return nil
+}
+
+func structFieldTypes(fields []arrow.Field) []arrow.DataType {
+	types := make([]arrow.DataType, 0, len(fields))
+	for _, field := range fields {
+		types = append(types, field.Type)
+	}
+	return types
+}
+
+// ipcDictionaryDemands appends the value-type demand of each dictionary-encoded
+// field under dt. The walk order matches ipcDictionaryDemandByID.
+func ipcDictionaryDemands(dt arrow.DataType, out []ipcDemand) []ipcDemand {
+	switch t := dt.(type) {
+	case *arrow.DictionaryType:
+		return append(out, newIPCDemand(t.ValueType))
+	case arrow.ExtensionType:
+		return ipcDictionaryDemands(t.StorageType(), out)
+	}
+	for _, child := range ipcChildTypes(dt) {
+		out = ipcDictionaryDemands(child, out)
+	}
+	return out
+}
+
+// checkIPCBufferDemand rejects a RecordBatch, or a dictionary's RecordBatch,
+// whose node or buffer vector is shorter than the type reads, or whose variadic
+// counts do not match its view columns. arrow-go's flatbuffer accessors read
+// past these vectors without a bounds check.
+func checkIPCBufferDemand(recordBatch flatbuffers.Table, declared int64, demand ipcDemand, legacy bool) error {
+	_, nodes, _, err := ipcVectorField(recordBatch, recordBatchNodesSlot, 16)
+	if err != nil {
+		return err
+	}
+	if int64(nodes) < demand.nodes {
+		return fmt.Errorf(
+			"arrow protocol: IPC RecordBatch has %d field nodes, schema needs %d",
+			nodes,
+			demand.nodes,
+		)
+	}
+	start, count, _, err := ipcVectorField(recordBatch, recordBatchVariadicSlot, 8)
+	if err != nil {
+		return err
+	}
+	if int64(count) != demand.views {
+		return fmt.Errorf(
+			"arrow protocol: IPC RecordBatch has %d variadic buffer counts, schema has %d view columns",
+			count,
+			demand.views,
+		)
+	}
+	needed := demand.required(legacy)
+	for index := range count {
+		variadic := int64(binary.LittleEndian.Uint64(
+			recordBatch.Bytes[start+index*8 : start+index*8+8],
+		))
+		if variadic < 0 || variadic > declared {
+			return fmt.Errorf("arrow protocol: IPC RecordBatch variadic buffer count %d is invalid", variadic)
+		}
+		needed += variadic
+	}
+	if needed > declared {
+		return fmt.Errorf(
+			"arrow protocol: IPC RecordBatch declares %d buffer entries, schema needs %d",
+			declared,
+			needed,
+		)
+	}
 	return nil
 }

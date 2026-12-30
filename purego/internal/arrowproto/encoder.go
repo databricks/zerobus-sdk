@@ -89,6 +89,7 @@ type Protocol struct {
 	compression        Compression
 	allocator          memory.Allocator
 	admissionBaseBytes int64
+	shape              ipcShape
 }
 
 // New constructs an Arrow protocol encoder, copying schema so the caller's
@@ -112,6 +113,14 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	shape := ipcShape{}
+	if shape.metadataBytes, err = ipcStreamSchemaMetadata(schemaIPC); err != nil {
+		return nil, err
+	}
+	for _, field := range ownedSchema.Fields() {
+		shape.columns = shape.columns.add(newIPCDemand(field.Type))
+		shape.dictionaries = ipcDictionaryDemands(field.Type, shape.dictionaries)
+	}
 	return &Protocol{
 		schema:      ownedSchema,
 		compression: options.Compression,
@@ -119,6 +128,7 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 		// Every payload repeats the schema, and materialization holds a second
 		// copy of it while writing, so both are charged up front.
 		admissionBaseBytes: admissionSlopBytes + 2*int64(len(schemaIPC)),
+		shape:              shape,
 	}, nil
 }
 
@@ -145,7 +155,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 // EstimateIPCRetainedSize(data) first, using the same unmodified bytes. The
 // returned payload keeps no reference to data.
 func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, p.shape)
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
@@ -172,7 +182,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 // Invalid input is non-retryable, and EncodeIPC does not retain a reference to
 // data.
 func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
-	expansion, err := preflightIPCExpansion(data)
+	expansion, err := preflightIPCExpansion(data, p.shape)
 	if err != nil {
 		return 0, err
 	}
