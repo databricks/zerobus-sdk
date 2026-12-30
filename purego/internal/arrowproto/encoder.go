@@ -100,6 +100,8 @@ func (p *Payload) IPCBytes() []byte {
 // Protocol owns one exact Arrow schema and the IPC encoding policy.
 type Protocol struct {
 	schema             *arrow.Schema
+	inputSchema        *arrow.Schema
+	dictionaryColumns  int64
 	compression        Compression
 	allocator          memory.Allocator
 	schemaFrame        *flight.FlightData
@@ -127,15 +129,18 @@ func New(schema *arrow.Schema, options Options) (*Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	wireSchema, dictionaryColumns := hydratedSchema(ownedSchema)
 	maxBodyBytes := options.MaxBufferedPayloadBytes
 	if maxBodyBytes <= 0 {
 		maxBodyBytes = stream.DefaultMaxBufferedPayloadBytes
 	}
 	p := &Protocol{
-		schema:       ownedSchema,
-		compression:  options.Compression,
-		allocator:    allocator,
-		maxBodyBytes: maxBodyBytes,
+		schema:            wireSchema,
+		inputSchema:       ownedSchema,
+		dictionaryColumns: dictionaryColumns,
+		compression:       options.Compression,
+		allocator:         allocator,
+		maxBodyBytes:      maxBodyBytes,
 	}
 	frame, err := p.makeSchemaFrame()
 	if err != nil {
@@ -159,6 +164,14 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	}
 	if err := array.ValidateRecordFull(batch); err != nil {
 		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
+	}
+	if p.dictionaryColumns > 0 {
+		hydrated, err := p.hydrateBatch(batch)
+		if err != nil {
+			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
+		}
+		defer hydrated.Release()
+		batch = hydrated
 	}
 	serialized, err := p.serialize(batch)
 	if err != nil {
@@ -188,6 +201,14 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	}
 	defer batch.Release()
 
+	if p.dictionaryColumns > 0 {
+		hydrated, err := p.hydrateBatch(batch)
+		if err != nil {
+			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
+		}
+		defer hydrated.Release()
+		batch = hydrated
+	}
 	serialized, err := p.serializeIPC(batch, len(data), expansion)
 	if err != nil {
 		return nil, invalidIPC(fmt.Errorf(
@@ -216,6 +237,13 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 	inputBytes, err := addInt64Saturating(int64(len(data)), expansion.extraBytes)
 	if err != nil {
 		return 0, invalidIPC(err)
+	}
+	if p.dictionaryColumns > 0 {
+		bound := dictionaryExpansionBound(expansion.rows, expansion.dictionaryBytes, expansion.dictionaryEntries)
+		inputBytes, err = addInt64Saturating(inputBytes, bound)
+		if err != nil {
+			return math.MaxInt64, nil
+		}
 	}
 	if p.compression != CompressionNone {
 		inputBytes, err = addInt64Saturating(inputBytes, expansion.bufferEntries*compressedBufferEntryBytes)
@@ -246,6 +274,12 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 	)
 	if err != nil {
 		return math.MaxInt64, nil
+	}
+	if p.dictionaryColumns > 0 {
+		inputBytes, err = addInt64Saturating(inputBytes, dictionaryBatchExpansion(batch))
+		if err != nil {
+			return math.MaxInt64, nil
+		}
 	}
 	// Each buffer entry the writer emits carries framing the buffer sum leaves
 	// out: padding to eight bytes plus a 16-byte metadata slot. A compressed
@@ -351,7 +385,7 @@ func (p *Protocol) payloadFromCanonicalIPC(
 }
 
 func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {
-	if !exactSchemaEqual(batch.Schema(), p.schema) {
+	if !exactSchemaEqual(batch.Schema(), p.inputSchema) {
 		return fmt.Errorf(
 			"arrow protocol: RecordBatch schema does not exactly match stream schema",
 		)
@@ -383,7 +417,16 @@ func validateFlightDataType(dataType arrow.DataType, topLevel bool) error {
 	}
 	switch dataType.ID() {
 	case arrow.DICTIONARY:
-		return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+		if !topLevel || !dictionaryHydrationEnabled {
+			return fmt.Errorf("arrow protocol: dictionary fields are not supported by Flight encoding")
+		}
+		valueType := dataType.(*arrow.DictionaryType).ValueType
+		if err := validateFlightDataType(valueType, false); err != nil {
+			return err
+		}
+		if !supportsDictionaryTake(valueType) {
+			return fmt.Errorf("arrow protocol: dictionary value type %s is not supported by Flight hydration", valueType)
+		}
 	case arrow.DENSE_UNION:
 		return fmt.Errorf("arrow protocol: dense union fields are not supported by Flight encoding")
 	case arrow.STRING_VIEW, arrow.BINARY_VIEW:
@@ -822,7 +865,11 @@ func (p *Protocol) decodeIPCWithValidation(
 		return nil, fmt.Errorf("arrow protocol: IPC: invalid Arrow IPC stream: %w", err)
 	}
 	defer reader.Release()
-	if !exactSchemaEqual(reader.Schema(), p.schema) {
+	schema := p.schema
+	if validateRecord {
+		schema = p.inputSchema
+	}
+	if !exactSchemaEqual(reader.Schema(), schema) {
 		return nil, fmt.Errorf("arrow protocol: IPC schema does not exactly match stream schema")
 	}
 	if !reader.Next() {

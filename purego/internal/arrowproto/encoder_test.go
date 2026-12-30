@@ -1216,7 +1216,6 @@ func TestUnsupportedSchemaTypesAreRejected(t *testing.T) {
 		typ  arrow.DataType
 		want string
 	}{
-		{"dictionary", dict, dictMessage},
 		{"list string view", arrow.ListOf(arrow.BinaryTypes.StringView), viewMessage},
 		{"struct dictionary", arrow.StructOf(arrow.Field{Name: "d", Type: dict}), dictMessage},
 		{"extension dictionary", &dictionaryExtension{arrow.ExtensionBase{Storage: dict}}, dictMessage},

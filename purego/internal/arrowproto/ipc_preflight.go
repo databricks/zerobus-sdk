@@ -61,6 +61,10 @@ type ipcExpansion struct {
 	decodedBodyBytes int64
 	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
+	// Dictionary bodies and batch rows bound hydration before admission.
+	dictionaryBytes   int64
+	dictionaryEntries int64
+	rows              int64
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
@@ -204,6 +208,14 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			if err != nil {
 				return ipcExpansion{}, err
 			}
+			expansion.dictionaryBytes, err = addInt64Saturating(expansion.dictionaryBytes, batchExpansion.decodedBodyBytes)
+			if err != nil {
+				return ipcExpansion{}, err
+			}
+			expansion.dictionaryEntries, err = addInt64Saturating(expansion.dictionaryEntries, batchExpansion.bufferEntries)
+			if err != nil {
+				return ipcExpansion{}, err
+			}
 		case ipcHeaderRecordBatch:
 			if !sawSchema {
 				return ipcExpansion{}, fmt.Errorf(
@@ -219,6 +231,16 @@ func preflightIPCExpansion(data []byte) (expansion ipcExpansion, err error) {
 			recordBatch, headerErr := ipcMessageHeader(message)
 			if headerErr != nil {
 				return ipcExpansion{}, headerErr
+			}
+			rowPosition, hasRows, rowErr := ipcTableField(recordBatch, recordBatchLengthSlot, 8)
+			if rowErr != nil {
+				return ipcExpansion{}, rowErr
+			}
+			if hasRows {
+				expansion.rows = int64(binary.LittleEndian.Uint64(recordBatch.Bytes[rowPosition : rowPosition+8]))
+				if expansion.rows < 0 {
+					return ipcExpansion{}, fmt.Errorf("arrow protocol: invalid IPC RecordBatch row count %d", expansion.rows)
+				}
 			}
 			batchExpansion, expansionErr := ipcBatchBufferBytes(recordBatch, body)
 			if expansionErr != nil {
