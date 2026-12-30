@@ -16,8 +16,7 @@
 - Stream creation rejects a table name that is not `catalog.schema.table` with a
   non-retryable error before it connects, with any headers provider. Before, an OAuth
   stream failed only when it minted a token, and the error was retryable, so stream
-  creation retried until its retries ran out. Stream creation now also trims spaces
-  around the table name before it sends it, as the unary client does
+  creation retried until its retries ran out
   ([#1331](https://github.com/databricks/zerobus-sdk/issues/1331)).
 - Stream creation with `WithProto` rejects descriptor bytes that do not parse as a
   `DescriptorProto` with a non-retryable error before it connects. Before, the SDK sent

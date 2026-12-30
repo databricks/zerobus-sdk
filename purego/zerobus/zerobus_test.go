@@ -1491,6 +1491,16 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			}
 		})
 	}
+	// The OAuth entry point shares the check and rejects before any mint.
+	st, err := sdk.CreateStream(context.Background(), "orders", "client-id", "client-secret", jsonOpts...)
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("CreateStream succeeded, want a validation error")
+	}
+	const wantTable = `table name must be catalog.schema.table, got "orders"`
+	if zerobus.Retryable(err) || !strings.Contains(err.Error(), wantTable) {
+		t.Errorf("CreateStream error = %v, want a permanent %q", err, wantTable)
+	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
 	}
