@@ -781,8 +781,9 @@ throughput to one record per round-trip, so save it for confirming a specific re
 
 `ingest_record_nowait()` and `ingest_records_nowait()` check the input at the call, as
 the offset APIs do: a closed or failed stream, and a record or batch over the payload
-limit, raise there. They then queue the records in detached tasks and discard enqueue
-errors. `flush()` can complete before those tasks allocate offsets, so they are not a
+limit, raise there. While `close()` runs or waits to run, the call cannot check the stream:
+it returns, and the record can be dropped with no error. They then queue the records
+in detached tasks and discard enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are not a
 safe durability path. Prefer the offset APIs.
 
 | Method                     | Throughput | Use case                                                                                          |

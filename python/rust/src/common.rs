@@ -816,8 +816,8 @@ impl NowaitInput {
 /// The call checks the input as the offset call does: a closed or failed stream,
 /// a record type that does not match the stream, and a record or batch over the
 /// payload limit raise the core's error here. Only the enqueue runs in the
-/// detached task, which drops its error. An empty batch does nothing, as in the
-/// offset call. While `close()` holds or waits for the stream lock, the call
+/// detached task, which drops its error. An empty batch does nothing, even on a
+/// closed stream. While `close()` holds or waits for the stream lock, the call
 /// cannot read the stream, so the task checks the input after the lock is free,
 /// as before.
 pub(crate) fn ingest_nowait(

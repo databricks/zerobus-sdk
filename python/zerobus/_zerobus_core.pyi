@@ -515,7 +515,9 @@ class sync:
                     call raises
 
             The call checks the record before it returns. Only the enqueue runs in a
-            detached task, which drops its error.
+            detached task, which drops its error. While close() runs or waits to run,
+            the call cannot check the stream: it returns, and the record can be
+            dropped with no error.
             """
             ...
 
@@ -545,7 +547,10 @@ class sync:
                     call raises
 
             The call checks the batch before it returns. Only the enqueue runs in a
-            detached task, which drops its error. An empty list does nothing.
+            detached task, which drops its error. While close() runs or waits to run,
+            the call cannot check the stream: it returns, and the batch can be
+            dropped with no error. An empty list does nothing, even on a closed
+            stream.
             """
             ...
 
@@ -918,7 +923,9 @@ class aio:
                     call raises
 
             The call checks the record before it returns. Only the enqueue runs in a
-            detached task, which drops its error.
+            detached task, which drops its error. While close() runs or waits to run,
+            the call cannot check the stream: it returns, and the record can be
+            dropped with no error.
             """
             ...
 
@@ -948,7 +955,10 @@ class aio:
                     call raises
 
             The call checks the batch before it returns. Only the enqueue runs in a
-            detached task, which drops its error. An empty list does nothing.
+            detached task, which drops its error. While close() runs or waits to run,
+            the call cannot check the stream: it returns, and the batch can be
+            dropped with no error. An empty list does nothing, even on a closed
+            stream.
             """
             ...
 
