@@ -5,7 +5,7 @@
 #![allow(non_snake_case)]
 
 use crate::arrow_stream::NativeArrowStreamHandle;
-use crate::async_bridge::{create_completable_future, spawn_and_complete};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, TaskLabel};
 use crate::errors::{
     guard, guard_or, throw_from_zerobus_error, throw_non_retriable_exception,
     throw_zerobus_exception,
@@ -889,7 +889,13 @@ fn create_stream<'local>(
     let credentials = auth.stored_credentials();
 
     // Spawn async operation to create stream
+    let label = TaskLabel {
+        operation: "createStream",
+        table: Some(table_name.clone()),
+        stream_id: None,
+    };
     spawn_and_complete(
+        label,
         future_ref,
         async move {
             // Parse descriptor proto if provided
@@ -1180,7 +1186,13 @@ fn create_arrow_stream<'local>(
     let credentials = auth.stored_credentials();
 
     // Spawn async operation
+    let label = TaskLabel {
+        operation: "createArrowStream",
+        table: Some(table_name.clone()),
+        stream_id: None,
+    };
     spawn_and_complete(
+        label,
         future_ref,
         async move {
             // Deserialize Arrow schema from IPC format using StreamReader

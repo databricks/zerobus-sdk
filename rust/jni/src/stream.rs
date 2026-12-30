@@ -5,7 +5,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete_void};
+use crate::async_bridge::{create_completable_future, spawn_and_complete_void, TaskLabel};
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
@@ -184,16 +184,20 @@ fn native_ingest_record<'local>(
 
     // Queue the record before returning so a subsequent flush includes it.
     let offset = enqueue_legacy_record(&stream_arc, record);
-    spawn_and_complete_void(future_ref, async move {
-        let offset = offset?;
-        let guard = stream_arc.read().await;
-        let stream = guard.as_ref().ok_or_else(|| {
-            databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
-                "Stream is closed".to_string(),
-            )
-        })?;
-        stream.wait_for_offset(offset).await
-    });
+    spawn_and_complete_void(
+        TaskLabel::operation("ingestRecord"),
+        future_ref,
+        async move {
+            let offset = offset?;
+            let guard = stream_arc.read().await;
+            let stream = guard.as_ref().ok_or_else(|| {
+                databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
+                    "Stream is closed".to_string(),
+                )
+            })?;
+            stream.wait_for_offset(offset).await
+        },
+    );
 
     future
 }

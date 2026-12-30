@@ -10,7 +10,7 @@
 
 #![allow(non_snake_case)]
 
-use crate::async_bridge::{create_completable_future, spawn_and_complete};
+use crate::async_bridge::{create_completable_future, spawn_and_complete, TaskLabel};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::options::{
     apply_persistent_stream_options, extract_stream_options, ExtractedStreamOptions,
@@ -310,7 +310,17 @@ fn native_create_persistent_stream<'local>(
     let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
     let sdk_arc = sdk.sdk.clone();
 
+    let label = TaskLabel {
+        operation: if resume_stream_id.is_some() {
+            "resume"
+        } else {
+            "build"
+        },
+        table: Some(table_name.clone()),
+        stream_id: resume_stream_id.clone(),
+    };
     spawn_and_complete(
+        label,
         future_ref,
         async move {
             let descriptor_proto = match descriptor_proto_bytes {

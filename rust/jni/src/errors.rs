@@ -64,19 +64,23 @@ pub(crate) fn throw_from_panic(env: &mut JNIEnv, payload: &(dyn Any + Send)) {
         }
         return;
     }
+    let message = panic_message(payload);
+    tracing::error!(panic = %message, "native call panicked; contained at JNI boundary");
+    if env.exception_check().unwrap_or(false) {
+        return;
+    }
+    throw_non_retriable_exception(env, &message);
+}
+
+/// Returns the message of the `NonRetriableException` that reports a caught
+/// panic to Java. The caller logs the panic, with what it knows of the call.
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     let detail = payload
         .downcast_ref::<&str>()
         .map(|message| message.to_string())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".to_string());
-    tracing::error!("Panic in Zerobus native code: {detail}");
-    if env.exception_check().unwrap_or(false) {
-        return;
-    }
-    throw_non_retriable_exception(
-        env,
-        &format!("Internal error in Zerobus native code: {detail}"),
-    );
+    format!("Internal error in Zerobus native code: {detail}")
 }
 
 /// A Java exception taken off the current thread by [`take_java_exception`].

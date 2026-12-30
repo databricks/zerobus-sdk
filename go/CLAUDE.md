@@ -17,8 +17,9 @@ the SDK sends it and tracks its acknowledgment in the background.
   continuing; prefer `Flush()` for bulk durability. Avoid calling
   `WaitForOffset()` after every record in a tight loop, since that limits
   throughput to one record per round-trip.
-- There is no ack-callback API in the Go SDK; use `Flush()` / `WaitForOffset()`
-  (or the fire-and-forget `IngestRecordNowait`/`IngestRecordsNowait`).
+- There is no ack-callback API in the Go SDK; use `Flush()` / `WaitForOffset()`.
+  The fire-and-forget `IngestRecordNowait`/`IngestRecordsNowait` give no durability
+  signal, so never use them where records must be durable.
 
 ## Structure
 
