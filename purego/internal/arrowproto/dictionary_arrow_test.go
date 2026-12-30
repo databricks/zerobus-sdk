@@ -259,6 +259,59 @@ func TestDictionaryInvalidIndexIsRejected(t *testing.T) {
 	assertInvalidIPCContains(t, err, "arrow protocol: IPC RecordBatch is invalid:", "out of bounds index")
 }
 
+func TestDictionarySignedIndexBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		typ          arrow.DataType
+		count, index int
+		valid        bool
+	}{
+		{"int8 boundary", arrow.PrimitiveTypes.Int8, 128, 127, true},
+		{"int8 out of bounds", arrow.PrimitiveTypes.Int8, 127, 127, false},
+		{"int8 negative", arrow.PrimitiveTypes.Int8, 128, -128, false},
+		{"int16 boundary", arrow.PrimitiveTypes.Int16, 32768, 32767, true},
+		{"int16 out of bounds", arrow.PrimitiveTypes.Int16, 32767, 32767, false},
+		{"int16 negative", arrow.PrimitiveTypes.Int16, 32768, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			values := array.NewStringBuilder(mem)
+			for range tc.count {
+				values.Append("v")
+			}
+			var indices arrow.Array
+			if tc.typ.ID() == arrow.INT8 {
+				b := array.NewInt8Builder(mem)
+				b.Append(int8(tc.index))
+				indices = buildTestArray(b)
+			} else {
+				b := array.NewInt16Builder(mem)
+				b.Append(int16(tc.index))
+				indices = buildTestArray(b)
+			}
+			schema, batch, p := newDictionaryRecord(t, mem, tc.typ, buildTestArray(values), indices, false)
+			defer batch.Release()
+			input := serializeRecords(t, schema, batch)
+			for _, method := range []string{"typed", "ipc"} {
+				t.Run(method, func(t *testing.T) {
+					var err error
+					if method == "typed" {
+						_, err = p.EncodeRecordBatch(batch)
+					} else {
+						_, err = p.EncodeIPC(input)
+					}
+					if tc.valid {
+						requireNoError(t, err)
+					} else {
+						assertInvalidIPCContains(t, err, "arrow protocol: ", "out of bounds index")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestDictionaryListValuesHydrate(t *testing.T) {
 	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
 	defer mem.AssertSize(t, 0)
@@ -637,6 +690,32 @@ func TestOwnedBufferSizeUsesExtensionStorageLayout(t *testing.T) {
 	got := arrayDataSize(values.Data(), rowWindow{offset: 0, length: 1}, make(map[*memory.Buffer]struct{}))
 	if got != 10 {
 		t.Fatalf("one-row struct size = %d, want 10 bytes", got)
+	}
+}
+
+func TestDictionaryNullListExpansion(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	b := array.NewListBuilder(mem, arrow.PrimitiveTypes.Int32)
+	b.Append(true)
+	b.Append(true)
+	for range 100_000 {
+		b.ValueBuilder().(*array.Int32Builder).Append(1)
+	}
+	values := buildTestArray(b)
+	defer values.Release()
+	idx := array.NewInt8Builder(mem)
+	for range 200 {
+		idx.AppendNull()
+		idx.Append(0)
+	}
+	indices := buildTestArray(idx)
+	defer indices.Release()
+	column := newDictionaryColumn(arrow.PrimitiveTypes.Int8, values, indices)
+	defer column.Release()
+	bound := dictionaryTypedExpansion(column.Data())
+	if bound >= 1<<20 {
+		t.Fatalf("null list expansion = %d, want below 1 MiB", bound)
 	}
 }
 

@@ -167,8 +167,7 @@ func dictionaryTypedExpansionWithSizer(
 		return total
 	}
 
-	// A null selection can still create fixed-size children. Include a virtual
-	// entry when the dictionary is empty, then use it as the null-row bound.
+	// Fixed-size children still need space for null selections.
 	cacheEntrySizes := int64(values.Len()) <= rows
 	var entrySizes []int64
 	if cacheEntrySizes {
@@ -183,6 +182,15 @@ func dictionaryTypedExpansionWithSizer(
 		if i < len(entrySizes) {
 			entrySizes[i] = entrySize
 		}
+	}
+	for typ.ID() == arrow.EXTENSION {
+		typ = typ.(arrow.ExtensionType).StorageType()
+	}
+	switch typ.ID() {
+	case arrow.LIST, arrow.MAP:
+		largest = 9 // validity and two offsets; nulls have no children
+	case arrow.LARGE_LIST:
+		largest = 17
 	}
 	overhead := saturatingProduct(bufferEntryCount(values), 32)
 	if rows == 0 {
@@ -251,6 +259,40 @@ func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
 	default:
 		return 0, false, false
 	}
+}
+
+// validateRecordFull avoids arrow-go's signed dictionary bound conversion,
+// which wraps when the dictionary length exceeds the signed index maximum.
+func validateRecordFull(batch arrow.RecordBatch) error {
+	for i, col := range batch.Columns() {
+		data := col.Data()
+		dict, ok := data.DataType().(*arrow.DictionaryType)
+		var err error
+		if ok && arrow.IsSignedInteger(dict.IndexType.ID()) {
+			err = array.Validate(col)
+			if err == nil {
+				values := array.MakeFromData(data.Dictionary())
+				err = array.ValidateFull(values)
+				values.Release()
+			}
+			if err == nil {
+				bits := uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
+				for row := int64(0); row < int64(data.Len()); row++ {
+					index, valid, readable := dictionaryIndex(data, row)
+					if !readable || (valid && (index >= 1<<(bits-1) || index >= uint64(data.Dictionary().Len()))) {
+						err = fmt.Errorf("dictionary indices: contains out of bounds index")
+						break
+					}
+				}
+			}
+		} else {
+			err = array.ValidateFull(col)
+		}
+		if err != nil {
+			return fmt.Errorf("column %d (%s): %w", i, batch.Schema().Field(i).Name, err)
+		}
+	}
+	return nil
 }
 
 // A take can copy the same input buffer into separate child buffers. It can
