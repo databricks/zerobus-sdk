@@ -234,8 +234,22 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <exception cref="OperationCanceledException">The wait was canceled.</exception>
     public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
-        // Validated once, in the encode pass: its ArgumentException faults the
-        // returned task, so this scans the records only there.
+        // Checked before the disposed and canceled checks, as the protobuf batch is. A bad
+        // batch faults the task; the encode pass checks the same records again.
+        try
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            for (var i = 0; i < records.Length; i++)
+            {
+                var record = records[i] ?? throw new ArgumentNullException(nameof(records), $"Batch record at index {i} is null.");
+                if (record.Contains('\0'))
+                    throw new ArgumentException($"Batch record at index {i} must not contain a NUL character.", nameof(records));
+            }
+        }
+        catch (ArgumentException error)
+        {
+            return Task.FromException<long?>(error);
+        }
         return Inner.IngestJsonRecordsAsync(records, cancellationToken);
     }
 

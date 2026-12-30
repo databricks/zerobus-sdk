@@ -542,6 +542,33 @@ public class MultiplexedStreamTests
         public override void WriteLine(string? message) { }
     }
 
+    // An invalid JSON batch faults its task before the disposed check, as the protobuf
+    // batch does: the call itself does not throw.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void JsonBatchAsync_InvalidRecord_FaultsTaskBeforeDisposedCheck(bool nulRecord)
+    {
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+        NativeInterop.MultiplexedFreeForTest = _ => { };
+        var inner = new ZerobusMultiplexedStream();
+        inner.Initialize(FakeHandle);
+        var stream = new JsonZerobusMultiplexedStream(inner);
+        stream.Dispose();
+        try
+        {
+            var records = nulRecord ? new string[] { null! } : ["{\0}"];
+            var task = stream.IngestRecordsAsync(records);
+            Assert.That(async () => await task, nulRecord
+                ? Throws.InstanceOf<ArgumentNullException>()
+                : Throws.InstanceOf<ArgumentException>());
+        }
+        finally
+        {
+            ClearMuxHooks();
+        }
+    }
+
     // A canceled async create cleans up its stream after the caller stops waiting. The
     // cleanup must not inherit the headers provider's callback scope, or its Dispose is
     // rejected and the handle leaks.
