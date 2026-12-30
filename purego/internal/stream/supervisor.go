@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 
 	"google.golang.org/grpc/status"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -92,6 +94,7 @@ superviseLoop:
 				// reconnect run has made failedAttempts-1; after a pause with
 				// no earlier loss, every failedAttempts is a failed reopen and
 				// the pause spends no retry, so the run gets budget+1.
+				attempts, maxAttempts := retryAttempts(failedAttempts, budget, afterLostStream)
 				switch {
 				case !allowed:
 					// Recovery disabled allows one attempt and no reconnects.
@@ -102,14 +105,12 @@ superviseLoop:
 				case !openedOnce:
 					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream first open failed",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
-						"attempt", failedAttempts, "max_attempts", budget+1,
+						"attempt", attempts, "max_attempts", maxAttempts,
 						"reason", logReason(err), "retryable", isRetryable(err))
 				default:
-					attempts, maxAttempts := failedAttempts-1, budget
-					if !afterLostStream {
-						attempts, maxAttempts = failedAttempts, budget+1
-					}
-					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery exhausted",
+					// The stream opened and then gave up: an Error, as in the
+					// Rust core.
+					cs.cfg.Logger.ErrorContext(lifecycleCtx, "stream recovery exhausted",
 						"table", cs.params.TableName, "stream_id", cs.clientID,
 						"attempt", attempts, "max_attempts", maxAttempts,
 						"reason", logReason(err), "retryable", isRetryable(err))
@@ -141,10 +142,12 @@ superviseLoop:
 			if !openedOnce {
 				msg = "retrying first open"
 			}
+			attempts, maxAttempts := retryAttempts(failedAttempts, budget, afterLostStream)
 			cs.cfg.Logger.WarnContext(lifecycleCtx, msg,
 				"table", cs.params.TableName, "stream_id", cs.clientID,
-				"attempt", failedAttempts, "reason", logReason(err),
-				"retryable", isRetryable(err), "backoff_ms", delay.Milliseconds())
+				"attempt", attempts, "max_attempts", maxAttempts,
+				"reason", logReason(err), "retryable", isRetryable(err),
+				"backoff_ms", delay.Milliseconds())
 			timer := time.NewTimer(delay)
 			select {
 			case <-timer.C:
@@ -274,11 +277,16 @@ superviseLoop:
 		failedAttempts++
 	}
 
-	// Terminal failure path. When none of the budget warnings ran — a
+	// Terminal failure path. When none of the budget events ran — a
 	// non-retryable status, an expired first-open context, a pause with
-	// recovery disabled — log one warning that names why the stream failed.
+	// recovery disabled — log one event that names why the stream failed: an
+	// Error once the stream has opened, as in the Rust core, else a Warn.
 	if !loggedFailure {
-		cs.cfg.Logger.WarnContext(lifecycleCtx, "stream failed",
+		level := slog.LevelWarn
+		if openedOnce {
+			level = slog.LevelError
+		}
+		cs.cfg.Logger.Log(lifecycleCtx, level, "stream failed",
 			"table", cs.params.TableName, "stream_id", cs.clientID,
 			"reason", logReason(err), "retryable", isRetryable(err))
 	}
@@ -302,6 +310,20 @@ superviseLoop:
 	}
 }
 
+// retryAttempts returns the failed attempts and the attempt limit that the
+// retry and budget events log. After a lost stream the loss itself is not an
+// attempt, so the run has made failedAttempts-1 of budget reconnects; else the
+// first try is an attempt too, so the run gets budget+1.
+func retryAttempts(failedAttempts, budget int, afterLostStream bool) (attempts, maxAttempts int) {
+	if afterLostStream {
+		return failedAttempts - 1, budget
+	}
+	if budget == math.MaxInt {
+		return failedAttempts, budget
+	}
+	return failedAttempts, budget + 1
+}
+
 // retryableError lets errors classify their retry behavior.
 type retryableError interface {
 	IsRetryable() bool
@@ -309,8 +331,8 @@ type retryableError interface {
 
 // logReason names an error for a log field. The error text can carry response
 // bodies or credentials, so a log never includes it: the reason is the gRPC
-// status code name when the error carries one, and a fixed error class
-// otherwise.
+// status code name when the error carries one, then an SDK stream class, and
+// otherwise the class logutil.FailureReason gives token mint logs.
 func logReason(err error) string {
 	if st, ok := status.FromError(err); ok {
 		return st.Code().String()
@@ -330,14 +352,11 @@ func logReason(err error) string {
 	switch {
 	case errors.Is(err, errServerClosedStream):
 		return "server_closed"
-	case errors.Is(err, context.Canceled):
-		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
-	case errors.Is(err, errClosed):
+	case errors.Is(err, errClosed) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded):
 		return "closed"
 	}
-	return "error"
+	return logutil.FailureReason(err, 0)
 }
 
 // IsRetryable reports whether err represents a transient failure that a retry

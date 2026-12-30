@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/logutil"
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -3296,6 +3299,36 @@ func TestCoreStreamRetryInfoDelayIsNotReusedAfterPause(t *testing.T) {
 	}
 }
 
+// Stream, unary and token mint logs share one reason name per error class.
+func TestLogReasonSharesFailureClasses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"gRPC code", status.Error(codes.Unavailable, "down"), "Unavailable"},
+		{"server closed", errServerClosedStream, "server_closed"},
+		{"closed", errClosed, "closed"},
+		{"canceled", fmt.Errorf("open: %w", context.Canceled), "canceled"},
+		{"deadline", fmt.Errorf("open: %w", context.DeadlineExceeded), "timeout"},
+		{"header budget", fmt.Errorf("open: %w", authctx.ErrHeadersBudgetExceeded), "timeout"},
+		{"network", &net.OpError{Op: "dial", Err: errors.New("refused")}, "network"},
+		{"other", errors.New("boom"), "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := logReason(tc.err); got != tc.want {
+				t.Fatalf("logReason = %q, want %q", got, tc.want)
+			}
+			if _, ok := status.FromError(tc.err); ok || tc.want == "server_closed" || tc.want == "closed" {
+				return
+			}
+			if got := logutil.FailureReason(tc.err, 0); got != tc.want {
+				t.Fatalf("logutil.FailureReason = %q, logReason = %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 	var logs bytes.Buffer
 	cfg := testConfig()
@@ -3324,6 +3357,13 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 		}
 		switch event["msg"] {
 		case "reconnecting stream":
+			// The loss itself is not an attempt: the first reconnect follows
+			// 0 failed reconnects of 2 allowed, the same count the exhausted
+			// event uses.
+			if event["attempt"] != float64(retries) || event["max_attempts"] != float64(2) ||
+				event["level"] != "WARN" {
+				t.Fatalf("retry event %d = %v", retries, event)
+			}
 			retries++
 			ms, ok := event["backoff_ms"].(float64)
 			if !ok || ms < 10 || ms >= 20 {
@@ -3344,7 +3384,8 @@ func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
 			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
 				t.Fatalf("exhausted event = %v", event)
 			}
-			if event["reason"] != "server_closed" || event["retryable"] != true {
+			if event["reason"] != "server_closed" || event["retryable"] != true ||
+				event["level"] != "ERROR" {
 				t.Fatalf("exhausted event = %v", event)
 			}
 		}
@@ -3375,7 +3416,9 @@ func TestCoreStreamLogsTerminalFailureWithoutRetry(t *testing.T) {
 		switch event["msg"] {
 		case "stream failed":
 			failed++
-			if event["reason"] != "InvalidArgument" || event["retryable"] != false {
+			// The stream never opened, so this is a Warn.
+			if event["reason"] != "InvalidArgument" || event["retryable"] != false ||
+				event["level"] != "WARN" {
 				t.Fatalf("stream failed event = %v", event)
 			}
 		case "stream recovery is disabled", "stream first open failed", "stream recovery exhausted":
@@ -3435,6 +3478,40 @@ func TestCoreStreamLogsExhaustionAfterPause(t *testing.T) {
 	}
 }
 
+// A stream that opened and then fails with a non-retryable status logs
+// "stream failed" at Error, as the Rust core does.
+func TestCoreStreamLogsFailureAfterOpenAtError(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	rpc := newTerminalRecvRPC()
+	cs := newCoreForTest(testParams(), cfg, &terminalRecvOpener{rpc: rpc}, nil)
+	defer cs.Close()
+	waitCondition(t, func() bool { return !cs.IsClosed() }, time.Second)
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.recvErr <- status.Error(codes.InvalidArgument, "bad record")
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var failed int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "stream failed" {
+			failed++
+			if event["level"] != "ERROR" || event["reason"] != "InvalidArgument" {
+				t.Fatalf("stream failed event = %v", event)
+			}
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("stream failed events = %d, want 1", failed)
+	}
+}
+
 // First-open retries log their own message, not "reconnecting stream", and an
 // exhausted first-open budget logs its own case with the real attempt counts.
 func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
@@ -3460,7 +3537,8 @@ func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
 		switch event["msg"] {
 		case "retrying first open":
 			firstRetries++
-			if event["attempt"] != float64(1) || event["retryable"] != true {
+			if event["attempt"] != float64(1) || event["max_attempts"] != float64(2) ||
+				event["retryable"] != true || event["level"] != "WARN" {
 				t.Fatalf("first-open retry event = %v", event)
 			}
 			if _, ok := event["reason"]; !ok {
@@ -3473,7 +3551,8 @@ func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
 			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
 				t.Fatalf("first-open failure event = %v", event)
 			}
-			if event["reason"] != "error" || event["retryable"] != true {
+			if event["reason"] != "error" || event["retryable"] != true ||
+				event["level"] != "WARN" {
 				t.Fatalf("first-open failure event = %v", event)
 			}
 		case "reconnecting stream":
@@ -3507,7 +3586,8 @@ func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
 		}
 		if event["msg"] == "stream recovery is disabled" {
 			disabled++
-			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) {
+			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) ||
+				event["level"] != "WARN" {
 				t.Fatalf("disabled event = %v", event)
 			}
 			// The failure was a clean server EOF on the one attempt.
