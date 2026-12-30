@@ -747,10 +747,12 @@ except asyncio.TimeoutError:
     new_stream = await task
 ```
 
-The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled
-after the recreate finished, the SDK keeps the new stream: call `recreate_stream()` (or
-`recreate_arrow_stream()`) on the old stream again to get it, with no second replay. If the
-task is cancelled earlier, the recreate stops, and a retry can write records twice.
+The same pattern works for `recreate_arrow_stream()`. If the recreate task is cancelled,
+keep the old stream and call `recreate_stream()` (or `recreate_arrow_stream()`) on it again,
+then use, flush and close the stream it returns. A recreate that finished keeps its new
+stream on the old stream until that call, which returns it with no second replay. If the
+cancel stopped the recreate first, the call recreates again, which can write records twice.
+A call made while the cancelled recreate still runs waits for it to end.
 
 ```python
 from zerobus.sdk.shared import ZerobusException

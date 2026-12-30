@@ -1,36 +1,64 @@
 """Async recreate keeps a finished recreate's stream when the awaiting task is cancelled."""
 
 import asyncio
+import inspect
 
 import pytest
 
+import zerobus._zerobus_core as _core
 from zerobus.sdk.aio import ZerobusArrowStream, ZerobusSdk, ZerobusStream
+from zerobus.sdk.aio.zerobus_sdk import _RecreateHandoff
+from zerobus.sdk.shared import NonRetriableException, ZerobusException
 
 
 class _FakeInner:
-    """Stands in for the core: `put` happens as the core recreate returns."""
+    """Stands in for the core recreate behind the native binding.
 
-    def __init__(self, deliver):
-        # deliver=False keeps the result from reaching the caller, like a cancel
-        # that lands after the core recreate finished.
-        self.deliver = deliver
+    Like the native future, the recreate runs on when the awaiting task is
+    cancelled, and it calls ``handoff.finish`` when it ends. Each gate lets the
+    test stop it at one point.
+    """
+
+    def __init__(self):
         self.calls = 0
-        self.handed_over = asyncio.Event()
         self.new_stream = object()
+        self.fail = False
+        self.started = asyncio.Event()
+        # Lets the core recreate return.
+        self.core_done = asyncio.Event()
+        self.core_done.set()
+        self.finished = asyncio.Event()
+        # Lets the result reach the awaiting task after finish().
+        self.deliver = asyncio.Event()
+        self.deliver.set()
 
-    async def _recreate(self, old_inner, handoff):
+    def _recreate(self, old_inner, handoff):
         self.calls += 1
-        handoff.put(self.new_stream)
-        self.handed_over.set()
-        if not self.deliver:
-            await asyncio.Event().wait()
-        return self.new_stream
+        result = asyncio.get_running_loop().create_future()
 
-    async def recreate_stream(self, old_inner, handoff=None):
-        return await self._recreate(old_inner, handoff)
+        async def native():
+            self.started.set()
+            await self.core_done.wait()
+            if self.fail:
+                handoff.finish()
+                self.finished.set()
+                if not result.done():
+                    result.set_exception(ZerobusException("recreate failed"))
+                return
+            handoff.finish(self.new_stream)
+            self.finished.set()
+            await self.deliver.wait()
+            if not result.done():
+                result.set_result(self.new_stream)
 
-    async def recreate_arrow_stream(self, old_inner, handoff=None):
-        return await self._recreate(old_inner, handoff)
+        self.task = asyncio.ensure_future(native())
+        return result
+
+    def recreate_stream(self, old_inner, *, handoff=None):
+        return self._recreate(old_inner, handoff)
+
+    def recreate_arrow_stream(self, old_inner, *, handoff=None):
+        return self._recreate(old_inner, handoff)
 
 
 def _sdk(fake):
@@ -45,20 +73,24 @@ CASES = [
 ]
 
 
+async def _cancel(task):
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 @pytest.mark.parametrize("make_old, method, wrapper", CASES)
 def test_cancel_after_the_core_recreate_keeps_the_new_stream(make_old, method, wrapper):
     async def scenario():
-        fake = _FakeInner(deliver=False)
+        fake = _FakeInner()
+        fake.deliver.clear()
         sdk = _sdk(fake)
         old = make_old()
 
         task = asyncio.ensure_future(getattr(sdk, method)(old))
-        await fake.handed_over.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        await fake.finished.wait()
+        await _cancel(task)
 
-        fake.deliver = True
         retry = await getattr(sdk, method)(old)
         assert isinstance(retry, wrapper)
         assert retry._inner is fake.new_stream
@@ -69,9 +101,84 @@ def test_cancel_after_the_core_recreate_keeps_the_new_stream(make_old, method, w
 
 
 @pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_after_an_early_cancel_waits_for_the_running_recreate(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.core_done.clear()
+        sdk = _sdk(fake)
+        old = make_old()
+
+        task = asyncio.ensure_future(getattr(sdk, method)(old))
+        await fake.started.wait()
+        await _cancel(task)
+
+        retry = asyncio.ensure_future(getattr(sdk, method)(old))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        # The cancelled recreate still runs, so the retry waits for it.
+        assert not retry.done()
+
+        fake.core_done.set()
+        new_stream = await retry
+        assert isinstance(new_stream, wrapper)
+        assert new_stream._inner is fake.new_stream
+        assert fake.calls == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_retry_after_a_failed_cancelled_recreate_calls_the_core_again(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.core_done.clear()
+        fake.fail = True
+        sdk = _sdk(fake)
+        old = make_old()
+
+        task = asyncio.ensure_future(getattr(sdk, method)(old))
+        await fake.started.wait()
+        await _cancel(task)
+
+        retry = asyncio.ensure_future(getattr(sdk, method)(old))
+        fake.core_done.set()
+        await fake.finished.wait()
+        fake.fail = False
+        new_stream = await retry
+        assert new_stream._inner is fake.new_stream
+        # No stream was kept, so the retry recreated again.
+        assert fake.calls == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
+def test_concurrent_recreate_raises_while_a_call_awaits(make_old, method, wrapper):
+    async def scenario():
+        fake = _FakeInner()
+        fake.deliver.clear()
+        sdk = _sdk(fake)
+        old = make_old()
+
+        first = asyncio.ensure_future(getattr(sdk, method)(old))
+        # The stream is kept, but the first call has not resumed yet.
+        await fake.finished.wait()
+
+        with pytest.raises(NonRetriableException, match="already being recreated"):
+            await getattr(sdk, method)(old)
+
+        fake.deliver.set()
+        new_stream = await first
+        assert new_stream._inner is fake.new_stream
+        assert fake.calls == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("make_old, method, wrapper", CASES)
 def test_finished_recreate_clears_the_handoff(make_old, method, wrapper):
     async def scenario():
-        fake = _FakeInner(deliver=True)
+        fake = _FakeInner()
         sdk = _sdk(fake)
         old = make_old()
 
@@ -85,3 +192,12 @@ def test_finished_recreate_clears_the_handoff(make_old, method, wrapper):
         assert fake.calls == 2
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("method", ["recreate_stream", "recreate_arrow_stream"])
+def test_native_recreate_takes_a_keyword_handoff(method):
+    signature = inspect.signature(getattr(_core.aio.ZerobusSdk, method))
+    handoff = signature.parameters["handoff"]
+    assert handoff.kind is inspect.Parameter.KEYWORD_ONLY
+    assert handoff.default is None
+    assert callable(getattr(_RecreateHandoff, "finish"))

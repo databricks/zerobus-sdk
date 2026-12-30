@@ -1177,7 +1177,9 @@ class aio:
             """
             ...
 
-        async def recreate_stream(self, old_stream: "ZerobusStream", handoff: Optional[Any] = None) -> "ZerobusStream":
+        async def recreate_stream(
+            self, old_stream: "ZerobusStream", *, handoff: Optional[Any] = None
+        ) -> "ZerobusStream":
             """
             Recreate a closed stream with the same configuration.
 
@@ -1195,10 +1197,13 @@ class aio:
                 except asyncio.TimeoutError:
                     new_stream = await task
 
-            Through `zerobus.sdk.aio.ZerobusSdk`, a task cancelled after the recreate
-            finished keeps the new stream: call `recreate_stream(old_stream)` again to
-            get it, with no second replay. If it is cancelled earlier, the recreate
-            stops, and a retry can write records twice.
+            Through `zerobus.sdk.aio.ZerobusSdk`, if the task is cancelled, keep
+            `old_stream` and call `recreate_stream(old_stream)` again, then use, flush
+            and close the stream it returns. A recreate that finished keeps its new
+            stream on `old_stream` until that call, which returns it with no second
+            replay. If the cancel stopped the recreate first, the call recreates
+            again, which can write records twice. A call made while the cancelled
+            recreate still runs waits for it to end.
 
             Args:
                 old_stream: The closed stream to recreate

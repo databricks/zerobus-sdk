@@ -15,17 +15,12 @@
   `NonRetriableException`. Before, each recreate replayed the same unacknowledged
   records again, so they were written twice. A recreate whose new stream fails to
   open or to take the replay can be retried; a failed replay may already have
-  re-sent records, so a retry can write them twice.
+  re-sent records, so a retry can write them twice. An async recreate whose task is
+  cancelled after it finished keeps the new stream; recreate the old stream again to
+  get it ([#1662](https://github.com/databricks/zerobus-sdk/issues/1662)).
 
   Migration: recreate the stream that `recreate_stream()` or `recreate_arrow_stream()`
   returned instead of the original stream again.
-
-- An async `recreate_stream()` or `recreate_arrow_stream()` whose task is cancelled after
-  the recreate finished no longer loses the new stream. Before, the new stream was
-  dropped and the old stream counted as recreated, so its records could only be
-  recovered with `get_unacked_records()` into a new stream, which could write them twice.
-  Now a second recreate of the old stream returns the new stream, with no second replay
-  ([#1662](https://github.com/databricks/zerobus-sdk/issues/1662)).
 
 - Behavior change (no API change): stream creation now raises a non-retryable error
   when `StreamConfigurationOptions` sets `max_inflight_records=0` or

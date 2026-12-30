@@ -749,6 +749,9 @@ pub fn recreate_arrow_stream_async<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
+    // Made outside the future, so dropping a future that never ran still ends
+    // the handoff.
+    let handoff = crate::async_wrapper::RecreateHandoff::new(handoff);
 
     pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let old_guard = old.read().await;
@@ -764,7 +767,7 @@ pub fn recreate_arrow_stream_async<'py>(
                     inner: Arc::new(RwLock::new(stream)),
                 },
             )?;
-            crate::async_wrapper::hand_over(py, handoff.as_ref(), stream.clone_ref(py).into_any())?;
+            handoff.finish(py, stream.as_any());
             Ok(stream)
         })
     })
