@@ -10,6 +10,7 @@ internal sealed class StreamLifetime
     private IntPtr _ptr;
     private int _disposed;
     private int _recreateClaimed;
+    private int _closeAdmissions;
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
     private int _inflightAsyncOperations;
     private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
@@ -23,11 +24,10 @@ internal sealed class StreamLifetime
     private readonly Action<IntPtr> _close;
     private readonly Func<IntPtr, Task> _closeAsync;
     private readonly Action<IntPtr> _free;
-    // Close an already-closed Arrow stream to report a stored background failure.
-    private readonly bool _closeAlreadyClosed;
+    private readonly bool _throwDisposeFailure;
 
     internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
-        Action<IntPtr> close, Func<IntPtr, Task> closeAsync, Action<IntPtr> free, bool closeAlreadyClosed)
+        Action<IntPtr> close, Func<IntPtr, Task> closeAsync, Action<IntPtr> free, bool throwDisposeFailure)
     {
         _owner = owner;
         _ptr = ptr;
@@ -35,7 +35,7 @@ internal sealed class StreamLifetime
         _close = close;
         _closeAsync = closeAsync;
         _free = free;
-        _closeAlreadyClosed = closeAlreadyClosed;
+        _throwDisposeFailure = throwDisposeFailure;
     }
 
     internal (string Table, string Kind)? MetricsTags => _metricsTags;
@@ -140,7 +140,7 @@ internal sealed class StreamLifetime
     /// every path that never invokes the delegate releases it here.
     /// </remarks>
     internal Task<T> RunCancelableAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken,
-        IDisposable? lease = null, bool countErrors = true)
+        IDisposable? lease = null, bool countErrors = true, bool rejectDuringClose = false)
     {
         try
         {
@@ -165,10 +165,11 @@ internal sealed class StreamLifetime
             lease?.Dispose();
             throw;
         }
-        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true, lease: lease, countErrors: countErrors);
+        return WithReadLockAsync(call, cancellationToken, cancelResultWait: true, lease: lease, countErrors: countErrors,
+            rejectDuringClose: rejectDuringClose);
     }
 
-    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken, IDisposable, bool)" path="/summary"/>
+    /// <inheritdoc cref="RunCancelableAsync{T}(Func{IntPtr, Task{T}}, CancellationToken, IDisposable, bool, bool)" path="/summary"/>
     internal Task RunCancelableAsync(Func<IntPtr, Task> call, CancellationToken cancellationToken, bool countErrors = true)
     {
         ThrowIfDisposed();
@@ -189,7 +190,7 @@ internal sealed class StreamLifetime
         IntPtr ptr = IntPtr.Zero;
         Task pending;
         Task wait;
-        _lifetimeLock.EnterWriteLock();
+        EnterClosingWriteLock();
         try
         {
             if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
@@ -197,8 +198,8 @@ internal sealed class StreamLifetime
             pending = _pendingClose!;
             if (pending is { IsCompleted: true } && IsCloseObserved(pending))
             {
-                // A close that failed before the native close ran left the stream open: try again.
-                if (!pending.IsFaulted || _isClosed(ptr))
+                // The native close is idempotent, so a faulted attempt always retries it.
+                if (!pending.IsFaulted)
                     return Task.CompletedTask;
                 pending = null!;
             }
@@ -222,7 +223,7 @@ internal sealed class StreamLifetime
             }
         }
         catch (ZerobusException ex) when (!synchronous) { return Task.FromException(ex); }
-        finally { _lifetimeLock.ExitWriteLock(); }
+        finally { ExitClosingWriteLock(); }
 
         if (completion is not null)
         {
@@ -240,8 +241,8 @@ internal sealed class StreamLifetime
             BeginAsyncOperation();
             try
             {
-                if (_closeAlreadyClosed || !_isClosed(ptr))
-                    _close(ptr);
+                // A failed stream may still have unacknowledged records; let native close report them.
+                _close(ptr);
             }
             finally { EndAsyncOperation(); }
             RemoveMetrics();
@@ -263,8 +264,8 @@ internal sealed class StreamLifetime
             BeginAsyncOperation();
             try
             {
-                if (_closeAlreadyClosed || !_isClosed(ptr))
-                    await _closeAsync(ptr).ConfigureAwait(false);
+                // A failed stream may still have unacknowledged records; let native close report them.
+                await _closeAsync(ptr).ConfigureAwait(false);
             }
             finally { EndAsyncOperation(); }
             RemoveMetrics();
@@ -316,7 +317,8 @@ internal sealed class StreamLifetime
             }
             catch (Exception ex)
             {
-                closeError ??= ex;
+                if (!IsRepeatedObservedCloseFailure(ex))
+                    closeError ??= ex;
             }
         }
 
@@ -324,11 +326,16 @@ internal sealed class StreamLifetime
         GC.SuppressFinalize(_owner);
 
         if (closeError is not null)
-        {
-            if (closeError is ZerobusException zerobusError) RecordError(zerobusError);
-            ExceptionDispatchInfo.Capture(closeError).Throw();
-        }
+            ReportDisposeFailure(closeError);
     }
+
+    private bool NeedsClose(IntPtr ptr) => _pendingClose is null or { IsFaulted: true } || !_isClosed(ptr);
+
+    // Arrow's native close returns its final outcome again; the caller already saw this one.
+    private bool IsRepeatedObservedCloseFailure(Exception error) =>
+        Volatile.Read(ref _pendingClose) is { IsFaulted: true } pending && IsCloseObserved(pending)
+        && pending.Exception!.InnerException is ZerobusException seen && error is ZerobusException repeated
+        && (seen.ErrorCode, seen.GrpcCode, seen.Message) == (repeated.ErrorCode, repeated.GrpcCode, repeated.Message);
 
     internal void Dispose(bool disposing)
     {
@@ -344,9 +351,8 @@ internal sealed class StreamLifetime
         IntPtr ptr;
         bool shouldClose;
         // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
-        // calls this stream against the docs cannot deadlock with native free. When NeedsClose
-        // is false (a closed gRPC stream, or an Arrow stream that a close already ran on), close
-        // is skipped and free can drop queued ack and error calls.
+        // calls this stream against the docs cannot deadlock with native free. After a successful
+        // close left the stream closed, close is skipped and free can drop queued callback calls.
         using (WithWriteLock())
         {
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
@@ -366,23 +372,24 @@ internal sealed class StreamLifetime
             }
             catch (Exception ex)
             {
-                closeError ??= ex;
+                if (!IsRepeatedObservedCloseFailure(ex))
+                    closeError ??= ex;
             }
         }
 
         _free(ptr);
 
         if (disposing && closeError is not null)
-        {
-            if (closeError is ZerobusException zerobusError) RecordError(zerobusError);
-            ExceptionDispatchInfo.Capture(closeError).Throw();
-        }
+            ReportDisposeFailure(closeError);
     }
 
-    // With closeAlreadyClosed (Arrow) and no close attempt, close even a closed stream, so a
-    // background failure is reported.
-    private bool NeedsClose(IntPtr ptr) =>
-        (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
+    private void ReportDisposeFailure(Exception error)
+    {
+        if (error is ZerobusException zerobusError) RecordError(zerobusError);
+        if (_throwDisposeFailure)
+            ExceptionDispatchInfo.Capture(error).Throw();
+        StreamDiagnostics.LogDisposeFailure(error);
+    }
 
     internal T DetachForRecreate<T>(Func<T> createReplacement, bool throwIfDisposed = false)
     {
@@ -503,9 +510,28 @@ internal sealed class StreamLifetime
     private bool BeginDispose()
     {
         RemoveMetrics();
-        _lifetimeLock.EnterWriteLock();
+        EnterClosingWriteLock();
         try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
-        finally { _lifetimeLock.ExitWriteLock(); }
+        finally { ExitClosingWriteLock(); }
+    }
+
+    // A close or dispose is admitted, then waits for the write lock. Ingests see the
+    // admission and fail at once instead of queuing behind the lock.
+    private void EnterClosingWriteLock()
+    {
+        Interlocked.Increment(ref _closeAdmissions);
+        try { _lifetimeLock.EnterWriteLock(); }
+        catch
+        {
+            Interlocked.Decrement(ref _closeAdmissions);
+            throw;
+        }
+    }
+
+    private void ExitClosingWriteLock()
+    {
+        _lifetimeLock.ExitWriteLock();
+        Interlocked.Decrement(ref _closeAdmissions);
     }
 
     private async Task<Exception?> UnobservedCloseErrorAsync()
@@ -572,11 +598,20 @@ internal sealed class StreamLifetime
             TaskScheduler.Default);
     }
 
+    private void CheckIngestAdmission()
+    {
+        ThrowIfDisposed();
+        var pending = Volatile.Read(ref _pendingClose);
+        if (Volatile.Read(ref _closeAdmissions) != 0 || pending is { IsCompleted: false })
+            throw new ZerobusException("The stream is closing or closed.", isRetryable: false,
+                ZerobusErrorCode.InvalidState, grpcCode: null);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal T WithReadLock<T>(Func<IntPtr, T> call)
+    internal T WithReadLock<T>(Func<IntPtr, T> call, bool rejectDuringClose = false)
     {
         ThrowIfClaimed();
-        using var handle = WithReadLock();
+        using var handle = WithReadLock(rejectDuringClose);
         return call(GetNativePointerForCall());
     }
 
@@ -591,11 +626,24 @@ internal sealed class StreamLifetime
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default,
         bool cancelResultWait = false, IDisposable? lease = null, bool allowRecreate = false, bool countErrors = false,
-        bool trackOperation = true)
+        bool trackOperation = true, bool rejectDuringClose = false)
     {
         ZerobusException? error = null;
         Task<T> task;
-        _lifetimeLock.EnterReadLock();
+        if (rejectDuringClose)
+        {
+            // Fail before waiting for a close's write lock.
+            try { CheckIngestAdmission(); }
+            catch (ZerobusException ex)
+            {
+                lease?.Dispose();
+                if (countErrors) RecordError(ex);
+                return Task.FromException<T>(ex);
+            }
+            catch { lease?.Dispose(); throw; }
+        }
+        try { _lifetimeLock.EnterReadLock(); }
+        catch { lease?.Dispose(); throw; }
         try
         {
             IntPtr ptr;
@@ -603,7 +651,13 @@ internal sealed class StreamLifetime
             catch (ZerobusException ex) { lease?.Dispose(); error = ex; return Task.FromException<T>(ex); }
             catch { lease?.Dispose(); throw; }
             var pending = Volatile.Read(ref _pendingClose);
-            if (pending is not null && !pending.IsCompleted)
+            if (rejectDuringClose)
+            {
+                try { CheckIngestAdmission(); }
+                catch (ZerobusException ex) { lease?.Dispose(); error = ex; return Task.FromException<T>(ex); }
+                catch { lease?.Dispose(); throw; }
+            }
+            else if (pending is not null && !pending.IsCompleted)
                 return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate, countErrors: countErrors, trackOperation: trackOperation);
             // Checked under the lock, so a cancel during a close wait starts no native call.
             if (cancellationToken.IsCancellationRequested)
@@ -698,8 +752,25 @@ internal sealed class StreamLifetime
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal LockHandle WithReadLock()
+    internal LockHandle WithReadLock(bool rejectDuringClose = false)
     {
+        if (rejectDuringClose)
+        {
+            // Fail before waiting for a close's write lock.
+            CheckIngestAdmission();
+            _lifetimeLock.EnterReadLock();
+            try
+            {
+                CheckIngestAdmission();
+                return new LockHandle(this, write: false);
+            }
+            catch
+            {
+                _lifetimeLock.ExitReadLock();
+                throw;
+            }
+        }
+
         while (true)
         {
             _lifetimeLock.EnterReadLock();
