@@ -274,6 +274,30 @@ mod single_stream_tests {
 
     const TABLE: &str = "single.schema.table";
 
+    /// An idle mux without recovery closes cleanly every time: each lane's clean
+    /// half-close and EOF is not a "closed by server without errors" failure.
+    #[tokio::test]
+    async fn test_idle_close_without_recovery_succeeds_repeatedly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (_mock_server, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        for attempt in 0..50 {
+            let mut mux = sdk
+                .stream_builder()
+                .table(TABLE)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap())
+                .recovery(false)
+                .multiplexed(2)
+                .build()
+                .await?;
+            let result = mux.close().await;
+            assert!(result.is_ok(), "close {attempt}: {result:?}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_ingest_single_record() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
