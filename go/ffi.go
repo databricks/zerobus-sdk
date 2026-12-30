@@ -1604,7 +1604,6 @@ func sdkCreatePersistentStream(
 	clientSecret string,
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
-	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	cClientID := C.CString(clientID)
@@ -1623,7 +1622,7 @@ func sdkCreatePersistentStream(
 		descriptorLen = C.size_t(len(descriptorProto))
 	}
 
-	cOpts := convertConfigToC(options, ackKey)
+	cOpts := convertConfigToC(options, 0)
 
 	cres := newCResult()
 	ptr := C.zerobus_sdk_create_persistent_stream(
@@ -1653,7 +1652,6 @@ func sdkCreatePersistentStreamWithHeadersProvider(
 	headersProvider HeadersProvider,
 	resumeStreamID *string,
 	options *StreamConfigurationOptions,
-	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	cResume := optionalCString(resumeStreamID)
@@ -1674,7 +1672,7 @@ func sdkCreatePersistentStreamWithHeadersProvider(
 	// including failure. Do not delete it here.
 	handle := newHeadersProviderHandle(headersProvider)
 
-	cOpts := convertConfigToC(options, ackKey)
+	cOpts := convertConfigToC(options, 0)
 
 	cres := newCResult()
 	ptr := C.createPersistentStreamWithHeadersProvider(
