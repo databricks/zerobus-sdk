@@ -16,6 +16,9 @@
   `ValueError`. Before, a zero in-flight limit made the first ingest wait until the
   stream closed, a zero timeout failed every attempt, and a zero payload limit failed
   every non-empty ingest. Migration: use a value of at least 1.
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a
+  clear message instead of `PanicException`
+  ([#1241](https://github.com/databricks/zerobus-sdk/issues/1241)).
 
 ### Documentation
 
