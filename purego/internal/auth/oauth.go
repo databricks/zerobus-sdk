@@ -678,7 +678,7 @@ func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (strin
 
 // ValidateWorkspaceEndpoint checks the workspace URL used for OAuth.
 func ValidateWorkspaceEndpoint(endpoint string) error {
-	return validateEndpoint(strings.TrimRight(strings.TrimSpace(endpoint), "/"))
+	return validateEndpoint(strings.TrimSpace(endpoint))
 }
 
 // validateEndpoint requires an https UC endpoint so client credentials never

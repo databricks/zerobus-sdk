@@ -150,17 +150,6 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
-	endpoint := strings.TrimSpace(zerobusEndpoint)
-	lowerEndpoint := strings.ToLower(endpoint)
-	if strings.Contains(endpoint, "://") &&
-		!strings.HasPrefix(lowerEndpoint, "https://") &&
-		!strings.HasPrefix(lowerEndpoint, "dns:///") {
-		return nil, &Error{
-			Op:        "New",
-			cause:     errors.New("zerobusEndpoint has an unsupported scheme"),
-			retryable: false,
-		}
-	}
 	// DNS resolver targets have no URL host, so use the parsed target host for
 	// proxy setup and pass it to OAuth providers when a stream is created.
 	authEndpoint := strings.TrimPrefix(target, "dns:///")
@@ -628,17 +617,18 @@ func grpcTarget(endpoint string) (string, error) {
 		return "", fmt.Errorf("zerobusEndpoint is required")
 	}
 	lower := strings.ToLower(endpoint)
-	if strings.HasPrefix(lower, "http://") {
-		return "", fmt.Errorf("zerobusEndpoint must use HTTPS")
+	if strings.Contains(endpoint, "://") &&
+		!strings.HasPrefix(lower, "https://") &&
+		!strings.HasPrefix(lower, "dns:///") {
+		return "", fmt.Errorf("zerobusEndpoint must use an https:// URL or dns:/// target")
+	}
+	if strings.HasPrefix(lower, "unix:") {
+		return "", fmt.Errorf("zerobusEndpoint must use an https:// URL or dns:/// target")
 	}
 	prefix := ""
 	if strings.HasPrefix(lower, "dns:///") {
 		prefix = "dns:///"
 		endpoint = endpoint[len(prefix):]
-	} else if strings.Contains(endpoint, "://") && !strings.HasPrefix(lower, "https://") {
-		// Preserve grpc-go resolver targets here. New checks which resolver
-		// schemes it supports before it creates the SDK.
-		return endpoint, nil
 	}
 	if ip := net.ParseIP(strings.Trim(endpoint, "[]")); ip != nil {
 		return prefix + net.JoinHostPort(ip.String(), "443"), nil
