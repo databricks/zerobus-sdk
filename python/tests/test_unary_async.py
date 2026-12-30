@@ -145,6 +145,9 @@ async def test_ingest_records_stops_an_endless_batch_at_the_limit():
 
     def records():
         while True:
+            # A regression that reads on past the limit fails here instead of hanging.
+            if len(pulled) == 4:
+                raise AssertionError("pulled more than 4 records")
             pulled.append(None)
             yield "{}"
 

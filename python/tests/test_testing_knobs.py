@@ -143,12 +143,18 @@ class TestNoTls:
             assert endpoint.attempts == expected
 
 
-def _counting(record):
-    """Yield `record` without end, counting how many the caller pulls."""
+def _counting(record, most):
+    """Yield `record`, counting how many the caller pulls.
+
+    Pulling more than `most` fails the test at once, so a regression that reads
+    on past the limit can't hang it.
+    """
     pulled = []
 
     def gen():
         while True:
+            if len(pulled) == most:
+                raise AssertionError(f"pulled more than {most} records")
             pulled.append(None)
             yield record
 
@@ -160,7 +166,7 @@ class TestBatchPayloadLimit:
     """A stream batch call stops converting at the first record over the limit."""
 
     def test_endless_iterable_stops_after_the_first_record_over_the_limit(self):
-        records, pulled = _counting("abcd")
+        records, pulled = _counting("abcd", most=3)
         with pytest.raises(NonRetriableException) as info:
             core._extract_record_payloads(records, "json", 10)
         assert len(pulled) == 3
@@ -184,7 +190,7 @@ class TestBatchPayloadLimit:
             core._extract_record_payloads([{"a": 1}, {"a": 1}], "json", 8)
 
     def test_avro_batch_encodes_only_up_to_the_limit(self):
-        records, pulled = _counting(b"abcd")
+        records, pulled = _counting(b"abcd", most=3)
         encoded = AvroEncoder("not-json").encode_batch(records)
         assert pulled == []
         with pytest.raises(NonRetriableException, match="12 bytes after record 2 "):

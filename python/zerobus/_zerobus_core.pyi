@@ -1,6 +1,6 @@
 """Type stubs for _zerobus_core Rust module."""
 
-from typing import Any, Awaitable, Callable, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Iterable, List, Optional, Tuple, Union
 
 from typing_extensions import Self
 
@@ -486,24 +486,34 @@ class sync:
             """
             ...
 
-        def ingest_records_offset(self, payloads: List[bytes] | List[str]) -> Optional[int]:
+        def ingest_records_offset(self, payloads: Iterable[bytes] | Iterable[str]) -> Optional[int]:
             """
             Ingest multiple records and return one offset for the whole batch (batch API).
 
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
 
             Returns:
-                The offset ID for the batch, or None if empty list
+                The offset ID for the batch, or None for an empty batch
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
-        def ingest_records_nowait(self, payloads: List[bytes] | List[str]) -> None:
+        def ingest_records_nowait(self, payloads: Iterable[bytes] | Iterable[str]) -> None:
             """
             Ingest multiple records without waiting (batch fire-and-forget).
 
+            A record that can't be converted, or a batch over the payload limit,
+            raises at the call, and nothing is queued. Errors after the batch is
+            queued are discarded.
+
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
@@ -871,24 +881,34 @@ class aio:
             """
             ...
 
-        async def ingest_records_offset(self, payloads: List[bytes] | List[str]) -> Optional[int]:
+        async def ingest_records_offset(self, payloads: Iterable[bytes] | Iterable[str]) -> Optional[int]:
             """
             Ingest multiple records and return one offset for the whole batch.
 
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
 
             Returns:
-                The offset ID for the batch, or None if empty list
+                The offset ID for the batch, or None for an empty batch
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 
-        def ingest_records_nowait(self, payloads: List[bytes] | List[str]) -> None:
+        def ingest_records_nowait(self, payloads: Iterable[bytes] | Iterable[str]) -> None:
             """
             Ingest multiple records without waiting (batch fire-and-forget).
 
+            A record that can't be converted, or a batch over the payload limit,
+            raises at the call, and nothing is queued. Errors after the batch is
+            queued are discarded.
+
             Args:
-                payloads: List of bytes (for Proto) or list of str (for Json)
+                payloads: Iterable of bytes (for Proto) or of str (for Json)
+
+            Raises:
+                NonRetriableException: If the batch is over the payload limit.
             """
             ...
 

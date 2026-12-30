@@ -330,12 +330,18 @@ def test_ingest_rejects_batch_over_payload_limit_before_sending():
         assert endpoint.attempts == 0
 
 
-def _counting(records):
-    """Yield `records` without end, counting how many the caller pulls."""
+def _counting(records, most):
+    """Yield `records`, counting how many the caller pulls.
+
+    Pulling more than `most` fails the test at once, so a regression that reads
+    on past the limit can't hang it.
+    """
     pulled = []
 
     def gen():
         while True:
+            if len(pulled) == most:
+                raise AssertionError(f"pulled more than {most} records")
             pulled.append(None)
             yield records
 
@@ -344,7 +350,7 @@ def _counting(records):
 
 def test_ingest_stops_a_batch_at_the_first_record_over_the_limit():
     # The body is the records joined into a JSON array: 4, 7, 10, then 13 bytes.
-    records, pulled = _counting("{}")
+    records, pulled = _counting("{}", most=4)
     with RefusingEndpoint() as endpoint:
         client = _client(endpoint.port, UnaryClientOptions(max_ingest_payload_bytes=10))
         with pytest.raises(NonRetriableException) as info:
