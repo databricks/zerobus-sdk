@@ -25,7 +25,7 @@ Arrow Flight is a third record format option alongside JSON and Protocol Buffers
 
 > **Feature flag.** The Arrow Flight API is behind the `arrow-flight` Cargo feature. The example's `Cargo.toml` enables it for you.
 
-The example has no Arrow dependency of its own: it imports Arrow types from the SDK's re-exports (`databricks_zerobus_ingest_sdk::arrow_array`, `arrow_schema`, `arrow_ipc`), so they always match the SDK's Arrow version.
+The example has no Arrow dependency of its own: it imports array types from the SDK's `databricks_zerobus_ingest_sdk::arrow_array` re-export and schema types from the SDK's root aliases (`ArrowSchema`, `Field`, `DataType`, `TimeUnit`), so they always match the SDK's Arrow version.
 
 Send multiple rows per `RecordBatch`. Start with natural application-sized batches; sending one row per call works but negates most of the performance advantage of using Arrow. For sparse, one-row-at-a-time traffic, the JSON or Protocol Buffers examples in `examples/json/` and `examples/proto/` are usually a better fit. `ingest_batch` returns an `OffsetId` directly; there is no future-based variant for the Arrow Flight API.
 
