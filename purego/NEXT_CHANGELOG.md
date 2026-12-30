@@ -15,6 +15,9 @@
   attempt, keeps the connection, so the retry reuses it or continues the dial.
 - OAuth streams and OAuth unary clients now derive the workspace ID from the
   host in a `dns:///` Zerobus endpoint.
+- A Zerobus endpoint with an IPv6 zone, such as `https://[fe80::1%25eth0]:443` or
+  `dns:///[fe80::1%25eth0]:443`, now works. Before, the SDK built a gRPC target that
+  did not parse, so `New` (with a shared connection) or stream creation failed.
 - A late auth rejection of an OAuth stream no longer drops a newer token that another
   stream or unary client of the same SDK already fetched. The rejected attempt now
   invalidates only the token it sent, so the next attempt reuses the newer token instead
