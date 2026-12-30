@@ -108,13 +108,12 @@ func (s *Stream) GetUnackedBatches() ([][][]byte, error) {
 // teardown acknowledges every record. If the recorded flush timeout from a
 // Flush or WaitForOffset is for the last ingested record, no acknowledgment
 // arrived since, and the stream has not failed, Close returns that error without
-// waiting again. A wait ended by your context, as in FlushContext, neither
-// records nor clears a flush timeout. Close reuses an earlier timeout under
-// those conditions; otherwise it waits up to the flush timeout. If Abort
-// stopped the stream before every record was acknowledged, Close returns an
-// error that matches ErrAborted (errors.Is), or the stream failure if the
-// stream failed. It is idempotent: otherwise every call returns the result of
-// the first.
+// waiting again; otherwise it waits up to the flush timeout. A wait ended by
+// your context, as in FlushContext, neither records nor clears a flush timeout.
+// If Abort stopped the stream before every record was acknowledged, Close
+// returns an error that matches ErrAborted (errors.Is), or the stream failure
+// if the stream failed. It is idempotent: otherwise every call returns the
+// result of the first.
 func (s *Stream) Close() error {
 	err := errors.Join(s.core.Close(), s.closeStreamConn())
 	s.deregister()

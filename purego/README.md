@@ -430,10 +430,10 @@ Recovery and buffering can be tuned with `WithCreateRetries`,
   stream down and returns the flush error. If the recorded flush timeout from a
   `Flush` or `WaitForOffset` is for the last ingested record, no acknowledgment
   arrived since, and the stream has not failed, `Close` returns that error
-  without waiting again. A wait ended by your context, as in `FlushContext`,
-  neither records nor clears a flush timeout. `Close` reuses an earlier timeout
-  under those conditions; otherwise it waits up to the flush timeout. A flush
-  timeout is not an error of `Close` when the teardown acknowledges every record.
+  without waiting again; otherwise it waits up to the flush timeout. A wait
+  ended by your context, as in `FlushContext`, neither records nor clears a
+  flush timeout. A flush timeout is not an error of `Close` when the teardown
+  acknowledges every record.
 - `stream.Abort()` tears the stream down without a flush; the teardown takes up
   to about 1 s. A `Close` that is still waiting for its flush stops waiting.
   `Close` then returns nil if every record is acknowledged by the end of the

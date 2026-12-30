@@ -55,11 +55,9 @@
 - `Stream.Close` and `SDK.Close` reuse a flush timeout (`WithFlushTimeout`)
   recorded by `Flush` or `WaitForOffset` for the last ingested record when no
   acknowledgment arrived since and the stream has not failed. They return that
-  error at once, unless the teardown acknowledges every record. A wait ended by
-  your context neither records nor clears a flush timeout. `Close` reuses an
-  earlier timeout under those conditions; otherwise it waits up to the flush
-  timeout.
-  Previously `Close` waited a second full flush timeout.
+  error at once, unless the teardown acknowledges every record; otherwise they
+  wait up to the flush timeout. A wait ended by your context neither records nor
+  clears a flush timeout. Previously `Close` waited a second full flush timeout.
   Migration: call `Flush` or `WaitForOffset` again before `Close` to wait for
   acknowledgments again.
 
