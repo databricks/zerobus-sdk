@@ -201,9 +201,12 @@ Use `IngestRecordNowait` when you want to queue a record without blocking at all
 The call checks the record first. It returns a non-retryable error, and queues nothing,
 for a payload whose type is invalid or does not match the stream's record type, a JSON
 record that contains a NUL byte, or a record over the payload limit (10,420,224 bytes).
+`IngestRecordsNowait` checks a batch the same way. It also fails for mixed payload
+types, or for a batch whose total size is over the limit; split an oversized batch
+and send the parts again.
 On a closed or failed stream it returns the same error as `IngestRecordOffset`. The call
 checks the stream once: if the stream fails or `Close()` runs after that check and before
-the background task queues the record, the call still returns `nil` and the record is
+the background task queues the record, the call still returns `nil` and the record can be
 dropped with no error.
 
 Nothing reports when the background task has queued the record. `Flush()` and `Close()` cover only records that are already queued, so they can return before a nowait record is queued and then do not cover it. When records must be durable, call `IngestRecordOffset` or `IngestRecordsOffset` in a loop, then call `Flush()` once, as shown above.

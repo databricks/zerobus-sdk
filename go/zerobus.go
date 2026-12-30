@@ -694,7 +694,7 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //
 // The call checks the stream once. If the stream fails or Close() runs after that
 // check and before the background task queues the record, the call still returns
-// nil, the record is dropped, and nothing reports it.
+// nil, the record can be dropped, and nothing reports it.
 //
 // Example:
 //
@@ -749,7 +749,7 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //
 // The call checks the stream once. If the stream fails or Close() runs after that
 // check and before the background task queues the batch, the call still returns
-// nil, the batch is dropped, and nothing reports it.
+// nil, the batch can be dropped, and nothing reports it.
 //
 // Example:
 //
