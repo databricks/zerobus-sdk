@@ -3323,9 +3323,6 @@ dependencies = [
 name = "zerobus-sdk-ts"
 version = "1.6.0"
 dependencies = [
- "arrow-array",
- "arrow-ipc",
- "arrow-schema",
  "async-trait",
  "base64 0.21.7",
  "bytes",

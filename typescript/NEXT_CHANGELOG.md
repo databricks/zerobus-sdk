@@ -109,6 +109,12 @@
 
 ### Internal Changes
 
+- The native binding takes its Arrow crates from the Rust SDK's re-exports instead of
+  pinning `arrow-array`, `arrow-schema` and `arrow-ipc` itself, so it always builds against
+  the SDK's Arrow version. The SDK's `arrow-flight` feature still enables the IPC `lz4` and
+  `zstd` codecs. `parquet-variant` stays pinned to the SDK's Arrow major
+  ([#1654](https://github.com/databricks/zerobus-sdk/issues/1654)).
+
 ### Breaking Changes
 
 - The OAuth token request no longer follows redirects, so the client secret is never

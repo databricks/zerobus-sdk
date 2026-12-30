@@ -12,12 +12,14 @@ use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
 use databricks_zerobus_ingest_sdk::ZerobusStream;
-use databricks_zerobus_ingest_sdk::{EncodedBatch, EncodedRecord, RecordType};
+use databricks_zerobus_ingest_sdk::{
+    EncodedBatch, EncodedRecord, OffsetId, RecordType, ZerobusResult,
+};
 use jni::objects::{JByteArray, JClass, JList, JObject, JValue};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::RwLock;
 
 /// Wrap payload bytes as the `EncodedRecord` variant for the stream's `RecordType`.
 pub(crate) fn encoded_record_from(
@@ -38,7 +40,7 @@ pub(crate) fn encoded_record_from(
 
 /// Native stream handle stored in Java.
 pub struct NativeStreamHandle {
-    pub stream: Arc<Mutex<Option<ZerobusStream>>>,
+    pub stream: Arc<RwLock<Option<ZerobusStream>>>,
     /// Record format, fixed at creation; the ingest paths read it instead of taking it per call.
     pub record_type: RecordType,
     pub client_id: String,
@@ -53,10 +55,19 @@ impl NativeStreamHandle {
         client_secret: String,
     ) -> Self {
         Self {
-            stream: Arc::new(Mutex::new(Some(stream))),
+            stream: Arc::new(RwLock::new(Some(stream))),
             record_type,
             client_id,
             client_secret,
+        }
+    }
+
+    /// A held write lock means a close is running, so it counts as closed. Only close takes the
+    /// write lock.
+    fn is_closed(&self) -> bool {
+        match self.stream.try_read() {
+            Ok(stream) => stream.as_ref().map_or(true, |stream| stream.is_closed()),
+            Err(_) => true,
         }
     }
 
@@ -89,7 +100,7 @@ impl RawHandle for NativeStreamHandle {
 async fn close_native_stream(
     stream_handle: &NativeStreamHandle,
 ) -> databricks_zerobus_ingest_sdk::ZerobusResult<()> {
-    let mut guard = stream_handle.stream.lock().await;
+    let mut guard = stream_handle.stream.write().await;
     if let Some(stream) = guard.as_mut() {
         stream.close().await?;
     }
@@ -180,25 +191,39 @@ fn native_ingest_record<'local>(
         }
     };
 
-    // Spawn async operation
+    // Queue the record before returning so a subsequent flush includes it.
+    let offset = enqueue_legacy_record(&stream_arc, record);
     spawn_and_complete_void(
         TaskLabel::operation("ingestRecord"),
         future_ref,
         async move {
-            let guard = stream_arc.lock().await;
+            let offset = offset?;
+            let guard = stream_arc.read().await;
             let stream = guard.as_ref().ok_or_else(|| {
                 databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                     "Stream is closed".to_string(),
                 )
             })?;
-
-            let offset = stream.ingest_record_offset(record).await?;
-            stream.wait_for_offset(offset).await?;
-            Ok(())
+            stream.wait_for_offset(offset).await
         },
     );
 
     future
+}
+
+fn enqueue_legacy_record(
+    stream: &RwLock<Option<ZerobusStream>>,
+    record: EncodedRecord,
+) -> ZerobusResult<OffsetId> {
+    block_on(async {
+        let guard = stream.read().await;
+        let stream = guard.as_ref().ok_or_else(|| {
+            databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
+                "Stream is closed".to_string(),
+            )
+        })?;
+        stream.ingest_record_offset(record).await
+    })
 }
 
 /// Ingest a record and return the offset immediately (blocking until enqueued).
@@ -249,7 +274,7 @@ fn native_ingest_record_offset<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
@@ -349,7 +374,7 @@ fn native_ingest_records_offset<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
@@ -395,7 +420,7 @@ fn native_wait_for_offset<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
@@ -430,7 +455,7 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
@@ -479,7 +504,7 @@ fn native_throw_terminal_cause<'local>(
 async fn terminal_cause(
     handle: &NativeStreamHandle,
 ) -> Option<databricks_zerobus_ingest_sdk::ZerobusError> {
-    let guard = handle.stream.lock().await;
+    let guard = handle.stream.read().await;
     match guard.as_ref() {
         Some(stream) => stream.published_error().await,
         None => None,
@@ -534,14 +559,7 @@ fn native_is_closed<'local>(
     // Get stream handle
     let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
 
-    // Check both: wrapper cleared (nativeClose called) or stream internally closed (error/shutdown)
-    let is_closed = block_on(async {
-        let guard = stream_handle.stream.lock().await;
-        match guard.as_ref() {
-            None => true,
-            Some(stream) => stream.is_closed(),
-        }
-    });
+    let is_closed = stream_handle.is_closed();
 
     if is_closed {
         JNI_TRUE
@@ -583,7 +601,7 @@ fn native_get_unacked_records<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),
@@ -677,7 +695,7 @@ fn native_get_unacked_batches<'local>(
 
     // Block on the async operation
     let result = block_on(async {
-        let guard = stream_handle.stream.lock().await;
+        let guard = stream_handle.stream.read().await;
         let stream = guard.as_ref().ok_or_else(|| {
             databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
                 "Stream is closed".to_string(),

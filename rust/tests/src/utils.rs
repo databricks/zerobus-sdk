@@ -100,6 +100,14 @@ pub async fn run_with_paused_time_watchdog_timeout<F: std::future::Future>(
     output
 }
 
+/// Under `run_with_paused_time_watchdog_timeout` timers never fire on their own, so this polls by
+/// yielding instead of sleeping.
+pub async fn yield_until(mut condition: impl FnMut() -> bool) {
+    while !condition() {
+        tokio::task::yield_now().await;
+    }
+}
+
 #[derive(Default)]
 pub struct TestHeadersProvider {}
 

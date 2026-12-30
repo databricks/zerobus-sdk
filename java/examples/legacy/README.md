@@ -110,7 +110,7 @@ try (ZerobusProtoStream stream = sdk.streamBuilder()
 
 Demonstrates the Future-based API plus recreateStream:
 - Creates stream with `TableProperties`
-- Ingests 11 records using future-based API: 1 single record joined, then 10 records in a loop joining only the last future
+- Ingests 11 records using future-based API: 1 single record joined, then 10 records in a loop joined once with `CompletableFuture.allOf`
 - Demonstrates `getUnackedRecords()` (returns empty due to type erasure)
 - Demonstrates `recreateStream()` with 3 additional records
 

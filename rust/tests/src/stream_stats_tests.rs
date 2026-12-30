@@ -13,7 +13,7 @@ use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGa
 
 use crate::utils::{
     create_test_arrow_schema, create_test_descriptor_proto, create_test_record_batch,
-    run_with_paused_time_watchdog_timeout, setup_tracing, TestHeadersProvider,
+    run_with_paused_time_watchdog_timeout, setup_tracing, yield_until, TestHeadersProvider,
 };
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
@@ -23,14 +23,6 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(Instant::now() < deadline, "condition not reached in time");
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-// Under `run_with_paused_time_watchdog_timeout` timers never fire on their own, so this polls by
-// yielding instead of sleeping.
-async fn yield_until(mut condition: impl FnMut() -> bool) {
-    while !condition() {
-        tokio::task::yield_now().await;
     }
 }
 
