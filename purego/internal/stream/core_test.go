@@ -548,6 +548,47 @@ func TestCoreStreamAbortAfterFlushTimeoutKeepsTheTimeout(t *testing.T) {
 	}
 }
 
+// A caller deadline does not record a flush timeout or clear an earlier one.
+func TestCoreStreamCallerDeadlineDoesNotChangeFlushTimeout(t *testing.T) {
+	cs := newCoreForTest(testParams(), testConfig(), &fakeOpener{rpcs: []*fakeRPC{newFakeRPC()}}, nil)
+	defer cs.Terminate()
+	offset, err := cs.Ingest(context.Background(), []byte(`{}`))
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	callerCtx, cancelCaller := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelCaller()
+	boundedCtx, cancelBounded := context.WithTimeoutCause(callerCtx, time.Second, errFlushTimeout)
+	defer cancelBounded()
+	timedOut, err := cs.classifyWait(boundedCtx, offset, boundedCtx.Err())
+	if timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("classifyWait = (%v, %v), want (false, DeadlineExceeded)", timedOut, err)
+	}
+	if err := cs.Flush(callerCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush = %v, want DeadlineExceeded", err)
+	}
+	if err := cs.repeatedTimeout(offset); err != nil {
+		t.Errorf("repeatedTimeout = %v, want nil after caller deadline", err)
+	}
+
+	// Record a flush timeout, then check that another caller deadline keeps it.
+	flushCtx, cancelFlush := context.WithTimeoutCause(context.Background(), 0, errFlushTimeout)
+	defer cancelFlush()
+	if timedOut, err := cs.classifyWait(flushCtx, offset, flushCtx.Err()); !timedOut || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("classifyWait = (%v, %v), want (true, DeadlineExceeded)", timedOut, err)
+	}
+	lastTimeout := cs.lastTimeout
+	if err := cs.Flush(callerCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Flush = %v, want DeadlineExceeded", err)
+	}
+	if cs.lastTimeout != lastTimeout {
+		t.Error("caller deadline changed the recorded flush timeout")
+	}
+	if err := cs.repeatedTimeout(offset); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("repeatedTimeout = %v, want the recorded timeout", err)
+	}
+}
+
 // An Abort that ends Close's flush wait gives no error when every record is
 // acknowledged before the supervisor stops, also when the stream then fails: a
 // caller that replays on that failure writes durable records twice.

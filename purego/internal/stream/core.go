@@ -869,12 +869,12 @@ func (cs *CoreStream[Req, Resp]) GetUnacked() ([][]byte, error) {
 //
 // If flush cannot complete within FlushTimeout, Close proceeds with teardown
 // and any remaining records are abandoned (retrievable via GetUnacked, or
-// reported through the AckCallback's OnError). If the latest wait for the same
-// target (a Flush or WaitForOffset) ran out of FlushTimeout, no acknowledgment
-// arrived since and the stream has not failed, Close returns that error
-// without a second wait; a caller context that ended the wait does not count. A flush timeout is
-// not an error of Close when the teardown acknowledges every record. A
-// Terminate during the flush ends the wait at once. Close then returns nil if
+// reported through the AckCallback's OnError). If the recorded flush timeout
+// is for the same target, no acknowledgment arrived since and the stream has
+// not failed, Close returns that error without a second wait. A wait ended by
+// the caller's context neither records nor clears a flush timeout. A flush
+// timeout is not an error of Close when the teardown acknowledges every record.
+// A Terminate during the flush ends the wait at once. Close then returns nil if
 // the teardown acknowledges every record, also when the stream fails after the
 // Terminate. Otherwise it returns the stream failure, or ErrAborted if the
 // stream did not fail. A Close after a Terminate that abandoned records returns
@@ -933,10 +933,10 @@ func (cs *CoreStream[Req, Resp]) closeResult(err error, target int64, flushTimed
 		}
 		return err
 	}
-	// The teardown drains late acks. A flush that timed out or was aborted is
-	// a clean Close when its records became durable meanwhile: a caller that
-	// replays on the error would write them twice.
-	if (flushTimedOut || errors.Is(err, ErrAborted)) && durable {
+	// The teardown drains late acks. A flush that timed out is a clean Close
+	// when its records became durable meanwhile: a caller that replays on the
+	// error would write them twice.
+	if flushTimedOut && durable {
 		return nil
 	}
 	return err

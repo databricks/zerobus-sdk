@@ -43,11 +43,14 @@
   keep the fast stop without a flush, call `Abort` on each stream before
   `SDK.Close`.
 
-- `Stream.Close` and `SDK.Close` after a `Flush` or `WaitForOffset` for the
-  last ingested record that ran out of the flush timeout (`WithFlushTimeout`),
-  with no acknowledgment and no new record since, return that error at once,
-  unless the teardown acknowledges every record. A deadline of your own context
-  does not count. Previously `Close` waited a second full flush timeout.
+- `Stream.Close` and `SDK.Close` reuse a flush timeout (`WithFlushTimeout`)
+  recorded by `Flush` or `WaitForOffset` for the last ingested record when no
+  acknowledgment arrived since and the stream has not failed. They return that
+  error at once, unless the teardown acknowledges every record. A wait ended by
+  your context neither records nor clears a flush timeout. `Close` reuses an
+  earlier timeout under those conditions; otherwise it waits up to the flush
+  timeout.
+  Previously `Close` waited a second full flush timeout.
   Migration: call `Flush` or `WaitForOffset` again before `Close` to wait for
   acknowledgments again.
 
