@@ -1,6 +1,7 @@
 package arrowproto
 
 import (
+	"encoding/binary"
 	"io"
 	"strings"
 	"testing"
@@ -32,11 +33,11 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	rows, err := searchChunkRows(100, 25, func(candidate int64) (int, error) {
 		calls++
 		return int(candidate * 100_000), nil
-	}, &chunkSearch{bytesPerRow: 100_000})
+	}, &chunkSearch{})
 	if err != nil {
 		t.Fatalf("searchChunkRows: %v", err)
 	}
-	if rows != 20 {
+	if rows != 19 {
 		t.Fatalf("rows = %d, want a measured prefix near the target", rows)
 	}
 	if calls != 2 {
@@ -47,7 +48,7 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	rows, err = searchChunkRows(1_000_000, 1_000, func(int64) (int, error) {
 		calls++
 		return 1_024, nil
-	}, &chunkSearch{bytesPerRow: 1})
+	}, &chunkSearch{})
 	if err != nil || rows != 1_000_000 || calls > 3 {
 		t.Fatalf("compressed batch: rows=%d probes=%d error=%v, want all rows in <=3 probes",
 			rows, calls, err)
@@ -55,7 +56,7 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 
 	rows, err = searchChunkRows(1, 1, func(int64) (int, error) {
 		return TargetFlightDataBytes + 1, nil
-	}, &chunkSearch{bytesPerRow: 1})
+	}, &chunkSearch{})
 	if err != nil || rows != 1 {
 		t.Fatalf("oversized single row: rows=%d error=%v, want one row without error", rows, err)
 	}
@@ -63,9 +64,68 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	_, err = searchChunkRows(0, 1, func(int64) (int, error) {
 		t.Fatal("empty input called the size measurement")
 		return 0, nil
-	}, &chunkSearch{bytesPerRow: 1})
+	}, &chunkSearch{})
 	if err == nil || err.Error() != "arrow protocol: no rows remain for Flight chunk" {
 		t.Fatalf("empty chunk error = %v", err)
+	}
+}
+
+func TestFlightInitialChunkUsesCanonicalBatchSize(t *testing.T) {
+	for _, tc := range []struct{ batch, schema, want int }{
+		{64 << 20, 1 << 20, 1_562}, {1 << 20, 3 << 20, 50_000},
+	} {
+		got := initialChunkRows(50_000, tc.batch+tc.schema, tc.schema)
+		if got != int64(tc.want) {
+			t.Fatalf("batch=%d schema=%d rows=%d want=%d", tc.batch, tc.schema, got, tc.want)
+		}
+	}
+}
+
+func TestFlightChunkSearchWithLargeValue(t *testing.T) {
+	for _, k := range []int64{0, 10_000, 60_000} {
+		calls := 0
+		search := &chunkSearch{}
+		measure := func(rows int64) (int, error) {
+			calls++
+			size := 24 * rows
+			if rows > k {
+				size += 1 << 20
+			}
+			return int(size), nil
+		}
+		rows, err := searchChunkRows(200_000, 80_000, measure, search)
+		largest := max(k, (int64(TargetFlightDataBytes)-(1<<20))/24)
+		size, _ := measure(rows)
+		if err != nil || size > TargetFlightDataBytes || rows < largest/2 || calls > 8 || search.priorRows != rows {
+			t.Fatalf("k=%d rows=%d largest=%d probes=%d size=%d prior=%d err=%v", k, rows, largest, calls-1, size, search.priorRows, err)
+		}
+	}
+	search := &chunkSearch{}
+	var start int64
+	probes, chunks := 0, 0
+	for start < 200_000 {
+		remaining := 200_000 - start
+		estimate := search.priorRows
+		if estimate == 0 {
+			estimate = 200_000 * TargetFlightDataBytes / (200_000*24 + 1<<20)
+		}
+		rows, err := searchChunkRows(remaining, estimate, func(rows int64) (int, error) {
+			probes++
+			size := 24 * rows
+			if start <= 100_000 && start+rows > 100_000 {
+				size += 1 << 20
+			}
+			return int(size), nil
+		}, search)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start += rows
+		chunks++
+	}
+	t.Logf("200k example: probes=%d chunks=%d", probes, chunks)
+	if chunks > 8 || probes > 20 {
+		t.Fatalf("200k example: probes=%d chunks=%d", probes, chunks)
 	}
 }
 
@@ -159,13 +219,38 @@ func TestFlightFramesUseMeasuredProtoSizeAndSequentialOffsets(t *testing.T) {
 	}
 }
 
-func TestFlightDictionaryFieldsAreRejectedAtCreation(t *testing.T) {
-	schema, record := dictionaryBatch(t, memory.DefaultAllocator, 16, 4, 8)
+func TestFlightSharedViewsAreMeasured(t *testing.T) {
+	const rows, valueBytes = 64, 512 * 1024
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.BinaryView}}, nil)
+	views, value := make([]byte, rows*16), make([]byte, valueBytes)
+	for row := range rows {
+		binary.LittleEndian.PutUint32(views[row*16:], valueBytes)
+	}
+	headers, data := memory.NewBufferBytes(views), memory.NewBufferBytes(value)
+	input := array.NewData(arrow.BinaryTypes.BinaryView, rows, []*memory.Buffer{nil, headers, data}, nil, 0, 0)
+	headers.Release()
+	data.Release()
+	column := array.NewBinaryViewData(input)
+	input.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, rows)
+	column.Release()
 	defer record.Release()
-	_, err := New(schema, Options{})
-	want := "arrow protocol: dictionary fields are not supported by Flight encoding"
-	if err == nil || err.Error() != want {
-		t.Fatalf("New error = %v, want %q", err, want)
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := protocol.EncodeRecordBatch(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, _, err := protocol.EncodeFlightData(payload, 0)
+	if err != nil || len(frames) < 2 {
+		t.Fatalf("frames=%d error=%v, want multiple frames", len(frames), err)
+	}
+	for _, frame := range frames {
+		if size := proto.Size(frame); size > TargetFlightDataBytes {
+			t.Fatalf("frame size=%d exceeds target", size)
+		}
 	}
 }
 

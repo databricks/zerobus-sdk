@@ -623,6 +623,30 @@ func TestEncodeIPCClassifiesCanonicalizationErrors(t *testing.T) {
 	allocator.AssertSize(t, 0)
 }
 
+func TestEncodeRecordBatchRejectsInvalidUTF8(t *testing.T) {
+	schema := arrow.NewSchema([]arrow.Field{{Name: "value", Type: arrow.BinaryTypes.String}}, nil)
+	offsets := memory.NewBufferBytes([]byte{0, 0, 0, 0, 1, 0, 0, 0})
+	values := memory.NewBufferBytes([]byte{0xff})
+	data := array.NewData(arrow.BinaryTypes.String, 1, []*memory.Buffer{nil, offsets, values}, nil, 0, 0)
+	offsets.Release()
+	values.Release()
+	column := array.MakeFromData(data)
+	data.Release()
+	record := array.NewRecordBatch(schema, []arrow.Array{column}, 1)
+	column.Release()
+	defer record.Release()
+	protocol, err := New(schema, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = protocol.EncodeRecordBatch(record)
+	want := "arrow protocol: RecordBatch is invalid: column 0 (value): arrow/array: string at index 0 is not valid utf8: \xff"
+	var classified interface{ IsRetryable() bool }
+	if err == nil || err.Error() != want || !errors.As(err, &classified) || classified.IsRetryable() {
+		t.Fatalf("EncodeRecordBatch error = %v, want %q and non-retryable", err, want)
+	}
+}
+
 func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 	for _, test := range []struct {
 		name   string

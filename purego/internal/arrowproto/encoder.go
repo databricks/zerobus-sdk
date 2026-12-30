@@ -145,6 +145,9 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err := p.validateBatch(batch); err != nil {
 		return nil, err
 	}
+	if err := array.ValidateRecordFull(batch); err != nil {
+		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
+	}
 	serialized, err := p.serialize(batch)
 	if err != nil {
 		return nil, fmt.Errorf("arrow protocol: serialize RecordBatch: %w", err)
@@ -439,9 +442,8 @@ func totalRecordBufferSize(batch arrow.RecordBatch) int64 {
 }
 
 // recordBatchBufferEntries counts the buffer entries the writer emits for a
-// batch: one per layout buffer of every array node, the variadic data buffers
-// a view column adds, and the entries of each dictionary message. A walk that
-// overflows saturates, which only makes the estimate larger.
+// batch: one per layout buffer of every array node and the variadic data
+// buffers a view column adds. An overflow makes the estimate larger.
 func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 	var total int64
 	for _, column := range batch.Columns() {
@@ -456,9 +458,7 @@ func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
 
 // bufferEntryCount walks one array node the way the writer does. Every node
 // declares its layout buffers in the message metadata, even the empty validity
-// slots; a view node adds one entry per variadic data buffer it carries. A
-// dictionary node writes only its indices into the record batch; the values
-// form a separate dictionary message with entries of their own.
+// slots; a view node adds one entry per variadic data buffer it carries.
 func bufferEntryCount(data arrow.ArrayData) int64 {
 	if absentArrayData(data) {
 		return 0
@@ -471,14 +471,6 @@ func bufferEntryCount(data arrow.ArrayData) int64 {
 		return 0
 	case arrow.RUN_END_ENCODED:
 		// The writer visits the run ends and the values as separate nodes.
-	case arrow.DICTIONARY:
-		// The indices are fixed-width integers: a validity slot and values.
-		dict := bufferEntryCount(data.Dictionary())
-		size, err := addInt64Saturating(2, dict)
-		if err != nil {
-			return math.MaxInt64
-		}
-		return size
 	case arrow.EXTENSION:
 		// The storage shares this node's buffers and children.
 		layout = dataType.(arrow.ExtensionType).StorageType().Layout()
