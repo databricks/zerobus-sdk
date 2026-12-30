@@ -357,6 +357,8 @@ public class ArrowStreamConfigurationOptions {
     /**
      * Sets the timeout for server acknowledgment.
      *
+     * <p>The minimum is 1: 0 makes stream creation fail with a non-retryable exception.
+     *
      * @param serverLackOfAckTimeoutMs the server acknowledgment timeout in milliseconds
      * @return this builder for method chaining
      */

@@ -166,6 +166,10 @@ larger ingest call fails with a non-retryable error before any send; the
 false, the core default of 10,420,224 bytes applies. A value above the default
 passes this check, but the server rejects a request above 10 MiB.
 
+`max_inflight_requests` and `server_lack_of_ack_timeout_ms` must be at least 1: 0 fails
+stream creation with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`, on Arrow streams
+too for the timeout.
+
 `max_inflight_requests` above 576,460,752,303,423,487 on 64-bit targets (268,435,455 on
 32-bit targets) fails stream creation with a non-retryable
 `ZEROBUS_ERROR_INVALID_ARGUMENT`, and so does a value below the maximum whose memory cannot

@@ -307,6 +307,16 @@ impl ZerobusStream {
         stream_type: StreamType,
         kind: GrpcConnectionMode,
     ) -> ZerobusResult<Self> {
+        // The builders reject these too; recreate reuses the source's options
+        // without a builder, so check them on every path here.
+        crate::stream_options::check_greater_than_zero(
+            "server_lack_of_ack_timeout_ms",
+            options.server_lack_of_ack_timeout_ms,
+        )?;
+        crate::stream_options::check_greater_than_zero(
+            "max_ingest_payload_bytes",
+            options.max_ingest_payload_bytes as u64,
+        )?;
         // The landing zone reserves this many slots (32 bytes each), and a huge
         // value panics `Semaphore::new`. Reject before allocating, on every path
         // that builds a landing zone (builder, multiplexed lanes, persistent

@@ -1382,6 +1382,80 @@ fn test_create_stream_options_struct_size_zero_rejected() {
     zerobus_sdk_free(sdk);
 }
 
+// A zero `max_inflight_requests` or `server_lack_of_ack_timeout_ms` can never
+// work, so stream creation must fail with a non-retryable INVALID_ARGUMENT that
+// names the field, before any connection.
+#[test]
+fn test_create_stream_rejects_zero_limits() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    for field in ["max_inflight_requests", "server_lack_of_ack_timeout_ms"] {
+        let mut options = json_stream_config();
+        match field {
+            "max_inflight_requests" => options.max_inflight_requests = 0,
+            _ => options.server_lack_of_ack_timeout_ms = 0,
+        }
+        let mut result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            id.as_ptr(),
+            &options,
+            &mut result,
+        );
+        assert!(stream.is_null(), "{field}");
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "{field}"
+        );
+        let (success, retryable, message) = drain_result(&mut result);
+        assert!(!success, "{field}");
+        assert!(!retryable, "{message}");
+        assert_eq!(
+            message,
+            format!("Invalid argument: {field} must be greater than 0."),
+        );
+    }
+    zerobus_sdk_free(sdk);
+}
+
+// Arrow streams reject a zero `server_lack_of_ack_timeout_ms` the same way.
+#[test]
+fn test_create_arrow_stream_rejects_zero_ack_timeout() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
+    let mut options = default_arrow_config();
+    options.server_lack_of_ack_timeout_ms = 0;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, retryable, message) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(
+        message,
+        "Invalid argument: server_lack_of_ack_timeout_ms must be greater than 0."
+    );
+    zerobus_sdk_free(sdk);
+}
+
 // A `max_inflight_requests` above the core crash bound must fail both create
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
 // a huge value panics the core (`Semaphore::new`) or exceeds what the landing
