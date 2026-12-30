@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"log"
+	"log/slog"
 
 	"github.com/databricks/zerobus-sdk/purego/examples/config"
 	"github.com/databricks/zerobus-sdk/purego/examples/internal/exampleutil"
@@ -36,6 +37,7 @@ func main() {
 	// 1. Create SDK.
 	sdk, err := zerobus.New(cfg.ServerEndpoint, cfg.WorkspaceURL,
 		zerobus.WithProducerID("orders-writer"),
+		zerobus.WithLogger(slog.Default()),
 		zerobus.WithApplicationName("json-single"))
 	if err != nil {
 		log.Fatalf("create SDK: %v", err)
