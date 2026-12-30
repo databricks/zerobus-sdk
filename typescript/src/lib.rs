@@ -1122,7 +1122,7 @@ enum UnaryAuth {
         client_id: String,
         client_secret: String,
     },
-    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::Fatal>),
+    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>),
     #[cfg(feature = "pat-auth")]
     PersonalAccessToken(String),
 }
@@ -1219,7 +1219,7 @@ fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
 /// `producerId`.
 #[napi(object)]
 pub struct JsHeadersProvider {
-    /// JavaScript function: () => Array<[string, string]>
+    /// JavaScript function: () => Array<[string, string]> | Promise<Array<[string, string]>>
     pub get_headers_callback: JsFunction,
 }
 
@@ -1338,21 +1338,70 @@ impl RustHeadersProvider for UnaryStaticHeadersProvider {
     }
 }
 
-/// Helper to create a threadsafe function from JavaScript callback
+/// Helper to create a threadsafe function from JavaScript callback.
+///
+/// `CalleeHandled` hands a throw or a wrong return value back to the caller as
+/// an `Err`; `Fatal` would abort the process on either.
 fn create_headers_tsfn(
     js_func: JsFunction,
-) -> Result<ThreadsafeFunction<(), ErrorStrategy::Fatal>> {
+) -> Result<ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>> {
     js_func.create_threadsafe_function(0, |ctx| Ok(vec![ctx.value]))
 }
 
-/// Helper to call headers callback and get result
+const INVALID_HEADERS_MESSAGE: &str =
+    "getHeadersCallback must return an array of [name, value] string pairs, or a Promise of one";
+
+/// The `[name, value]` pairs a headers callback returned.
+struct HeaderPairs(Vec<Vec<String>>);
+
+impl FromNapiValue for HeaderPairs {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        Vec::<Vec<String>>::from_napi_value(env, value)
+            .map(Self)
+            .map_err(|_| Error::new(Status::InvalidArg, INVALID_HEADERS_MESSAGE))
+    }
+}
+
+/// A headers callback's return value: the pairs, or a Promise of them.
+enum HeadersCallbackResult {
+    Pairs(HeaderPairs),
+    Promise(Promise<HeaderPairs>),
+}
+
+impl FromNapiValue for HeadersCallbackResult {
+    unsafe fn from_napi_value(env: sys::napi_env, value: sys::napi_value) -> Result<Self> {
+        let mut is_promise = false;
+        check_status!(sys::napi_is_promise(env, value, &mut is_promise))?;
+        if is_promise {
+            Promise::from_napi_value(env, value).map(Self::Promise)
+        } else {
+            HeaderPairs::from_napi_value(env, value).map(Self::Pairs)
+        }
+    }
+}
+
+/// A thrown value that can't be converted to a string gives an empty reason.
+fn with_thrown_reason(e: Error) -> Error {
+    if e.reason.is_empty() {
+        Error::new(e.status, "the thrown value cannot be converted to a string")
+    } else {
+        e
+    }
+}
+
+/// Calls the headers callback, awaits it if it returns a Promise, and returns
+/// its pairs. The error's reason is the thrown or rejected value as a string.
 async fn call_headers_tsfn(
-    tsfn: ThreadsafeFunction<(), ErrorStrategy::Fatal>,
+    tsfn: ThreadsafeFunction<(), ErrorStrategy::CalleeHandled>,
 ) -> Result<Vec<(String, String)>> {
-    let raw_headers: Vec<Vec<String>> = tsfn
-        .call_async(())
+    let returned = tsfn
+        .call_async::<HeadersCallbackResult>(Ok(()))
         .await
-        .map_err(|e| Error::from_reason(format!("Failed to call headers callback: {}", e)))?;
+        .map_err(with_thrown_reason)?;
+    let HeaderPairs(raw_headers) = match returned {
+        HeadersCallbackResult::Pairs(pairs) => pairs,
+        HeadersCallbackResult::Promise(promise) => promise.await.map_err(with_thrown_reason)?,
+    };
 
     let headers: Vec<(String, String)> = raw_headers
         .into_iter()
@@ -1678,8 +1727,10 @@ impl ZerobusSdk {
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
+                    // For a direct native caller, a thrown value stays referenced by the
+                    // native layer. The package entry (wrapper.js) catches it first.
                     let headers = call_headers_tsfn(tsfn).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Headers callback failed: {}", e))
+                        napi::Error::from_reason(format!("Headers callback failed: {}", e.reason))
                     })?;
                     let static_provider = StaticHeadersProvider::new(headers)
                         .map_err(|e| napi::Error::from_reason(format!("Invalid headers: {}", e)))?;
@@ -1829,8 +1880,10 @@ impl ZerobusSdk {
                         client_secret,
                     } => sdk.unary_client_builder().oauth(client_id, client_secret),
                     UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        // For a direct native caller, a thrown value stays referenced by
+                        // the native layer. The package entry (wrapper.js) catches it first.
                         let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
-                            Error::from_reason(format!("Headers callback failed: {}", e))
+                            Error::from_reason(format!("Headers callback failed: {}", e.reason))
                         })?;
                         let static_provider = StaticHeadersProvider::new(headers)
                             .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;

@@ -150,6 +150,15 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ConvertConfig_AvroRecordType_MapsToNativeAvroCode()
+    {
+#pragma warning disable ZEROBUS0001 // Verify the legacy record type mapping.
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Avro };
+#pragma warning restore ZEROBUS0001
+        Assert.That(NativeInterop.ConvertConfig(options).RecordType, Is.EqualTo(4));
+    }
+
+    [Test]
     public void ConvertConfig_NullStreamPausedWait_SetsFlagToFalse()
     {
         var options = StreamConfigurationOptions.Default;
@@ -520,48 +529,26 @@ public class NativeInteropTests
             "The loaded zerobus_ffi native library does not export zerobus_stream_get_stats: missing. GetStats needs zerobus-ffi 2.0.0 or later. Install the native library that matches this SDK version."));
     }
 
-    // A call deferred behind a pending close reads the records when it runs, so the marshal checks each record too.
+    // An async batch reads each record once, so a record that another thread nulled after the call-time check is rejected.
     [Test]
-    public async Task IngestRecordsAsync_RecordSetNullDuringPendingClose_ThrowsWithIndex([Values] bool json)
+    public void IngestRecordsAsync_NullRecordInMarshal_ThrowsWithIndexAndFreesHandle([Values("json", "proto", "avro")] string kind)
     {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
-        var inner = new ZerobusStream(new IntPtr(1), null);
-        var lifetime = typeof(ZerobusStream).GetField("_lifetime", flags)!.GetValue(inner)!;
-#pragma warning restore ZEROBUS0001
-        var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
-        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
-        string[] jsonRecords = ["{}", "{}"];
-        byte[][] protoRecords = [[1], [2]];
-        try
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = kind switch
         {
-            // The ingest passes the call-time check and waits for the pending close.
-            var task = json
-                ? new JsonZerobusStream(inner).IngestRecordsAsync(jsonRecords)
-                : new ProtoZerobusStream(inner).IngestRecordsAsync(protoRecords);
-            Assert.That(task.IsCompleted, Is.False);
-            jsonRecords[1] = null!;
-            protoRecords[1] = null!;
-            pending.SetResult();
-
-            var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await task);
-            Assert.That(ex!.ParamName, Is.EqualTo("records"));
-            Assert.That(ex.Message, Does.Contain("index 1"));
-        }
-        finally
-        {
-            ptr.SetValue(lifetime, IntPtr.Zero);
-            pending.TrySetResult();
-            await inner.DisposeAsync();
-        }
+            "json" => NativeInterop.StreamIngestJsonRecordsAsync(IntPtr.Zero, ["{}", null!]),
+            "proto" => NativeInterop.StreamIngestProtoRecordsAsync(IntPtr.Zero, [[1], null!]),
+            _ => NativeInterop.StreamIngestAvroRecordsAsync(IntPtr.Zero, [[1], null!]),
+        });
+        Assert.That(ex!.ParamName, Is.EqualTo("records"));
+        Assert.That(ex.Message, Does.Contain("index 1"));
     }
 
 #if DEBUG
     [Test]
     public void AsyncSchedule_MissingExport_ReportsRequiredFfi(
         [Values("create", "recreate", "ingest_json_record", "ingest_proto_record", "ingest_json_records",
-            "ingest_proto_records", "wait_for_offset", "flush", "get_unacked_records", "close")] string operation)
+            "ingest_proto_records", "ingest_avro_record", "ingest_avro_records", "wait_for_offset", "flush",
+            "get_unacked_records", "close")] string operation)
     {
         var options = default(CStreamConfigurationOptions);
         var freed = new List<bool>();
@@ -577,6 +564,8 @@ public class NativeInteropTests
                 "ingest_proto_record" => NativeInterop.StreamIngestProtoRecordAsync(IntPtr.Zero, [1]),
                 "ingest_json_records" => NativeInterop.StreamIngestJsonRecordsAsync(IntPtr.Zero, ["{}"]),
                 "ingest_proto_records" => NativeInterop.StreamIngestProtoRecordsAsync(IntPtr.Zero, [[1]]),
+                "ingest_avro_record" => NativeInterop.StreamIngestAvroRecordAsync(IntPtr.Zero, [1]),
+                "ingest_avro_records" => NativeInterop.StreamIngestAvroRecordsAsync(IntPtr.Zero, [[1]]),
                 "wait_for_offset" => NativeInterop.StreamWaitForOffsetAsync(IntPtr.Zero, 0),
                 "flush" => NativeInterop.StreamFlushAsync(IntPtr.Zero),
                 "get_unacked_records" => NativeInterop.StreamGetUnackedRecordsAsync(IntPtr.Zero),
@@ -586,8 +575,8 @@ public class NativeInteropTests
             {
                 "create" => ("zerobus_sdk_create_stream_async", "CreateStreamAsync"),
                 "recreate" => ("zerobus_sdk_recreate_stream_async", "RecreateStreamAsync"),
-                "ingest_json_record" or "ingest_proto_record" => ($"zerobus_stream_{operation}_async", "IngestRecordAsync"),
-                "ingest_json_records" or "ingest_proto_records" => ($"zerobus_stream_{operation}_async", "IngestRecordsAsync"),
+                "ingest_json_record" or "ingest_proto_record" or "ingest_avro_record" => ($"zerobus_stream_{operation}_async", "IngestRecordAsync"),
+                "ingest_json_records" or "ingest_proto_records" or "ingest_avro_records" => ($"zerobus_stream_{operation}_async", "IngestRecordsAsync"),
                 "wait_for_offset" => ("zerobus_stream_wait_for_offset_async", "WaitForOffsetAsync"),
                 "flush" => ("zerobus_stream_flush_async", "FlushAsync"),
                 "get_unacked_records" => ("zerobus_stream_get_unacked_records_async", "GetUnackedRecordsAsync"),

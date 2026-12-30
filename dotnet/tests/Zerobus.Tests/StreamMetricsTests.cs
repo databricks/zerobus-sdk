@@ -15,9 +15,10 @@ public class StreamMetricsTests
     private const string ReconnectsGauge = "zerobus.client.stream.reconnects";
     private const string Errors = "zerobus.client.errors";
 
-    private static StreamLifetime Lifetime(Action<IntPtr>? close = null, Func<IntPtr, Task>? closeAsync = null) =>
+    private static StreamLifetime Lifetime(Action<IntPtr>? close = null, Func<IntPtr, Task>? closeAsync = null,
+        bool throwDisposeFailure = false) =>
         new(new object(), (IntPtr)1, _ => false, close ?? (_ => { }), closeAsync ?? (_ => Task.CompletedTask),
-            _ => { }, false);
+            _ => { }, throwDisposeFailure);
 
     private static ZerobusException Error(ZerobusErrorCode code = ZerobusErrorCode.StreamClosed) =>
         new("failure", false, code, null);
@@ -26,6 +27,25 @@ public class StreamMetricsTests
         (T)typeof(StreamLifetime).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lifetime)!;
 
     private static StreamStats Stats(IntPtr _) => new(7, null, 3, null);
+
+    [TestCase(RecordType.Json, "json")]
+    [TestCase(RecordType.Proto, "proto")]
+    [TestCase(RecordType.Avro, "avro")]
+    public async Task GrpcStream_RegistersKindTag(RecordType recordType, string kind)
+    {
+        var table = $"metrics.unit.kind_{kind}";
+        using var listener = new MetricListener(table, Errors);
+#pragma warning disable ZEROBUS0001 // The typed streams wrap the legacy stream.
+        var stream = new ZerobusStream(IntPtr.Zero, null);
+        var lifetime = (StreamLifetime)typeof(ZerobusStream)
+            .GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(stream)!;
+#pragma warning restore ZEROBUS0001
+        stream.RegisterMetrics(table, recordType);
+        lifetime.RecordError(Error());
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Tags["zerobus.stream.kind"], Is.EqualTo(kind));
+        await stream.DisposeAsync();
+    }
 
     [Test]
     public void Registry_AddRemoveAndPruneDeadLifetime()
@@ -490,16 +510,21 @@ public class StreamMetricsTests
         Assert.That(listener.Snapshot().Sum(m => m.Value), Is.EqualTo(1));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public void Dispose_CloseErrorCountsOnce(bool async)
+    // A stream that logs the dispose failure (gRPC) counts it as one that throws it (Arrow).
+    [Test]
+    public void Dispose_CloseErrorCountsOnce([Values] bool async, [Values] bool throwDisposeFailure)
     {
         const string table = "metrics.unit.dispose_close";
         using var listener = new MetricListener(table, Errors);
         var lifetime = Lifetime(close: _ => throw Error(ZerobusErrorCode.ConnectionTimeout),
-            closeAsync: _ => Task.FromException(Error(ZerobusErrorCode.ConnectionTimeout)));
+            closeAsync: _ => Task.FromException(Error(ZerobusErrorCode.ConnectionTimeout)), throwDisposeFailure);
         lifetime.RegisterMetrics(table, "json", Stats);
-        if (async)
+        if (!throwDisposeFailure)
+        {
+            if (async) lifetime.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            else lifetime.Dispose(disposing: true);
+        }
+        else if (async)
             Assert.ThrowsAsync<ZerobusException>(async () => await lifetime.DisposeAsync());
         else
             Assert.Throws<ZerobusException>(() => lifetime.Dispose(disposing: true));
@@ -540,6 +565,26 @@ public class StreamMetricsTests
         Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
         lifetime.ReleaseRecreate();
         await lifetime.DisposeAsync();
+    }
+
+    [Test]
+    public async Task IngestRejectedDuringClose_CountsInvalidStateOnce()
+    {
+        const string table = "metrics.unit.rejected_ingest";
+        using var listener = new MetricListener(table, Errors);
+        var close = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lifetime = Lifetime(closeAsync: _ => close.Task);
+        lifetime.RegisterMetrics(table, "json", Stats);
+        var closing = lifetime.CloseAsync(default);
+        var call = lifetime.RunCancelableAsync(_ => Task.FromResult(1L), default, rejectDuringClose: true);
+        var ex = Assert.ThrowsAsync<ZerobusException>(() => call);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        close.SetResult();
+        await closing;
+        await lifetime.DisposeAsync();
+        var error = listener.Snapshot().Single();
+        Assert.That(error.Value, Is.EqualTo(1));
+        Assert.That(error.Tags["error.type"], Is.EqualTo("InvalidState"));
     }
 
     [Test]

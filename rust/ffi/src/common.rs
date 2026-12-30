@@ -138,7 +138,8 @@ pub(crate) const CRESULT_MIN_SIZE: usize =
 /// and pass it as `fields_end` to `write_sized_struct`.
 pub(crate) const CRESULT_FIELDS_END: usize = CRESULT_MIN_SIZE;
 
-/// Represents a single record (either Proto or JSON)
+/// Represents a single record: JSON text, or proto or Avro bytes (`is_json` is
+/// false for both; the stream's record type tells them apart).
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
 #[repr(C)]
@@ -233,6 +234,10 @@ pub(crate) fn c_error_code(err: &ZerobusError) -> i32 {
         ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
         ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
         ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
+        #[cfg(feature = "avro")]
+        ZerobusError::AvroSchemaParseError(_) => ZEROBUS_ERROR_INVALID_SCHEMA,
+        #[cfg(feature = "avro")]
+        ZerobusError::AvroEncodingError(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
         ZerobusError::UnexpectedStreamResponseError(_) => ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE,
         ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
         ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
@@ -515,8 +520,8 @@ pub struct CStreamConfigurationOptions {
     pub ack_user_data: *mut std::ffi::c_void,
     /// When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
     pub has_max_ingest_payload_bytes: bool,
-    /// Maximum total encoded record bytes per ingest call, for JSON and proto
-    /// records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+    /// Maximum total encoded record bytes per ingest call, for JSON, proto, and
+    /// Avro records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
     /// A larger ingest call fails with a non-retryable error before any send;
     /// the `_nowait` calls drop such a record without reporting it. A value
     /// above the default passes this check, but the server rejects a request
@@ -869,7 +874,11 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
             "Record type is not specified".to_string(),
         )),
         4 => Err(ZerobusError::InvalidArgument(
-            "Avro record type is not supported".to_string(),
+            if cfg!(feature = "avro") {
+                "Avro record type requires zerobus_sdk_create_avro_stream_with_auth, which takes the writer schema"
+            } else {
+                "Avro record type is not supported: the library was built without the avro feature; use zerobus_sdk_create_avro_stream_with_auth from a build with --features avro"
+            }.to_string(),
         )),
         other => Err(ZerobusError::InvalidArgument(format!(
             "Unknown record_type {other}; use ZEROBUS_RECORD_TYPE_PROTO (1) or \
@@ -938,7 +947,15 @@ pub(crate) const CHEADERS_MIN_SIZE: usize =
 /// it returns. A call from a failed create can still be running when a later
 /// create passes the same `user_data`, so calls can overlap; make the callback
 /// safe for concurrent calls.
+///
+/// A create that takes this callback as an argument fails when it is NULL,
+/// with a non-retryable `ZEROBUS_ERROR_INVALID_POINTER` error, and still calls
+/// `free_user_data` when it is set.
 pub type HeadersProviderCallback =
+    Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>;
+
+/// A headers callback that a create has checked for NULL.
+pub(crate) type RequiredHeadersCallback =
     extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
@@ -1206,14 +1223,14 @@ pub(crate) struct CallbackHeadersProvider {
 /// from `Drop`, i.e. once every task that could call the callback is gone,
 /// including a blocking task whose caller has stopped waiting for it.
 struct CallbackHeadersState {
-    callback: HeadersProviderCallback,
+    callback: RequiredHeadersCallback,
     user_data: *mut std::ffi::c_void,
     free_user_data: Option<HeadersProviderFreeCallback>,
 }
 
 impl CallbackHeadersProvider {
     pub(crate) fn new(
-        callback: HeadersProviderCallback,
+        callback: RequiredHeadersCallback,
         user_data: *mut std::ffi::c_void,
         free_user_data: Option<HeadersProviderFreeCallback>,
     ) -> Self {
@@ -1230,15 +1247,7 @@ impl CallbackHeadersProvider {
 
 impl Drop for CallbackHeadersState {
     fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            let user_data = self.user_data;
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!(
-                    "headers provider free callback panicked; contained at FFI boundary"
-                );
-            }
-        }
+        release_user_data(self.user_data, self.free_user_data, "headers provider");
     }
 }
 
@@ -1902,6 +1911,39 @@ pub(crate) fn write_null_callback(result: *mut CResult) {
         false,
         ZEROBUS_ERROR_INVALID_POINTER,
     );
+}
+
+/// Calls a caller's `free_user_data` hook, if it set one. A panic in it is
+/// caught and logged, because unwinding across the FFI boundary is undefined
+/// behavior. `owner` names the caller in the log line.
+pub(crate) fn release_user_data(
+    user_data: *mut std::ffi::c_void,
+    free: Option<HeadersProviderFreeCallback>,
+    owner: &str,
+) {
+    let Some(free) = free else {
+        return;
+    };
+    if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+        tracing::error!("{owner} free callback panicked; contained at FFI boundary");
+    }
+}
+
+/// Returns a create's required callback. On NULL it frees `user_data`, which the
+/// create owns from the moment it is called, and writes a non-retryable
+/// `ZEROBUS_ERROR_INVALID_POINTER` error.
+pub(crate) fn require_callback<F>(
+    callback: Option<F>,
+    message: &str,
+    user_data: *mut std::ffi::c_void,
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    result: *mut CResult,
+) -> Option<F> {
+    if callback.is_none() {
+        release_user_data(user_data, free_user_data, "create");
+        write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+    }
+    callback
 }
 
 /// Write an invalid-argument error.
