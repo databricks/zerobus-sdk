@@ -35,9 +35,8 @@ use crate::errors::{should_retry_initial_connection, ZerobusError};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
 use crate::offset_generator::{OffsetId, OffsetIdGenerator};
-use crate::proxy::ConnectorFactory;
 use crate::stats::StatsExporter;
-use crate::tls_config::TlsConfig;
+use crate::transport::ChannelBackend;
 use crate::ZerobusResult;
 
 #[cfg(feature = "internal-arrow-c-data")]
@@ -67,8 +66,7 @@ type BatchSender = Arc<Mutex<Option<mpsc::Sender<BatchItem>>>>;
 
 struct FlightConnectionParameters<'a> {
     endpoint: &'a str,
-    tls_config: &'a Arc<dyn TlsConfig>,
-    connector_factory: Option<&'a ConnectorFactory>,
+    channel_backend: &'a ChannelBackend,
     table_properties: &'a ArrowTableProperties,
     options: &'a ArrowStreamConfigurationOptions,
     headers_provider: &'a Arc<dyn HeadersProvider>,
@@ -229,10 +227,9 @@ pub struct ZerobusArrowStream {
     recovery_attempts: Arc<AtomicU32>,
     /// Endpoint retained for reconnect attempts.
     endpoint: String,
-    /// TLS configuration for the connection.
-    tls_config: Arc<dyn TlsConfig>,
-    /// Proxy connector policy, reused for every replacement channel.
-    connector_factory: Option<ConnectorFactory>,
+    /// Channel source for every connection: tonic with the TLS and proxy
+    /// policy, or the caller's channel.
+    channel_backend: ChannelBackend,
     headers_provider: Arc<dyn HeadersProvider>,
     /// Serializes ingestion with pause, replay, and finalization transitions.
     ingest_mutex: Arc<Mutex<()>>,
@@ -281,8 +278,7 @@ impl ZerobusArrowStream {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn new(
         endpoint: &str,
-        tls_config: Arc<dyn TlsConfig>,
-        connector_factory: Option<ConnectorFactory>,
+        channel_backend: ChannelBackend,
         table_properties: ArrowTableProperties,
         headers_provider: Arc<dyn HeadersProvider>,
         options: ArrowStreamConfigurationOptions,
@@ -355,8 +351,7 @@ impl ZerobusArrowStream {
             failed_batches,
             recovery_attempts,
             endpoint: endpoint.to_string(),
-            tls_config,
-            connector_factory,
+            channel_backend,
             headers_provider,
             ingest_mutex: Arc::new(Mutex::new(())),
             inflight,
@@ -374,8 +369,7 @@ impl ZerobusArrowStream {
 
         // Initialize the connection with retry logic.
         let endpoint = stream.endpoint.clone();
-        let tls_config = Arc::clone(&stream.tls_config);
-        let connector_factory = stream.connector_factory.clone();
+        let channel_backend = stream.channel_backend.clone();
         let table_properties = stream.table_properties.clone();
         let options = stream.options.clone();
         let headers_provider = Arc::clone(&stream.headers_provider);
@@ -383,8 +377,7 @@ impl ZerobusArrowStream {
 
         let create_attempt = || {
             let endpoint = endpoint.clone();
-            let tls_config = Arc::clone(&tls_config);
-            let connector_factory = connector_factory.clone();
+            let channel_backend = channel_backend.clone();
             let table_properties = table_properties.clone();
             let options = options.clone();
             let headers_provider = Arc::clone(&headers_provider);
@@ -397,8 +390,7 @@ impl ZerobusArrowStream {
             async move {
                 let parameters = FlightConnectionParameters {
                     endpoint: &endpoint,
-                    tls_config: &tls_config,
-                    connector_factory: connector_factory.as_ref(),
+                    channel_backend: &channel_backend,
                     table_properties: &table_properties,
                     options: &options,
                     headers_provider: &headers_provider,

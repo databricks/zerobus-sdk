@@ -35,9 +35,12 @@ tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true, features = ["tls-native-roots", "transport"] }
 tonic-prost.workspace = true
 tonic-types.workspace = true
+tower.workspace = true
+tower-service.workspace = true
 rustls-pki-types.workspace = true
 tracing.workspace = true
-http-body = { workspace = true, optional = true }
+http.workspace = true
+http-body.workspace = true
 hyper-http-proxy.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
@@ -59,6 +62,7 @@ arrow-ipc = { workspace = true, optional = true, features = ["lz4", "zstd"] }
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
+http-body-util.workspace = true
 # Deterministic virtual time (start_paused / advance) for timing-sensitive tests.
 tokio = { workspace = true, features = ["test-util"] }
 # zeroparser e2e + bench dev-deps
@@ -82,7 +86,7 @@ webpki-version-floor = ["dep:rustls-webpki", "dep:webpki-roots"]
 # Avro record format (Beta), opt-in. Requires Rust 1.88 (apache-avro 0.22).
 avro = ["dep:apache-avro"]
 # Arrow Flight support
-arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "dep:http-body", "tonic/zstd"]
+arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "tonic/zstd"]
 # Wrapper-only Arrow C Data importer. Not a supported public Rust SDK feature.
 internal-arrow-c-data = [
     "arrow-flight",

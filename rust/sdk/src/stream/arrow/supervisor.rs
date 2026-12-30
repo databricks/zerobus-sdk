@@ -25,15 +25,13 @@ use crate::backoff::{retry_delay, rotation_backoff_delay};
 use crate::errors::ZerobusError;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
-use crate::proxy::ConnectorFactory;
 use crate::stats::{ReconnectReason, StatsExporter, StreamStat};
-use crate::tls_config::TlsConfig;
+use crate::transport::ChannelBackend;
 use crate::ZerobusResult;
 
 pub(super) struct Supervisor {
     endpoint: String,
-    tls_config: Arc<dyn TlsConfig>,
-    connector_factory: Option<ConnectorFactory>,
+    channel_backend: ChannelBackend,
     table_properties: ArrowTableProperties,
     options: ArrowStreamConfigurationOptions,
     headers_provider: Arc<dyn HeadersProvider>,
@@ -82,8 +80,7 @@ impl Supervisor {
     pub(super) fn new(stream: &ZerobusArrowStream) -> Self {
         Self {
             endpoint: stream.endpoint.clone(),
-            tls_config: Arc::clone(&stream.tls_config),
-            connector_factory: stream.connector_factory.clone(),
+            channel_backend: stream.channel_backend.clone(),
             table_properties: stream.table_properties.clone(),
             options: stream.options.clone(),
             headers_provider: Arc::clone(&stream.headers_provider),
@@ -452,8 +449,7 @@ impl Supervisor {
     async fn reconnect(&self) -> ZerobusResult<Option<FlightConnection>> {
         let parameters = FlightConnectionParameters {
             endpoint: &self.endpoint,
-            tls_config: &self.tls_config,
-            connector_factory: self.connector_factory.as_ref(),
+            channel_backend: &self.channel_backend,
             table_properties: &self.table_properties,
             options: &self.options,
             headers_provider: &self.headers_provider,

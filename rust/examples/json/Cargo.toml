@@ -20,8 +20,15 @@ path = "persistent.rs"
 name = "json_unary"
 path = "unary.rs"
 
+[[example]]
+name = "json_custom_channel"
+path = "custom_channel.rs"
+
 [dependencies]
 databricks-zerobus-ingest-sdk = { path = "../../sdk", features = ["eos"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 chrono.workspace = true
 serde.workspace = true
+http.workspace = true
+tonic = { workspace = true, features = ["transport", "tls-native-roots"] }
+tower = { workspace = true, features = ["util"] }

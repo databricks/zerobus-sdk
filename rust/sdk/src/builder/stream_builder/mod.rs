@@ -684,8 +684,7 @@ impl<'a> StreamBuilder<'a> {
         let table_name = table_properties.table_name.clone();
         let stream = ZerobusArrowStream::new(
             &self.core.sdk.zerobus_endpoint,
-            Arc::clone(&self.core.sdk.tls_config),
-            self.core.sdk.connector_factory.clone(),
+            self.core.sdk.channel_backend.clone(),
             table_properties,
             headers_provider,
             options,

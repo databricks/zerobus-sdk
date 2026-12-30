@@ -13,6 +13,7 @@ use tracing::{error, info, instrument};
 use crate::grpc_channel::GrpcChannelSource;
 use crate::proxy::ConnectorFactory;
 use crate::stream::ZerobusStream;
+use crate::transport::ChannelBackend;
 use crate::{StreamBuilder, TlsConfig, ZerobusResult, ZerobusSdkBuilder};
 
 #[cfg(feature = "arrow-flight")]
@@ -76,8 +77,9 @@ pub struct ZerobusSdk {
     /// Whether JSON/protobuf streams receive dedicated gRPC connections.
     pub(crate) connection_per_stream: bool,
     pub(crate) workspace_id: String,
-    pub(crate) tls_config: Arc<dyn TlsConfig>,
-    pub(crate) connector_factory: Option<ConnectorFactory>,
+    /// Where gRPC channels come from: tonic with the builder's TLS and proxy
+    /// settings, or the caller's `grpc_channel`.
+    pub(crate) channel_backend: ChannelBackend,
     /// Final value sent as the HTTP `user-agent` header on every request,
     /// composed by [`ZerobusSdkBuilder::build`](crate::ZerobusSdkBuilder::build).
     pub(crate) sdk_identifier: Arc<str>,
@@ -218,8 +220,10 @@ impl ZerobusSdk {
             unary_channel: OnceLock::new(),
             unary_keepalive: (UNARY_KEEPALIVE_INTERVAL, UNARY_KEEPALIVE_TIMEOUT),
             connection_per_stream,
-            tls_config,
-            connector_factory,
+            channel_backend: ChannelBackend::Tonic {
+                tls_config,
+                connector_factory,
+            },
             sdk_identifier,
             token_cache: Arc::new(crate::token_cache::TokenCache::new(
                 token_cache_enabled,
@@ -368,8 +372,7 @@ impl ZerobusSdk {
 
         let new_stream = ZerobusArrowStream::new(
             &self.zerobus_endpoint,
-            Arc::clone(&self.tls_config),
-            self.connector_factory.clone(),
+            self.channel_backend.clone(),
             stream.table_properties.clone(),
             stream.headers_provider(),
             stream.options().clone(),
@@ -438,8 +441,7 @@ impl ZerobusSdk {
         GrpcChannelSource::new(
             self.zerobus_endpoint.clone(),
             Arc::clone(&self.sdk_identifier),
-            Arc::clone(&self.tls_config),
-            self.connector_factory.clone(),
+            self.channel_backend.clone(),
         )
     }
 }

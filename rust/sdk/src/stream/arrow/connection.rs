@@ -38,9 +38,9 @@ use crate::grpc_channel;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::{insert_header_metadata, HeadersProvider};
 use crate::offset_generator::OffsetId;
-use crate::proxy::{self, ConnectorFactory};
+use crate::proxy;
 use crate::stats::{BatchStats, StatsExporter, StreamStat};
-use crate::tls_config::TlsConfig;
+use crate::transport::{ChannelBackend, ZerobusChannel};
 use crate::ZerobusResult;
 
 /// The batch currently being encoded: its offset and row count plus uncompressed
@@ -418,8 +418,7 @@ impl ZerobusArrowStream {
             let compressed_sizes = compressed_sizes(parameters);
             let client = Self::create_flight_client(
                 parameters.endpoint,
-                parameters.tls_config,
-                parameters.connector_factory,
+                parameters.channel_backend,
                 parameters.table_properties,
                 parameters.options,
                 parameters.headers_provider,
@@ -472,27 +471,35 @@ impl ZerobusArrowStream {
     #[allow(clippy::too_many_arguments)]
     async fn create_flight_client(
         endpoint: &str,
-        tls_config: &Arc<dyn TlsConfig>,
-        connector_factory: Option<&ConnectorFactory>,
+        channel_backend: &ChannelBackend,
         table_properties: &ArrowTableProperties,
         options: &ArrowStreamConfigurationOptions,
         headers_provider: &Arc<dyn HeadersProvider>,
         sdk_identifier: &str,
         compressed_sizes: Option<Arc<CompressedSizes>>,
     ) -> ZerobusResult<FlightClient<CompressedSizeChannel>> {
-        let connection_timeout = Duration::from_millis(options.connection_timeout_ms);
-
-        let base_endpoint = grpc_channel::base_endpoint(endpoint, sdk_identifier)?
-            .connect_timeout(connection_timeout)
-            .timeout(connection_timeout);
-
-        let configured_endpoint = tls_config.tls_settings()?.resolve()?.apply(base_endpoint)?;
-        let host = configured_endpoint.uri().host().unwrap_or_default();
-        let channel = match proxy::resolve_connector(host, connector_factory)? {
-            Some(proxy_connector) => {
-                configured_endpoint.connect_with_connector_lazy(proxy_connector)
+        let channel = match channel_backend {
+            // A fresh channel per connection, with this stream's timeouts.
+            ChannelBackend::Tonic {
+                tls_config,
+                connector_factory,
+            } => {
+                let connection_timeout = Duration::from_millis(options.connection_timeout_ms);
+                let base_endpoint = grpc_channel::base_endpoint(endpoint, sdk_identifier)?
+                    .connect_timeout(connection_timeout)
+                    .timeout(connection_timeout);
+                let configured_endpoint =
+                    tls_config.tls_settings()?.resolve()?.apply(base_endpoint)?;
+                let host = configured_endpoint.uri().host().unwrap_or_default();
+                let channel = match proxy::resolve_connector(host, connector_factory.as_ref())? {
+                    Some(proxy_connector) => {
+                        configured_endpoint.connect_with_connector_lazy(proxy_connector)
+                    }
+                    None => configured_endpoint.connect_lazy(),
+                };
+                ZerobusChannel::new(channel)
             }
-            None => configured_endpoint.connect_lazy(),
+            ChannelBackend::Custom(channel) => channel.clone(),
         };
 
         let inner = FlightServiceClient::new(CompressedSizeChannel::new(channel, compressed_sizes));
@@ -774,8 +781,7 @@ impl ZerobusArrowStream {
         let compressed_sizes = compressed_sizes(parameters);
         let client = Self::create_flight_client(
             parameters.endpoint,
-            parameters.tls_config,
-            parameters.connector_factory,
+            parameters.channel_backend,
             parameters.table_properties,
             parameters.options,
             parameters.headers_provider,
@@ -878,8 +884,10 @@ mod tests {
     use super::{
         ArrowStreamConfigurationOptions, ArrowTableProperties, BatchItem, FlightClient,
         FlightConnection, FlightResponseStream, HeadersProvider, RequestBodyControl,
-        RequestBodyRegistry, StatsExporter, TlsConfig, ZerobusArrowStream, ZerobusResult,
+        RequestBodyRegistry, StatsExporter, ZerobusArrowStream, ZerobusResult,
     };
+    use crate::transport::ChannelBackend;
+    use crate::TlsConfig;
 
     struct PassthroughTlsConfig;
 
@@ -1698,7 +1706,9 @@ mod tests {
         };
         let registry = RequestBodyRegistry::default();
         let client = FlightClient::new(super::CompressedSizeChannel::new(
-            tonic::transport::Channel::from_static("http://127.0.0.1:1").connect_lazy(),
+            crate::transport::ZerobusChannel::new(
+                tonic::transport::Channel::from_static("http://127.0.0.1:1").connect_lazy(),
+            ),
             None,
         ));
         let options = ArrowStreamConfigurationOptions::default();
@@ -1735,12 +1745,14 @@ mod tests {
             table_name: "catalog.schema.table".to_string(),
             schema: Arc::new(ArrowSchema::empty()),
         };
-        let tls_config: Arc<dyn TlsConfig> = Arc::new(PassthroughTlsConfig);
+        let channel_backend = ChannelBackend::Tonic {
+            tls_config: Arc::new(PassthroughTlsConfig),
+            connector_factory: None,
+        };
         let headers_provider: Arc<dyn HeadersProvider> = Arc::new(TestHeadersProvider);
         let client = ZerobusArrowStream::create_flight_client(
             "http://127.0.0.1:1",
-            &tls_config,
-            None,
+            &channel_backend,
             &table_properties,
             &ArrowStreamConfigurationOptions::default(),
             &headers_provider,

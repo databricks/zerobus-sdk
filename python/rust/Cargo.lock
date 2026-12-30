@@ -553,6 +553,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "http",
  "http-body",
  "httpdate",
  "hyper-http-proxy",
@@ -578,6 +579,8 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tonic-types",
+ "tower",
+ "tower-service",
  "tracing",
  "webpki-roots",
 ]

@@ -49,6 +49,10 @@ name = "arrow_c_data_ffi_tests"
 path = "src/arrow_c_data_ffi_tests.rs"
 
 [[test]]
+name = "transport_tests"
+path = "src/transport_tests.rs"
+
+[[test]]
 name = "persistent_ffi_tests"
 path = "src/persistent_ffi_tests.rs"
 

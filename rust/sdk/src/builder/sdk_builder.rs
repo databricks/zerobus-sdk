@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::proxy::ConnectorFactory;
 use crate::token_cache::DEFAULT_REFRESH_BUFFER;
+use crate::transport::{BoxError, ChannelBackend, ZerobusChannel};
 #[cfg(feature = "testing")]
 use crate::NoTlsConfig;
 use crate::{
@@ -34,6 +35,7 @@ pub struct ZerobusSdkBuilder {
     unity_catalog_url: Option<String>,
     tls_config: Option<Arc<dyn TlsConfig>>,
     connector_factory: Option<ConnectorFactory>,
+    grpc_channel: Option<ZerobusChannel>,
     application_name: Option<String>,
     producer_id: Option<String>,
     sdk_identifier_override: Option<String>,
@@ -54,6 +56,7 @@ impl ZerobusSdkBuilder {
             unity_catalog_url: None,
             tls_config: None,
             connector_factory: None,
+            grpc_channel: None,
             application_name: None,
             producer_id: None,
             sdk_identifier_override: None,
@@ -134,6 +137,75 @@ impl ZerobusSdkBuilder {
         self
     }
 
+    /// Sends all gRPC traffic through `channel` instead of channels the SDK
+    /// opens itself: standard, persistent, multiplexed and Arrow Flight
+    /// streams, and unary clients.
+    ///
+    /// Pass a tonic channel or a cloneable [`tower_service::Service`] with
+    /// your own TLS identity, service discovery, tracing or metrics middleware.
+    /// The service takes an [`http::Request`] with a body of type
+    /// [`GrpcRequestBody`](crate::GrpcRequestBody) or any type implementing
+    /// `From<GrpcRequestBody>`, including tonic 0.14's `tonic::body::Body`.
+    /// The service does not need to be `Sync`.
+    ///
+    /// The SDK clones `channel` for every stream, recovery attempt and unary
+    /// call and never replaces it, so it must reconnect on its own, as tonic's
+    /// lazy channels do, and detect dead connections itself (for example with
+    /// HTTP/2 keepalive). It receives complete gRPC requests that carry each
+    /// stream's [`HeadersProvider`](crate::HeadersProvider) headers, with the
+    /// SDK identifier appended to any `user-agent`. Ingestion streams are
+    /// long-lived bidirectional calls: the channel must not buffer request
+    /// bodies (for example to retry them) or set a deadline on the whole call.
+    /// The SDK retries and recovers on its own. Return failures from the
+    /// response future as a `tonic::Status` of the SDK's `tonic` version, or an
+    /// error whose source chain holds one, so that retryable and permanent
+    /// errors are told apart; other errors, and errors from `poll_ready`, are
+    /// treated as retryable.
+    ///
+    /// The channel owns connection setup, so [`build`](Self::build) rejects
+    /// combining it with [`tls_config`](Self::tls_config), `no_tls`, or
+    /// [`connector_factory`](Self::connector_factory), and proxy environment
+    /// variables are not consulted. [`connection_per_stream`](Self::connection_per_stream)
+    /// and the Arrow Flight `connection_timeout_ms` don't apply to it; the
+    /// SDK's stream-setup deadlines still do. OAuth token requests made by
+    /// `.oauth(...)` streams don't go through the channel.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use databricks_zerobus_ingest_sdk::ZerobusSdk;
+    /// use tonic::transport::{ClientTlsConfig, Endpoint};
+    ///
+    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let endpoint = std::env::var("ZEROBUS_SERVER_ENDPOINT")?;
+    /// let channel = Endpoint::from_shared(endpoint.clone())?
+    ///     .tls_config(ClientTlsConfig::new().with_native_roots())?
+    ///     .connect_lazy();
+    ///
+    /// let sdk = ZerobusSdk::builder()
+    ///     .endpoint(endpoint)
+    ///     .unity_catalog_url(std::env::var("DATABRICKS_WORKSPACE_URL")?)
+    ///     .grpc_channel(channel)
+    ///     .build()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn grpc_channel<S, R, B>(mut self, channel: S) -> Self
+    where
+        S: tower_service::Service<http::Request<R>, Response = http::Response<B>>
+            + Clone
+            + Send
+            + 'static,
+        R: From<crate::GrpcRequestBody> + 'static,
+        S::Error: Into<BoxError>,
+        S::Future: Send + 'static,
+        B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+        B::Error: Into<BoxError>,
+    {
+        self.grpc_channel = Some(ZerobusChannel::custom(channel));
+        self
+    }
+
     /// Controls whether each ingestion stream gets a dedicated gRPC connection.
     ///
     /// This is enabled by default so streams created from the same SDK instance
@@ -141,7 +213,9 @@ impl ZerobusSdkBuilder {
     /// to multiplex all JSON and protobuf streams from this SDK over one shared
     /// connection. Arrow Flight streams already use dedicated connections and
     /// are unaffected by this option. Unary clients are unaffected too: they
-    /// always share one connection of their own, separate from streams.
+    /// always share one connection of their own, separate from streams. It has
+    /// no effect with [`grpc_channel`](Self::grpc_channel): that channel
+    /// decides how calls share connections.
     pub fn connection_per_stream(mut self, enabled: bool) -> Self {
         self.connection_per_stream = enabled;
         self
@@ -299,6 +373,8 @@ impl ZerobusSdkBuilder {
     ///   character that is not allowed
     /// - A `producer_id` is set and the `application_name` or `sdk_identifier`
     ///   is not ASCII
+    /// - A `grpc_channel` is combined with `tls_config`, `no_tls`, or
+    ///   `connector_factory`
     #[allow(clippy::result_large_err)]
     pub fn build(self) -> ZerobusResult<ZerobusSdk> {
         let zerobus_endpoint = self
@@ -325,6 +401,16 @@ impl ZerobusSdkBuilder {
                     "Failed to extract workspace ID from zerobus_endpoint".to_string(),
                 )
             })?;
+
+        if self.grpc_channel.is_some()
+            && (self.tls_config.is_some() || self.connector_factory.is_some())
+        {
+            return Err(ZerobusError::InvalidArgument(
+                "grpc_channel cannot be combined with tls_config, no_tls, or connector_factory: \
+                 the channel owns TLS and proxy setup"
+                    .to_string(),
+            ));
+        }
 
         let tls_config = self
             .tls_config
@@ -407,8 +493,11 @@ impl ZerobusSdkBuilder {
             sdk_identifier.push_str(app);
         }
         let sdk_identifier: Arc<str> = Arc::from(sdk_identifier);
+        let grpc_channel = self
+            .grpc_channel
+            .map(|channel| channel.with_user_agent(&sdk_identifier))
+            .transpose()?;
 
-        #[allow(unused_mut)]
         let mut sdk = ZerobusSdk::new_with_config(
             zerobus_endpoint,
             unity_catalog_url,
@@ -420,6 +509,9 @@ impl ZerobusSdkBuilder {
             self.token_refresh_buffer,
             self.connection_per_stream,
         );
+        if let Some(channel) = grpc_channel {
+            sdk.channel_backend = ChannelBackend::Custom(channel);
+        }
         #[cfg(feature = "testing")]
         if let Some(keepalive) = self.unary_keepalive {
             sdk.unary_keepalive = keepalive;

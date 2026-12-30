@@ -292,8 +292,7 @@ impl<'a> MultiplexedStreamBuilder<'a> {
                     tokio::time::sleep(delay).await;
                     crate::ZerobusArrowStream::new(
                         &sdk.zerobus_endpoint,
-                        Arc::clone(&sdk.tls_config),
-                        sdk.connector_factory.clone(),
+                        sdk.channel_backend.clone(),
                         table_properties,
                         headers_provider,
                         options,

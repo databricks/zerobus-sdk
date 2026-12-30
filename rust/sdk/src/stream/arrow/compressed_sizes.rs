@@ -14,11 +14,11 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use tonic::codegen::{http, Service};
-use tonic::transport::Channel;
 use tonic::Status;
 
 use crate::offset_generator::OffsetId;
 use crate::stats::{BatchStats, StatsExporter, StreamStat};
+use crate::transport::ZerobusChannel;
 
 /// gRPC length-prefixed message header: a compressed flag and a big-endian `u32` length.
 const GRPC_HEADER_LEN: usize = 5;
@@ -160,20 +160,20 @@ impl MessageLengthReader {
 /// each DoPut request message as tonic writes it.
 #[derive(Clone)]
 pub(super) struct CompressedSizeChannel {
-    inner: Channel,
+    inner: ZerobusChannel,
     sizes: Option<Arc<CompressedSizes>>,
 }
 
 impl CompressedSizeChannel {
-    pub(super) fn new(inner: Channel, sizes: Option<Arc<CompressedSizes>>) -> Self {
+    pub(super) fn new(inner: ZerobusChannel, sizes: Option<Arc<CompressedSizes>>) -> Self {
         Self { inner, sizes }
     }
 }
 
 impl Service<http::Request<tonic::body::Body>> for CompressedSizeChannel {
-    type Response = <Channel as Service<http::Request<tonic::body::Body>>>::Response;
-    type Error = <Channel as Service<http::Request<tonic::body::Body>>>::Error;
-    type Future = <Channel as Service<http::Request<tonic::body::Body>>>::Future;
+    type Response = <ZerobusChannel as Service<http::Request<tonic::body::Body>>>::Response;
+    type Error = <ZerobusChannel as Service<http::Request<tonic::body::Body>>>::Error;
+    type Future = <ZerobusChannel as Service<http::Request<tonic::body::Body>>>::Future;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)

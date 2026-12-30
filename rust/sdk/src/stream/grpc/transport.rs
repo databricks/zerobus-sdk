@@ -18,8 +18,8 @@
 //! identical and stays transport-agnostic. This module normalizes the three
 //! differences so the sender/receiver tasks never mention a concrete RPC.
 
+use crate::transport::ZerobusChannel;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::transport::Channel;
 
 use crate::databricks::zerobus::ephemeral_stream_request::Payload as EphemeralRequestPayload;
 use crate::databricks::zerobus::ephemeral_stream_response::Payload as EphemeralResponsePayload;
@@ -358,7 +358,7 @@ pub(super) fn make_outbound(kind: &GrpcConnectionMode) -> OutboundConnection {
 /// both normalized connection halves.
 pub(super) async fn open_rpc(
     outbound: OutboundConnection,
-    channel: &mut ZerobusClient<Channel>,
+    channel: &mut ZerobusClient<ZerobusChannel>,
     metadata: tonic::metadata::MetadataMap,
 ) -> ZerobusResult<(OutboundSink, InboundStream)> {
     match outbound {

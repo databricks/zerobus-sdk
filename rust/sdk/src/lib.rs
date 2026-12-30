@@ -79,6 +79,7 @@ mod stream_configuration;
 pub mod stream_options;
 mod tls_config;
 mod token_cache;
+mod transport;
 mod unary_client;
 
 #[cfg(feature = "avro")]
@@ -135,6 +136,7 @@ pub use stream_configuration::{RecordType, StreamConfigurationOptions};
 #[cfg(feature = "testing")]
 pub use tls_config::NoTlsConfig;
 pub use tls_config::{SecureTlsConfig, TlsConfig, TlsSettings};
+pub use transport::GrpcRequestBody;
 pub use unary_client::{UnaryClient, UnaryIngestResult};
 
 #[cfg(feature = "zeroparser")]

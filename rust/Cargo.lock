@@ -918,7 +918,9 @@ dependencies = [
  "bytes",
  "criterion",
  "futures",
+ "http",
  "http-body",
+ "http-body-util",
  "httpdate",
  "hyper-http-proxy",
  "hyper-rustls",
@@ -949,6 +951,8 @@ dependencies = [
  "tonic-prost",
  "tonic-prost-build",
  "tonic-types",
+ "tower",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
@@ -2677,8 +2681,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "databricks-zerobus-ingest-sdk",
+ "http",
  "serde",
  "tokio",
+ "tonic",
+ "tower",
 ]
 
 [[package]]

@@ -30,6 +30,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 - **`batch.rs`** - Ingest multiple records at once using `ingest_records_offset()`
 - **`persistent.rs`** - Create a durable stream or resume it by `stream_id`
 - **`unary.rs`** - Send a batch in one call without a stream, for sparse traffic
+- **`custom_channel.rs`** - Send traffic through your own gRPC channel and tower middleware with `grpc_channel()`
 
 ## Three Ways to Pass Data
 

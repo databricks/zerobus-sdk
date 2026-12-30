@@ -4,45 +4,41 @@
 //! clients. Before it reuses a channel, it reads the TLS settings again and
 //! opens a new channel if they changed, so rotated certificates reach a shared
 //! channel, recovery attempts and unary calls, not only new dedicated channels.
+//! A caller-supplied channel is handed out as is: it owns its TLS setup.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tracing::{info, warn};
 
 use crate::databricks::zerobus::zerobus_client::ZerobusClient;
 use crate::proxy::{self, ConnectorFactory};
 use crate::tls_config::{ResolvedTls, TlsFingerprint};
+use crate::transport::{ChannelBackend, ZerobusChannel};
 use crate::{TlsConfig, ZerobusError, ZerobusResult};
 
 pub(crate) struct GrpcChannelSource {
     endpoint: String,
     sdk_identifier: Arc<str>,
-    tls_config: Arc<dyn TlsConfig>,
-    connector_factory: Option<ConnectorFactory>,
+    backend: ChannelBackend,
     /// HTTP/2 keepalive interval and timeout of every channel opened, if set.
+    /// Not applied to a caller-supplied channel.
     keepalive: Option<(Duration, Duration)>,
     current: tokio::sync::Mutex<Option<OpenChannel>>,
 }
 
 struct OpenChannel {
-    client: ZerobusClient<Channel>,
+    client: ZerobusClient<ZerobusChannel>,
     tls: TlsFingerprint,
 }
 
 impl GrpcChannelSource {
-    pub(crate) fn new(
-        endpoint: String,
-        sdk_identifier: Arc<str>,
-        tls_config: Arc<dyn TlsConfig>,
-        connector_factory: Option<ConnectorFactory>,
-    ) -> Self {
+    pub(crate) fn new(endpoint: String, sdk_identifier: Arc<str>, backend: ChannelBackend) -> Self {
         Self {
             endpoint,
             sdk_identifier,
-            tls_config,
-            connector_factory,
+            backend,
             keepalive: None,
             current: tokio::sync::Mutex::new(None),
         }
@@ -62,11 +58,18 @@ impl GrpcChannelSource {
     /// the TLS settings again and open a new channel if they changed. If the
     /// settings can't be read or applied at that point, the current channel is
     /// kept, so a broken rotation doesn't take down a channel that still works.
-    pub(crate) async fn client(&self) -> ZerobusResult<ZerobusClient<Channel>> {
+    pub(crate) async fn client(&self) -> ZerobusResult<ZerobusClient<ZerobusChannel>> {
+        let (tls_config, connector_factory) = match &self.backend {
+            ChannelBackend::Custom(channel) => return Ok(zerobus_client(channel.clone())),
+            ChannelBackend::Tonic {
+                tls_config,
+                connector_factory,
+            } => (tls_config.as_ref(), connector_factory.as_ref()),
+        };
         let mut current = self.current.lock().await;
         if let Some(open) = current.as_ref() {
             let (tls, client) = (open.tls, open.client.clone());
-            return match self.reopen_if_changed(tls) {
+            return match self.reopen_if_changed(tls, tls_config, connector_factory) {
                 Ok(None) => Ok(client),
                 Ok(Some(reopened)) => {
                     info!("TLS settings changed; opening a new gRPC channel");
@@ -81,23 +84,32 @@ impl GrpcChannelSource {
             };
         }
 
-        let settings = self.tls_config.tls_settings()?;
-        let opened = self.open(&settings.resolve()?)?;
+        let settings = tls_config.tls_settings()?;
+        let opened = self.open(&settings.resolve()?, connector_factory)?;
         let client = opened.client.clone();
         *current = Some(opened);
         Ok(client)
     }
 
-    fn reopen_if_changed(&self, tls: TlsFingerprint) -> ZerobusResult<Option<OpenChannel>> {
-        let settings = self.tls_config.tls_settings()?;
+    fn reopen_if_changed(
+        &self,
+        tls: TlsFingerprint,
+        tls_config: &dyn TlsConfig,
+        connector_factory: Option<&ConnectorFactory>,
+    ) -> ZerobusResult<Option<OpenChannel>> {
+        let settings = tls_config.tls_settings()?;
         let resolved = settings.resolve()?;
         if resolved.fingerprint() == tls {
             return Ok(None);
         }
-        self.open(&resolved).map(Some)
+        self.open(&resolved, connector_factory).map(Some)
     }
 
-    fn open(&self, tls: &ResolvedTls<'_>) -> ZerobusResult<OpenChannel> {
+    fn open(
+        &self,
+        tls: &ResolvedTls<'_>,
+        connector_factory: Option<&ConnectorFactory>,
+    ) -> ZerobusResult<OpenChannel> {
         let mut endpoint = base_endpoint(&self.endpoint, &self.sdk_identifier)?;
         if let Some((interval, timeout)) = self.keepalive {
             endpoint = endpoint
@@ -107,19 +119,23 @@ impl GrpcChannelSource {
         }
         let endpoint = tls.apply(endpoint)?;
         let host = endpoint.uri().host().unwrap_or_default().to_string();
-        let proxy_connector = proxy::resolve_connector(&host, self.connector_factory.as_ref())?;
+        let proxy_connector = proxy::resolve_connector(&host, connector_factory)?;
         let channel = match proxy_connector {
             Some(pc) => endpoint.connect_with_connector_lazy(pc),
             None => endpoint.connect_lazy(),
         };
 
         Ok(OpenChannel {
-            client: ZerobusClient::new(channel)
-                .max_decoding_message_size(usize::MAX)
-                .max_encoding_message_size(usize::MAX),
+            client: zerobus_client(ZerobusChannel::new(channel)),
             tls: tls.fingerprint(),
         })
     }
+}
+
+fn zerobus_client(channel: ZerobusChannel) -> ZerobusClient<ZerobusChannel> {
+    ZerobusClient::new(channel)
+        .max_decoding_message_size(usize::MAX)
+        .max_encoding_message_size(usize::MAX)
 }
 
 /// Parses `endpoint` and sets the `user-agent` header. Both fail the same way on
@@ -183,8 +199,10 @@ mod tests {
         GrpcChannelSource::new(
             endpoint.to_string(),
             Arc::from(sdk_identifier),
-            tls_config,
-            None,
+            ChannelBackend::Tonic {
+                tls_config,
+                connector_factory: None,
+            },
         )
     }
 

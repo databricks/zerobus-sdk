@@ -22,6 +22,7 @@ A high-performance Rust client for streaming data ingestion into Databricks Delt
 - [Client-side warnings](#client-side-warnings)
 - [Configuration Options](#configuration-options)
 - [Proxy Configuration](#proxy-configuration)
+- [Custom gRPC Channel](#custom-grpc-channel)
 - [Error Handling](#error-handling)
 - [Examples](#examples)
 - [Best Practices](#best-practices)
@@ -1483,6 +1484,46 @@ environment discovery and must implement any desired no-proxy rules itself. Retu
 `ProxyConnector::new` uses that proxy. The selected factory is retained for every Arrow
 replacement channel.
 
+## Custom gRPC Channel
+
+By default the SDK opens its own gRPC channels from the TLS and proxy settings above.
+To send traffic through a gRPC client stack you already own, for example a channel with
+your own TLS identity, service discovery, or `tower` middleware for tracing and metrics,
+pass it to `ZerobusSdkBuilder::grpc_channel`. It carries every standard, persistent,
+multiplexed, and Arrow Flight stream and every unary call.
+
+Pass a tonic 0.14 channel directly, with or without Tower middleware:
+
+```rust
+use databricks_zerobus_ingest_sdk::ZerobusSdk;
+
+let sdk = ZerobusSdk::builder()
+    .endpoint(server_endpoint)
+    .unity_catalog_url(workspace_url)
+    .grpc_channel(my_tonic_based_channel)
+    .build()?;
+```
+
+Other cloneable `tower::Service` implementations can accept `http::Request<GrpcRequestBody>`
+or a request body that implements `From<GrpcRequestBody>`. The service must be `Send`
+but doesn't need to be `Sync`.
+
+The SDK clones the channel for every stream, recovery attempt, and unary call and never
+replaces it, so it must reconnect on its own, as tonic's lazy channels do, and detect
+dead connections itself (for example with HTTP/2 keepalive). Each request still carries
+the stream's `HeadersProvider` headers, and the SDK appends its identifier to the
+`user-agent`. Ingestion streams are long-lived bidirectional calls, so the channel must
+not buffer request bodies (for example to retry them) or set a deadline on the whole
+call; the SDK retries and recovers on its own. Return failures from the response future
+as a `tonic::Status` so the SDK can tell retryable errors from permanent ones.
+
+The channel owns connection setup: `build()` rejects combining it with `tls_config`,
+`no_tls`, or `connector_factory`, and proxy environment variables are not consulted.
+`connection_per_stream` and the Arrow Flight `connection_timeout_ms` don't apply to it;
+stream-setup deadlines still do. OAuth token requests made for `.oauth(...)` streams don't
+go through the channel; supply a `HeadersProvider` to control those. See
+[`examples/json/custom_channel.rs`](examples/json/custom_channel.rs).
+
 ## Error Handling
 
 The SDK categorizes errors as **retryable** or **non-retryable**:
@@ -1742,6 +1783,9 @@ let sdk = ZerobusSdk::builder()
     .tls_config(Arc::new(SecureTlsConfig::new()))  // Optional, defaults to SecureTlsConfig
     .build()?;
 ```
+
+To use your own gRPC client stack instead of the SDK's TLS and proxy handling, call
+`.grpc_channel(...)`; see [Custom gRPC Channel](#custom-grpc-channel).
 
 **Methods:**
 

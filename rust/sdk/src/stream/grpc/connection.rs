@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
+use crate::transport::ZerobusChannel;
 use prost::Message;
 use tokio::time::Duration;
-use tonic::transport::Channel;
 use tracing::{debug, error, info, instrument, warn};
 
 use super::supervisor::StreamInitInfo;
@@ -41,7 +41,7 @@ impl super::ZerobusStream {
     /// This covers IdP-revoked tokens, not a same-named table recreated within
     /// the token's lifetime, which the server accepts.
     pub(super) async fn create_stream_connection(
-        channel: ZerobusClient<Channel>,
+        channel: ZerobusClient<ZerobusChannel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
@@ -72,7 +72,7 @@ impl super::ZerobusStream {
     /// retryable `DeadlineExceeded` and thereby bypass the one-shot auth-retry limit.
     /// Reconnect keeps using [`create_stream_connection`] so its behavior is unchanged.
     pub(super) async fn create_initial_stream_connection(
-        channel: ZerobusClient<Channel>,
+        channel: ZerobusClient<ZerobusChannel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
@@ -116,7 +116,7 @@ impl super::ZerobusStream {
 
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
     async fn create_stream_connection_inner(
-        mut channel: ZerobusClient<Channel>,
+        mut channel: ZerobusClient<ZerobusChannel>,
         table_properties: &TableProperties,
         headers_provider: &Arc<dyn HeadersProvider>,
         record_type: RecordType,
