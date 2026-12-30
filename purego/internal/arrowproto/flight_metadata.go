@@ -18,8 +18,11 @@ const FlightStreamReadyOffset int64 = -1
 
 // FlightAckMetadata is the JSON object returned in PutResult.AppMetadata.
 type FlightAckMetadata struct {
-	AckUpToOffset         int64
-	AckUpToRecords        uint64
+	// AckUpToOffset is the last physical offset acknowledged by the server.
+	AckUpToOffset int64
+	// AckUpToRecords is the cumulative number of acknowledged records.
+	AckUpToRecords uint64
+	// CloseStreamDurationMS is the optional delay before stream rotation.
 	CloseStreamDurationMS *uint64
 }
 
@@ -56,7 +59,8 @@ func ParseFlightBatchMetadata(data []byte) (FlightBatchMetadata, error) {
 }
 
 // ParseFlightAckMetadata parses required ack fields and an optional rotation
-// duration from PutResult.AppMetadata. An explicit null duration means absent.
+// duration. Unknown fields are ignored. Duplicate fields fail. A null duration
+// means absent.
 func ParseFlightAckMetadata(data []byte) (FlightAckMetadata, error) {
 	fields, err := parseFlightJSONObject("ack", data)
 	if err != nil {
@@ -129,6 +133,9 @@ func (p *Protocol) AckModelHooks() stream.AckModelHooks[*flight.PutResult] {
 			if err != nil {
 				// Resolve reports the exact parse error as a terminal acknowledgment.
 				return classified
+			}
+			if metadata.IsStreamReady() && metadata.CloseStreamDurationMS != nil {
+				classified.HasAck = false
 			}
 			if metadata.CloseStreamDurationMS != nil {
 				classified.HasPause = true

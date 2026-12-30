@@ -227,6 +227,47 @@ func TestFlightAckHooksResolveSharedRanges(t *testing.T) {
 	}
 }
 
+func TestFlightAckHooksClassifyCloseOnlyRotation(t *testing.T) {
+	protocol, err := New(idSchema(nil), Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	hooks := protocol.AckModelHooks()
+	for _, test := range []struct {
+		name       string
+		duration   string
+		wantAck    bool
+		wantPause  bool
+		wantMillis time.Duration
+		wantErr    bool
+	}{
+		{name: "duration omitted", wantAck: true, wantErr: true},
+		{name: "duration null", duration: `,"close_stream_duration_ms":null`, wantAck: true, wantErr: true},
+		{name: "zero duration", duration: `,"close_stream_duration_ms":0`, wantPause: true},
+		{name: "positive duration", duration: `,"close_stream_duration_ms":2500`, wantPause: true, wantMillis: 2500 * time.Millisecond},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := &flight.PutResult{AppMetadata: []byte(
+				`{"ack_up_to_offset":-1,"ack_up_to_records":0` + test.duration + `}`,
+			)}
+			classified := hooks.Classify(response)
+			if classified.HasAck != test.wantAck ||
+				classified.HasPause != test.wantPause ||
+				classified.PauseDuration != test.wantMillis {
+				t.Fatalf("classification = %+v, want ack=%t pause=%t duration=%s",
+					classified, test.wantAck, test.wantPause, test.wantMillis)
+			}
+			if test.wantErr {
+				_, err := hooks.Resolve(response, stream.AckState{})
+				want := "stream: invalid acknowledgment: arrow protocol: stream-ready response received after setup"
+				if err == nil || err.Error() != want || stream.IsRetryable(err) {
+					t.Fatalf("Resolve error = %v, want terminal %q", err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestFlightAckParseAndRangeErrorsAreTerminal(t *testing.T) {
 	protocol, err := New(idSchema(nil), Options{})
 	if err != nil {
