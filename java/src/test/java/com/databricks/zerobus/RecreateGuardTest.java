@@ -153,34 +153,62 @@ class RecreateGuardTest {
   void replayThatEndsAfterTheCallerGaveUpClosesTheNewStream() throws Exception {
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
-    CompletableFuture<FakeStream> result = ZerobusSdk.releaseIfAbandoned(claim, recreate);
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
 
     assertTrue(result.cancel(false));
     FakeStream stream = new FakeStream();
     recreate.complete(stream);
 
     assertTrue(stream.closed);
+    assertFalse(stream.discarded);
   }
 
   @Test
   void replayThatEndsFirstReturnsTheOpenStream() throws Exception {
     RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
     CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
-    CompletableFuture<FakeStream> result = ZerobusSdk.releaseIfAbandoned(claim, recreate);
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
 
     FakeStream stream = new FakeStream();
     recreate.complete(stream);
 
     assertSame(stream, result.get());
     assertFalse(stream.closed);
+    assertFalse(stream.discarded);
+  }
+
+  @Test
+  void unreturnedStreamIsDiscardedWhenItsCloseFails() throws Exception {
+    RecreateGuard.Claim claim = new RecreateGuard().tryClaim().getClaim();
+    CompletableFuture<FakeStream> recreate = new CompletableFuture<>();
+    CompletableFuture<FakeStream> result =
+        ZerobusSdk.releaseIfAbandoned(claim, recreate, FakeStream::discard);
+
+    assertTrue(result.cancel(false));
+    FakeStream stream = new FakeStream();
+    stream.failClose = true;
+    recreate.complete(stream);
+
+    assertTrue(stream.discarded);
   }
 
   private static final class FakeStream implements AutoCloseable {
     private boolean closed;
+    private boolean failClose;
+    private boolean discarded;
 
     @Override
-    public void close() {
+    public void close() throws ZerobusException {
+      if (failClose) {
+        throw new ZerobusException("close failed");
+      }
       closed = true;
+    }
+
+    void discard() {
+      discarded = true;
     }
   }
 }

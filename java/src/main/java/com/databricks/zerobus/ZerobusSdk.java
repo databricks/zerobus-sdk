@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
@@ -783,7 +784,8 @@ public class ZerobusSdk implements AutoCloseable {
               }
 
               return newStream;
-            }));
+            }),
+        BaseZerobusStream::discardFailedRecreation);
   }
 
   // ==================== Legacy Stream Creation (Deprecated) ====================
@@ -1076,7 +1078,8 @@ public class ZerobusSdk implements AutoCloseable {
               }
 
               return newStream;
-            }));
+            }),
+        BaseZerobusStream::discardFailedRecreation);
   }
 
   /**
@@ -1200,7 +1203,8 @@ public class ZerobusSdk implements AutoCloseable {
               }
 
               return newStream;
-            }));
+            }),
+        BaseZerobusStream::discardFailedRecreation);
   }
 
   /**
@@ -1312,7 +1316,8 @@ public class ZerobusSdk implements AutoCloseable {
               }
 
               return newStream;
-            }));
+            }),
+        ZerobusArrowStream::discardFailedRecreation);
   }
 
   /**
@@ -1438,7 +1443,8 @@ public class ZerobusSdk implements AutoCloseable {
               }
 
               return newStream;
-            }));
+            }),
+        BaseZerobusStream::discardFailedRecreation);
   }
 
   /**
@@ -1486,11 +1492,13 @@ public class ZerobusSdk implements AutoCloseable {
    * A caller can complete the returned future first, for example with {@code cancel} or {@code
    * orTimeout}. If the new stream still opens, nothing replays the records, and this frees the
    * claim so a later recreate can replay them. If the replay already started, it goes on; when it
-   * succeeds, nobody can get the new stream, so this closes it instead of leaking its handle.
-   * Package-private for tests.
+   * succeeds, nobody can get the new stream, so this closes it instead of leaking its handle. If
+   * the close fails, {@code discard} destroys what is left of the stream, because no caller can
+   * retry the close. Package-private for tests.
    */
   static <T extends AutoCloseable> CompletableFuture<T> releaseIfAbandoned(
-      RecreateGuard.Claim claim, CompletableFuture<T> recreate) {
+      RecreateGuard.Claim claim, CompletableFuture<T> recreate, Consumer<? super T> discard) {
+    Objects.requireNonNull(discard);
     CompletableFuture<T> result = new CompletableFuture<>();
     claim.track(result);
     result.whenComplete((stream, error) -> claim.abandon());
@@ -1499,16 +1507,22 @@ public class ZerobusSdk implements AutoCloseable {
           if (error != null) {
             result.completeExceptionally(error);
           } else if (!result.complete(stream)) {
-            closeUnreturnedStream(stream);
+            closeUnreturnedStream(stream, discard);
           }
         });
     return result;
   }
 
-  private static void closeUnreturnedStream(AutoCloseable stream) {
+  private static <T extends AutoCloseable> void closeUnreturnedStream(
+      T stream, Consumer<? super T> discard) {
     try {
       stream.close();
-    } catch (Exception e) {
+    } catch (Throwable e) {
+      try {
+        discard.accept(stream);
+      } catch (Throwable discardError) {
+        e.addSuppressed(discardError);
+      }
       logger.warn("Failed to close a recreated stream that the caller no longer waits for", e);
     }
   }
