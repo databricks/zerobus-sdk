@@ -1360,19 +1360,9 @@ func TestStreamLackOfAckDeadlineStatus(t *testing.T) {
 }
 
 func TestStreamWaitDeadlineStatus(t *testing.T) {
-	for _, operation := range []string{"flush", "wait", "close", "caller deadline"} {
+	for _, operation := range []string{"flush", "wait", "close"} {
 		t.Run(operation, func(t *testing.T) {
-			conn := dialEcho(t, &echoServer{streamID: "no-acks", noAcks: true})
-			sdk := zerobus.NewWithConn(conn, "https://zerobus", "https://workspace")
-			t.Cleanup(func() { _ = sdk.Close() })
-			provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
-			st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders", provider,
-				zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithFlushTimeout(100*time.Millisecond),
-				zerobus.WithLackOfAckTimeout(5*time.Second))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = st.Close() })
+			st := newNoAckStream(t, 100*time.Millisecond)
 			offset, err := st.IngestJSONOffset([]byte(`{"id":1}`))
 			if err != nil {
 				t.Fatal(err)
@@ -1385,10 +1375,6 @@ func TestStreamWaitDeadlineStatus(t *testing.T) {
 				op, err = "WaitForOffset", st.WaitForOffset(offset)
 			case "close":
 				op, err = "Close", st.Close()
-			case "caller deadline":
-				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-				defer cancel()
-				op, err = "Flush", st.FlushContext(ctx)
 			}
 			want := "zerobus: " + op + ": context deadline exceeded"
 			if err == nil || err.Error() != want || status.Code(err) != codes.DeadlineExceeded ||
@@ -1397,6 +1383,54 @@ func TestStreamWaitDeadlineStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A caller's context that ends before FlushTimeout keeps its own error: it is
+// not reported as the SDK's DeadlineExceeded timeout.
+func TestStreamWaitCallerContextKeepsItsError(t *testing.T) {
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"expired deadline", expired, context.DeadlineExceeded},
+		{"cancelled", cancelled, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The context has already ended, so any FlushTimeout longer than an instant
+			// shows which one ended the wait; Close at cleanup waits this long.
+			st := newNoAckStream(t, time.Second)
+			offset, err := st.IngestJSONOffset([]byte(`{"id":1}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = st.WaitForOffsetContext(tc.ctx, offset)
+			if !errors.Is(err, tc.want) || status.Code(err) == codes.DeadlineExceeded || zerobus.Retryable(err) {
+				t.Fatalf("error = %v, code = %v, retryable = %v; want %v without the DeadlineExceeded code", err, status.Code(err), zerobus.Retryable(err), tc.want)
+			}
+		})
+	}
+}
+
+// newNoAckStream opens a JSON stream on a server that never acknowledges.
+func newNoAckStream(t *testing.T, flushTimeout time.Duration) *zerobus.Stream {
+	t.Helper()
+	conn := dialEcho(t, &echoServer{streamID: "no-acks", noAcks: true})
+	sdk := zerobus.NewWithConn(conn, "https://zerobus", "https://workspace")
+	t.Cleanup(func() { _ = sdk.Close() })
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer t"})
+	st, err := sdk.CreateStreamWithProvider(context.Background(), "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithFlushTimeout(flushTimeout),
+		zerobus.WithLackOfAckTimeout(5*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
 }
 
 func TestStreamIngestFlushClose(t *testing.T) {

@@ -720,7 +720,9 @@ func (cs *CoreStream[Req, Resp]) WaitForOffset(ctx context.Context, offset int64
 	boundedCtx, cancel := context.WithTimeout(ctx, cs.cfg.FlushTimeout)
 	defer cancel()
 	err := cs.wm.waitFor(boundedCtx, offset)
-	if err == context.DeadlineExceeded {
+	// Only FlushTimeout is the SDK's own timeout; a caller's context that ended
+	// keeps its own error.
+	if err == context.DeadlineExceeded && ctx.Err() == nil {
 		return &deadlineExceeded{cause: err}
 	}
 	return err

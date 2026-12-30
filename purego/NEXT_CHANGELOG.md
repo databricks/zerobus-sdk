@@ -7,9 +7,12 @@
 ### Bug Fixes
 
 - Timeout errors for stream open and unary attempts now report
-  `codes.DeadlineExceeded` through `status.Code`; they reported `codes.Unknown`.
-  Lack-of-ack errors and the flush, `WaitForOffset` and close deadline errors report
-  the same code. Error messages and retryability are unchanged
+  `codes.DeadlineExceeded` through `status.Code`. They reported `codes.Unknown`, or
+  for a unary attempt the inner RPC status, for example `codes.Canceled`.
+  Lack-of-ack errors and the `WithFlushTimeout` deadline of `Flush`, `WaitForOffset`
+  and `Close` report the same code. A caller's context that ends first keeps its own
+  error, and a server status that arrives as an open attempt times out keeps its
+  code. Error messages and retryability are unchanged
   ([#1215](https://github.com/databricks/zerobus-sdk/issues/1215)).
 
 - A stream open attempt that times out after its stream RPC started on a dedicated

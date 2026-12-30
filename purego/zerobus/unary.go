@@ -313,7 +313,7 @@ func (e *unaryAttemptTimeout) Error() string {
 func (e *unaryAttemptTimeout) IsRetryable() bool { return true }
 
 func (e *unaryAttemptTimeout) GRPCStatus() *status.Status {
-	return status.New(codes.DeadlineExceeded, e.Error())
+	return stream.TimeoutStatus(e.Error(), nil)
 }
 
 // deniesRetry reports whether err, such as a headers provider's error, marks

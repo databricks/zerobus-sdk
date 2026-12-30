@@ -367,10 +367,20 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 }
 ```
 
-For stream open, unary attempt, and stream acknowledgment timeouts,
-`status.Code(err)` reports `codes.DeadlineExceeded`. It also reports this code
-when the flush, offset wait, or close wait deadline expires. Those wait deadline
-errors remain non-retryable; use `Retryable(err)` to check each error.
+When one of the SDK's own timeouts expires, `status.Code(err)` reports
+`codes.DeadlineExceeded`:
+
+- A stream open or reconnect attempt runs past `WithRecoveryTimeout` (retryable).
+- A unary attempt runs past `WithUnaryLackOfAckTimeout` (retryable).
+- A stream gets no acknowledgment within `WithLackOfAckTimeout` (retryable).
+- `Flush`, `WaitForOffset` or `Close` waits past `WithFlushTimeout` (not retryable).
+
+When your own context ends first, the error keeps your context's error and is not
+reported as `codes.DeadlineExceeded`. Use `status.Code`, not
+`errors.Is(err, context.DeadlineExceeded)`, to detect these timeouts: the
+lack-of-acknowledgment error does not wrap `context.DeadlineExceeded`. When the
+server's own status arrives as an open attempt times out, `status.Code` reports
+that status instead. Use `Retryable(err)` to check each error.
 
 ## Recovery
 
