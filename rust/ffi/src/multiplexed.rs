@@ -636,9 +636,9 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
 /// the create call returns, so set up `user_data` before the call. A panic in
 /// the create task reaches it as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
 /// The callback must be thread-safe and must not unwind. It may call
-/// `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`
-/// and the async create, but no blocking function; hand slow work to your own
-/// thread.
+/// `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`,
+/// the `zerobus_multiplexed_stream_*_async` functions and the async create, but
+/// no blocking function; hand slow work to your own thread.
 pub type CreateMultiplexedStreamAsyncCallback = Option<
     extern "C" fn(
         mux: *mut CZerobusMultiplexedStream,
@@ -1245,49 +1245,57 @@ fn spawn_ingest_async(
 ) {
     let panic_user_data = SendPtr::new(user_data);
     let user_data = SendPtr::new(user_data);
-    let guard = match read_now(Arc::clone(&handle.stream)) {
-        Ok(guard) => guard,
-        Err(err) => {
-            let stream = Arc::clone(&handle.stream);
-            spawn_with_panic_report(
-                async move {
-                    let _stream = stream;
-                    yield_before_callback().await;
-                    invoke_offset_async_callback(
-                        callback,
-                        INGEST_ERROR,
-                        CResult::error(err),
-                        user_data.get(),
-                    );
-                },
-                move |result| {
-                    invoke_offset_async_callback(
-                        callback,
-                        INGEST_ERROR,
-                        result,
-                        panic_user_data.get(),
-                    )
-                },
-            );
-            return;
-        }
-    };
-    let ticket = handle.pending.begin();
+    let guard = read_now(Arc::clone(&handle.stream));
+    // A closing mux has no guard; this keeps the mux alive until the callback.
+    let closing_stream = guard.is_err().then(|| Arc::clone(&handle.stream));
+    let ticket = guard.is_ok().then(|| handle.pending.begin());
     spawn_with_panic_report(
         async move {
-            let res = payload.ingest(&guard).await;
-            drop(ticket);
-            drop(guard);
+            let res = match guard {
+                Ok(guard) => {
+                    let res = payload.ingest(&guard).await;
+                    drop(ticket);
+                    drop(guard);
+                    res
+                }
+                Err(err) => Err(err),
+            };
             yield_before_callback().await;
             let (id, result) = match res {
                 Ok(id) => (id, CResult::success()),
                 Err(err) => (INGEST_ERROR, CResult::error(err)),
             };
             invoke_offset_async_callback(callback, id, result, user_data.get());
+            drop(closing_stream);
         },
         move |result| {
             invoke_offset_async_callback(callback, INGEST_ERROR, result, panic_user_data.get())
         },
+    );
+}
+
+/// Runs a bool-reporting mux call on a background task and reports its
+/// outcome via `callback`; a panic in `work` reports false.
+fn spawn_bool_async<W>(
+    callback: extern "C" fn(bool, *const CResult, *mut std::ffi::c_void),
+    user_data: *mut std::ffi::c_void,
+    work: W,
+) where
+    W: Future<Output = ZerobusResult<()>> + Send + 'static,
+{
+    let panic_user_data = SendPtr::new(user_data);
+    let user_data = SendPtr::new(user_data);
+    spawn_with_panic_report(
+        async move {
+            let res = work.await;
+            yield_before_callback().await;
+            let (value, result) = match res {
+                Ok(()) => (true, CResult::success()),
+                Err(err) => (false, CResult::error(err)),
+            };
+            invoke_bool_async_callback(callback, value, result, user_data.get());
+        },
+        move |result| invoke_bool_async_callback(callback, false, result, panic_user_data.get()),
     );
 }
 
@@ -1541,28 +1549,15 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id_async(
             }
         };
         let stream = Arc::clone(&handle.stream);
-        let panic_user_data = SendPtr::new(user_data);
-        let user_data = SendPtr::new(user_data);
         write_success_result(result);
-        spawn_with_panic_report(
-            async move {
-                // Queues behind a close in progress, as the blocking wait does.
-                let res = stream
-                    .read_owned()
-                    .await
-                    .wait_for_message_id(MessageId::from_raw(message_id))
-                    .await;
-                yield_before_callback().await;
-                let (value, result) = match res {
-                    Ok(()) => (true, CResult::success()),
-                    Err(err) => (false, CResult::error(err)),
-                };
-                invoke_bool_async_callback(callback, value, result, user_data.get());
-            },
-            move |result| {
-                invoke_bool_async_callback(callback, false, result, panic_user_data.get())
-            },
-        );
+        spawn_bool_async(callback, user_data, async move {
+            // Queues behind a close in progress, as the blocking wait does.
+            stream
+                .read_owned()
+                .await
+                .wait_for_message_id(MessageId::from_raw(message_id))
+                .await
+        });
         true
     })
 }
@@ -1603,26 +1598,13 @@ pub extern "C" fn zerobus_multiplexed_stream_flush_async(
         let pending = Arc::clone(&handle.pending);
         let stream = Arc::clone(&handle.stream);
         let flush_timeout = handle.flush_timeout;
-        let panic_user_data = SendPtr::new(user_data);
-        let user_data = SendPtr::new(user_data);
         write_success_result(result);
-        spawn_with_panic_report(
-            async move {
-                // Queues behind a close in progress, as the blocking flush does.
-                let mux = stream.read_owned().await;
-                let res = drain_then_flush(flush_timeout, pending.wait_drained(target), &mux).await;
-                drop(mux);
-                yield_before_callback().await;
-                let (value, result) = match res {
-                    Ok(()) => (true, CResult::success()),
-                    Err(err) => (false, CResult::error(err)),
-                };
-                invoke_bool_async_callback(callback, value, result, user_data.get());
-            },
-            move |result| {
-                invoke_bool_async_callback(callback, false, result, panic_user_data.get())
-            },
-        );
+        spawn_bool_async(callback, user_data, async move {
+            // Queues behind a close in progress, as the blocking flush does.
+            // The guard drops when this future ends, before the callback.
+            let mux = stream.read_owned().await;
+            drain_then_flush(flush_timeout, pending.wait_drained(target), &mux).await
+        });
         true
     })
 }
@@ -1662,23 +1644,10 @@ pub extern "C" fn zerobus_multiplexed_stream_close_async(
             }
         };
         let stream = Arc::clone(&handle.stream);
-        let panic_user_data = SendPtr::new(user_data);
-        let user_data = SendPtr::new(user_data);
         write_success_result(result);
-        spawn_with_panic_report(
-            async move {
-                let res = stream.write_owned().await.close().await;
-                yield_before_callback().await;
-                let (value, result) = match res {
-                    Ok(()) => (true, CResult::success()),
-                    Err(err) => (false, CResult::error(err)),
-                };
-                invoke_bool_async_callback(callback, value, result, user_data.get());
-            },
-            move |result| {
-                invoke_bool_async_callback(callback, false, result, panic_user_data.get())
-            },
-        );
+        spawn_bool_async(callback, user_data, async move {
+            stream.write_owned().await.close().await
+        });
         true
     })
 }
@@ -2002,6 +1971,21 @@ mod multiplexed_tests {
         *mut CZerobusSdk,
         *mut CZerobusMultiplexedStream,
     ) {
+        let max_inflight = crate::common::default_stream_configuration_options();
+        open_one_lane_mux_with(table, responses, max_inflight.max_inflight_requests)
+    }
+
+    /// `open_one_lane_mux` with a `max_inflight_requests` budget.
+    fn open_one_lane_mux_with(
+        table: &str,
+        responses: Vec<MockResponse>,
+        max_inflight_requests: u64,
+    ) -> (
+        tokio::runtime::Runtime,
+        MockZerobusServer,
+        *mut CZerobusSdk,
+        *mut CZerobusMultiplexedStream,
+    ) {
         let server_runtime = tokio::runtime::Runtime::new().unwrap();
         let (server, endpoint) = server_runtime.block_on(start_mock_server()).unwrap();
         let mut script = vec![MockResponse::CreateStream {
@@ -2029,6 +2013,7 @@ mod multiplexed_tests {
         options.recovery = false;
         options.recovery_backoff_ms = 0;
         options.flush_timeout_ms = 600_000;
+        options.max_inflight_requests = max_inflight_requests;
         let table = std::ffi::CString::new(table).unwrap();
         let mux = crate::zerobus_sdk_create_multiplexed_stream(
             sdk,
@@ -2266,11 +2251,50 @@ mod multiplexed_tests {
         sender.send(value && unsafe { (*result).success }).unwrap();
     }
 
+    extern "C" fn ingest_done(_id: i64, result: *const CResult, user_data: *mut c_void) {
+        let sender = unsafe { Box::from_raw(user_data as *mut std::sync::mpsc::Sender<bool>) };
+        sender.send(unsafe { (*result).success }).unwrap();
+    }
+
+    /// Ingests one record whose ack the mock holds at `gate`, and waits until
+    /// the record reaches the gate.
+    fn ingest_gated_record(
+        runtime: &tokio::runtime::Runtime,
+        mux: *mut CZerobusMultiplexedStream,
+        gate: &MockResponseGate,
+    ) {
+        let json = std::ffi::CString::new("{}").unwrap();
+        let mut result = CResult::success();
+        zerobus_multiplexed_stream_ingest_json_record(mux, json.as_ptr(), &mut result);
+        assert!(result.success);
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
+                .await
+                .expect("ack must reach the mock gate");
+        });
+    }
+
+    /// Waits until a close holds or waits for the mux write lock.
+    fn wait_until_closing(mux: *mut CZerobusMultiplexedStream) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !zerobus_multiplexed_stream_is_closed(mux) {
+            assert!(Instant::now() < deadline, "close did not start");
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn free_after_async_close_returns_keeps_mux_alive() {
-        let (runtime, server, sdk, mux) = open_one_lane_mux("ffi.mux.async_close_free", vec![]);
-        let gate = Arc::new(MockResponseGate::new());
-        runtime.block_on(server.script_half_close(Some(Arc::clone(&gate)), None, None));
+        // The close holds the mux in its own flush while the ack stays gated.
+        let ack_gate = Arc::new(MockResponseGate::new());
+        let (runtime, _server, sdk, mux) = open_one_lane_mux(
+            "ffi.mux.async_close_free",
+            vec![MockResponse::GatedRecordAck {
+                ack_up_to_offset: 0,
+                gate: Arc::clone(&ack_gate),
+            }],
+        );
+        ingest_gated_record(&runtime, mux, &ack_gate);
         let (tx, rx) = std::sync::mpsc::channel::<bool>();
         let mut result = CResult::success();
         assert!(zerobus_multiplexed_stream_close_async(
@@ -2280,17 +2304,85 @@ mod multiplexed_tests {
             &mut result,
         ));
         assert!(result.success);
-        runtime.block_on(async {
-            tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
-                .await
-                .expect("close must reach the mock gate");
-        });
+        wait_until_closing(mux);
         let weak = free_while_call_waits(mux);
-        gate.release();
+        ack_gate.release();
         assert!(rx
             .recv_timeout(Duration::from_secs(120))
             .expect("close callback"));
         assert_eq!(weak.strong_count(), 0);
+        crate::zerobus_sdk_free(sdk);
+    }
+
+    /// A blocking flush covers an `_async` ingest that was accepted before it
+    /// and still waits for inflight capacity: the flush returns only after
+    /// that ingest's ack, not after the earlier record's.
+    #[test]
+    fn blocking_flush_covers_capacity_blocked_async_ingest() {
+        let first_gate = Arc::new(MockResponseGate::new());
+        let second_gate = Arc::new(MockResponseGate::new());
+        let (runtime, _server, sdk, mux) = open_one_lane_mux_with(
+            "ffi.mux.flush_capacity",
+            vec![
+                MockResponse::GatedRecordAck {
+                    ack_up_to_offset: 0,
+                    gate: Arc::clone(&first_gate),
+                },
+                MockResponse::GatedRecordAck {
+                    ack_up_to_offset: 1,
+                    gate: Arc::clone(&second_gate),
+                },
+            ],
+            1,
+        );
+        ingest_gated_record(&runtime, mux, &first_gate);
+        let json = std::ffi::CString::new("{}").unwrap();
+        let (ingest_tx, ingest_rx) = std::sync::mpsc::channel::<bool>();
+        let mut result = CResult::success();
+        assert!(zerobus_multiplexed_stream_ingest_json_record_async(
+            mux,
+            json.as_ptr(),
+            Some(ingest_done),
+            Box::into_raw(Box::new(ingest_tx)).cast(),
+            &mut result,
+        ));
+        assert!(result.success);
+
+        let flush_mux = mux as usize;
+        let flush_thread = std::thread::spawn(move || {
+            let mut result = CResult::success();
+            let flushed = zerobus_multiplexed_stream_flush(
+                flush_mux as *mut CZerobusMultiplexedStream,
+                &mut result,
+            );
+            (flushed, take_full(&mut result))
+        });
+        // The flush has closed the epoch that holds the pending async ingest.
+        let handle = unsafe { &*(mux as *const MuxHandle) };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while handle.pending.epochs().current == 0 {
+            assert!(Instant::now() < deadline, "flush did not start");
+            std::thread::yield_now();
+        }
+        first_gate.release();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), second_gate.wait_until_entered())
+                .await
+                .expect("the async ingest's ack must reach the mock gate");
+        });
+        assert!(
+            !flush_thread.is_finished(),
+            "flush must wait for the async ingest's ack"
+        );
+        second_gate.release();
+        let (flushed, (success, _, code, message)) = flush_thread.join().unwrap();
+        assert!(flushed && success, "flush failed: {message}");
+        assert_eq!(code, ZEROBUS_ERROR_NONE);
+        assert!(ingest_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("ingest callback"));
+        assert!(close(mux, &mut result), "close after the flush");
+        zerobus_multiplexed_stream_free(mux);
         crate::zerobus_sdk_free(sdk);
     }
 

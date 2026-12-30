@@ -1210,9 +1210,9 @@ typedef struct CZerobusMultiplexedStream {
  * the create call returns, so set up `user_data` before the call. A panic in
  * the create task reaches it as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
  * The callback must be thread-safe and must not unwind. It may call
- * `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`
- * and the async create, but no blocking function; hand slow work to your own
- * thread.
+ * `zerobus_multiplexed_stream_is_closed`, `zerobus_multiplexed_stream_free`,
+ * the `zerobus_multiplexed_stream_*_async` functions and the async create, but
+ * no blocking function; hand slow work to your own thread.
  */
 typedef void (*CreateMultiplexedStreamAsyncCallback)(struct CZerobusMultiplexedStream *mux,
                                                      const struct CResult *result,

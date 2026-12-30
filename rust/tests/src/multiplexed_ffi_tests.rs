@@ -2003,19 +2003,31 @@ fn async_mux_ingests_wait_and_flush_cross_abi() {
 fn async_mux_ingest_failures_call_back_once_without_writes() {
     use zerobus_ffi::*;
 
+    // The close holds the mux in its own flush while this record's ack stays
+    // gated.
     let gate = Arc::new(MockResponseGate::new());
     let closing = Fixture::new(
         "ffi.mux.async.closing_ingest",
-        vec![],
+        vec![
+            lane_open(),
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: 0,
+                gate: Arc::clone(&gate),
+            },
+        ],
         1,
         &json_options(),
         MuxAck::none(),
     );
-    closing.runtime.block_on(
-        closing
-            .server
-            .script_half_close(Some(Arc::clone(&gate)), None, None),
-    );
+    let json = CString::new("{}").unwrap();
+    ok("gated record", |r| {
+        zerobus_multiplexed_stream_ingest_json_record(closing.mux, json.as_ptr(), r)
+    });
+    closing.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
+            .await
+            .expect("ack reached the mock gate");
+    });
     let close = AsyncSink::leaked();
     assert!(ok("close", |r| zerobus_multiplexed_stream_close_async(
         closing.mux,
@@ -2023,13 +2035,10 @@ fn async_mux_ingest_failures_call_back_once_without_writes() {
         close.user_data(),
         r
     )));
-    closing.runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(120), gate.wait_until_entered())
-            .await
-            .expect("close reached the mock gate");
+    wait_until("close holds the mux", || {
+        zerobus_multiplexed_stream_is_closed(closing.mux)
     });
 
-    let json = CString::new("{}").unwrap();
     let while_closing = AsyncSink::leaked();
     assert!(ok("ingest accepted during close", |r| {
         zerobus_multiplexed_stream_ingest_json_record_async(
@@ -2050,17 +2059,18 @@ fn async_mux_ingest_failures_call_back_once_without_writes() {
     );
     assert_eq!(
         closing.runtime.block_on(closing.server.get_write_count()),
-        0
+        1
     );
 
     // A wait and a flush queue behind the close in progress: their tasks call
     // `read_owned()`, so they wait for the close's write lock and then report
-    // on the closed mux. Only ingest fails fast while the close holds the lock.
+    // on the closed mux. Run beside the close, the flush would succeed once the
+    // gated ack arrives. Only ingest fails fast while the close holds the lock.
     let wait = AsyncSink::leaked();
     assert!(ok("wait accepted during close", |r| {
         zerobus_multiplexed_stream_wait_for_message_id_async(
             closing.mux,
-            0,
+            1,
             Some(sink_bool),
             wait.user_data(),
             r,
@@ -2070,11 +2080,6 @@ fn async_mux_ingest_failures_call_back_once_without_writes() {
     assert!(ok("flush accepted during close", |r| {
         zerobus_multiplexed_stream_flush_async(closing.mux, Some(sink_bool), flush.user_data(), r)
     }));
-    // Settle before the negative check, as `assert_not_freed` does.
-    std::thread::sleep(Duration::from_millis(300));
-    wait.assert_never_called("wait while the close holds the mux");
-    flush.assert_never_called("flush while the close holds the mux");
-
     gate.release();
     let closed = close.one("close completion");
     assert!(closed.success && closed.mux == 1, "{closed:?}");
@@ -2095,7 +2100,7 @@ fn async_mux_ingest_failures_call_back_once_without_writes() {
     );
     assert_eq!(
         closing.runtime.block_on(closing.server.get_write_count()),
-        0
+        1
     );
     closing.free();
 
@@ -2272,7 +2277,9 @@ fn async_mux_argument_errors_return_without_callback() {
 #[test]
 fn async_flush_and_close_cover_capacity_blocked_ingest() {
     use zerobus_ffi::*;
-    for operation in [0, 1, 2, 3] {
+    // The blocking flush case is `blocking_flush_covers_capacity_blocked_async_ingest`
+    // in the FFI unit tests, which can observe that the flush started.
+    for operation in [0, 1, 2] {
         let first_gate = Arc::new(MockResponseGate::new());
         let second_gate = Arc::new(MockResponseGate::new());
         let responses = vec![
@@ -2327,13 +2334,13 @@ fn async_flush_and_close_cover_capacity_blocked_ingest() {
             let mux = f.mux as usize;
             std::thread::spawn(move || {
                 let mut result = new_result();
-                let value = if operation == 2 {
-                    zerobus_multiplexed_stream_flush(mux as Mux, &mut result)
-                } else {
-                    zerobus_multiplexed_stream_close(mux as Mux, &mut result)
-                };
+                let value = zerobus_multiplexed_stream_close(mux as Mux, &mut result);
                 sink_bool(value, &result, done.user_data());
                 take_message(&mut result);
+            });
+            // The close waits for the write lock behind the blocked ingest.
+            wait_until("close waits for the mux", || {
+                zerobus_multiplexed_stream_is_closed(f.mux)
             });
         }
         first_gate.release();
@@ -2347,7 +2354,7 @@ fn async_flush_and_close_cover_capacity_blocked_ingest() {
         let result = done.one("flush or close");
         assert!(result.success && result.mux == 1, "{result:?}");
         assert!(ingest.one("second ingest").success);
-        if operation == 0 || operation == 2 {
+        if operation == 0 {
             close_ok(f.mux);
         }
         f.free();
