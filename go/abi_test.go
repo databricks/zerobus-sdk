@@ -36,7 +36,7 @@ func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
 // struct. The Rust test ffi_field_offsets_match_go_mirrors (rust/ffi/src/tests.rs)
 // pins the same numbers, so a native reorder fails Rust CI and a Go mirror
 // drift fails here. Change both tables together; a new mirrored field goes in
-// both and in the ffiMirrorFieldOffsets or ffiArrowMirrorFieldOffsets list.
+// both and in the zb_ffi_field_offsets or zb_arrow_field_offsets preamble table.
 var headerFieldOffsets = map[string]map[string]uintptr{
 	"CResult": {
 		"struct_size": 0, "success": 8, "error_message": 16,
@@ -99,9 +99,10 @@ var headerFieldOffsets = map[string]map[string]uintptr{
 	"CArrowBatchArray": {"batches": 0, "lengths": 8, "count": 16},
 }
 
-// TestFfiFieldOffsetsMatchPinned compares the field offsets of each cgo
-// mirror in ffi.go and arrow_ffi.go with the offsets pinned in rust/ffi. The
-// size test misses two swapped fields of the same size; this test catches them.
+// TestFfiFieldOffsetsMatchPinned compares the field offsets of each mirror,
+// as the C compiler lays out each preamble of ffi.go and arrow_ffi.go, with
+// the offsets pinned in rust/ffi. The size test misses two swapped fields of
+// the same size; this test catches them, also in only one preamble.
 func TestFfiFieldOffsetsMatchPinned(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("the expected offsets are for 64-bit targets")
@@ -125,22 +126,66 @@ func TestFfiFieldOffsetsMatchPinned(t *testing.T) {
 					continue
 				}
 				if len(fields) != len(want) {
-					t.Errorf("%s: mirror lists %d fields, rust/ffi pins %d",
+					t.Errorf("%s: preamble lists %d fields, rust/ffi pins %d",
 						structName, len(fields), len(want))
 				}
 				for field, wantOffset := range want {
 					got, ok := fields[field]
 					if !ok {
-						t.Errorf("%s.%s: missing from the mirror offsets", structName, field)
+						t.Errorf("%s.%s: missing from the preamble offsets", structName, field)
 						continue
 					}
 					if got != wantOffset {
-						t.Errorf("%s.%s: cgo mirror offset %d, expected offset (pinned in rust/ffi) %d",
+						t.Errorf("%s.%s: preamble offset %d, expected offset (pinned in rust/ffi) %d",
 							structName, field, got, wantOffset)
 					}
 				}
 			}
 		})
+	}
+}
+
+// TestFfiGoMirrorFieldsAreAllPinned walks every field of the Go type cgo made
+// for each mirror, so a mirror field missing from headerFieldOffsets fails
+// here. cgo's padding fields ("_") are skipped.
+func TestFfiGoMirrorFieldsAreAllPinned(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("the expected offsets are for 64-bit targets")
+	}
+	types := ffiMirrorGoTypes()
+	for name, typ := range ffiArrowMirrorGoTypes() {
+		types[name] = typ
+	}
+	if len(types) != len(headerFieldOffsets) {
+		t.Errorf("Go types cover %d structs, headerFieldOffsets has %d",
+			len(types), len(headerFieldOffsets))
+	}
+	for structName, typ := range types {
+		want, ok := headerFieldOffsets[structName]
+		if !ok {
+			t.Errorf("%s: no expected offsets", structName)
+			continue
+		}
+		seen := 0
+		for i := 0; i < typ.NumField(); i++ {
+			field := typ.Field(i)
+			if field.Name == "_" {
+				continue
+			}
+			seen++
+			wantOffset, ok := want[field.Name]
+			if !ok {
+				t.Errorf("%s.%s: mirror field has no expected offset", structName, field.Name)
+				continue
+			}
+			if field.Offset != wantOffset {
+				t.Errorf("%s.%s: Go mirror offset %d, expected offset (pinned in rust/ffi) %d",
+					structName, field.Name, field.Offset, wantOffset)
+			}
+		}
+		if seen != len(want) {
+			t.Errorf("%s: Go mirror has %d fields, rust/ffi pins %d", structName, seen, len(want))
+		}
 	}
 }
 

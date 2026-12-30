@@ -385,10 +385,67 @@ extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 #define ZEROBUS_STRUCT_STREAM_STAT 14
 #define ZEROBUS_STRUCT_STREAM_STATS 15
 
+// Field offsets of the mirrored structs as this preamble lays them out, for
+// the ABI test. cgo merges a C type that both preambles declare into one Go
+// type, so unsafe.Offsetof cannot see a field order that differs in arrow_ffi.go.
+typedef struct { const char *type_name; const char *field; size_t offset; } zb_ffi_field_offset;
+#define ZB_FFI_OFFSET(t, f) { #t, #f, offsetof(t, f) }
+static const zb_ffi_field_offset zb_ffi_field_offsets[] = {
+    ZB_FFI_OFFSET(CResult, struct_size),
+    ZB_FFI_OFFSET(CResult, success),
+    ZB_FFI_OFFSET(CResult, error_message),
+    ZB_FFI_OFFSET(CResult, is_retryable),
+    ZB_FFI_OFFSET(CResult, error_code),
+    ZB_FFI_OFFSET(CResult, grpc_code),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, struct_size),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, max_inflight_requests),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, recovery),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, recovery_timeout_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, recovery_backoff_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, recovery_retries),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, server_lack_of_ack_timeout_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, flush_timeout_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, record_type),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, stream_paused_max_wait_time_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, has_stream_paused_max_wait_time_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, callback_max_wait_time_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, ack_on_ack),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, ack_on_error),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, ack_user_data),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, max_ingest_payload_bytes),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, has_offset_id_seed),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, offset_id_seed),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, has_create_retries),
+    ZB_FFI_OFFSET(CStreamConfigurationOptions, create_retries),
+    ZB_FFI_OFFSET(CRecord, is_json),
+    ZB_FFI_OFFSET(CRecord, data),
+    ZB_FFI_OFFSET(CRecord, data_len),
+    ZB_FFI_OFFSET(CRecordArray, records),
+    ZB_FFI_OFFSET(CRecordArray, len),
+    ZB_FFI_OFFSET(CHeader, key),
+    ZB_FFI_OFFSET(CHeader, value),
+    ZB_FFI_OFFSET(CHeaders, struct_size),
+    ZB_FFI_OFFSET(CHeaders, headers),
+    ZB_FFI_OFFSET(CHeaders, count),
+    ZB_FFI_OFFSET(CHeaders, error_message),
+    ZB_FFI_OFFSET(CIdpToken, struct_size),
+    ZB_FFI_OFFSET(CIdpToken, token),
+    ZB_FFI_OFFSET(CIdpToken, error_message),
+    ZB_FFI_OFFSET(CIdpToken, is_retryable),
+    ZB_FFI_OFFSET(CIdpToken, reserved0),
+};
+static size_t zb_ffi_field_offsets_count(void) {
+    return sizeof(zb_ffi_field_offsets) / sizeof(zb_ffi_field_offsets[0]);
+}
+static zb_ffi_field_offset zb_ffi_field_offset_at(size_t i) { return zb_ffi_field_offsets[i]; }
+
 */
 import "C"
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"runtime/cgo"
 	"strings"
@@ -476,78 +533,37 @@ func ffiMirrorStructSizes() map[int32]uintptr {
 	}
 }
 
-// ffiMirrorFieldOffsets returns the field offsets of the C structs mirrored
-// in ffi.go's cgo preamble, keyed by struct name and then field name. The ABI
-// test compares them with the expected offsets (pinned in rust/ffi), because a
-// size check alone misses two swapped fields of the same size. A new mirrored
-// field goes here and in headerFieldOffsets (abi_test.go).
+// ffiMirrorFieldOffsets returns the field offsets of the C structs mirrored in
+// ffi.go's cgo preamble, as its C compiler lays them out, keyed by struct
+// name and then field name. The ABI test compares them with the expected
+// offsets (pinned in rust/ffi), because a size check alone misses two swapped
+// fields of the same size. A new mirrored field goes in the preamble's
+// zb_ffi_field_offsets table and in headerFieldOffsets (abi_test.go).
 func ffiMirrorFieldOffsets() map[string]map[string]uintptr {
-	var result C.CResult
-	var opts C.CStreamConfigurationOptions
-	var record C.CRecord
-	var records C.CRecordArray
-	var header C.CHeader
-	var headers C.CHeaders
-	var token C.CIdpToken
-	return map[string]map[string]uintptr{
-		"CResult": {
-			"struct_size":   unsafe.Offsetof(result.struct_size),
-			"success":       unsafe.Offsetof(result.success),
-			"error_message": unsafe.Offsetof(result.error_message),
-			"is_retryable":  unsafe.Offsetof(result.is_retryable),
-			"error_code":    unsafe.Offsetof(result.error_code),
-			"grpc_code":     unsafe.Offsetof(result.grpc_code),
-		},
-		"CStreamConfigurationOptions": {
-			"struct_size":                        unsafe.Offsetof(opts.struct_size),
-			"max_inflight_requests":              unsafe.Offsetof(opts.max_inflight_requests),
-			"recovery":                           unsafe.Offsetof(opts.recovery),
-			"recovery_timeout_ms":                unsafe.Offsetof(opts.recovery_timeout_ms),
-			"recovery_backoff_ms":                unsafe.Offsetof(opts.recovery_backoff_ms),
-			"recovery_retries":                   unsafe.Offsetof(opts.recovery_retries),
-			"server_lack_of_ack_timeout_ms":      unsafe.Offsetof(opts.server_lack_of_ack_timeout_ms),
-			"flush_timeout_ms":                   unsafe.Offsetof(opts.flush_timeout_ms),
-			"record_type":                        unsafe.Offsetof(opts.record_type),
-			"stream_paused_max_wait_time_ms":     unsafe.Offsetof(opts.stream_paused_max_wait_time_ms),
-			"has_stream_paused_max_wait_time_ms": unsafe.Offsetof(opts.has_stream_paused_max_wait_time_ms),
-			"callback_max_wait_time_ms":          unsafe.Offsetof(opts.callback_max_wait_time_ms),
-			"has_callback_max_wait_time_ms":      unsafe.Offsetof(opts.has_callback_max_wait_time_ms),
-			"ack_on_ack":                         unsafe.Offsetof(opts.ack_on_ack),
-			"ack_on_error":                       unsafe.Offsetof(opts.ack_on_error),
-			"ack_user_data":                      unsafe.Offsetof(opts.ack_user_data),
-			"has_max_ingest_payload_bytes":       unsafe.Offsetof(opts.has_max_ingest_payload_bytes),
-			"max_ingest_payload_bytes":           unsafe.Offsetof(opts.max_ingest_payload_bytes),
-			"has_offset_id_seed":                 unsafe.Offsetof(opts.has_offset_id_seed),
-			"offset_id_seed":                     unsafe.Offsetof(opts.offset_id_seed),
-			"has_create_retries":                 unsafe.Offsetof(opts.has_create_retries),
-			"create_retries":                     unsafe.Offsetof(opts.create_retries),
-		},
-		"CRecord": {
-			"is_json":  unsafe.Offsetof(record.is_json),
-			"data":     unsafe.Offsetof(record.data),
-			"data_len": unsafe.Offsetof(record.data_len),
-		},
-		"CRecordArray": {
-			"records": unsafe.Offsetof(records.records),
-			"len":     unsafe.Offsetof(records.len),
-		},
-		"CHeader": {
-			"key":   unsafe.Offsetof(header.key),
-			"value": unsafe.Offsetof(header.value),
-		},
-		"CHeaders": {
-			"struct_size":   unsafe.Offsetof(headers.struct_size),
-			"headers":       unsafe.Offsetof(headers.headers),
-			"count":         unsafe.Offsetof(headers.count),
-			"error_message": unsafe.Offsetof(headers.error_message),
-		},
-		"CIdpToken": {
-			"struct_size":   unsafe.Offsetof(token.struct_size),
-			"token":         unsafe.Offsetof(token.token),
-			"error_message": unsafe.Offsetof(token.error_message),
-			"is_retryable":  unsafe.Offsetof(token.is_retryable),
-			"reserved0":     unsafe.Offsetof(token.reserved0),
-		},
+	out := map[string]map[string]uintptr{}
+	for i := C.size_t(0); i < C.zb_ffi_field_offsets_count(); i++ {
+		entry := C.zb_ffi_field_offset_at(i)
+		typeName := C.GoString(entry.type_name)
+		if out[typeName] == nil {
+			out[typeName] = map[string]uintptr{}
+		}
+		out[typeName][C.GoString(entry.field)] = uintptr(entry.offset)
+	}
+	return out
+}
+
+// ffiMirrorGoTypes returns the Go types cgo made for the structs mirrored in this
+// file's preamble, so the ABI test can check that every field has an expected
+// offset.
+func ffiMirrorGoTypes() map[string]reflect.Type {
+	return map[string]reflect.Type{
+		"CResult":                     reflect.TypeOf(C.CResult{}),
+		"CStreamConfigurationOptions": reflect.TypeOf(C.CStreamConfigurationOptions{}),
+		"CRecord":                     reflect.TypeOf(C.CRecord{}),
+		"CRecordArray":                reflect.TypeOf(C.CRecordArray{}),
+		"CHeader":                     reflect.TypeOf(C.CHeader{}),
+		"CHeaders":                    reflect.TypeOf(C.CHeaders{}),
+		"CIdpToken":                   reflect.TypeOf(C.CIdpToken{}),
 	}
 }
 
