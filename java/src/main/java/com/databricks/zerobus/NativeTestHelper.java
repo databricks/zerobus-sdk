@@ -1,5 +1,7 @@
 package com.databricks.zerobus;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * Native test helpers for JNI integration testing.
  *
@@ -63,6 +65,39 @@ public class NativeTestHelper {
    * @throws ZerobusException always: a {@link NonRetriableException} carrying the panic message
    */
   public static native void nativeTestPanic() throws ZerobusException;
+
+  /**
+   * Starts a native async operation that panics, through the path the SDK's async methods use.
+   *
+   * @param returnsValue {@code true} for an operation that produces a {@code Long}, as {@code
+   *     createStream} does; {@code false} for one that produces {@code Void}
+   * @return the operation's future
+   */
+  public static native CompletableFuture<?> nativeTestSpawnPanic(boolean returnsValue);
+
+  /**
+   * Completes a future through the native path for a failed exception build.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteWithPendingException(boolean pending);
+
+  /**
+   * Completes a future through the native path for a failed {@code Long} boxing.
+   *
+   * @param pending whether an {@code IllegalStateException("test pending exception")} is pending
+   *     first
+   * @return the completed future
+   */
+  public static native CompletableFuture<?> nativeTestCompleteAfterBoxingFailure(boolean pending);
+
+  /**
+   * Runs a native future completion that leaves an {@code IllegalStateException} pending. The
+   * native side clears it, so nothing is thrown here.
+   */
+  public static native void nativeTestLeaveExceptionInCompletionFrame();
 
   /**
    * Blocks on the native runtime, as the blocking stream methods do.

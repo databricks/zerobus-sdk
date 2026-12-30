@@ -22,6 +22,9 @@
   SDK during a supplier or headers-provider call also no longer panics with
   `Cannot drop a runtime in a context where blocking is not allowed`
   ([#1534](https://github.com/databricks/zerobus-sdk/issues/1534)).
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a
+  clear message instead of `PanicException`
+  ([#1241](https://github.com/databricks/zerobus-sdk/issues/1241)).
 
 ### Documentation
 
