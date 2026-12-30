@@ -1227,6 +1227,72 @@ mod arrow_flight_tests {
             Ok(())
         }
 
+        /// A caller with no Arrow dependency of its own builds the schema, the batch and
+        /// the IPC bytes through the SDK's re-exported Arrow crates, and the SDK takes
+        /// them (#914).
+        #[tokio::test]
+        async fn test_ingest_through_reexported_arrow_crates(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use databricks_zerobus_ingest_sdk::arrow_array::{Int64Array, RecordBatch};
+            use databricks_zerobus_ingest_sdk::arrow_ipc::writer::StreamWriter;
+            use databricks_zerobus_ingest_sdk::arrow_schema::{DataType, Field, Schema};
+
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                            ack_up_to_records: 2,
+                        },
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 1,
+                            delay_ms: 0,
+                            ack_up_to_records: 4,
+                        },
+                    ],
+                )
+                .await;
+
+            let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]));
+            let batch = RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![Arc::new(Int64Array::from(vec![1, 2]))],
+            )?;
+            let mut ipc_bytes = Vec::new();
+            {
+                let mut writer = StreamWriter::try_new(&mut ipc_bytes, &schema)?;
+                writer.write(&RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int64Array::from(vec![3, 4]))],
+                )?)?;
+                writer.finish()?;
+            }
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .build_arrow()
+                .await?;
+
+            stream.ingest_batch(batch).await?;
+            stream.ingest_ipc_batch(ipc_bytes.into()).await?;
+            stream.flush().await?;
+            assert_eq!(mock_server.get_batch_count().await, 2);
+
+            Ok(())
+        }
+
         #[tokio::test]
         async fn test_ingest_multiple_batches() -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
