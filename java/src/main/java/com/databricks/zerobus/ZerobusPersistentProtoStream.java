@@ -1,7 +1,6 @@
 package com.databricks.zerobus;
 
 import com.google.protobuf.Message;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -93,19 +92,20 @@ public class ZerobusPersistentProtoStream extends BasePersistentStream {
    * loop, then confirm durability once via {@link #flush()} (or {@link #waitForOffset(long)} on the
    * last offset).
    *
+   * <p>A batch holds at most 10 MiB - 64 KiB of encoded records. The {@code Iterable} is read only
+   * up to and including the first record that takes the batch over that limit. Then nothing is
+   * ingested, and the call throws a {@link NonRetriableException} whose message names the index of
+   * that record.
+   *
    * @param records the Protocol Buffer messages to ingest
    * @param <T> the message type
    * @return the offset ID for the batch, or empty if the iterable is empty
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream is closed, or the batch is over the payload limit
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records)
       throws ZerobusException {
-    List<byte[]> payloads = new ArrayList<>();
-    for (T record : records) {
-      payloads.add(record.toByteArray());
-    }
-    return ingestEncoded(payloads);
+    return ingestEncodedBatch(records, Message::toByteArray);
   }
 
   /**

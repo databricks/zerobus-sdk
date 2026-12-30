@@ -1739,7 +1739,7 @@ Ingests pre-encoded bytes and returns the offset immediately.
 ```java
 <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records) throws ZerobusException
 ```
-Ingests multiple messages and returns the batch offset.
+Ingests multiple messages and returns the batch offset. A batch holds at most 10 MiB - 64 KiB of encoded records. The `Iterable` is read only up to and including the first record that takes the batch over that limit. Then nothing is ingested, and the call throws `NonRetriableException` with a message that names the index of that record.
 
 ```java
 Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException
@@ -1788,12 +1788,12 @@ Ingests a JSON string and returns the offset immediately.
 ```java
 <T> Optional<Long> ingestRecordsOffset(Iterable<T> objects, JsonSerializer<T> serializer) throws ZerobusException
 ```
-Ingests multiple objects as JSON and returns the batch offset.
+Ingests multiple objects as JSON and returns the batch offset. A batch holds at most 10 MiB - 64 KiB of encoded records. The `Iterable` is read only up to and including the first record that takes the batch over that limit. Then nothing is ingested, and the call throws `NonRetriableException` with a message that names the index of that record.
 
 ```java
 Optional<Long> ingestRecordsOffset(Iterable<String> jsonStrings) throws ZerobusException
 ```
-Ingests multiple JSON strings and returns the batch offset.
+Ingests multiple JSON strings and returns the batch offset. A batch holds at most 10 MiB - 64 KiB of encoded records. The `Iterable` is read only up to and including the first record that takes the batch over that limit. Then nothing is ingested, and the call throws `NonRetriableException` with a message that names the index of that record.
 
 **Recovery Methods:**
 
@@ -1838,7 +1838,7 @@ Ingests a bare, pre-encoded Avro datum (no container/single-object/Confluent fra
 Optional<Long> ingestRecordsOffset(Iterable<? extends GenericRecord> records) throws ZerobusException
 Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException
 ```
-Ingests a batch of records (encoded) or bare pre-encoded datums and returns the batch offset.
+Ingests a batch of records (encoded) or bare pre-encoded datums and returns the batch offset. For the `Iterable` overload: a batch holds at most 10 MiB - 64 KiB of encoded records. The `Iterable` is read only up to and including the first record that takes the batch over that limit. Then nothing is ingested, and the call throws `NonRetriableException` with a message that names the index of that record.
 
 **Recovery Methods:**
 

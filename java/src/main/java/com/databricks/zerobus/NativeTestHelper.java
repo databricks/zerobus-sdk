@@ -94,6 +94,14 @@ public class NativeTestHelper {
   public static native CompletableFuture<?> nativeTestCompleteAfterBoxingFailure(boolean pending);
 
   /**
+   * Returns the Rust core's default payload limit, which {@link
+   * BatchPayloads#MAX_INGEST_PAYLOAD_BYTES} must match.
+   *
+   * @return the limit in bytes
+   */
+  public static native long nativeTestMaxIngestPayloadBytes();
+
+  /**
    * Runs a native future completion that leaves an {@code IllegalStateException} pending. The
    * native side clears it, so nothing is thrown here.
    */

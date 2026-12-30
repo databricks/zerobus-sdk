@@ -1,8 +1,6 @@
 package com.databricks.zerobus;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 
 /**
@@ -97,21 +95,23 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * loop, then confirm durability once via {@link #flush()} (or {@link #waitForOffset(long)} on the
    * last offset).
    *
+   * <p>A batch holds at most 10 MiB - 64 KiB of encoded records. The {@code Iterable} is read only
+   * up to and including the first record that takes the batch over that limit. Then nothing is
+   * ingested, and the call throws a {@link NonRetriableException} whose message names the index of
+   * that record.
+   *
    * @param objects the objects to serialize and ingest
    * @param serializer a function that converts each object to a JSON string
    * @param <T> the type of the objects
    * @return the offset ID for the batch, or empty if the iterable is empty
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream is closed, or the batch is over the payload limit
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T> Optional<Long> ingestRecordsOffset(
       Iterable<T> objects, ZerobusJsonStream.JsonSerializer<T> serializer) throws ZerobusException {
     ensureOpen();
-    List<byte[]> payloads = new ArrayList<>();
-    for (T obj : objects) {
-      payloads.add(serializer.serialize(obj).getBytes(StandardCharsets.UTF_8));
-    }
-    return ingestEncoded(payloads);
+    return ingestEncodedBatch(
+        objects, obj -> serializer.serialize(obj).getBytes(StandardCharsets.UTF_8));
   }
 
   /**
@@ -119,16 +119,17 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    *
    * <p>Use this method when you already have JSON strings.
    *
+   * <p>A batch holds at most 10 MiB - 64 KiB of encoded records. The {@code Iterable} is read only
+   * up to and including the first record that takes the batch over that limit. Then nothing is
+   * ingested, and the call throws a {@link NonRetriableException} whose message names the index of
+   * that record.
+   *
    * @param jsonStrings the JSON strings to ingest
    * @return the offset ID for the batch, or empty if the iterable is empty
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream is closed, or the batch is over the payload limit
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public Optional<Long> ingestRecordsOffset(Iterable<String> jsonStrings) throws ZerobusException {
-    List<byte[]> payloads = new ArrayList<>();
-    for (String json : jsonStrings) {
-      payloads.add(json.getBytes(StandardCharsets.UTF_8));
-    }
-    return ingestEncoded(payloads);
+    return ingestEncodedBatch(jsonStrings, json -> json.getBytes(StandardCharsets.UTF_8));
   }
 }

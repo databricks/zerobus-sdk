@@ -2,9 +2,7 @@ package com.databricks.zerobus;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
 import org.apache.avro.AvroRuntimeException;
 import org.apache.avro.AvroTypeException;
@@ -63,15 +61,6 @@ final class AvroEncoder {
       encoder = null; // drop: it may hold this record's partial bytes
       throw new NonRetriableException("Failed to encode Avro record: " + e.getMessage(), e);
     }
-  }
-
-  /** Encodes a batch of records to Avro binary datums. */
-  List<byte[]> encodeBatch(Iterable<? extends GenericRecord> records) throws ZerobusException {
-    List<byte[]> out = new ArrayList<>();
-    for (GenericRecord record : records) {
-      out.add(encode(record));
-    }
-    return out;
   }
 
   /** A data model with the standard logical-type conversions registered. */

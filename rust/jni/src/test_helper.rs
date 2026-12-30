@@ -341,6 +341,22 @@ fn native_test_headers_provider_serialization<'local>(
     test_result(&mut env, result)
 }
 
+/// Returns the core's default payload limit, which `BatchPayloads.MAX_INGEST_PAYLOAD_BYTES`
+/// in Java must match.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestMaxIngestPayloadBytes<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    guard(env, |_env| {
+        jlong::try_from(
+            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES,
+        )
+        .unwrap_or(jlong::MAX)
+    })
+}
+
 /// Panics inside a JNI entry point.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestPanic<'local>(
     env: JNIEnv<'local>,

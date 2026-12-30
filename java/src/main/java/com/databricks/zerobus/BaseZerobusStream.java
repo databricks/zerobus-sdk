@@ -105,6 +105,33 @@ abstract class BaseZerobusStream implements AutoCloseable {
   }
 
   /**
+   * The payload limit of one batch ingest call on this stream, in encoded bytes. It must equal the
+   * Rust core's limit for this stream: the {@code Iterable} overloads stop reading at it, and the
+   * core then rejects the batch at the same record. Java has no option for the limit, so it is the
+   * core's default.
+   */
+  final long maxIngestPayloadBytes() {
+    return BatchPayloads.MAX_INGEST_PAYLOAD_BYTES;
+  }
+
+  /**
+   * Encodes the records of an {@code Iterable} batch overload and ingests them. Reading stops after
+   * the first record that takes the batch over {@link #maxIngestPayloadBytes()}; the core then
+   * rejects the batch. See {@link BatchPayloads}.
+   *
+   * @param records the records to encode
+   * @param encoder encodes one record
+   * @return the batch offset ID, or empty if {@code records} is empty
+   * @throws NonRetriableException if the stream was closed, or the batch is over the payload limit
+   * @throws ZerobusException if an error occurs
+   */
+  final <T> java.util.Optional<Long> ingestEncodedBatch(
+      Iterable<? extends T> records, BatchPayloads.RecordEncoder<? super T> encoder)
+      throws ZerobusException {
+    return ingestEncoded(BatchPayloads.encode(records, encoder, maxIngestPayloadBytes()));
+  }
+
+  /**
    * Waits for a specific offset to be acknowledged by the server.
    *
    * <p>Use this when you need to confirm a specific record before continuing. Because the

@@ -8,6 +8,14 @@
 
 ### Bug Fixes
 
+- The `Iterable` batch overloads of `ingestRecordsOffset` (JSON objects with a serializer, JSON
+  strings and Protocol Buffer messages on ephemeral and persistent streams, and Avro records on
+  ephemeral streams) now stop reading the `Iterable` at the first record that takes the batch over
+  the payload limit (10 MiB - 64 KiB of encoded records). The call throws the same
+  `NonRetriableException` as before, which names the index of that record. A later record that
+  cannot be encoded is no longer read, so its error is not thrown. Before, these overloads encoded
+  the whole `Iterable` first, so an oversized batch was encoded in full, and an endless `Iterable`
+  never returned ([#1658](https://github.com/databricks/zerobus-sdk/issues/1658)).
 - Behavior change (no API change): stream creation now fails with a non-retryable
   exception when `StreamConfigurationOptions` sets `setMaxInflightRecords(0)` or
   `setServerLackOfAckTimeoutMs(0)`, or when `ArrowStreamConfigurationOptions` sets
