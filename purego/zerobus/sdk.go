@@ -39,10 +39,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // unary call. Implement it to plug in custom authentication with
 // CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
 // path (CreateStream, NewUnaryClient) provides one for you.
-// A user-agent value returned by a HeadersProvider is not sent. Keys ending in
-// -bin must carry standard base64 values, padded or not, without surrounding
-// whitespace. The SDK decodes them before sending. Other values must be printable
-// ASCII.
+// A user-agent value returned by a HeadersProvider is not sent. Values for
+// keys ending in -bin (in any case) must use standard base64, padded or
+// unpadded, with no surrounding spaces. The SDK decodes them before sending.
+// Invalid base64 fails without retry. Other values must be printable ASCII.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
@@ -257,6 +257,10 @@ func (s *SDK) Close() error {
 // CreateStream opens an OAuth-authenticated ingestion stream for tableName.
 // By default it returns quickly and first-open runs in the background.
 // Use WithWaitForReady to block until first-open succeeds or fails.
+//
+// It returns a non-retryable *Error before it connects if tableName is not
+// catalog.schema.table (unquoted, three non-empty parts; no part can contain a
+// dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStream(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,
@@ -278,6 +282,10 @@ func (s *SDK) CreateStream(
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider. See
 // HeadersProvider for the required encoding of -bin metadata values.
+//
+// It returns a non-retryable *Error before it connects if provider is nil,
+// tableName is not catalog.schema.table (unquoted, three non-empty parts; no
+// part can contain a dot) or the WithProto descriptor does not parse.
 func (s *SDK) CreateStreamWithProvider(
 	ctx context.Context,
 	tableName string,

@@ -24,6 +24,19 @@
   recovery failed after all retries. An attempt that times out while still fetching
   headers, or on a connection that is still being dialed or only came up during the
   attempt, keeps the connection, so the retry reuses it or continues the dial.
+- A late auth rejection of an OAuth stream no longer drops a newer token that another
+  stream or unary client of the same SDK already fetched. The rejected attempt now
+  invalidates only the token it sent, so the next attempt reuses the newer token instead
+  of fetching another one ([#1332](https://github.com/databricks/zerobus-sdk/issues/1332)).
+- Stream creation rejects a table name that is not `catalog.schema.table` with a
+  non-retryable error before it connects, with any headers provider. Before, an OAuth
+  stream failed only when it minted a token, and the error was retryable, so stream
+  creation retried until its retries ran out
+  ([#1331](https://github.com/databricks/zerobus-sdk/issues/1331)).
+- Stream creation with `WithProto` rejects descriptor bytes that do not parse as a
+  `DescriptorProto` with a non-retryable error before it connects. Before, the SDK sent
+  them to the server, and the error came from the server or from the first JSON ingest
+  ([#1281](https://github.com/databricks/zerobus-sdk/issues/1281)).
 
 ### Documentation
 
