@@ -544,14 +544,9 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 					prefix,
 				)
 			default:
-				worstWireLength, sizeErr := addInt64Saturating(prefix, ipcSizePrefixBytes)
-				if sizeErr != nil {
-					return ipcExpansion{}, fmt.Errorf("arrow protocol: compressed IPC buffer size overflows: %w", sizeErr)
-				}
-				err = addDeclaredBufferBytes(&replayGrowthBytes, max(worstWireLength-length, 0))
-				if err == nil {
-					err = addDeclaredBufferBytes(&compressedCharge, prefix)
-				}
+				worstWireLength := saturatingSum(prefix, ipcSizePrefixBytes)
+				replayGrowthBytes = saturatingSum(replayGrowthBytes, max(worstWireLength-length, 0))
+				err = addDeclaredBufferBytes(&compressedCharge, prefix)
 			}
 		} else {
 			err = addDeclaredBufferBytes(&uncompressedDeclared, length)
