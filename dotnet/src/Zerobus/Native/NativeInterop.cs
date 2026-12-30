@@ -1210,10 +1210,10 @@ internal static class NativeInterop
         // Pin all record buffers and collect pointers.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -1277,10 +1277,10 @@ internal static class NativeInterop
         });
         var callbackHandle = default(GCHandle);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -1290,7 +1290,7 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                // Checked again here: a call deferred behind a pending close runs later.
+                // Read each slot once: another thread can null it after the call-time check.
                 var record = records[i] ?? throw NullBatchRecord(i);
                 handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
@@ -1368,7 +1368,7 @@ internal static class NativeInterop
         // Encode each string as null-terminated UTF-8 and pin.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
@@ -1433,7 +1433,7 @@ internal static class NativeInterop
         });
         var callbackHandle = default(GCHandle);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
@@ -1443,7 +1443,7 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                // Checked again here: a call deferred behind a pending close runs later.
+                // Read each slot once: another thread can null it after the call-time check.
                 var record = records[i] ?? throw NullBatchRecord(i);
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
@@ -1707,8 +1707,7 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                // Checked again here: a call deferred behind a pending close runs later.
-                // Read the slot once: a second read could see a replacement array.
+                // Read each slot once: another thread can null it or swap the array after the call-time check.
                 var record = records[i] ?? throw NullBatchRecord(i);
                 handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();

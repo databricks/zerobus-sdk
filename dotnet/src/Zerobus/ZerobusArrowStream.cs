@@ -39,7 +39,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     internal ZerobusArrowStream(IntPtr ptr, StreamStatRecorder? stats = null)
     {
-        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, FreeNative, closeAlreadyClosed: true);
+        _lifetime = new StreamLifetime(this, ptr, NativeArrowInterop.IsClosed, NativeArrowInterop.Close, NativeArrowInterop.CloseAsync, FreeNative, throwDisposeFailure: true);
         _stats = stats;
     }
 
@@ -284,9 +284,9 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
     /// If the stream already failed in the background, close reports that failure.
     /// This method does not free native resources. Call <see cref="Dispose()"/>
     /// after you have finished any recovery operations. Later close calls join the same operation.
-    /// Once a caller receives a close failure, later close calls succeed, unless that close failed
-    /// before the native close ran and the stream is still open: then a later close tries again.
-    /// Callers already waiting for that close still receive its failure. Other calls on the stream
+    /// Once a caller receives a close failure, a later close retries the idempotent native close,
+    /// even if the stream already reports closed. Callers already waiting for the failed close
+    /// still receive its failure. Other calls on the stream
     /// wait for a pending close; <c>CloseAsync</c> also blocks the caller thread until running sync
     /// calls return. If the stream is disposed during that wait, an async call's task reports
     /// <see cref="ObjectDisposedException"/>.
@@ -415,7 +415,7 @@ public sealed class ZerobusArrowStream : IDisposable, IAsyncDisposable
 
     /// <inheritdoc cref="Dispose()" path="/summary"/>
     /// <remarks>Waits asynchronously for canceled async native operations. Otherwise as <see cref="Dispose()"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
+    /// <exception cref="ZerobusException">The returned value task reports a close failure, unless an earlier close already threw the same error.</exception>
     public ValueTask DisposeAsync() => _lifetime.DisposeAsync();
 
     /// <summary>Frees leaked memory without close, which can block and invoke callbacks on native threads.</summary>
