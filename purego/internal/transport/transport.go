@@ -78,6 +78,12 @@ func WithTLSConfig(tc *tls.Config) DialOption {
 	return func(cfg *dialConfig) { cfg.creds = credentials.NewTLS(tc) }
 }
 
+// WithTransportCredentials secures the connection with creds. Use it when the
+// TLS settings must be built for each new connection.
+func WithTransportCredentials(creds credentials.TransportCredentials) DialOption {
+	return func(cfg *dialConfig) { cfg.creds = creds }
+}
+
 // WithGRPCDialOptions passes additional options straight through to gRPC. It is
 // intended for advanced tuning (keepalives, interceptors) and for injecting an
 // in-memory listener in tests.

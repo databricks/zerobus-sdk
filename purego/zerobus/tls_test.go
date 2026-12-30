@@ -1,0 +1,836 @@
+package zerobus_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
+	"github.com/databricks/zerobus-sdk/purego/zerobus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+)
+
+type testCA struct {
+	cert    *x509.Certificate
+	key     *ecdsa.PrivateKey
+	certPEM []byte
+}
+
+type testCredential struct {
+	cert    tls.Certificate
+	certPEM []byte
+	keyPEM  []byte
+}
+
+func newTestCA(t *testing.T, name string) testCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          serial.Add(serial, big.NewInt(1)),
+		Subject:               pkix.Name{CommonName: name},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testCA{cert: cert, key: key, certPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+}
+
+// issue returns a leaf for localhost and 127.0.0.1 when server is true, or a
+// client leaf otherwise.
+func (ca testCA) issue(t *testing.T, commonName string, server bool) testCredential {
+	t.Helper()
+	if !server {
+		return ca.issueWithNames(t, commonName, x509.ExtKeyUsageClientAuth, nil, nil)
+	}
+	return ca.issueWithNames(t, commonName, x509.ExtKeyUsageServerAuth,
+		[]string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+}
+
+func (ca testCA) issueWithNames(t *testing.T, commonName string, usage x509.ExtKeyUsage, dnsNames []string, ips []net.IP) testCredential {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: serial.Add(serial, big.NewInt(1)),
+		Subject:      pkix.Name{CommonName: commonName},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{usage},
+		DNSNames:     dnsNames,
+		IPAddresses:  ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testCredential{cert: cert, certPEM: certPEM, keyPEM: keyPEM}
+}
+
+func rootsFor(t *testing.T, cas ...testCA) *x509.CertPool {
+	t.Helper()
+	roots := x509.NewCertPool()
+	for _, ca := range cas {
+		if !roots.AppendCertsFromPEM(ca.certPEM) {
+			t.Fatal("could not add test CA")
+		}
+	}
+	return roots
+}
+
+func startMTLSGRPC(t *testing.T, initial testCredential, clientRoots *x509.CertPool) (string, func(testCredential), <-chan string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentCert := &atomic.Pointer[tls.Certificate]{}
+	currentCert.Store(&initial.cert)
+	peerNames := make(chan string, 10)
+	serverTLS := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  clientRoots,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return currentCert.Load(), nil
+		},
+	}
+	server := grpc.NewServer(
+		grpc.Creds(credentials.NewTLS(serverTLS)),
+		grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			if p, ok := peer.FromContext(stream.Context()); ok {
+				if info, ok := p.AuthInfo.(credentials.TLSInfo); ok && len(info.State.PeerCertificates) != 0 {
+					select {
+					case peerNames <- info.State.PeerCertificates[0].Subject.CommonName:
+					default:
+					}
+				}
+			}
+			return handler(srv, stream)
+		}),
+	)
+	zerobuspb.RegisterZerobusServer(server, &echoServer{streamID: "tls-test"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(listener); err != nil && err != grpc.ErrServerStopped {
+			t.Errorf("gRPC server: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = listener.Close()
+		<-done
+	})
+	return listener.Addr().String(), func(cert testCredential) { currentCert.Store(&cert.cert) }, peerNames
+}
+
+func writeTLSFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openTLSStream(t *testing.T, sdk *zerobus.SDK, provider zerobus.HeadersProvider, options ...zerobus.StreamOption) *zerobus.Stream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
+		append([]zerobus.StreamOption{zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0)}, options...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Close() })
+	return stream
+}
+
+func TestTLSHelpersAcceptPEMAndFiles(t *testing.T) {
+	for _, caFromFile := range []bool{false, true} {
+		for _, identityFromFile := range []bool{false, true} {
+			name := fmt.Sprintf("ca_file_%t_identity_file_%t", caFromFile, identityFromFile)
+			t.Run(name, func(t *testing.T) {
+				ca := newTestCA(t, "test-ca")
+				serverCert := ca.issue(t, "server", true)
+				clientCert := ca.issue(t, "client", false)
+				addr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+				opts := make([]zerobus.Option, 0, 2)
+				if caFromFile {
+					caPath := filepath.Join(t.TempDir(), "ca.pem")
+					writeTLSFile(t, caPath, ca.certPEM)
+					opts = append(opts, zerobus.WithCACertificateFile(caPath))
+				} else {
+					opts = append(opts, zerobus.WithCACertificatePEM(ca.certPEM))
+				}
+				if identityFromFile {
+					certPath := filepath.Join(t.TempDir(), "client.pem")
+					keyPath := filepath.Join(t.TempDir(), "client-key.pem")
+					writeTLSFile(t, certPath, clientCert.certPEM)
+					writeTLSFile(t, keyPath, clientCert.keyPEM)
+					opts = append(opts, zerobus.WithClientIdentityFiles(certPath, keyPath))
+				} else {
+					opts = append(opts, zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+				}
+				sdk, err := zerobus.New("https://"+addr, "https://workspace.example", opts...)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				defer sdk.Close()
+				_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+			})
+		}
+	}
+}
+
+func TestTLSConfigAndHelperOptionOrder(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "client", false)
+	addr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+
+	t.Run("WithTLSConfig last clears earlier helpers", func(t *testing.T) {
+		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+			zerobus.WithCACertificatePEM(ca.certPEM),
+			zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM),
+			zerobus.WithTLSConfig(&tls.Config{RootCAs: rootsFor(t, ca)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sdk.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
+			zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+		// The server requires a client certificate. Only the helper had one, so
+		// the handshake fails with Unavailable.
+		if err == nil || !strings.Contains(err.Error(), "code = Unavailable") {
+			t.Fatalf("TLS config after helper options: error = %v, want a handshake failure without the helper client certificate", err)
+		}
+
+		// Control: the same client certificate in WithTLSConfig connects, so the
+		// failure above comes from the dropped helper certificate.
+		control, err := zerobus.New("https://"+addr, "https://workspace.example",
+			zerobus.WithTLSConfig(&tls.Config{RootCAs: rootsFor(t, ca), Certificates: []tls.Certificate{clientCert.cert}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer control.Close()
+		_ = openTLSStream(t, control, provider)
+	})
+
+	t.Run("helper after WithTLSConfig replaces it", func(t *testing.T) {
+		// A wrong ServerName fails the handshake if WithTLSConfig's settings
+		// survive the helper.
+		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+			zerobus.WithTLSConfig(&tls.Config{ServerName: "wrong.example"}),
+			zerobus.WithCACertificatePEM(ca.certPEM),
+			zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sdk.Close()
+		_ = openTLSStream(t, sdk, provider)
+	})
+}
+
+// A file that is valid at New and fails later fails each new TLS connection
+// until it is fixed. A later connection uses the fixed file.
+func TestTLSFilesFailAfterNewUntilFixed(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "client", false)
+	addr, _, peerNames := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	writeTLSFile(t, caPath, ca.certPEM)
+	writeTLSFile(t, certPath, clientCert.certPEM)
+	writeTLSFile(t, keyPath, clientCert.keyPEM)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		zerobus.WithCACertificateFile(caPath), zerobus.WithClientIdentityFiles(certPath, keyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+	first := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "client" {
+		t.Fatalf("client certificate = %q, want client", got)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTLSFile(t, caPath, []byte("not a certificate"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err == nil {
+		t.Fatal("stream opened with a corrupt CA file")
+	}
+	if !zerobus.Retryable(err) {
+		t.Fatalf("corrupt CA file error is not retryable: %v", err)
+	}
+
+	writeTLSFile(t, caPath, ca.certPEM)
+	second := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "client" {
+		t.Fatalf("client certificate after restore = %q, want client", got)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Files often hold text around the PEM blocks, such as a curl cacert.pem
+// header, or a certificate and its key in one file. Both are accepted.
+func TestTLSHelpersAcceptPEMBundleAndCombinedFile(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	other := newTestCA(t, "other-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "client", false)
+	addr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	dir := t.TempDir()
+	bundle := "# Issuer: test\n" + string(other.certPEM) + "\nBag Attributes\n" + string(ca.certPEM) + "# trailing text\n"
+	caPath := filepath.Join(dir, "bundle.pem")
+	writeTLSFile(t, caPath, []byte(bundle))
+	combined := append(append([]byte(nil), clientCert.certPEM...), clientCert.keyPEM...)
+	combinedPath := filepath.Join(dir, "combined.pem")
+	writeTLSFile(t, combinedPath, combined)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		zerobus.WithCACertificateFile(caPath),
+		zerobus.WithClientIdentityFiles(combinedPath, combinedPath))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer sdk.Close()
+	_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+}
+
+// New copies PEM bytes when the option is built, so later changes by the
+// caller do not reach the SDK.
+func TestPEMOptionCopiesBytesWhenBuilt(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	data := append([]byte(nil), ca.certPEM...)
+	opt := zerobus.WithCACertificatePEM(data)
+	for i := range data {
+		data[i] = 'x'
+	}
+	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example", opt)
+	if err != nil {
+		t.Fatalf("New after the caller changed its PEM bytes: %v", err)
+	}
+	_ = sdk.Close()
+}
+
+func TestTLSHelpersRejectMissingClientCertificate(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	addr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example", zerobus.WithCACertificatePEM(ca.certPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err == nil {
+		t.Fatal("CreateStreamWithProvider succeeded without the required client certificate")
+	}
+}
+
+// receiveWithin waits for a test signal and fails the test instead of hanging.
+func receiveWithin[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for a test signal")
+		var zero T
+		return zero
+	}
+}
+
+// An IP endpoint has no SNI. The server name check must still run against the
+// dialed IP, so a certificate that does not cover it is rejected.
+func TestTLSHelpersRejectServerCertificateForIPEndpoint(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	otherCA := newTestCA(t, "other-ca")
+	clientCert := ca.issue(t, "client", false)
+	for _, tc := range []struct {
+		name      string
+		server    testCredential
+		wantCause string
+	}{
+		{name: "certificate for another name", server: ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, nil, []net.IP{net.ParseIP("127.0.0.2")}), wantCause: "certificate is valid for 127.0.0.2, not 127.0.0.1"},
+		{name: "certificate from untrusted CA", server: otherCA.issue(t, "server", true), wantCause: "certificate signed by unknown authority"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _, _ := startMTLSGRPC(t, tc.server, rootsFor(t, ca))
+			sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+				zerobus.WithCACertificatePEM(ca.certPEM),
+				zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sdk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
+				zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+				zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+			if err == nil {
+				t.Fatal("stream opened to an IP endpoint with a server certificate that does not match it")
+			}
+			if !strings.Contains(err.Error(), tc.wantCause) {
+				t.Fatalf("IP endpoint error = %v, want cause %q", err, tc.wantCause)
+			}
+		})
+	}
+}
+
+// The OAuth token request goes to an IP workspace URL. Its server certificate
+// must match the IP too.
+func TestTLSHelpersRejectServerCertificateForIPWorkspaceURL(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	grpcServer := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "oauth-client", false)
+	grpcAddr, _, _ := startMTLSGRPC(t, grpcServer, rootsFor(t, ca))
+	var tokenHits atomic.Int32
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tokenHits.Add(1)
+		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, []string{"other.example"}, nil).cert},
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
+		zerobus.WithCACertificatePEM(ca.certPEM),
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if got := tokenHits.Load(); got != 0 {
+		t.Fatalf("OAuth token handler hits = %d, want 0", got)
+	}
+	if err == nil {
+		_ = stream.Close()
+		t.Fatal("OAuth token request to an IP workspace URL accepted a certificate for another name")
+	}
+}
+
+func TestTLSFilesAreReloadedForNextConnection(t *testing.T) {
+	caOne := newTestCA(t, "first-ca")
+	caTwo := newTestCA(t, "second-ca")
+	serverOne := caOne.issue(t, "first-server", true)
+	serverTwo := caTwo.issue(t, "second-server", true)
+	clientOne := caOne.issue(t, "first-client", false)
+	clientTwo := caTwo.issue(t, "second-client", false)
+	addr, rotateServer, peerNames := startMTLSGRPC(t, serverOne, rootsFor(t, caOne, caTwo))
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	writeTLSFile(t, caPath, caOne.certPEM)
+	writeTLSFile(t, certPath, clientOne.certPEM)
+	writeTLSFile(t, keyPath, clientOne.keyPEM)
+	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
+		zerobus.WithCACertificateFile(caPath), zerobus.WithClientIdentityFiles(certPath, keyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+	first := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "first-client" {
+		t.Fatalf("first client certificate = %q, want first-client", got)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTLSFile(t, caPath, caTwo.certPEM)
+	writeTLSFile(t, certPath, clientTwo.certPEM)
+	writeTLSFile(t, keyPath, clientTwo.keyPEM)
+	rotateServer(serverTwo)
+	second := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "second-client" {
+		t.Fatalf("second client certificate = %q, want second-client", got)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTLSHelpersConfigureOAuthTokenHTTPClient(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		useFiles bool
+	}{
+		{name: "PEM"},
+		{name: "files", useFiles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca := newTestCA(t, "test-ca")
+			serverCert := ca.issue(t, "server", true)
+			clientCert := ca.issue(t, "oauth-client", false)
+			grpcAddr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+			seenClient := make(chan string, 1)
+			httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+					t.Error("OAuth token request did not present a client certificate")
+				} else {
+					seenClient <- r.TLS.PeerCertificates[0].Subject.CommonName
+				}
+				_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+			}))
+			httpServer.TLS = &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				Certificates: []tls.Certificate{serverCert.cert},
+				ClientAuth:   tls.RequireAndVerifyClientCert,
+				ClientCAs:    rootsFor(t, ca),
+			}
+			httpServer.StartTLS()
+			defer httpServer.Close()
+
+			var caOption, identityOption zerobus.Option
+			if tc.useFiles {
+				dir := t.TempDir()
+				caPath := filepath.Join(dir, "ca.pem")
+				certPath := filepath.Join(dir, "client.pem")
+				keyPath := filepath.Join(dir, "client-key.pem")
+				writeTLSFile(t, caPath, ca.certPEM)
+				writeTLSFile(t, certPath, clientCert.certPEM)
+				writeTLSFile(t, keyPath, clientCert.keyPEM)
+				caOption = zerobus.WithCACertificateFile(caPath)
+				identityOption = zerobus.WithClientIdentityFiles(certPath, keyPath)
+			} else {
+				caOption = zerobus.WithCACertificatePEM(ca.certPEM)
+				identityOption = zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM)
+			}
+			sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL, caOption, identityOption)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sdk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+				zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+			if err != nil {
+				t.Fatalf("CreateStream: %v", err)
+			}
+			defer stream.Close()
+			if got := receiveWithin(t, seenClient); got != "oauth-client" {
+				t.Fatalf("OAuth HTTP client certificate = %q, want oauth-client", got)
+			}
+		})
+	}
+}
+
+func TestTLSClientIdentityFileIsLoadedBeforeHTTPHandshake(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "workspace", true)
+	clientCert := ca.issue(t, "client", false)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oidc/v1/token":
+			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+		case "/api/2.1/unity-catalog/tables/catalog.schema.table":
+			_, _ = w.Write([]byte(`{"name":"table","catalog_name":"catalog","schema_name":"schema","columns":[{"name":"id","type_name":"LONG","position":0}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	httpServer.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{serverCert.cert}}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	writeTLSFile(t, caPath, ca.certPEM)
+	writeTLSFile(t, certPath, clientCert.certPEM)
+	writeTLSFile(t, keyPath, clientCert.keyPEM)
+	sdk, err := zerobus.New("https://localhost:443", httpServer.URL,
+		zerobus.WithCACertificateFile(caPath),
+		zerobus.WithClientIdentityFiles(certPath, keyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+
+	writeTLSFile(t, certPath, []byte("not a certificate"))
+	_, err = sdk.FetchProtoDescriptorFromUC(context.Background(), "catalog.schema.table", "client-id", "client-secret")
+	if err == nil || !strings.Contains(err.Error(), "WithClientIdentityFiles: invalid PEM certificate") {
+		t.Fatalf("FetchProtoDescriptorFromUC error = %v, want invalid client identity file", err)
+	}
+}
+
+func TestWithHTTPClientKeepsItsTLSSettings(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	helperClientCert := ca.issue(t, "grpc-helper-client", false)
+	httpClientCert := ca.issue(t, "http-client", false)
+	grpcAddr, _, peerNames := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	seenClient := make(chan string, 1)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+			t.Error("OAuth token request did not present a client certificate")
+		} else {
+			seenClient <- r.TLS.PeerCertificates[0].Subject.CommonName
+		}
+		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert.cert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    rootsFor(t, ca),
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+	customClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		RootCAs:      rootsFor(t, ca),
+		Certificates: []tls.Certificate{httpClientCert.cert},
+	}}}
+
+	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
+		zerobus.WithCACertificatePEM(ca.certPEM),
+		zerobus.WithClientIdentityPEM(helperClientCert.certPEM, helperClientCert.keyPEM),
+		zerobus.WithHTTPClient(customClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	defer stream.Close()
+	if got := receiveWithin(t, seenClient); got != "http-client" {
+		t.Fatalf("HTTP client certificate = %q, want http-client", got)
+	}
+	if got := receiveWithin(t, peerNames); got != "grpc-helper-client" {
+		t.Fatalf("gRPC client certificate = %q, want grpc-helper-client", got)
+	}
+}
+
+// wrappedRoundTripper stands in for an application that wraps
+// http.DefaultTransport, for example with tracing.
+type wrappedRoundTripper struct{ next http.RoundTripper }
+
+func (w wrappedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return w.next.RoundTrip(req)
+}
+
+func TestNewWithWrappedDefaultTransport(t *testing.T) {
+	original := http.DefaultTransport
+	http.DefaultTransport = wrappedRoundTripper{next: original}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	ca := newTestCA(t, "test-ca")
+	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example",
+		zerobus.WithCACertificatePEM(ca.certPEM))
+	if err != nil {
+		t.Fatalf("New with a wrapped http.DefaultTransport: %v", err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Close must release idle connections of the HTTP client the SDK built, so
+// the server sees them close without waiting for the idle timeout.
+func TestCloseReleasesSDKHTTPConnections(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "server", true)
+	clientCert := ca.issue(t, "oauth-client", false)
+	grpcAddr, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	closed := make(chan struct{}, 4)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+	}))
+	httpServer.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert.cert},
+	}
+	httpServer.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://"+grpcAddr, httpServer.URL,
+		zerobus.WithCACertificatePEM(ca.certPEM),
+		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err != nil {
+		t.Fatalf("CreateStream: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiveWithin(t, closed)
+}
+
+func TestCloseCancelsInFlightUnityCatalogRequest(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	serverCert := ca.issue(t, "workspace", true)
+	schemaStarted := make(chan struct{}, 1)
+	schemaCanceled := make(chan struct{}, 1)
+	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oidc/v1/token":
+			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+		case "/api/2.1/unity-catalog/tables/catalog.schema.table":
+			schemaStarted <- struct{}{}
+			<-r.Context().Done()
+			schemaCanceled <- struct{}{}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	httpServer.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{serverCert.cert}}
+	httpServer.StartTLS()
+	defer httpServer.Close()
+
+	sdk, err := zerobus.New("https://localhost:443", httpServer.URL, zerobus.WithCACertificatePEM(ca.certPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetchDone := make(chan error, 1)
+	go func() {
+		_, err := sdk.FetchProtoDescriptorFromUC(context.Background(), "catalog.schema.table", "client-id", "client-secret")
+		fetchDone <- err
+	}()
+	receiveWithin(t, schemaStarted)
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receiveWithin(t, schemaCanceled)
+	if err := receiveWithin(t, fetchDone); err == nil {
+		t.Fatal("FetchProtoDescriptorFromUC succeeded after SDK.Close")
+	}
+}
+
+func TestNewRejectsInvalidTLSOptions(t *testing.T) {
+	ca := newTestCA(t, "test-ca")
+	first := ca.issue(t, "first", false)
+	second := ca.issue(t, "second", false)
+	missingPath := filepath.Join(t.TempDir(), "missing.pem")
+	largePath := filepath.Join(t.TempDir(), "large.pem")
+	writeTLSFile(t, largePath, make([]byte, (1<<20)+1))
+	directoryPath := t.TempDir()
+	cases := []struct {
+		name string
+		opt  zerobus.Option
+		want string
+	}{
+		{name: "bad CA PEM", opt: zerobus.WithCACertificatePEM([]byte("not PEM")), want: "WithCACertificatePEM: invalid PEM certificate"},
+		{name: "missing CA file", opt: zerobus.WithCACertificateFile(missingPath), want: "WithCACertificateFile: cannot read file " + fmt.Sprintf("%q", missingPath)},
+		{name: "oversized CA file", opt: zerobus.WithCACertificateFile(largePath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", largePath) + " is larger than 1 MiB"},
+		{name: "CA path is a directory", opt: zerobus.WithCACertificateFile(directoryPath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", directoryPath) + " is not a regular file"},
+		{name: "mismatched client key", opt: zerobus.WithClientIdentityPEM(first.certPEM, second.keyPEM), want: "WithClientIdentityPEM: invalid client certificate or key: tls: private key does not match public key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sdk, err := zerobus.New("https://localhost:443", "https://workspace.example", tc.opt)
+			if sdk != nil {
+				_ = sdk.Close()
+			}
+			if err == nil {
+				t.Fatal("New succeeded, want TLS configuration error")
+			}
+			if zerobus.Retryable(err) {
+				t.Fatalf("TLS configuration error is retryable: %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("New error = %q, want substring %q", err, tc.want)
+			}
+		})
+	}
+}

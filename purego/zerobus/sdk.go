@@ -42,7 +42,7 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // A user-agent value returned by a HeadersProvider is not sent. Values for
 // keys ending in -bin (in any case) must use standard base64, padded or
 // unpadded, with no surrounding spaces. The SDK decodes them before sending.
-// Invalid base64 fails without retry.
+// Invalid base64 fails without retry. Other values must be printable ASCII.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
@@ -61,7 +61,9 @@ type HeadersProvider = transport.HeadersProvider
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
 // headers on every call. It is intended for tests or externally managed
 // credentials; pair it with CreateStreamWithProvider or
-// NewUnaryClientWithProvider.
+// NewUnaryClientWithProvider. A key ending in -bin must have a standard base64
+// value, padded or not, without surrounding whitespace. The SDK decodes it before
+// sending.
 func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
@@ -80,8 +82,11 @@ type SDK struct {
 	// used by streams. Guarded by mu.
 	unaryConn *transport.Conn
 	// Shared OAuth token cache across streams and unary clients.
-	tokenCache                *auth.SharedTokenCache
-	httpClient                *http.Client
+	tokenCache *auth.SharedTokenCache
+	httpClient *http.Client
+	// ownsHTTPClient is true when the SDK built httpClient, so Close may release
+	// its idle connections. A client from WithHTTPClient is never touched.
+	ownsHTTPClient            bool
 	dynamicSchemaFetchTimeout time.Duration
 
 	// mu guards the open-stream set, unaryConn and the closed flag.
@@ -111,6 +116,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		connectionPerStream:       cfg.connectionPerStream,
 		tokenCache:                auth.NewSharedTokenCache(),
 		httpClient:                cfg.httpClient,
+		ownsHTTPClient:            cfg.ownsHTTPClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
 		streams:                   make(map[*Stream]struct{}),
 		closeCtx:                  closeCtx,
@@ -127,7 +133,8 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // CreateStream and FetchProtoDescriptorFromUC still need it. See the
 // [connection URL table] for cloud-specific formats.
 //
-// TLS uses host root CAs unless overridden by WithTLSConfig.
+// TLS uses the host's root CAs unless WithTLSConfig or a CA or client identity
+// helper changes them. The helpers also configure SDK-managed HTTP requests.
 // Network dialing is lazy and happens on the first stream open or unary call.
 // By default each stream has a dedicated connection;
 // WithConnectionPerStream(false) shares one.
@@ -138,6 +145,19 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
+		}
+	}
+
+	var managed *managedTLS
+	if cfg.tlsConfig == nil && (len(cfg.tlsSources.ca) != 0 || cfg.tlsSources.identity != nil) {
+		m, err := newManagedTLS(cfg.tlsSources)
+		if err != nil {
+			return nil, &Error{Op: "New", cause: err, retryable: false}
+		}
+		managed = &m
+		if cfg.httpClient == nil {
+			cfg.httpClient = newHTTPClient(m)
+			cfg.ownsHTTPClient = true
 		}
 	}
 
@@ -156,6 +176,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	}
 	if cfg.tlsConfig != nil {
 		dialOpts = append(dialOpts, transport.WithTLSConfig(cfg.tlsConfig))
+	}
+	if managed != nil {
+		dialOpts = append(dialOpts, transport.WithTransportCredentials(newGRPCTLSCredentials(*managed)))
 	}
 	if cfg.insecureForTesting {
 		// Testing only. Appended after the TLS credentials, so this option wins.
@@ -221,6 +244,9 @@ func (s *SDK) Close() error {
 		}()
 	}
 	wg.Wait()
+	if s.ownsHTTPClient {
+		s.httpClient.CloseIdleConnections()
+	}
 	// Close the shared connection after stream teardown.
 	if conn != nil {
 		errs[len(open)] = conn.Close()
@@ -254,7 +280,8 @@ func (s *SDK) CreateStream(
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
 }
 
-// CreateStreamWithProvider opens a stream with a custom HeadersProvider.
+// CreateStreamWithProvider opens a stream with a custom HeadersProvider. See
+// HeadersProvider for the required encoding of -bin metadata values.
 //
 // It returns a non-retryable *Error before it connects if provider is nil,
 // tableName is not catalog.schema.table (unquoted, three non-empty parts; no
@@ -290,8 +317,14 @@ func (s *SDK) FetchProtoDescriptorFromUC(
 			retryable: false,
 		}
 	}
+	fetchCtx, cancel := context.WithCancel(ctx)
+	stopOnClose := context.AfterFunc(s.closeCtx, cancel)
+	defer func() {
+		stopOnClose()
+		cancel()
+	}()
 	descBytes, err := s.fetchProtoDescriptor(
-		ctx, tableName, clientID, clientSecret,
+		fetchCtx, tableName, clientID, clientSecret,
 	)
 	if err != nil {
 		return nil, &Error{

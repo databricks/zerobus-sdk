@@ -73,6 +73,52 @@ connection that was up at that moment makes the stream dial a new one.
 Unacknowledged records are resent in order either way, so ordering within the
 stream is unchanged.
 
+## TLS
+
+The SDK trusts the system root certificates by default. Add a CA certificate
+for a private server with `WithCACertificatePEM` or `WithCACertificateFile`.
+These options keep system roots and add the supplied CA. For mutual TLS, also
+set the client certificate and key with `WithClientIdentityPEM` or
+`WithClientIdentityFiles`:
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithCACertificateFile("/etc/zerobus/ca.pem"),
+    zerobus.WithClientIdentityFiles(
+        "/etc/zerobus/client.crt",
+        "/etc/zerobus/client.key",
+    ),
+)
+```
+
+`New` checks all TLS helper options and reads file options once. A bad
+certificate, a missing or unreadable file, or a certificate/key mismatch
+returns a non-retryable error from `New`. A file may hold several certificates
+and other PEM blocks, such as a curl `cacert.pem` bundle or a certificate and
+key in one file.
+
+After `New`, the SDK reads file options again for each new TLS connection. Later
+connections use the latest contents, for gRPC and for SDK-managed HTTP. A
+missing or bad file then fails each new connection until it is fixed. For gRPC,
+stream creation and recovery retry that failure, because grpc-go reports it as
+`Unavailable`. An OAuth or Unity Catalog request fails with a non-retryable
+error. Use absolute paths: a relative path is resolved again for each
+connection. An existing connection keeps the TLS session that it already
+opened. Replace a client certificate and key as one pair, such as by switching
+a symlink after writing both files.
+
+The CA and client-certificate helpers apply to both gRPC and the HTTP client
+that the SDK creates for OAuth and Unity Catalog schema requests. A client passed
+to `WithHTTPClient` keeps its own TLS settings; the SDK does not modify it.
+`WithTLSConfig` remains a gRPC-only override. If you use it with TLS helpers,
+the last call between `WithTLSConfig` and a helper wins. A later
+`WithTLSConfig` clears earlier helpers. A helper after `WithTLSConfig` discards
+that config. Each CA helper adds its certificates to the same CA pool. A later
+client-identity helper replaces the earlier identity.
+
+With TLS helpers, an OAuth or Unity Catalog request to an IP workspace URL
+through an HTTP proxy fails closed because the SDK cannot check the server name.
+
 ## Producer id
 
 To send a producer id, the name of the application or component that writes
@@ -106,7 +152,15 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
     myProvider, zerobus.WithProto(descriptorProto))
 ```
 
-`NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
+`NewStaticHeadersProvider` returns fixed headers for tests or external
+credentials. Values for metadata keys that do not end in `-bin` must use
+printable ASCII.
+
+```go
+headers := zerobus.NewStaticHeadersProvider(map[string]string{
+    "x-trace-bin": "AP8=", // Standard base64 for []byte{0x00, 0xff}.
+})
+```
 
 For every `HeadersProvider`, on streams and unary calls, give the value of a key
 that ends in `-bin` (in any case) as standard base64, padded or unpadded, with no

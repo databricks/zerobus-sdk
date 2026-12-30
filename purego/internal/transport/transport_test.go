@@ -468,6 +468,12 @@ func TestOpenRejectsInvalidHeaders(t *testing.T) {
 			if err == nil {
 				t.Fatal("Open with invalid provider header: got nil error, want rejection")
 			}
+			if stream.IsRetryable(err) {
+				t.Fatalf("invalid header error %v is retryable, want permanent", err)
+			}
+			if _, ok := status.FromError(err); ok {
+				t.Fatalf("invalid header error %v is a gRPC status, want a local validation error", err)
+			}
 			if tc.name == "custom header with non-ASCII value" && err.Error() != `transport: open "c.s.t": header "x-user-key" contains invalid value characters` {
 				t.Fatalf("unexpected error: %v", err)
 			}
