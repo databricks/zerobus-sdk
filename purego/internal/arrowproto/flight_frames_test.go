@@ -337,6 +337,95 @@ func TestFlightViewChunksCompactOutOfLineData(t *testing.T) {
 	}
 }
 
+func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
+	const rows = 53
+	allocator := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer allocator.AssertSize(t, 0)
+	schema := arrow.NewSchema([]arrow.Field{
+		{Name: "text", Type: arrow.BinaryTypes.String, Nullable: true},
+		{Name: "numbers", Type: arrow.ListOf(arrow.PrimitiveTypes.Int32), Nullable: true},
+		{Name: "view", Type: arrow.BinaryTypes.BinaryView, Nullable: true},
+	}, nil)
+	text := array.NewStringBuilder(allocator)
+	list := array.NewListBuilder(allocator, arrow.PrimitiveTypes.Int32)
+	view := array.NewBinaryViewBuilder(allocator)
+	value := strings.Repeat("abc", 25000)
+	for row := range rows {
+		if row%7 == 0 {
+			text.AppendNull()
+		} else {
+			text.Append(value)
+		}
+		if row%5 == 0 {
+			list.AppendNull()
+		} else {
+			list.Append(true)
+			values := list.ValueBuilder().(*array.Int32Builder)
+			values.Append(int32(row))
+			values.AppendNull()
+		}
+		if row%6 == 0 {
+			view.AppendNull()
+		} else {
+			view.Append([]byte(value))
+		}
+	}
+	columns := []arrow.Array{text.NewArray(), list.NewArray(), view.NewArray()}
+	text.Release()
+	list.Release()
+	view.Release()
+	record := array.NewRecordBatch(schema, columns, rows)
+	for _, column := range columns {
+		column.Release()
+	}
+	defer record.Release()
+	protocol, err := New(schema, Options{Allocator: allocator})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	payload, err := protocol.EncodeRecordBatch(record)
+	if err != nil {
+		t.Fatalf("EncodeRecordBatch: %v", err)
+	}
+	frames, _, err := protocol.EncodeFlightData(payload, 0)
+	if err != nil {
+		t.Fatalf("EncodeFlightData: %v", err)
+	}
+	if len(frames) < 3 {
+		t.Fatalf("frames = %d, want at least 3", len(frames))
+	}
+	readerFrames := append([]*flight.FlightData{protocol.SchemaFlightData()}, frames...)
+	reader, err := flight.NewRecordReader(&flightFrameReader{frames: readerFrames}, ipc.WithAllocator(allocator))
+	if err != nil {
+		t.Fatalf("NewRecordReader: %v", err)
+	}
+	defer reader.Release()
+	var offset int64
+	unaligned := false
+	for reader.Next() {
+		batch := reader.RecordBatch()
+		end := offset + batch.NumRows()
+		for col := 0; col < int(record.NumCols()); col++ {
+			want := array.NewSlice(record.Column(col), offset, end)
+			equal := array.Equal(want, batch.Column(col))
+			want.Release()
+			if !equal {
+				t.Fatalf("column %d differs at rows %d:%d", col, offset, end)
+			}
+		}
+		if end < rows && end%8 != 0 {
+			unaligned = true
+		}
+		offset = end
+	}
+	if err := reader.Err(); err != nil {
+		t.Fatalf("read Flight frames: %v", err)
+	}
+	if offset != rows || !unaligned {
+		t.Fatalf("decoded %d rows, non-byte-aligned boundary = %t", offset, unaligned)
+	}
+}
+
 func TestFlightOversizedSingleRowIsSentAlone(t *testing.T) {
 	const valueBytes = 3 * 1024 * 1024
 	schema, record := binaryBatch(t, memory.DefaultAllocator, 1, valueBytes)
