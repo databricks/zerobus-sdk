@@ -70,8 +70,9 @@ func (p *OAuthHeadersProvider) GetHeaders(ctx context.Context, tableName string)
 	return bearerHeaders(token, tableName), nil
 }
 
-// Invalidate drops the cached token for tableName so the next GetHeaders
-// re-mints. Transport open calls this on a server auth rejection.
+// Invalidate drops whatever token is cached for tableName, so the next
+// GetHeaders re-mints. The SDK's request paths use the [ForAttempt] view
+// instead, so a late rejection keeps a newer token.
 func (p *OAuthHeadersProvider) Invalidate(ctx context.Context, tableName string) {
 	p.tokenProvider.Invalidate(ctx, tableName)
 }
@@ -81,6 +82,19 @@ func (p *OAuthHeadersProvider) Invalidate(ctx context.Context, tableName string)
 // newer token that a concurrent attempt minted.
 func (p *OAuthHeadersProvider) ForAttempt() *OAuthAttemptProvider {
 	return &OAuthAttemptProvider{owner: p}
+}
+
+// ForAttempt returns the provider for one request attempt. The SDK's OAuth
+// streams and unary calls share one token cache, so an OAuth provider gets its
+// own view per attempt that invalidates only the token it sent: a late
+// rejection of an old token must not drop a newer one that a concurrent attempt
+// already fetched. Other providers are used as is, and their Invalidate is
+// called as before.
+func ForAttempt(p HeadersProvider) HeadersProvider {
+	if oauth, ok := p.(*OAuthHeadersProvider); ok {
+		return oauth.ForAttempt()
+	}
+	return p
 }
 
 // OAuthAttemptProvider is the per-attempt view returned by

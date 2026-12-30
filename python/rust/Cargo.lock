@@ -3175,9 +3175,6 @@ dependencies = [
 name = "zerobus-python"
 version = "1.13.0"
 dependencies = [
- "arrow-array",
- "arrow-ipc",
- "arrow-schema",
  "async-trait",
  "databricks-zerobus-ingest-sdk",
  "prost",

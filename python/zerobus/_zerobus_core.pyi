@@ -124,9 +124,10 @@ class StreamConfigurationOptions:
     max_inflight_records: int
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000).
 
-    On 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable
-    error. On any target, so does a value whose memory cannot be reserved. On Linux, the OS
-    can still kill the process later if it overcommits memory.
+    Minimum 1: 0 makes stream creation raise a non-retryable error. On 32-bit targets, a
+    value above 268,435,455 makes stream creation raise a non-retryable error. On any
+    target, so does a value whose memory cannot be reserved. On Linux, the OS can still
+    kill the process later if it overcommits memory.
     """
 
     recovery: bool
@@ -166,7 +167,10 @@ class StreamConfigurationOptions:
     """
 
     server_lack_of_ack_timeout_ms: int
-    """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000)"""
+    """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000).
+
+    Minimum 1: 0 makes stream creation raise a non-retryable error.
+    """
 
     flush_timeout_ms: int
     """Timeout for flushing the stream in milliseconds (default: 300000)"""
@@ -202,7 +206,7 @@ class StreamConfigurationOptions:
         Create stream configuration options.
 
         Args:
-            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; on 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error)
+            max_inflight_records: Maximum number of unacknowledged records (default: 1000000; minimum 1, as 0 makes stream creation raise a non-retryable error; on 32-bit targets, a value above 268,435,455 makes stream creation raise a non-retryable error)
             recovery: Enable automatic stream recovery of established streams; with recovery off and create_retries unset, a refused first open is not retried (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
             recovery_backoff_ms: Base delay between retry attempts in ms; plus random
@@ -210,7 +214,7 @@ class StreamConfigurationOptions:
             endpoint's Retry-After after a 408 or 429 (honored up to 60 s), when sent, is
             a minimum. (default: 2000)
             recovery_retries: Maximum number of reconnect attempts; while create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)
-            server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
+            server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000; minimum 1, as 0 makes stream creation raise a non-retryable error)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
             record_type: Optional record format; must match the format inferred from TableProperties when not UNSPECIFIED (default: RecordType.UNSPECIFIED)
             stream_paused_max_wait_time_ms: Max wait time during graceful close in ms (default: None)
@@ -1302,7 +1306,7 @@ class arrow:
         """
 
         server_lack_of_ack_timeout_ms: int
-        """Server acknowledgment timeout in milliseconds. Default: 60000"""
+        """Server acknowledgment timeout in milliseconds. Default: 60000. Minimum 1: 0 makes stream creation raise a non-retryable error."""
 
         flush_timeout_ms: int
         """Flush timeout in milliseconds. Default: 300000"""

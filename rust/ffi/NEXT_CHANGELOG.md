@@ -176,6 +176,13 @@
 
 ### Bug Fixes
 
+- The released `libzerobus_ffi.a` static archives (Linux glibc and musl, macOS, and
+  MinGW Windows) no longer carry LLVM bitcode sections (`.llvmbc`, `.llvmcmd`, or
+  `__LLVM,__bitcode` and `__LLVM,__cmdline` on macOS). Go 1.27.4 refuses to link an
+  archive with them (`disallowed LTO section ".llvmbc"`). The MSVC `zerobus_ffi.lib`
+  is unchanged
+  ([#1108](https://github.com/databricks/zerobus-sdk/issues/1108)).
+
 - Async functions now reject a NULL callback with a non-retryable
   `ZEROBUS_ERROR_INVALID_POINTER` error instead of crashing later on a runtime thread
   ([#1479](https://github.com/databricks/zerobus-sdk/issues/1479)). The
@@ -343,6 +350,13 @@
   Migration: check `CResult.success` after a `_nowait` call. For a size error, split
   the batch and send the parts again; don't resend only the records from the index
   the error names.
+- A stream create with `max_inflight_requests` or `server_lack_of_ack_timeout_ms`
+  set to 0 now fails with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT` error
+  that names the field ([#1514](https://github.com/databricks/zerobus-sdk/issues/1514),
+  [#1378](https://github.com/databricks/zerobus-sdk/issues/1378)). Before, with
+  `max_inflight_requests` 0 the first ingest waited until the stream closed, and
+  a zero timeout failed every attempt. Arrow streams reject a zero
+  `server_lack_of_ack_timeout_ms` too. Migration: set both fields to at least 1.
 
 - Sequential async gRPC calls on one stream are admitted in submission order, as the
   Arrow async calls are. This covers `zerobus_stream_ingest_{json,proto}_record_async`,
