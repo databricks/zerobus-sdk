@@ -316,6 +316,41 @@ func TestDictionarySignedIndexBoundaries(t *testing.T) {
 	}
 }
 
+// take never reads the index under a null slot, so any raw value there is
+// accepted, for unsigned and small signed dictionaries alike.
+func TestDictionaryIndexUnderNullSlotIsNotRead(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		typ  arrow.DataType
+		raw  byte
+	}{
+		{"uint8 255", arrow.PrimitiveTypes.Uint8, 255},
+		{"int8 -1", arrow.PrimitiveTypes.Int8, 0xff},
+		{"int8 127", arrow.PrimitiveTypes.Int8, 127},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+			defer mem.AssertSize(t, 0)
+			values := array.NewStringBuilder(mem)
+			values.Append("v")
+			indexData := array.NewData(tc.typ, 2, []*memory.Buffer{
+				memory.NewBufferBytes([]byte{0b01}), memory.NewBufferBytes([]byte{0, tc.raw}),
+			}, nil, 1, 0)
+			indices := array.MakeFromData(indexData)
+			indexData.Release()
+			schema, batch, p := newDictionaryRecord(t, mem, tc.typ, buildTestArray(values), indices, true)
+			defer batch.Release()
+			input := serializeRecords(t, schema, batch)
+			if _, err := p.EncodeRecordBatch(batch); err != nil {
+				t.Errorf("typed: %v", err)
+			}
+			if _, err := p.EncodeIPC(input); err != nil {
+				t.Errorf("ipc: %v", err)
+			}
+		})
+	}
+}
+
 // With a null count of 0, arrow-go's take reads every index, so a zeroed
 // validity bitmap must not hide an out-of-range index.
 func TestDictionaryIndexIgnoresBitmapWithoutNulls(t *testing.T) {

@@ -262,40 +262,49 @@ func dictionaryIndex(data arrow.ArrayData, row int64) (uint64, bool, bool) {
 	}
 }
 
-// validateRecordFull avoids arrow-go's signed dictionary bound conversion,
-// which wraps when the dictionary length exceeds the signed index maximum.
-// Other columns use arrow-go's check.
+// validateRecordFull checks dictionary columns here, because arrow-go's check
+// reads the raw index under a null slot, and its signed bound wraps when the
+// dictionary length exceeds the signed index maximum. Other columns use
+// arrow-go's check.
 func validateRecordFull(batch arrow.RecordBatch) error {
 	for i, col := range batch.Columns() {
-		data := col.Data()
-		dict, ok := data.DataType().(*arrow.DictionaryType)
-		var bits uint
-		if ok && arrow.IsSignedInteger(dict.IndexType.ID()) {
-			bits = uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
-		}
 		var err error
-		if bits > 0 && uint64(data.Dictionary().Len()) >= 1<<(bits-1) {
-			err = array.Validate(col)
-			if err == nil {
-				values := array.MakeFromData(data.Dictionary())
-				err = array.ValidateFull(values)
-				values.Release()
-			}
-			if err == nil {
-				limit := min(uint64(1)<<(bits-1), uint64(data.Dictionary().Len()))
-				for row := int64(0); row < int64(data.Len()); row++ {
-					index, valid, readable := dictionaryIndex(data, row)
-					if !readable || (valid && index >= limit) {
-						err = fmt.Errorf("dictionary indices: contains out of bounds index")
-						break
-					}
-				}
-			}
+		if dict, ok := col.DataType().(*arrow.DictionaryType); ok {
+			err = validateDictionaryColumn(col, dict)
 		} else {
 			err = array.ValidateFull(col)
 		}
 		if err != nil {
 			return fmt.Errorf("column %d (%s): %w", i, batch.Schema().Field(i).Name, err)
+		}
+	}
+	return nil
+}
+
+// validateDictionaryColumn checks the layout, the values, and each index in a
+// valid slot. An index under a null slot is never read by take.
+func validateDictionaryColumn(col arrow.Array, dict *arrow.DictionaryType) error {
+	if err := array.Validate(col); err != nil {
+		return err
+	}
+	data := col.Data()
+	if data.Dictionary() == nil {
+		return nil // Validate allows it only for an empty column
+	}
+	values := array.MakeFromData(data.Dictionary())
+	defer values.Release()
+	if err := array.ValidateFull(values); err != nil {
+		return err
+	}
+	limit := uint64(values.Len())
+	if arrow.IsSignedInteger(dict.IndexType.ID()) {
+		bits := uint(dict.IndexType.(arrow.FixedWidthDataType).BitWidth())
+		limit = min(limit, uint64(1)<<(bits-1))
+	}
+	for row := int64(0); row < int64(data.Len()); row++ {
+		index, valid, readable := dictionaryIndex(data, row)
+		if !readable || (valid && index >= limit) {
+			return fmt.Errorf("dictionary indices: contains out of bounds index")
 		}
 	}
 	return nil
