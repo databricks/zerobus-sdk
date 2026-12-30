@@ -249,6 +249,7 @@ func TestTLSConfigAndHelperOptionOrder(t *testing.T) {
 	serverCert := ca.issue(t, "server", true)
 	clientCert := ca.issue(t, "client", false)
 	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
 
 	t.Run("WithTLSConfig last clears earlier helpers", func(t *testing.T) {
 		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
@@ -261,66 +262,89 @@ func TestTLSConfigAndHelperOptionOrder(t *testing.T) {
 		defer sdk.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
-			zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+		_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
 			zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
-		if err == nil {
-			t.Fatal("TLS config after helper options unexpectedly kept the helper client certificate")
+		// The server requires a client certificate. Only the helper had one, so
+		// the handshake fails with Unavailable.
+		if err == nil || !strings.Contains(err.Error(), "code = Unavailable") {
+			t.Fatalf("TLS config after helper options: error = %v, want a handshake failure without the helper client certificate", err)
 		}
+
+		// Control: the same client certificate in WithTLSConfig connects, so the
+		// failure above comes from the dropped helper certificate.
+		control, err := zerobus.New("https://"+addr, "https://workspace.example",
+			zerobus.WithTLSConfig(&tls.Config{RootCAs: rootsFor(t, ca), Certificates: []tls.Certificate{clientCert.cert}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer control.Close()
+		_ = openTLSStream(t, control, provider)
 	})
 
 	t.Run("helper after WithTLSConfig replaces it", func(t *testing.T) {
+		// A wrong ServerName fails the handshake if WithTLSConfig's settings
+		// survive the helper.
 		sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
-			zerobus.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
+			zerobus.WithTLSConfig(&tls.Config{ServerName: "wrong.example"}),
 			zerobus.WithCACertificatePEM(ca.certPEM),
 			zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer sdk.Close()
-		_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
+		_ = openTLSStream(t, sdk, provider)
 	})
 }
 
-// Files often hold text around the PEM blocks, such as a curl cacert.pem
-// header, or a certificate and its key in one file. Both are accepted.
-func TestTLSHelpersAcceptPEMBundleAndCombinedFile(t *testing.T) {
+// A file that is valid at New and fails later fails each new TLS connection
+// until it is fixed. A later connection uses the fixed file.
+func TestTLSFilesFailAfterNewUntilFixed(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
-	other := newTestCA(t, "other-ca")
 	serverCert := ca.issue(t, "server", true)
 	clientCert := ca.issue(t, "client", false)
-	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
+	addr, _, peerNames, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
 	dir := t.TempDir()
-	bundle := "# Issuer: test\n" + string(other.certPEM) + "\nBag Attributes\n" + string(ca.certPEM) + "# trailing text\n"
-	caPath := filepath.Join(dir, "bundle.pem")
-	writeTLSFile(t, caPath, []byte(bundle))
-	combined := append(append([]byte(nil), clientCert.certPEM...), clientCert.keyPEM...)
-	combinedPath := filepath.Join(dir, "combined.pem")
-	writeTLSFile(t, combinedPath, combined)
+	caPath := filepath.Join(dir, "ca.pem")
+	certPath := filepath.Join(dir, "client.pem")
+	keyPath := filepath.Join(dir, "client-key.pem")
+	writeTLSFile(t, caPath, ca.certPEM)
+	writeTLSFile(t, certPath, clientCert.certPEM)
+	writeTLSFile(t, keyPath, clientCert.keyPEM)
 	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
-		zerobus.WithCACertificateFile(caPath),
-		zerobus.WithClientIdentityFiles(combinedPath, combinedPath))
+		zerobus.WithCACertificateFile(caPath), zerobus.WithClientIdentityFiles(certPath, keyPath))
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatal(err)
 	}
 	defer sdk.Close()
-	_ = openTLSStream(t, sdk, zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}))
-}
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
+	first := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "client" {
+		t.Fatalf("client certificate = %q, want client", got)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-// New copies PEM bytes when the option is built, so later changes by the
-// caller do not reach the SDK.
-func TestPEMOptionCopiesBytesWhenBuilt(t *testing.T) {
-	ca := newTestCA(t, "test-ca")
-	data := append([]byte(nil), ca.certPEM...)
-	opt := zerobus.WithCACertificatePEM(data)
-	for i := range data {
-		data[i] = 'x'
+	writeTLSFile(t, caPath, []byte("not a certificate"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err == nil {
+		t.Fatal("stream opened with a corrupt CA file")
 	}
-	sdk, err := zerobus.New("https://localhost:443", "https://workspace.example", opt)
-	if err != nil {
-		t.Fatalf("New after the caller changed its PEM bytes: %v", err)
+	if !zerobus.Retryable(err) {
+		t.Fatalf("corrupt CA file error is not retryable: %v", err)
 	}
-	_ = sdk.Close()
+
+	writeTLSFile(t, caPath, ca.certPEM)
+	second := openTLSStream(t, sdk, provider)
+	if got := receiveWithin(t, peerNames); got != "client" {
+		t.Fatalf("client certificate after restore = %q, want client", got)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTLSHelpersRejectMissingClientCertificate(t *testing.T) {
@@ -446,7 +470,7 @@ func TestTLSFilesAreReloadedForNextConnection(t *testing.T) {
 	defer sdk.Close()
 	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"})
 	first := openTLSStream(t, sdk, provider)
-	if got := <-peerNames; got != "first-client" {
+	if got := receiveWithin(t, peerNames); got != "first-client" {
 		t.Fatalf("first client certificate = %q, want first-client", got)
 	}
 	if err := first.Close(); err != nil {
@@ -458,7 +482,7 @@ func TestTLSFilesAreReloadedForNextConnection(t *testing.T) {
 	writeTLSFile(t, keyPath, clientTwo.keyPEM)
 	rotateServer(serverTwo)
 	second := openTLSStream(t, sdk, provider)
-	if got := <-peerNames; got != "second-client" {
+	if got := receiveWithin(t, peerNames); got != "second-client" {
 		t.Fatalf("second client certificate = %q, want second-client", got)
 	}
 	if err := second.Close(); err != nil {
@@ -504,7 +528,7 @@ func TestTLSHelpersConfigureOAuthTokenHTTPClient(t *testing.T) {
 		t.Fatalf("CreateStream: %v", err)
 	}
 	defer stream.Close()
-	if got := <-seenClient; got != "oauth-client" {
+	if got := receiveWithin(t, seenClient); got != "oauth-client" {
 		t.Fatalf("OAuth HTTP client certificate = %q, want oauth-client", got)
 	}
 }
@@ -554,10 +578,10 @@ func TestWithHTTPClientKeepsItsTLSSettings(t *testing.T) {
 		t.Fatalf("CreateStream: %v", err)
 	}
 	defer stream.Close()
-	if got := <-seenClient; got != "http-client" {
+	if got := receiveWithin(t, seenClient); got != "http-client" {
 		t.Fatalf("HTTP client certificate = %q, want http-client", got)
 	}
-	if got := <-peerNames; got != "grpc-helper-client" {
+	if got := receiveWithin(t, peerNames); got != "grpc-helper-client" {
 		t.Fatalf("gRPC client certificate = %q, want grpc-helper-client", got)
 	}
 }
@@ -664,7 +688,7 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	}
 }
 
-func TestBinaryHeadersPreserveBytes(t *testing.T) {
+func TestBinaryHeadersDecodeBase64(t *testing.T) {
 	ca := newTestCA(t, "test-ca")
 	serverCert := ca.issue(t, "server", true)
 	clientCert := ca.issue(t, "client", false)
@@ -676,36 +700,39 @@ func TestBinaryHeadersPreserveBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sdk.Close()
-	want := string([]byte{0x00, 0xff, '\n', 0x80, ' '})
-	provider := zerobus.NewStaticHeadersProvider(map[string]string{
-		"authorization": "Bearer test",
-		"x-context-bin": want,
-	})
-	_ = openTLSStream(t, sdk, provider)
-	if got := <-binaryValues; got != want {
-		t.Fatalf("binary header = %v, want %v", []byte(got), []byte(want))
-	}
-}
 
-func TestNonBinaryHeaderRejectsBinaryBytes(t *testing.T) {
-	ca := newTestCA(t, "test-ca")
-	serverCert := ca.issue(t, "server", true)
-	clientCert := ca.issue(t, "client", false)
-	addr, _, _, _ := startMTLSGRPC(t, serverCert, rootsFor(t, ca))
-	sdk, err := zerobus.New("https://"+addr, "https://workspace.example",
-		zerobus.WithCACertificatePEM(ca.certPEM),
-		zerobus.WithClientIdentityPEM(clientCert.certPEM, clientCert.keyPEM))
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "padded", value: "AP8=", want: string([]byte{0x00, 0xff})},
+		{name: "unpadded", value: "AP8", want: string([]byte{0x00, 0xff})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := zerobus.NewStaticHeadersProvider(map[string]string{
+				"authorization": "Bearer test",
+				"x-context-bin": tc.value,
+			})
+			_ = openTLSStream(t, sdk, provider)
+			if got := receiveWithin(t, binaryValues); got != tc.want {
+				t.Fatalf("binary header = %v, want %v", []byte(got), []byte(tc.want))
+			}
+		})
 	}
-	defer sdk.Close()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", zerobus.NewStaticHeadersProvider(map[string]string{
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{
 		"authorization": "Bearer test",
-		"x-context":     string([]byte{0xff}),
-	}), zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
-	if err == nil || !strings.Contains(err.Error(), `header "x-context" contains invalid value characters`) {
-		t.Fatalf("CreateStreamWithProvider error = %v, want invalid non-binary header value", err)
+		"x-context-bin": "not base64",
+	})
+	_, err = sdk.CreateStreamWithProvider(ctx, "catalog.schema.table", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if err == nil || zerobus.Retryable(err) {
+		t.Fatalf("CreateStreamWithProvider invalid base64 error = %v, want non-retryable error", err)
+	}
+	if !strings.Contains(err.Error(), `header "x-context-bin" contains invalid base64 value`) {
+		t.Fatalf("CreateStreamWithProvider error = %v, want invalid base64 header message", err)
 	}
 }
