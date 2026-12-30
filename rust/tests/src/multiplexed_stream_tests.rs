@@ -501,7 +501,7 @@ mod multi_stream_tests {
                 assert!(result.is_ok(), "close: {result:?}");
                 Ok(())
             },
-            COMPLETION_TIMEOUT,
+            Duration::from_secs(60),
         )
         .await
     }
