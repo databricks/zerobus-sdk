@@ -310,6 +310,12 @@ impl ZerobusArrowStream {
         // reject a capacity above `Semaphore::MAX_PERMITS`. The check caps the
         // maximum at it, which matters on 32-bit targets (536,870,911 there).
         crate::stream_options::check_max_inflight_batches(options.max_inflight_batches as u64)?;
+        // The builder rejects it too; recreate reuses the source's options
+        // without a builder.
+        crate::stream_options::check_greater_than_zero(
+            "server_lack_of_ack_timeout_ms",
+            options.server_lack_of_ack_timeout_ms,
+        )?;
 
         let validation_started_at = Instant::now();
         configured_deadline(
