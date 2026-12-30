@@ -331,6 +331,7 @@ impl ArrowStreamConfigurationOptions {
 ///
 #[pyclass]
 pub struct ZerobusArrowStream {
+    /// Only `close()` takes this lock for writing; `is_closed` relies on that.
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
 }
@@ -439,6 +440,7 @@ impl ZerobusArrowStream {
 ///
 #[pyclass(name = "AsyncZerobusArrowStream")]
 pub struct AsyncZerobusArrowStream {
+    /// Only `close()` takes this lock for writing; `is_closed` relies on that.
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
 }
 

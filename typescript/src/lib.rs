@@ -2488,9 +2488,15 @@ impl ZerobusArrowStream {
         // against the stream's schema. No need to duplicate any of that here.
         let stream = self.inner.clone();
         let buffer_vec = ipc_buffer.to_vec();
+        // Read in the call: once `close()` was called, its future may not hold
+        // the mutex yet, so this ingest could otherwise run before it.
+        let closing = self.closing.load(Ordering::Acquire);
 
         env.execute_tokio_future(
             async move {
+                if closing {
+                    return Err(napi::Error::from_reason("Arrow stream has been closed"));
+                }
                 let mut guard = stream.lock().await;
                 let stream_ref = guard
                     .as_mut()
@@ -2543,6 +2549,10 @@ impl ZerobusArrowStream {
     /// Flushes all pending batches and waits for acknowledgments.
     #[napi]
     pub async fn flush(&self) -> Result<()> {
+        // `close()` sets the flag before its future waits for the mutex.
+        if self.closing.load(Ordering::Acquire) {
+            return Err(Error::from_reason("Arrow stream has been closed"));
+        }
         let guard = self.inner.lock().await;
         let stream = guard
             .as_ref()
@@ -2559,10 +2569,10 @@ impl ZerobusArrowStream {
     pub fn close(&self, env: Env) -> Result<JsObject> {
         // Set in the call itself, not in the spawned future, so `isClosed` is
         // `true` as soon as `close()` returns its promise.
-        self.closing.store(true, Ordering::Release);
+        let was_closing = self.closing.swap(true, Ordering::AcqRel);
         let stream = self.inner.clone();
 
-        env.execute_tokio_future(
+        let promise = env.execute_tokio_future(
             async move {
                 let mut guard = stream.lock().await;
                 if let Some(mut stream) = guard.take() {
@@ -2574,7 +2584,12 @@ impl ZerobusArrowStream {
                 Ok(())
             },
             |_env, _| Ok(()),
-        )
+        );
+        if promise.is_err() && !was_closing {
+            // No close was started, so the stream stays open.
+            self.closing.store(false, Ordering::Release);
+        }
+        promise
     }
 
     /// Returns whether the stream is closed. A close that is in progress counts as closed.

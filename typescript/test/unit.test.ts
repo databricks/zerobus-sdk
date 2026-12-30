@@ -990,7 +990,7 @@ describe('Arrow stream isClosed', () => {
         return Buffer.concat([frame, putResult]);
     }
 
-    it('reports true from the moment close() is called until it returns', { timeout: 30_000 }, async () => {
+    it('reports true from the moment close() is called until it returns, and rejects later ingests', { timeout: 30_000 }, async () => {
         // The Flight endpoint sends the ready signal, then keeps its response open until the
         // test releases it, so close() stays in progress after the request is half-closed.
         let releaseResponse!: () => void;
@@ -1033,8 +1033,20 @@ describe('Arrow stream isClosed', () => {
             // An early assertion failure must not leave this rejection unhandled.
             closing.catch(() => {});
             assert.strictEqual(stream.isClosed, true);
+            await assert.rejects(
+                stream.ingestBatch(Buffer.from(arrow.tableToIPC(arrow.tableFromArrays({ value: Int32Array.of(1) }), 'stream'))),
+                /Arrow stream has been closed/,
+            );
+            await assert.rejects(stream.flush(), /Arrow stream has been closed/);
             await halfClosed;
             assert.strictEqual(stream.isClosed, true);
+            // The endpoint still holds its response, so close() must not have returned.
+            const pending = Symbol('pending');
+            const state = await Promise.race([
+                closing.then(() => 'returned'),
+                new Promise(resolve => setImmediate(() => resolve(pending))),
+            ]);
+            assert.strictEqual(state, pending);
 
             releaseResponse();
             await closing;
