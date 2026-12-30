@@ -167,7 +167,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err := array.ValidateRecordFull(batch); err != nil {
 		return nil, invalidIPC(fmt.Errorf("arrow protocol: RecordBatch is invalid: %w", err))
 	}
-	if p.dictionaryColumns > 0 && !exactSchemaEqual(batch.Schema(), p.schema) {
+	if p.dictionaryColumns > 0 {
 		hydrated, err := p.hydrateBatch(batch)
 		if err != nil {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate RecordBatch: %w", err))
@@ -205,7 +205,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	}
 	defer batch.Release()
 
-	if p.dictionaryColumns > 0 {
+	if p.dictionaryColumns > 0 && !exactSchemaEqual(batch.Schema(), p.schema) {
 		hydrated, err := p.hydrateBatch(batch)
 		if err != nil {
 			return nil, invalidIPC(fmt.Errorf("arrow protocol: hydrate IPC RecordBatch: %w", err))
