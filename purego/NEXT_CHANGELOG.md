@@ -4,13 +4,11 @@
 
 ### New Features and Improvements
 
-
 ### Bug Fixes
 
 - An invalid custom header key or value now fails stream creation and unary
   calls with a non-retryable error. Before, `Retryable` returned true and the
   SDK retried a header that can never be sent.
-- SDK-managed HTTP TLS handshakes now honor the transport handshake timeout.
 - A stream open attempt that times out after its stream RPC started on a dedicated
   per-stream connection that was up at that moment now closes that connection, so the
   next retry dials a new one. Previously every retry reused a connection that had
@@ -48,3 +46,6 @@
   helpers. A helper after `WithTLSConfig` replaces that config. Later CA helpers
   add to it; a later client-identity helper replaces the earlier identity.
   `WithTLSConfig` applies to gRPC only.
+- The file options read their files again for each new TLS connection. A bad
+  file fails each new connection until it is fixed. Server certificates are
+  checked against the dialed address, IP addresses included.
