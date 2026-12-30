@@ -76,6 +76,8 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           targets: ${{ matrix.target }}
+          # strip-llvm-bitcode.sh needs llvm-objcopy and llvm-readobj.
+          components: llvm-tools
 
       - name: Install Zig (macOS cross-builds)
         if: matrix.zigbuild
@@ -114,6 +116,12 @@ jobs:
           else
             cp target/${{ matrix.target }}/release/zerobus_ffi.lib ../go/lib/${{ matrix.lib_dir }}/libzerobus_ffi.a
           fi
+
+      - name: Strip LLVM bitcode sections
+        # cgo never uses these LTO-only sections; strip them so a Go release
+        # that refuses them (1.27.4 does) can link the archive.
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/strip-llvm-bitcode.sh" ../go/lib/${{ matrix.lib_dir }}/libzerobus_ffi.a
 
       - name: Verify artifact
         shell: bash
