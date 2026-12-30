@@ -542,6 +542,45 @@ public class MultiplexedStreamTests
         public override void WriteLine(string? message) { }
     }
 
+    // A canceled async create cleans up its stream after the caller stops waiting. The
+    // cleanup must not inherit the headers provider's callback scope, or its Dispose is
+    // rejected and the handle leaks.
+    [Test]
+    public void CanceledAsyncCreate_CleanupRunsOutsideCallbackScope()
+    {
+        var created = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var freed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        NativeInterop.SdkCreateMultiplexedStreamAsyncForTest = () => created.Task;
+        NativeInterop.MultiplexedIsClosedForTest = _ => false;
+        NativeInterop.MultiplexedCloseForTest = _ => new CResult { Success = true };
+        NativeInterop.MultiplexedFreeForTest = _ => freed.TrySetResult();
+        try
+        {
+            using var sdk = new ZerobusSdk(IntPtr.Zero);
+            using var cts = new CancellationTokenSource();
+            using (MultiplexedCallbackScope.EnterFlowing())
+            {
+                var create = sdk.CreateJsonMultiplexedStreamAsync(
+                    new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret"), 1,
+                    cancellationToken: cts.Token);
+                cts.Cancel();
+                Assert.That(async () => await create, Throws.InstanceOf<OperationCanceledException>());
+
+                // The native create completes after the caller stopped waiting; the
+                // cleanup must dispose the stream while the scope is still active.
+                created.TrySetResult(FakeHandle);
+                Assert.That(freed.Task.Wait(TimeSpan.FromSeconds(120)), Is.True,
+                    "The canceled create was not cleaned up inside the callback scope");
+            }
+        }
+        finally
+        {
+            created.TrySetResult(FakeHandle);
+            NativeInterop.SdkCreateMultiplexedStreamAsyncForTest = null;
+            ClearMuxHooks();
+        }
+    }
+
     private static void ClearMuxHooks()
     {
         NativeInterop.MultiplexedIsClosedForTest = null;

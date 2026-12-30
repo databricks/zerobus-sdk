@@ -1765,8 +1765,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The native create continues after the caller stops waiting.
-            _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
+            // The native create continues after the caller stops waiting. The cleanup
+            // must not inherit a mux callback scope from an async headers provider, or its
+            // Dispose is rejected and the handle leaks; suppressing the flow runs it without one.
+            using (ExecutionContext.SuppressFlow())
+                _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
             throw;
         }
         inner.Initialize(ptr);

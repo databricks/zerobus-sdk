@@ -15,6 +15,7 @@ internal static partial class NativeInterop
     internal static Action<IntPtr>? MultiplexedFreeForTest;
     internal static Func<IntPtr, Task>? MultiplexedFlushAsyncForTest;
     internal static Action<IntPtr, long>? MultiplexedWaitForMessageIdForTest;
+    internal static Func<Task<IntPtr>>? SdkCreateMultiplexedStreamAsyncForTest;
 #endif
 
     /// <summary>
@@ -469,6 +470,9 @@ internal static partial class NativeInterop
         IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptor, StreamAuth auth,
         int streamCount, ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
     {
+#if DEBUG
+        if (SdkCreateMultiplexedStreamAsyncForTest is { } test) return test();
+#endif
         // A schedule lambda cannot capture the ref and span parameters; copy them once.
         // A create runs once per stream, so this lambda may capture.
         var descriptorCopy = descriptor.ToArray();
