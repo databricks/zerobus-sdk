@@ -12,7 +12,9 @@
   Lack-of-ack errors and the `WithFlushTimeout` deadline of `Flush`, `WaitForOffset`
   and `Close` report the same code. A caller's context that ends first keeps its own
   error, and a server status that arrives as an open attempt times out keeps its
-  code. Error messages and retryability are unchanged
+  code. Error messages and retryability are unchanged. Code that retries on
+  `codes.DeadlineExceeded` should check `Retryable(err)`: the flush, wait and close
+  deadline errors are not retryable
   ([#1215](https://github.com/databricks/zerobus-sdk/issues/1215)).
 
 - A stream open attempt that times out after its stream RPC started on a dedicated

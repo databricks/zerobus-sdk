@@ -268,6 +268,7 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //     Unauthenticated or PermissionDenied rejection invalidates the credential
 //     and uses one retry; a second one is final. A personal access token
 //     provider (zerobus_pat build tag) gets no retry: its rejection is final.
+//     An attempt timeout reports codes.DeadlineExceeded through status.Code.
 //     Retryable reports the classification.
 //   - errors from the headers provider, such as a failed token mint. An
 //     error that implements IsRetryable() bool is retried if it returns true.
