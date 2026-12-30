@@ -38,10 +38,9 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         return _lifetime.WithReadLock(call);
     }
 
-    // Allowed from an SDK callback: it takes no lock and waits for no close, so it
-    // cannot deadlock (see IsClosedNonBlocking). A dispose that still drains async
-    // calls admits no new calls, so the stream reports closed; after the dispose
-    // completes, the lifetime throws.
+    // Allowed from an SDK callback: it waits for no lock or close (it only try-locks), so
+    // it cannot deadlock (see IsClosedNonBlocking). A dispose that still drains async calls
+    // reports closed; after the dispose completes, the lifetime throws.
     internal bool IsClosed()
     {
         if (Volatile.Read(ref _disposeStarted) != 0 && !Volatile.Read(ref _disposeDone).Task.IsCompleted)
@@ -142,8 +141,6 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         return cancellationToken.CanBeCanceled ? task.WaitAsync(cancellationToken) : task;
     }
 
-    // Used only by FlushAsync and WaitForMessageIdAsync, so the wrapper adds no
-    // per-record cost.
     private Task WithAsyncOperation(Func<IntPtr, Task> call, CancellationToken cancellationToken) =>
         WithAsyncOperation(async ptr =>
         {
@@ -151,10 +148,8 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
             return true;
         }, cancellationToken);
 
-    // The mux tracks async calls without StreamLifetime.RunCancelableAsync so an
-    // ack callback can submit work without waiting for the lifetime lock. The FFI
-    // orders async calls against close. This lock only guards admission and drain
-    // accounting; the synchronous ingest path reads _disposeStarted without a lock.
+    // Async calls skip StreamLifetime.RunCancelableAsync so an ack callback can submit
+    // work without the lifetime lock. This lock guards only admission and drain accounting.
     private IntPtr BeginAsyncOperation()
     {
         lock (_asyncGate)

@@ -1598,8 +1598,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     public JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
         TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
     {
-        // Only the sync creates are rejected from a mux callback; the async ones may
-        // start there.
         MultiplexedCallbackScope.ThrowIfInCallback();
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Json);
         var inner = new ZerobusMultiplexedStream();
@@ -1626,8 +1624,6 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     public ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
         TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
     {
-        // Only the sync creates are rejected from a mux callback; the async ones may
-        // start there.
         MultiplexedCallbackScope.ThrowIfInCallback();
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Proto);
         var inner = new ZerobusMultiplexedStream();
@@ -1689,6 +1685,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
     /// <param name="options">Optional settings. The in-flight budget is shared across sub-streams.</param>
     /// <param name="cancellationToken">Cancels the wait, not the native create. A stream delivered after cancellation is closed and freed.</param>
+    /// <returns>A JSON multiplexed stream.</returns>
     /// <exception cref="ArgumentException">A null or invalid argument, stream count, or option; the task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ZerobusException">The native create fails.</exception>
@@ -1716,6 +1713,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
     /// <param name="options">Optional settings. The in-flight budget is shared across sub-streams.</param>
     /// <param name="cancellationToken">Cancels the wait, not the native create. A stream delivered after cancellation is closed and freed.</param>
+    /// <returns>A protobuf multiplexed stream.</returns>
     /// <exception cref="ArgumentException">A null or invalid argument, descriptor, stream count, or option; the task faults with it.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ZerobusException">The native create fails.</exception>
@@ -1767,8 +1765,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         {
             // The native create continues after the caller stops waiting. Suppress the flow so
             // the cleanup does not inherit a mux callback scope and get its Dispose rejected.
-            using (ExecutionContext.SuppressFlow())
-                _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
+            using var flow = ExecutionContext.IsFlowSuppressed() ? default : ExecutionContext.SuppressFlow();
+            _ = Task.Run(() => DisposeCanceledMultiplexedCreateAsync(create, inner));
             throw;
         }
         inner.Initialize(ptr);

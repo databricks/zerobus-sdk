@@ -562,9 +562,11 @@ public class MultiplexedStreamTests
         }
     }
 
-    // A canceled async create is cleaned up inside the headers provider's callback scope.
-    [Test]
-    public void CanceledAsyncCreate_CleanupRunsOutsideCallbackScope()
+    // A canceled async create is cleaned up inside the headers provider's callback scope,
+    // also when the caller already suppressed the execution flow.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void CanceledAsyncCreate_CleanupRunsOutsideCallbackScope(bool suppressFlow)
     {
         var created = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
         var freed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -577,6 +579,7 @@ public class MultiplexedStreamTests
             using var sdk = new ZerobusSdk(IntPtr.Zero);
             using var cts = new CancellationTokenSource();
             using (MultiplexedCallbackScope.EnterFlowing())
+            using (IDisposable? suppressed = suppressFlow ? ExecutionContext.SuppressFlow() : null)
             {
                 var create = sdk.CreateJsonMultiplexedStreamAsync(
                     new TableProperties("catalog.schema.table"), StreamAuth.OAuth("id", "secret"), 1,
