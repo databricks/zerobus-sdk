@@ -26,9 +26,6 @@
   it frees it. Calls that start during or after `Close`, including an
   `AckCallback`'s Nowait calls, return a non-retryable closed-stream error instead
   of using the freed stream.
-- `Close` no longer hangs when an `AckCallback` blocks past `CallbackMaxWaitTimeMs`, or when
-  an `OnAck` calls `Close` while another goroutine is in `Close`. `ZerobusStream` and
-  `ZerobusPersistentStream` both get this fix.
 
 ### Documentation
 
