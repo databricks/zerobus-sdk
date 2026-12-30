@@ -15,6 +15,11 @@ var errClosed = errors.New("stream: buffer closed")
 // WaitForOffset target permanently unreachable.
 var errWatermarkClosed = errors.New("stream: closed before offset was acknowledged")
 
+// errServerClosedStream marks a clean server-side end of stream (EOF), which
+// the supervisor treats as a retryable disconnect. A sentinel lets logs name
+// the class without the error text.
+var errServerClosedStream = errors.New("stream: server closed the stream")
+
 // errClosedBeforeReady is returned when teardown happens before any successful
 // open completes.
 var errClosedBeforeReady = errors.New("stream: closed before first open completed")

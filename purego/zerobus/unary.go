@@ -143,7 +143,7 @@ func sanitizeUnaryConfig(c unaryConfig) unaryConfig {
 // catalog.schema.table, WithUnaryJSON is not passed, the OAuth provider
 // cannot be created, or the connection cannot be set up.
 func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
-	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
+	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache), auth.WithLogger(s.logger)}
 	if s.httpClient != nil {
 		authOpts = append(authOpts, auth.WithHTTPClient(s.httpClient))
 	}
@@ -359,7 +359,18 @@ func (c *UnaryClient) sendWithRetries(ctx context.Context, op string, body []byt
 		if !retry {
 			return &Error{Op: op, cause: err, retryable: retryable}
 		}
-		timer := time.NewTimer(stream.RetryDelay(c.cfg.backoff, err))
+		// Log the drawn delay, not the configured base, and say which failure
+		// is being retried: reason names the gRPC code or error class, never
+		// the error text, which can carry response bodies or credentials. The
+		// fields match the stream reconnect log, minus stream_id, which a
+		// unary call does not have.
+		delay := stream.RetryDelay(c.cfg.backoff, err)
+		c.sdk.logger.InfoContext(ctx, "retrying InsertRecords",
+			"table", c.tableName,
+			"attempt", attempt, "max_attempts", maxAttempts,
+			"retryable", retryable, "reason", stream.LogReason(err),
+			"backoff_ms", delay.Milliseconds())
+		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():

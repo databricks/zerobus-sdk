@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"log/slog"
 	"math"
 	"sync"
 	"time"
@@ -21,6 +22,8 @@ type callbackRange struct {
 // Adjacent offsets share one queue entry.
 type callbackDispatcher struct {
 	callback AckCallback
+	logger   *slog.Logger
+	streamID string
 	mu       sync.Mutex
 	cond     *sync.Cond
 	queue    []callbackRange
@@ -30,12 +33,14 @@ type callbackDispatcher struct {
 	closeOnce sync.Once
 }
 
-func newCallbackDispatcher(callback AckCallback) *callbackDispatcher {
+func newCallbackDispatcher(callback AckCallback, logger *slog.Logger, streamID string) *callbackDispatcher {
 	if callback == nil {
 		return nil
 	}
 	d := &callbackDispatcher{
 		callback: callback,
+		logger:   logger,
+		streamID: streamID,
 		done:     make(chan struct{}),
 	}
 	d.cond = sync.NewCond(&d.mu)

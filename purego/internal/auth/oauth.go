@@ -281,12 +281,13 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 
 	switch {
 	case err != nil:
+		// The error text can carry response bodies or credentials, so the log
+		// names the outcome class, never the error itself.
 		p.logger.LogAttrs(ctx, slog.LevelWarn, "failed to mint UC OAuth token",
 			slog.String("table", tableName),
 			slog.String("reason", reason.String()),
 			slog.Bool("retryable", isRetryable(err)),
 			slog.Duration("elapsed", elapsed),
-			slog.String("error", err.Error()),
 		)
 	case fetched.expiresIn == nil:
 		// A direct mint (FetchToken) intentionally bypasses the cache, so a

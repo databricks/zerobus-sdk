@@ -2,6 +2,7 @@ package zerobus
 
 import (
 	"crypto/tls"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 type Option func(*sdkConfig)
 
 type sdkConfig struct {
+	logger                    *slog.Logger
 	applicationName           string
 	producerID                string
 	tlsConfig                 *tls.Config
@@ -54,6 +56,12 @@ func WithApplicationName(name string) Option {
 // A user-agent value returned by a HeadersProvider is not sent.
 func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
+}
+
+// WithLogger sets the logger for SDK events. A nil logger disables logging.
+// By default, the SDK does not log.
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *sdkConfig) { c.logger = logger }
 }
 
 // WithTLSConfig replaces the default system-root TLS configuration.

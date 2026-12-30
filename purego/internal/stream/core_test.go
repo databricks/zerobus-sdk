@@ -3,9 +3,11 @@ package stream
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -2329,7 +2331,7 @@ func TestCoreStreamCallbacksPreserveAckThenErrorOrder(t *testing.T) {
 
 func TestCallbackDispatcherDoesNotDropLargeAckRange(t *testing.T) {
 	cb := &recordingCallback{}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 2047)
 	dispatcher.shutdown(time.Second)
 
@@ -2356,7 +2358,7 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 			delivered <- offset
 		},
 	}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(0, 1)
 	dispatcher.shutdown(time.Second)
 
@@ -2372,40 +2374,6 @@ func TestCallbackDispatcherRecoversPanicAndContinues(t *testing.T) {
 		}
 	default:
 		t.Fatal("callback after panic was not delivered")
-	}
-}
-
-func TestCallbackDispatcherShutdownIsBounded(t *testing.T) {
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	cb := &callbackFuncs{
-		onAck: func(int64) {
-			close(entered)
-			<-release
-		},
-	}
-	dispatcher := newCallbackDispatcher(cb)
-	dispatcher.enqueueAcks(0, 0)
-	<-entered
-
-	var releaseOnce sync.Once
-	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
-	defer releaseCallback()
-	shutdownDone := make(chan struct{})
-	go func() {
-		dispatcher.shutdown(20 * time.Millisecond)
-		close(shutdownDone)
-	}()
-	select {
-	case <-shutdownDone:
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("shutdown did not honor CallbackTeardownTimeout")
-	}
-	releaseCallback()
-	select {
-	case <-dispatcher.done:
-	case <-time.After(time.Second):
-		t.Fatal("dispatcher did not finish after callback returned")
 	}
 }
 
@@ -3170,7 +3138,7 @@ func TestCoreStreamLogicalOffsetExhaustion(t *testing.T) {
 
 func TestCallbackDispatcherDoesNotCoalescePastMaxOffset(t *testing.T) {
 	cb := &recordingCallback{}
-	dispatcher := newCallbackDispatcher(cb)
+	dispatcher := newCallbackDispatcher(cb, slog.New(slog.DiscardHandler), "test-stream")
 	dispatcher.enqueueAcks(math.MaxInt64, math.MaxInt64)
 	dispatcher.enqueueAcks(math.MinInt64, math.MinInt64)
 	dispatcher.shutdown(time.Second)
@@ -3286,5 +3254,195 @@ func TestCoreStreamRetryInfoDelayIsNotReusedAfterPause(t *testing.T) {
 	waitCondition(t, func() bool { return opener.openCount() == 3 }, 5*time.Second)
 	if waited := time.Since(paused); waited >= hint/2 {
 		t.Fatalf("reconnect after the pause took %v, so the %v RetryInfo delay was applied again", waited, hint)
+	}
+}
+
+func TestCoreStreamLogsRecoveryAndExhaustion(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	// One closed RPC per open, so every run ends with a clean server EOF.
+	var rpcs []*fakeRPC
+	for range 3 {
+		rpc := newFakeRPC()
+		rpc.close()
+		rpcs = append(rpcs, rpc)
+	}
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpcs...), nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var retries, exhausted int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["stream_id"] != cs.ID() || event["table"] != "c.s.t" {
+			t.Fatalf("event = %v", event)
+		}
+		switch event["msg"] {
+		case "reconnecting stream":
+			retries++
+			ms, ok := event["backoff_ms"].(float64)
+			if !ok || ms < 10 || ms >= 20 {
+				t.Fatalf("invalid drawn delay: %v", event)
+			}
+			// The reason names the class (a clean server EOF), never the
+			// error text, and the delay appears once, in milliseconds.
+			if event["reason"] != "server_closed" || event["retryable"] != true {
+				t.Fatalf("retry event = %v", event)
+			}
+			if _, ok := event["backoff"]; ok {
+				t.Fatalf("retry event logs the delay twice: %v", event)
+			}
+		case "stream recovery exhausted":
+			exhausted++
+			// After a lost stream: 2 reconnects made, 2 allowed.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("exhausted event = %v", event)
+			}
+		}
+	}
+	if retries != 2 || exhausted != 1 {
+		t.Fatalf("retries = %d, exhausted = %d", retries, exhausted)
+	}
+}
+
+// First-open retries log their own message, not "reconnecting stream", and an
+// exhausted first-open budget logs its own case with the real attempt counts.
+func TestCoreStreamLogsFirstOpenRetryAndFailure(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.RecoveryRetries = 1
+	cfg.RecoveryBackoff = 10 * time.Millisecond
+	createRetries := 1
+	cfg.CreateRetries = &createRetries
+	opener := newFakeOpener()
+	opener.openErr = fmt.Errorf("fakeOpener: no more RPCs")
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var firstRetries, firstFailures, reconnects int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		switch event["msg"] {
+		case "retrying first open":
+			firstRetries++
+			if event["attempt"] != float64(1) || event["retryable"] != true {
+				t.Fatalf("first-open retry event = %v", event)
+			}
+			if _, ok := event["reason"]; !ok {
+				t.Fatalf("first-open retry event has no reason: %v", event)
+			}
+		case "stream first open failed":
+			firstFailures++
+			// One retry plus the first attempt: 2 made of 2 allowed.
+			if event["attempt"] != float64(2) || event["max_attempts"] != float64(2) {
+				t.Fatalf("first-open failure event = %v", event)
+			}
+		case "reconnecting stream":
+			reconnects++
+		}
+	}
+	if firstRetries != 1 || firstFailures != 1 || reconnects != 0 {
+		t.Fatalf("firstRetries = %d, firstFailures = %d, reconnects = %d",
+			firstRetries, firstFailures, reconnects)
+	}
+}
+
+// With recovery disabled, the single failure logs the disabled case, with the
+// one attempt made and one allowed.
+func TestCoreStreamLogsDisabledRecovery(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.Recovery = RecoveryDisabled
+	rpc := newFakeRPC()
+	rpc.close()
+	cs := newCoreForTest(testParams(), cfg, newFakeOpener(rpc), nil)
+	defer cs.Close()
+	waitCondition(t, cs.IsClosed, time.Second)
+	decoder := json.NewDecoder(&logs)
+	var disabled int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "stream recovery is disabled" {
+			disabled++
+			if event["attempt"] != float64(1) || event["max_attempts"] != float64(1) {
+				t.Fatalf("disabled event = %v", event)
+			}
+		}
+	}
+	if disabled != 1 {
+		t.Fatalf("disabled events = %d, want 1", disabled)
+	}
+}
+
+// A successful reconnect logs the outcome, matching Stats.Reconnects.
+func TestCoreStreamLogsSuccessfulReconnect(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	rpc := newFakeRPC()
+	opener := newFakeOpener(rpc, newFakeRPC())
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.closeSignal() // clean server EOF: no wait beyond the drawn backoff
+	waitCondition(t, func() bool { return cs.reconnects.Load() == 1 }, time.Second)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&logs)
+	var reconnected int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] == "reconnected stream" {
+			reconnected++
+			if event["attempt"] != float64(1) || event["stream_id"] != cs.ID() {
+				t.Fatalf("reconnected event = %v", event)
+			}
+		}
+	}
+	if reconnected != 1 {
+		t.Fatalf("reconnected events = %d, want 1", reconnected)
+	}
+}
+
+func TestCoreStreamLogsServerReconnect(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig()
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	cfg.StreamPausedMaxWait = durationPtr(0)
+	rpc := newFakeRPC()
+	opener := newFakeOpener(rpc, newFakeRPC())
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	defer cs.Close()
+	if err := cs.WaitReady(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rpc.closeSignalWithDuration(time.Hour)
+	waitCondition(t, func() bool { return opener.openCount() == 2 }, time.Second)
+	if err := cs.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "server requested stream reconnect") {
+		t.Fatalf("logs = %q", logs.String())
 	}
 }

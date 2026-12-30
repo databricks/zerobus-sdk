@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -51,6 +52,7 @@ func (e *FetchError) IsRetryable() bool { return e.retryable }
 
 // Config configures a schema fetcher.
 type Config struct {
+	Logger            *slog.Logger
 	WorkspaceEndpoint string
 	ClientID          string
 	ClientSecret      string
@@ -60,6 +62,7 @@ type Config struct {
 
 // Fetcher fetches UC table schemas using OAuth client credentials.
 type Fetcher struct {
+	logger            *slog.Logger
 	workspaceEndpoint string
 	clientID          string
 	clientSecret      string
@@ -90,7 +93,12 @@ func New(cfg Config) (*Fetcher, error) {
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Fetcher{
+		logger:            logger,
 		workspaceEndpoint: endpoint,
 		clientID:          cfg.ClientID,
 		clientSecret:      cfg.ClientSecret,
@@ -108,8 +116,19 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 	callCtx, cancel := context.WithTimeoutCause(ctx, f.requestTimeout, errRequestTimeout)
 	defer cancel()
 
+	started := time.Now()
 	token, err := f.fetchToken(callCtx)
+	elapsed := time.Since(started)
 	if err != nil {
+		// Same fields as the auth provider's mint failure, so one log query
+		// reads both. The error text can carry response bodies or credentials,
+		// so the log names the outcome class, never the error itself. The
+		// reason value says the mint served a schema fetch.
+		var fetchErr *FetchError
+		retryable := errors.As(err, &fetchErr) && fetchErr.IsRetryable()
+		f.logger.WarnContext(callCtx, "failed to mint UC OAuth token",
+			"table", tableFullName, "reason", "schema_fetch",
+			"retryable", retryable, "elapsed", elapsed)
 		return nil, err
 	}
 

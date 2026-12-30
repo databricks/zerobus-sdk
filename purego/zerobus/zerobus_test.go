@@ -1,12 +1,14 @@
 package zerobus_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -2101,5 +2103,83 @@ func TestFetchProtoDescriptorFromUCPublicFlow(t *testing.T) {
 	batch := <-ingests
 	if got := len(batch.GetIngestRecordBatch().GetProtoEncodedBatch().GetRecords()); got != 2 {
 		t.Fatalf("dynamic batch records = %d, want 2", got)
+	}
+}
+
+func TestWithLoggerReportsOAuthAndSchemaTokenFailures(t *testing.T) {
+	uc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "rejected", http.StatusUnauthorized)
+	}))
+	defer uc.Close()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	conn := dialEcho(t, &echoServer{streamID: "logger-test"})
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", uc.URL,
+		zerobus.WithLogger(logger), zerobus.WithHTTPClient(uc.Client()))
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := sdk.CreateStream(ctx, "main.sales.orders", "id", "secret",
+		zerobus.WithJSON(), zerobus.WithCreateRetries(0), zerobus.WithWaitForReady())
+	if err == nil {
+		t.Fatal("CreateStream succeeded")
+	}
+	unarySDK, err := zerobus.New("https://ws.zerobus.databricks.com", uc.URL,
+		zerobus.WithLogger(logger), zerobus.WithHTTPClient(uc.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unarySDK.Close()
+	client, err := unarySDK.NewUnaryClient("main.sales.orders", "id", "secret", zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryRetries(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.IngestRecords(ctx, [][]byte{[]byte(`{}`)}); err == nil {
+		t.Fatal("IngestRecords succeeded")
+	}
+	_, err = sdk.FetchProtoDescriptorFromUC(ctx, "main.sales.orders", "id", "secret")
+	if err == nil {
+		t.Fatal("FetchProtoDescriptorFromUC succeeded")
+	}
+	decoder := json.NewDecoder(&logs)
+	var count, authEvents, schemaEvents int
+	for decoder.More() {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] != "failed to mint UC OAuth token" {
+			continue
+		}
+		count++
+		if event["table"] != "main.sales.orders" || event["retryable"] != false {
+			t.Fatalf("event = %v", event)
+		}
+		// Both events share one field set. The reason value tells them apart,
+		// and no event ever carries the error text.
+		reason, ok := event["reason"].(string)
+		if !ok {
+			t.Fatalf("event has no reason: %v", event)
+		}
+		if reason == "schema_fetch" {
+			schemaEvents++
+		} else {
+			authEvents++
+		}
+		if _, ok := event["elapsed"]; !ok {
+			t.Fatalf("event has no elapsed: %v", event)
+		}
+		if _, ok := event["error"]; ok {
+			t.Fatalf("event logs the raw error text: %v", event)
+		}
+	}
+	if count != 3 || authEvents != 2 || schemaEvents != 1 {
+		t.Fatalf("token failures = %d, auth = %d, schema = %d", count, authEvents, schemaEvents)
+	}
+	// The client secret and the rejected response body never reach the log.
+	for _, leaked := range []string{"secret", "rejected"} {
+		if strings.Contains(logs.String(), leaked) {
+			t.Fatalf("log carries %q", leaked)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
@@ -73,6 +74,8 @@ func (c Config) createRetryBudget() int {
 // Config holds per-stream configuration. All fields have sane defaults via
 // DefaultConfig(); override individual fields before passing to NewCoreStream.
 type Config struct {
+	// Logger receives lifecycle events. Nil discards them.
+	Logger *slog.Logger
 	// MaxInflight is the maximum number of unacknowledged buffer entries, not
 	// records: one Ingest or IngestBatch call occupies one entry regardless of
 	// how many records it carries. MaxBufferedPayloadBytes bounds the same set
@@ -150,6 +153,9 @@ func DefaultConfig() Config {
 
 // sanitizeConfig replaces invalid values with defaults.
 func sanitizeConfig(c Config) Config {
+	if c.Logger == nil {
+		c.Logger = slog.New(slog.DiscardHandler)
+	}
 	if c.MaxInflight <= 0 {
 		c.MaxInflight = DefaultMaxInflight
 	}
@@ -326,6 +332,10 @@ type CoreStream[Req, Resp any] struct {
 	// lets a partially acknowledged multi-unit item reset the recovery budget
 	// even though the public logical watermark cannot advance yet.
 	durableProgress atomic.Uint64
+	// opens counts successful transport opens, including the first.
+	opens atomic.Uint64
+	// reconnects counts successful opens after the first one.
+	reconnects atomic.Uint64
 
 	// done is closed when the supervisor exits (terminal state).
 	done chan struct{}
@@ -386,6 +396,7 @@ func NewCoreStream[Req, Resp any](
 		params.DescriptorProto = bytes.Clone(params.DescriptorProto)
 	}
 	lifecycleCtx, cancel := context.WithCancel(context.WithoutCancel(openingCtx))
+	clientID := newClientStreamID()
 	cs := &CoreStream[Req, Resp]{
 		params:           params,
 		cfg:              cfg,
@@ -394,8 +405,8 @@ func NewCoreStream[Req, Resp any](
 		ackMdl:           ackMdl,
 		buf:              newBuffer[Req](cfg.MaxInflight, cfg.MaxBufferedPayloadBytes),
 		wm:               newWatermark(),
-		dispatcher:       newCallbackDispatcher(callback),
-		clientID:         newClientStreamID(),
+		dispatcher:       newCallbackDispatcher(callback, cfg.Logger, clientID),
+		clientID:         clientID,
 		pauseWait:        waitUntil,
 		done:             make(chan struct{}),
 		readyCh:          make(chan struct{}),
@@ -945,6 +956,14 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 	if err := cs.buf.requeueWithSlicer(cs.enc.slice); err != nil {
 		stream.Close()
 		return wrapValidation(err), false
+	}
+	if cs.opens.Add(1) > 1 {
+		reconnected := cs.reconnects.Add(1)
+		// A successful reconnect is the outcome the reconnect logs promise.
+		// Without it, a stream that recovers silently leaves no all-clear.
+		cs.cfg.Logger.InfoContext(lifecycleCtx, "reconnected stream",
+			"table", cs.params.TableName, "stream_id", cs.clientID,
+			"attempt", reconnected)
 	}
 
 	// senderCtx controls only this connection's sender.

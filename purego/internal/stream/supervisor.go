@@ -7,6 +7,8 @@ import (
 	"math"
 	"time"
 
+	"google.golang.org/grpc/status"
+
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
 
@@ -78,6 +80,26 @@ superviseLoop:
 				allowed = true
 			}
 			if !allowed || failedAttempts > budget {
+				// Distinct cases get distinct messages, with the attempts
+				// actually made and the real maximum: a first-open budget
+				// counts retries, so the first try makes budget+1 attempts;
+				// after a lost stream the loss itself is not an attempt, so a
+				// reconnect run has made failedAttempts-1.
+				switch {
+				case !allowed:
+					// Recovery disabled allows one attempt and no reconnects.
+					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery is disabled",
+						"table", cs.params.TableName, "stream_id", cs.clientID,
+						"attempt", failedAttempts, "max_attempts", 1)
+				case !openedOnce:
+					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream first open failed",
+						"table", cs.params.TableName, "stream_id", cs.clientID,
+						"attempt", failedAttempts, "max_attempts", budget+1)
+				default:
+					cs.cfg.Logger.WarnContext(lifecycleCtx, "stream recovery exhausted",
+						"table", cs.params.TableName, "stream_id", cs.clientID,
+						"attempt", failedAttempts-1, "max_attempts", budget)
+				}
 				if !openedOnce && cs.cfg.CreateRetries != nil {
 					err = fmt.Errorf("stream: first open failed after %d attempt(s): %w",
 						failedAttempts, err)
@@ -94,7 +116,21 @@ superviseLoop:
 			// Jittered, and at least the server's RetryInfo delay when it sent one,
 			// matching the Rust core, so streams rejected together don't all retry
 			// together.
-			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
+			delay := retryDelay(cs.cfg.RecoveryBackoff, retryHint)
+			// Log the drawn delay, not the configured base, and say which
+			// failure is being retried: reason names the gRPC code or error
+			// class, never the error text, which can carry response bodies or
+			// credentials. A first-open retry is not a reconnect, so it gets
+			// its own message.
+			msg := "reconnecting stream"
+			if !openedOnce {
+				msg = "retrying first open"
+			}
+			cs.cfg.Logger.InfoContext(lifecycleCtx, msg,
+				"table", cs.params.TableName, "stream_id", cs.clientID,
+				"attempt", failedAttempts, "reason", logReason(err),
+				"retryable", isRetryable(err), "backoff_ms", delay.Milliseconds())
+			timer := time.NewTimer(delay)
 			select {
 			case <-timer.C:
 				retryHint = nil
@@ -142,6 +178,8 @@ superviseLoop:
 		// Pauses do not consume the retry budget.
 		var ps pauseSignal
 		if errors.As(runErr, &ps) {
+			cs.cfg.Logger.InfoContext(lifecycleCtx, "server requested stream reconnect",
+				"table", cs.params.TableName, "stream_id", cs.clientID)
 			// With an explicit create budget, failed first opens must not count
 			// against reconnects or introduce a retry wait after this pause; the
 			// Rust core works this way, giving every reconnect a fresh budget.
@@ -174,7 +212,7 @@ superviseLoop:
 			// Server closed the stream cleanly (EOF). Treat as a retryable
 			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
 			// after a clean end of stream, this waits the retry delay first.
-			runErr = fmt.Errorf("stream: server closed the stream")
+			runErr = errServerClosedStream
 		}
 
 		var openErr *openFailure
@@ -247,11 +285,50 @@ type retryableError interface {
 	IsRetryable() bool
 }
 
+// logReason names an error for a log field. The error text can carry response
+// bodies or credentials, so a log never includes it: the reason is the gRPC
+// status code name when the error carries one, and a fixed error class
+// otherwise.
+func logReason(err error) string {
+	if st, ok := status.FromError(err); ok {
+		return st.Code().String()
+	}
+	var ve *validationError
+	if errors.As(err, &ve) {
+		return "validation"
+	}
+	var pe pauseSignal
+	if errors.As(err, &pe) {
+		return "server_pause"
+	}
+	var ob *openBudgetExceeded
+	if errors.As(err, &ob) {
+		return "open_timeout"
+	}
+	switch {
+	case errors.Is(err, errServerClosedStream):
+		return "server_closed"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(err, errClosed):
+		return "closed"
+	}
+	return "error"
+}
+
 // IsRetryable reports whether err represents a transient failure that a retry
 // or a fresh stream could recover from, using the same classification the
 // supervisor applies to reconnect decisions. It is exported for the public
 // zerobus package to derive the retryability of the errors it surfaces.
 func IsRetryable(err error) bool { return isRetryable(err) }
+
+// LogReason names an error for a log field, the same class the stream retry
+// logs use: the gRPC status code name when the error carries one, and a fixed
+// error class otherwise, never the error text. It is exported for the public
+// zerobus package to log its own retries with the same field semantics.
+func LogReason(err error) string { return logReason(err) }
 
 // isRetryable reports whether reconnecting may succeed.
 func isRetryable(err error) bool {
