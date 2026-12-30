@@ -37,6 +37,10 @@
 
 - The JNI async creates free the new native stream when they cannot box its handle for
   Java. Release a `jni/v*` build from this source before the next Java release.
+- The JNI async operations complete their Java future when the spawned task panics or
+  when the SDK cannot build the Java exception
+  ([#1600](https://github.com/databricks/zerobus-sdk/pull/1600)). Release a `jni/v*`
+  build from this source before the next Java release.
 - Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
 
 ### Breaking Changes
