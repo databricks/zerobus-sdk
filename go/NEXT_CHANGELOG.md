@@ -8,6 +8,15 @@
 
 ### Bug Fixes
 
+- `WaitForOffset(-1)` on `ZerobusStream` and `ZerobusPersistentStream` now returns
+  `nil` at once. `-1` is the offset `IngestRecordsOffset` returns for an empty batch.
+  Before, the native wait got `-1`: with no acknowledgment yet it waited until the
+  flush timeout and then failed, and after one it returned at once, so the same code
+  could hang or not by timing. Any other negative offset, and any negative offset on
+  `ZerobusArrowStream`, now returns a non-retryable `ZerobusError` before the native
+  call, as in the C++ SDK. The ingest calls also return `-1` when they fail, so check
+  their error before you wait
+  ([#1657](https://github.com/databricks/zerobus-sdk/issues/1657)).
 - The JSON ingest calls now reject a record that contains a NUL byte with a
   non-retryable `ZerobusError`. Before, the record was cut at the NUL, only the part
   before it was sent, and the call reported success. This applies to `string`

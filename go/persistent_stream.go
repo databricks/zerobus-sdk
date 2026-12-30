@@ -337,9 +337,20 @@ func (st *ZerobusPersistentStream) IngestRecordsOffset(records []interface{}) (i
 // WaitForOffset blocks until the server acknowledges the record at offset.
 // Acks are ordered, so waiting on the last offset confirms all earlier offsets too.
 // Prefer Flush for bulk durability.
+//
+// An offset of -1, which IngestRecordsOffset returns for an empty batch, returns
+// nil at once: there is nothing to wait for. The failure paths of the ingest
+// calls also return -1, so check their error first. Any other negative offset
+// returns a non-retryable *ZerobusError.
 func (st *ZerobusPersistentStream) WaitForOffset(offset int64) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+	if offset == emptyBatchOffset {
+		return nil
+	}
+	if offset < 0 {
+		return negativeOffsetError()
 	}
 
 	err := persistentWaitForOffset(st.ptr, offset)

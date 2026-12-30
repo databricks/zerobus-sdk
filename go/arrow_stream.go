@@ -234,9 +234,15 @@ func (st *ZerobusArrowStream) IngestBatch(ipcBytes []byte) (int64, error) {
 }
 
 // WaitForOffset blocks until the server acknowledges the batch at the given offset.
+//
+// A negative offset returns a non-retryable *ZerobusError. IngestBatch rejects an
+// empty batch, so no batch has a negative offset; its failure paths return -1.
 func (st *ZerobusArrowStream) WaitForOffset(offset int64) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Arrow stream has been closed", IsRetryable: false}
+	}
+	if offset < 0 {
+		return negativeOffsetError()
 	}
 	err := arrowStreamWaitForOffset(st.ptr, offset)
 	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.

@@ -166,6 +166,16 @@ type ZerobusStream struct {
 	ptr unsafe.Pointer
 }
 
+// emptyBatchOffset is the offset IngestRecordsOffset returns for an empty batch.
+const emptyBatchOffset int64 = -1
+
+// negativeOffsetError is the error WaitForOffset returns for a negative offset
+// other than emptyBatchOffset. No record has a negative offset, so the wait
+// could only time out.
+func negativeOffsetError() error {
+	return &ZerobusError{Message: "WaitForOffset called with a negative offset", IsRetryable: false}
+}
+
 type sdkOptions struct {
 	applicationName     string
 	producerID          string
@@ -911,9 +921,20 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 //	if err := stream.WaitForOffset(last); err != nil { // confirms all prior offsets too
 //	    log.Printf("Record at offset %d failed: %v", last, err)
 //	}
+//
+// An offset of -1, which IngestRecordsOffset returns for an empty batch, returns
+// nil at once: there is nothing to wait for. The failure paths of the ingest
+// calls also return -1, so check their error first. Any other negative offset
+// returns a non-retryable *ZerobusError.
 func (st *ZerobusStream) WaitForOffset(offset int64) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+	if offset == emptyBatchOffset {
+		return nil
+	}
+	if offset < 0 {
+		return negativeOffsetError()
 	}
 
 	err := streamWaitForOffset(st.ptr, offset)
