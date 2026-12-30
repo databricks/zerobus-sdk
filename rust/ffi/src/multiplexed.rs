@@ -2251,12 +2251,13 @@ mod multiplexed_tests {
         user_data: *mut std::ffi::c_void,
     ) {
         let sender = unsafe { Box::from_raw(user_data as *mut std::sync::mpsc::Sender<bool>) };
-        sender.send(value && unsafe { (*result).success }).unwrap();
+        // A timed-out test drops the receiver; never panic across the C ABI.
+        let _ = sender.send(value && unsafe { (*result).success });
     }
 
     extern "C" fn ingest_done(_id: i64, result: *const CResult, user_data: *mut c_void) {
         let sender = unsafe { Box::from_raw(user_data as *mut std::sync::mpsc::Sender<bool>) };
-        sender.send(unsafe { (*result).success }).unwrap();
+        let _ = sender.send(unsafe { (*result).success });
     }
 
     /// Ingests one record whose ack the mock holds at `gate`, and waits until
