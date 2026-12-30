@@ -15,7 +15,7 @@ use databricks_zerobus_ingest_sdk::{
 };
 
 use crate::auth::HeadersProviderWrapper;
-use crate::common::{fmt_create_retries, map_error};
+use crate::common::{closed_or_closing, fmt_create_retries, map_error};
 
 // =============================================================================
 // IPC HELPERS
@@ -389,17 +389,10 @@ impl ZerobusArrowStream {
         })
     }
 
-    /// Check if the stream has been closed.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
-    fn is_closed(&self, py: Python) -> bool {
-        let stream = self.inner.clone();
-        let runtime = self.runtime.clone();
-        py.detach(|| {
-            runtime.block_on(async move {
-                let guard = stream.read().await;
-                guard.is_closed()
-            })
-        })
+    fn is_closed(&self) -> bool {
+        closed_or_closing(&self.inner, |stream| stream.is_closed())
     }
 
     /// Get the table name.
@@ -498,15 +491,10 @@ impl AsyncZerobusArrowStream {
         })
     }
 
-    /// Check if the stream has been closed.
+    /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
-    fn is_closed(&self) -> PyResult<bool> {
-        match self.inner.try_read() {
-            Ok(guard) => Ok(guard.is_closed()),
-            Err(_) => Err(pyo3::exceptions::PyRuntimeError::new_err(
-                "Cannot read stream state: lock is held by another operation",
-            )),
-        }
+    fn is_closed(&self) -> bool {
+        closed_or_closing(&self.inner, |stream| stream.is_closed())
     }
 
     /// Get the table name.

@@ -15,8 +15,9 @@ use crate::arrow;
 use crate::arrow::{ArrowStreamConfigurationOptions, ZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
-    apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
+    apply_grpc_options, closed_or_closing, encoded_record_to_pybytes, extract_record_payload,
+    extract_record_payloads, map_error, RecordFormat, StreamConfigurationOptions, TableProperties,
+    SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client, UnaryAuthArgs, UnaryClient, UnaryClientOptions};
@@ -368,10 +369,7 @@ impl PersistentStream {
     /// Whether the stream is closed. A close that is in progress counts as closed.
     #[getter]
     fn is_closed(&self) -> bool {
-        match self.inner.try_read() {
-            Ok(guard) => guard.is_closed(),
-            Err(_) => true,
-        }
+        closed_or_closing(&self.inner, |stream| stream.is_closed())
     }
 
     /// Ingest a single record and return its offset once queued

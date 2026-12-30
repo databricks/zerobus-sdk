@@ -2132,6 +2132,8 @@ use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType, Field as RustField,
     RecordBatch as RustRecordBatch, ZerobusArrowStream as RustZerobusArrowStream,
 };
+#[cfg(feature = "arrow-flight")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// IPC compression type for Arrow Flight streams.
 ///
@@ -2429,6 +2431,9 @@ fn build_arrow_schema(
 pub struct ZerobusArrowStream {
     inner: Arc<Mutex<Option<RustZerobusArrowStream>>>,
     schema: Arc<RustArrowSchema>,
+    /// Set by `close()` before it waits for `inner`. Every call holds that mutex,
+    /// so `isClosed` reads this flag instead of the mutex.
+    closing: AtomicBool,
 }
 
 /// Helper to serialize RecordBatch to Arrow IPC buffer
@@ -2550,26 +2555,33 @@ impl ZerobusArrowStream {
     }
 
     /// Closes the stream gracefully.
-    #[napi]
-    pub async fn close(&self) -> Result<()> {
-        let mut guard = self.inner.lock().await;
-        if let Some(mut stream) = guard.take() {
-            stream
-                .close()
-                .await
-                .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
-        }
-        Ok(())
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn close(&self, env: Env) -> Result<JsObject> {
+        // Set in the call itself, not in the spawned future, so `isClosed` is
+        // `true` as soon as `close()` returns its promise.
+        self.closing.store(true, Ordering::Release);
+        let stream = self.inner.clone();
+
+        env.execute_tokio_future(
+            async move {
+                let mut guard = stream.lock().await;
+                if let Some(mut stream) = guard.take() {
+                    stream
+                        .close()
+                        .await
+                        .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
+                }
+                Ok(())
+            },
+            |_env, _| Ok(()),
+        )
     }
 
-    /// Returns whether the stream has been closed.
+    /// Returns whether the stream is closed. A close that is in progress counts as closed.
     #[napi(getter)]
     pub fn is_closed(&self) -> bool {
-        // Check synchronously using try_lock
-        match self.inner.try_lock() {
-            Ok(guard) => guard.is_none(),
-            Err(_) => false, // If we can't acquire lock, assume not closed
-        }
+        // Only `close()` takes the stream out of `inner`, and it sets the flag first.
+        self.closing.load(Ordering::Acquire)
     }
 
     /// Returns the table name for this stream.
@@ -2743,6 +2755,7 @@ impl ZerobusSdk {
                 Ok(ZerobusArrowStream {
                     inner: Arc::new(Mutex::new(Some(stream))),
                     schema: schema_for_stream,
+                    closing: AtomicBool::new(false),
                 })
             },
             |_env, stream| Ok(stream),
@@ -2778,6 +2791,7 @@ impl ZerobusSdk {
         Ok(ZerobusArrowStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             schema: stream.schema.clone(),
+            closing: AtomicBool::new(false),
         })
     }
 }

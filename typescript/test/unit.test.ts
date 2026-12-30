@@ -964,6 +964,90 @@ describe('Arrow Flight exports', () => {
     });
 });
 
+describe('Arrow stream isClosed', () => {
+    function listen(server: net.Server): Promise<string> {
+        return new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => {
+                server.removeListener('error', reject);
+                const address = server.address();
+                assert.ok(address && typeof address !== 'string');
+                resolve(`http://127.0.0.1:${address.port}`);
+            });
+        });
+    }
+
+    function stopListening(server: net.Server): Promise<void> {
+        return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+
+    // One gRPC message carrying a Flight PutResult whose app_metadata is the ready signal.
+    function readySignal(): Buffer {
+        const metadata = Buffer.from(JSON.stringify({ ack_up_to_offset: -1, ack_up_to_records: 0 }));
+        const putResult = Buffer.concat([Buffer.from([0x0a, metadata.length]), metadata]);
+        const frame = Buffer.alloc(5);
+        frame.writeUInt32BE(putResult.length, 1);
+        return Buffer.concat([frame, putResult]);
+    }
+
+    it('reports true from the moment close() is called until it returns', { timeout: 30_000 }, async () => {
+        // The Flight endpoint sends the ready signal, then keeps its response open until the
+        // test releases it, so close() stays in progress after the request is half-closed.
+        let releaseResponse!: () => void;
+        const responseReleased = new Promise<void>(resolve => { releaseResponse = resolve; });
+        let requestEnded!: () => void;
+        const halfClosed = new Promise<void>(resolve => { requestEnded = resolve; });
+        const sessions = new Set<http2.ServerHttp2Session>();
+        const flight = http2.createServer();
+        flight.on('session', (session) => {
+            sessions.add(session);
+            session.on('close', () => sessions.delete(session));
+        });
+        flight.on('stream', (stream) => {
+            stream.respond({ ':status': 200, 'content-type': 'application/grpc' }, { waitForTrailers: true });
+            stream.on('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0' }));
+            stream.write(readySignal());
+            stream.resume();
+            stream.on('end', () => {
+                requestEnded();
+                void responseReleased.then(() => stream.end());
+            });
+        });
+        // Local OAuth endpoint with dummy credentials; no external service.
+        const oauth = http.createServer((request, response) => {
+            request.resume();
+            response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+            response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+        });
+        const endpoint = await listen(flight);
+        const workspace = await listen(oauth);
+        try {
+            const sdk = new ZerobusSdk(endpoint, workspace);
+            const stream = await sdk.createArrowStream(
+                { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32 }] },
+                'test-client', 'test-secret', { recovery: false },
+            );
+            assert.strictEqual(stream.isClosed, false);
+
+            const closing = stream.close();
+            // An early assertion failure must not leave this rejection unhandled.
+            closing.catch(() => {});
+            assert.strictEqual(stream.isClosed, true);
+            await halfClosed;
+            assert.strictEqual(stream.isClosed, true);
+
+            releaseResponse();
+            await closing;
+            assert.strictEqual(stream.isClosed, true);
+        } finally {
+            releaseResponse();
+            for (const session of sessions) session.destroy();
+            await stopListening(flight);
+            await stopListening(oauth);
+        }
+    });
+});
+
 describe('Arrow schema inputs', () => {
     const endpoint = 'https://1234567890.zerobus.us-west-2.cloud.databricks.com';
     const workspace = 'https://example.com';
