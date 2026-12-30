@@ -59,8 +59,15 @@ func (p *Protocol) hydrateBatch(batch arrow.RecordBatch) (arrow.RecordBatch, err
 		}
 	}()
 	for _, column := range batch.Columns() {
-		if dict, ok := column.(*array.Dictionary); ok {
+		if column.DataType().ID() == arrow.DICTIONARY {
+			dict, ok := column.(*array.Dictionary)
+			if !ok {
+				dict = array.MakeFromData(column.Data()).(*array.Dictionary)
+			}
 			hydrated, err := takeDictionary(dict, p.allocator)
+			if !ok {
+				dict.Release()
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -124,11 +131,10 @@ func dictionaryBufferBytes(data arrow.ArrayData) int64 {
 func dictionaryBatchExpansion(batch arrow.RecordBatch) int64 {
 	var total int64
 	for _, col := range batch.Columns() {
-		dict, ok := col.(*array.Dictionary)
-		if !ok {
+		if col.DataType().ID() != arrow.DICTIONARY {
 			continue
 		}
-		data := dict.Dictionary().Data()
+		data := col.Data().Dictionary()
 		size := dictionaryBufferBytes(data)
 		bound := dictionaryExpansionBound(batch.NumRows(), size, bufferEntryCount(data))
 		var err error

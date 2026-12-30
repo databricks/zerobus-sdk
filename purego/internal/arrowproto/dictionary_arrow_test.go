@@ -13,6 +13,32 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 )
 
+type wrappedDictionary struct{ arrow.Array }
+
+func TestWrappedDictionaryHydratesAndReserves(t *testing.T) {
+	mem := memory.NewCheckedAllocator(memory.DefaultAllocator)
+	defer mem.AssertSize(t, 0)
+	schema, original := dictionaryBatch(t, mem, 1024, 1, 1024)
+	defer original.Release()
+	batch := array.NewRecordBatch(schema, []arrow.Array{wrappedDictionary{original.Column(0)}}, original.NumRows())
+	defer batch.Release()
+	p, err := New(schema, Options{Allocator: mem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	estimate, err := p.EstimateRecordBatchRetainedSize(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := p.EncodeRecordBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if estimate < payload.RetainedSize() {
+		t.Fatalf("estimate = %d, retained = %d", estimate, payload.RetainedSize())
+	}
+}
+
 func TestDictionaryUnsupportedValueTypeIsRejected(t *testing.T) {
 	union := arrow.SparseUnionOf([]arrow.Field{{Name: "v", Type: arrow.PrimitiveTypes.Int32}}, []arrow.UnionTypeCode{0})
 	dict := &arrow.DictionaryType{IndexType: arrow.PrimitiveTypes.Int8, ValueType: union}
