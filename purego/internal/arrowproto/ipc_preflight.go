@@ -64,7 +64,9 @@ type ipcExpansion struct {
 	bufferEntries int64
 	// replayGrowthBytes bounds how much compressed buffers can grow on replay.
 	replayGrowthBytes int64
-	compressionCodec  int8
+	// compressionCodec is the codec of one batch (0 LZ4, 1 ZSTD, -1 none).
+	// add does not merge it; a stream-level expansion holds -1.
+	compressionCodec int8
 	// Dictionary entries and batch rows bound hydration before admission.
 	dictionaryPerRow   int64
 	dictionaryBitmaps  int64
@@ -99,6 +101,8 @@ func preflightIPCExpansion(data []byte, schema *arrow.Schema, bodyLimit int64) (
 			err = invalidIPC(err)
 		}
 	}()
+	// The stream-level codec is not one value. Batch codecs are read per batch.
+	expansion.compressionCodec = -1
 	if len(data) == 0 {
 		return ipcExpansion{}, fmt.Errorf("arrow protocol: IPC input is empty")
 	}
