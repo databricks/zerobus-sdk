@@ -49,6 +49,18 @@ pub enum EncodedRecord {
     Avro(AvroEncodedRecord),
 }
 
+impl EncodedRecord {
+    /// The encoded size in bytes, as the payload limit counts it.
+    pub(crate) fn byte_len(&self) -> usize {
+        match self {
+            EncodedRecord::Json(value) => value.len(),
+            EncodedRecord::Proto(value) => value.len(),
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(value) => value.len(),
+        }
+    }
+}
+
 impl From<ProtoEncodedRecord> for EncodedRecord {
     fn from(v: ProtoEncodedRecord) -> Self {
         EncodedRecord::Proto(v)
@@ -428,6 +440,19 @@ const MAX_PREALLOCATED_RECORDS: usize = 1 << 20;
 pub(crate) struct PayloadSizeLimit {
     max_bytes: usize,
     total_bytes: usize,
+}
+
+/// Returns `InvalidArgument` if a single record of `byte_size` bytes exceeds
+/// `max_bytes`. A batch uses [`PayloadSizeLimit`], whose message names the record.
+// `ZerobusError` is large, but the SDK returns it by value everywhere.
+#[allow(clippy::result_large_err)]
+pub(crate) fn check_single_payload_size(byte_size: usize, max_bytes: usize) -> ZerobusResult<()> {
+    if byte_size > max_bytes {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "Ingest payload too large: {byte_size} bytes exceeds the configured limit of {max_bytes} bytes"
+        )));
+    }
+    Ok(())
 }
 
 impl PayloadSizeLimit {
@@ -960,6 +985,36 @@ mod tests {
             assert_eq!(pulled.get(), 3, "records 0 and 1 fit, record 2 exceeds");
             let ZerobusError::InvalidArgument(msg) = err else {
                 panic!("expected InvalidArgument, got {err:?}");
+            };
+            assert_eq!(
+                msg,
+                "Ingest payload too large: 30 bytes after record 2 exceeds the configured limit of 25 bytes"
+            );
+        }
+
+        #[test]
+        fn size_check_hooks_match_the_prepare_errors() {
+            use crate::internal::{check_grpc_record_size, check_grpc_records_size};
+
+            let record = EncodedRecord::Json("x".repeat(17));
+            assert!(check_grpc_record_size(&record, 17).is_ok());
+            let Err(ZerobusError::InvalidArgument(msg)) = check_grpc_record_size(&record, 16)
+            else {
+                panic!("expected InvalidArgument");
+            };
+            assert_eq!(
+                msg,
+                "Ingest payload too large: 17 bytes exceeds the configured limit of 16 bytes"
+            );
+
+            let records: Vec<_> = (0..3)
+                .map(|_| EncodedRecord::Proto(vec![0u8; 10]))
+                .collect();
+            assert!(check_grpc_records_size(&records, 30).is_ok());
+            assert!(check_grpc_records_size(&[], 0).is_ok());
+            let Err(ZerobusError::InvalidArgument(msg)) = check_grpc_records_size(&records, 25)
+            else {
+                panic!("expected InvalidArgument");
             };
             assert_eq!(
                 msg,

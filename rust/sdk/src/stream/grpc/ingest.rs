@@ -181,14 +181,10 @@ impl ZerobusStream {
 
     #[allow(clippy::result_large_err)]
     fn validate_ingest_payload(&self, encoded_batch: &EncodedBatch) -> ZerobusResult<()> {
-        let byte_size = encoded_batch.total_byte_size();
-        let max_payload_bytes = self.options.max_ingest_payload_bytes;
-        if byte_size > max_payload_bytes {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "Ingest payload too large: {byte_size} bytes exceeds the configured limit of {max_payload_bytes} bytes"
-            )));
-        }
-        Ok(())
+        crate::record_types::check_single_payload_size(
+            encoded_batch.total_byte_size(),
+            self.options.max_ingest_payload_bytes,
+        )
     }
 
     #[allow(clippy::result_large_err)]

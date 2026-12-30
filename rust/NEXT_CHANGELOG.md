@@ -42,6 +42,10 @@
   `ingest_records_offset` (open stream, record type, payload limit) at the call and
   queue the checked batch later, so a nowait ingest reports these errors
   ([#1659](https://github.com/databricks/zerobus-sdk/issues/1659)).
+- Native bindings can run the payload limit check of a gRPC record or batch without
+  the stream, with the same errors, so a nowait ingest reports an oversized record
+  while it cannot read the stream
+  ([#1653](https://github.com/databricks/zerobus-sdk/issues/1653)).
 
 ### Breaking Changes
 

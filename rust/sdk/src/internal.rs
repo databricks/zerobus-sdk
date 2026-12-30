@@ -294,6 +294,35 @@ where
     stream.prepare_records(payload)
 }
 
+/// Runs only the `max_ingest_payload_bytes` check of [`prepare_grpc_record`], with
+/// the same error. It needs no stream, so a nowait binding call can return the
+/// size error while it cannot read the stream.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn check_grpc_record_size(
+    record: &crate::EncodedRecord,
+    max_ingest_payload_bytes: usize,
+) -> crate::ZerobusResult<()> {
+    crate::record_types::check_single_payload_size(record.byte_len(), max_ingest_payload_bytes)
+}
+
+/// Runs only the `max_ingest_payload_bytes` check of [`prepare_grpc_records`], with
+/// the same error, which names the first record over the limit. It needs no
+/// stream, so a nowait binding call can return the size error while it cannot read
+/// the stream.
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn check_grpc_records_size(
+    records: &[crate::EncodedRecord],
+    max_ingest_payload_bytes: usize,
+) -> crate::ZerobusResult<()> {
+    let mut limit = crate::record_types::PayloadSizeLimit::new(max_ingest_payload_bytes);
+    for (index, record) in records.iter().enumerate() {
+        limit.add(index, record.byte_len())?;
+    }
+    Ok(())
+}
+
 /// Queues a batch from [`prepare_grpc_record`] or [`prepare_grpc_records`].
 /// Returns `None` for an empty batch, like `ingest_records_offset`, without reserving
 /// capacity or checking the stream. A non-empty batch reserves capacity and fails if

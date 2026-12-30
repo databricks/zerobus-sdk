@@ -809,6 +809,22 @@ impl NowaitInput {
             NowaitInput::Records(records) => prepare_grpc_records(stream, records),
         }
     }
+
+    /// Runs only the payload size check of [`Self::prepare`], with the same errors,
+    /// against the core's default limit.
+    #[allow(clippy::result_large_err)]
+    fn check_size(&self) -> Result<(), ZerobusError> {
+        use databricks_zerobus_ingest_sdk::internal::{
+            check_grpc_record_size, check_grpc_records_size,
+        };
+        use databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES;
+        match self {
+            NowaitInput::Record(record) => check_grpc_record_size(record, MAX_INGEST_PAYLOAD_BYTES),
+            NowaitInput::Records(records) => {
+                check_grpc_records_size(records, MAX_INGEST_PAYLOAD_BYTES)
+            }
+        }
+    }
 }
 
 /// Runs a nowait ingest on `stream`.
@@ -818,8 +834,8 @@ impl NowaitInput {
 /// payload limit raise the core's error here. Only the enqueue runs in the
 /// detached task, which drops its error. An empty batch does nothing, even on a
 /// closed stream. While `close()` holds or waits for the stream lock, the call
-/// cannot read the stream, so the task checks the input after the lock is free,
-/// as before. Otherwise the task keeps the read lock taken at the call, so a
+/// cannot read the stream: it checks only the payload size, and the task checks
+/// the rest after the lock is free. Otherwise the task keeps the read lock taken at the call, so a
 /// `close()` that starts after the call waits for the enqueue.
 pub(crate) fn ingest_nowait(
     runtime: &tokio::runtime::Handle,
@@ -841,6 +857,10 @@ pub(crate) fn ingest_nowait(
             });
         }
         Err(_) => {
+            // The size check needs no stream, so run it here: a `close()` that is then
+            // cancelled leaves the stream open, and the task would drop the size error.
+            // Streams from Python always use the core's default limit.
+            input.check_size().map_err(map_error)?;
             let stream = Arc::clone(stream);
             runtime.spawn(async move {
                 let guard = stream.read_owned().await;
