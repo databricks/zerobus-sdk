@@ -29,9 +29,9 @@ namespace Databricks.Zerobus;
 /// replay.
 /// </para>
 /// <para>
-/// All methods are thread-safe. <see cref="Close"/> keeps the native stream,
-/// so <c>GetUnackedRecords()</c> works after it (also after a failed Close);
-/// <see cref="Dispose"/> closes the stream and frees it, after pending async operations finish.
+/// All methods are thread-safe. <see cref="Close"/> and <see cref="CloseAsync"/> keep
+/// the native stream, so <c>GetUnackedRecords()</c> works after either call, even on failure.
+/// <see cref="Dispose"/> and <see cref="DisposeAsync"/> close and free the stream after pending async operations finish.
 /// Other operations fail with <see cref="ObjectDisposedException"/> while or after Dispose runs;
 /// <see cref="IsClosed"/> can still report the state while disposal is in progress.
 /// Do not call any blocking multiplexed method from an SDK callback. From an ack callback,
@@ -51,7 +51,7 @@ namespace Databricks.Zerobus;
 /// have no back-pressure; a call that waits for capacity over 30 seconds fails.
 /// </para>
 /// </remarks>
-public abstract class TypedZerobusMultiplexedStream : IDisposable
+public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposable
 {
     private readonly ZerobusMultiplexedStream _inner;
 
@@ -137,6 +137,25 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
     /// <exception cref="ZerobusException">The flush or close failed.</exception>
     public void Close() => _inner.Close();
 
+    /// <summary>Flushes and closes every sub-stream asynchronously. The stream stays valid
+    /// for <c>GetUnackedRecords()</c> until it is disposed.</summary>
+    /// <remarks>
+    /// Close and CloseAsync share one close attempt: after a caller has received a close
+    /// failure, later close calls succeed without repeating the native close, unless the
+    /// failure left the stream open; a wait canceled before the close finished has not
+    /// received the failure, so a later close reports it. CloseAsync waits for calls in progress
+    /// and accepted async ingests. It takes no managed lock; calls started afterward can still
+    /// be accepted until the native close starts. You may start CloseAsync in an SDK callback,
+    /// but do not await it there. A callback can run
+    /// after close returns; see <see cref="IMultiplexedAckCallback"/>.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait, not the native close. The stream may still be closed afterward.</param>
+    /// <exception cref="ZerobusException">The flush or close failed.</exception>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native close continues if it had started.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposing or disposed.</exception>
+    public Task CloseAsync(CancellationToken cancellationToken = default) =>
+        _inner.CloseAsync(cancellationToken);
+
     /// <summary>
     /// Closes the stream and frees it. A close error is logged through
     /// <see cref="System.Diagnostics.Trace"/>, not thrown; call <see cref="Close"/>
@@ -163,6 +182,18 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>Closes and frees the stream asynchronously.</summary>
+    /// <remarks>
+    /// Waits for pending async operations and the native close, with the same flush and
+    /// wait bounds as <see cref="Dispose"/>; freeing waits for a running ack callback.
+    /// Close errors are logged through <see cref="System.Diagnostics.Trace"/>, not thrown.
+    /// Do not call it from an SDK callback.
+    /// </remarks>
+    /// <exception cref="ZerobusException">
+    /// DisposeAsync was called from a mux headers provider or a mux ack callback
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>); the stream stays open.
+    /// </exception>
+    public ValueTask DisposeAsync() => _inner.DisposeAsync();
 }
 
 /// <summary>A multiplexed JSON stream (Beta). See <see cref="TypedZerobusMultiplexedStream"/>.</summary>

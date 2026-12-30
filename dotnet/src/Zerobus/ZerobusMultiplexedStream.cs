@@ -5,7 +5,7 @@ namespace Databricks.Zerobus;
 
 // The owner is constructed before native creation, so no managed allocation can
 // leak a successfully created native handle.
-internal sealed class ZerobusMultiplexedStream : IDisposable
+internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
 {
     private readonly StreamLifetime _lifetime;
     private readonly object _asyncGate = new();
@@ -15,11 +15,16 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
     private int _inflightAsyncOperations;
     private TaskCompletionSource? _asyncOperationsDrained;
     private int _disposeStarted;
+#if DEBUG
+    internal static Action? BeforeCloseAdmissionForTest;
+    internal static Action? DisposeStartedForTest;
+    internal static Action? DisposeJoinedForTest;
+#endif
 
     internal ZerobusMultiplexedStream()
     {
         _lifetime = new StreamLifetime(this, IntPtr.Zero, NativeInterop.MultiplexedIsClosed,
-            NativeInterop.MultiplexedClose, _ => throw new NotSupportedException(),
+            NativeInterop.MultiplexedClose, ptr => NativeInterop.MultiplexedCloseAsync(ptr),
             NativeInterop.MultiplexedFree, closeAlreadyClosed: true);
     }
 
@@ -108,6 +113,21 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         WithAsyncOperation(ptr => NativeInterop.MultiplexedWaitForMessageIdAsync(ptr, messageId), cancellationToken);
     internal Task FlushAsync(CancellationToken cancellationToken) =>
         WithAsyncOperation(NativeInterop.MultiplexedFlushAsync, cancellationToken);
+    internal Task CloseAsync(CancellationToken cancellationToken)
+    {
+        ThrowIfDisposing();
+        return _lifetime.MuxCloseAsync(RunNativeCloseAsync, cancellationToken);
+    }
+
+    // Use mux async accounting instead of the write lock, so callbacks can start a close.
+    private Task RunNativeCloseAsync(Action onScheduled)
+    {
+#if DEBUG
+        BeforeCloseAdmissionForTest?.Invoke();
+#endif
+        return WithAsyncOperation(ptr => NativeInterop.MultiplexedCloseAsync(ptr, onScheduled), CancellationToken.None);
+    }
+
     internal Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken) =>
         WithAsyncOperation(NativeInterop.MultiplexedGetUnackedRecordsAsync, cancellationToken);
 
@@ -193,12 +213,18 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         {
             if (_disposeStarted != 0)
             {
+#if DEBUG
+                DisposeJoinedForTest?.Invoke();
+#endif
                 drained = Task.CompletedTask;
                 running = _disposeDone.Task;
                 return false;
             }
             running = _disposeDone.Task;
             Volatile.Write(ref _disposeStarted, 1);
+#if DEBUG
+            DisposeStartedForTest?.Invoke();
+#endif
             if (_inflightAsyncOperations == 0)
             {
                 drained = Task.CompletedTask;
@@ -225,6 +251,12 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
             // A joined dispose that was rejected left the stream open, so try again.
             if (running.GetAwaiter().GetResult()) return;
         }
+        // The successful election owns the operation drain.
+        DisposeElected(drained);
+    }
+
+    private void DisposeElected(Task drained)
+    {
         var rejected = false;
         var interrupted = false;
         Exception? closeError = null;
@@ -262,6 +294,49 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         {
             try { wait(); return; }
             catch (ThreadInterruptedException) { interrupted = true; }
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        MultiplexedCallbackScope.ThrowIfInCallback();
+        return new ValueTask(DisposeAsyncElection());
+    }
+
+    private async Task DisposeAsyncElection()
+    {
+        Task drained;
+        while (!BeginDispose(out drained, out var running))
+        {
+            // A joined dispose that was rejected left the stream open, so try again.
+            if (await running.ConfigureAwait(false)) return;
+        }
+        await DisposeAsyncCore(drained).ConfigureAwait(false);
+    }
+
+    private async Task DisposeAsyncCore(Task drained)
+    {
+        var rejected = false;
+        try
+        {
+            await drained.ConfigureAwait(false);
+            // The lifetime takes its write lock synchronously. Take it on a pool thread,
+            // so a sync call that holds the read lock does not block the caller.
+            await Task.Run(() => _lifetime.DisposeAsync().AsTask()).ConfigureAwait(false);
+        }
+        catch (ZerobusException ex) when (ex.ErrorCode == ZerobusErrorCode.BlockingInAckCallback)
+        {
+            rejected = true;
+            ReopenAfterRejectedDispose();
+            throw;
+        }
+        catch (Exception ex)
+        {
+            TraceDisposeError("DisposeAsync", ex);
+        }
+        finally
+        {
+            if (!rejected) EndDispose();
         }
     }
 

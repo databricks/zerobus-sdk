@@ -41,8 +41,8 @@ namespace Databricks.Zerobus;
 /// wait for their tasks; they may need the callback to return first. From a mux headers
 /// provider, a mux ack callback or an <see cref="IAckCallback"/> method, the SDK rejects
 /// <c>IngestRecord</c>, <c>IngestRecords</c>, <c>WaitForMessageId</c>, <c>Flush</c>,
-/// <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>, synchronous stream creates and
-/// synchronous <c>RecreateStream</c> with non-retryable
+/// <c>Close</c>, <c>GetUnackedRecords</c>, <c>Dispose</c>, <c>DisposeAsync</c>, synchronous
+/// stream creates and synchronous <c>RecreateStream</c> with non-retryable
 /// <see cref="ZerobusErrorCode.BlockingInAckCallback"/>, before it takes a lock.
 /// A rejected disposal leaves the stream open, so dispose the stream later from another thread.
 /// <c>IsClosed</c> is allowed from callbacks: it never waits for a lock or a close. Other

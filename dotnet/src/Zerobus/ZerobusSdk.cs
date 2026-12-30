@@ -1818,7 +1818,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         try
         {
             inner.Initialize(ptr);
-            inner.Dispose();
+            await inner.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {

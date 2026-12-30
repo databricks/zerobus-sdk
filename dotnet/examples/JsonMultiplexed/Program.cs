@@ -14,7 +14,7 @@ var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET"
 
 await using var sdk = ZerobusSdk.CreateBuilder().Endpoint(serverEndpoint).UnityCatalogUrl(workspaceUrl).Build();
 var callback = new RecordingCallback();
-using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+await using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4,
     new MultiplexedStreamOptions { AckCallback = callback }))
 {
@@ -34,7 +34,7 @@ using (var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     foreach (var record in failed)
         Console.WriteLine($"Ingest failed: {record}");
     await stream.FlushAsync();
-    stream.Close();
+    await stream.CloseAsync();
 
     async Task DrainAsync()
     {

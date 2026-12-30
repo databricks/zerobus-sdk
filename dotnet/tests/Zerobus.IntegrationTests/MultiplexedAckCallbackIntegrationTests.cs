@@ -75,7 +75,53 @@ public class MultiplexedAckCallbackIntegrationTests : IntegrationTestBase
         Assert.That(await blockingCall.Task.WaitAsync(TimeSpan.FromSeconds(10)), Is.TypeOf<ZerobusException>());
         Assert.That(((ZerobusException)await blockingCall.Task).ErrorCode,
             Is.EqualTo(ZerobusErrorCode.BlockingInAckCallback));
-        stream.Dispose();
+        await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task AsyncCloseFromAckCallbackDoesNotDeadlockWithBlockingUnackedRead()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.RecordAckResponse(0)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        JsonZerobusMultiplexedStream? stream = null;
+        using var releaseCallback = new ManualResetEventSlim();
+        var callbackEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callbackClose = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callback = new Callback
+        {
+            AckHook = _ =>
+            {
+                callbackEntered.TrySetResult();
+                releaseCallback.Wait();
+                callbackClose.TrySetResult(stream!.CloseAsync());
+            },
+        };
+        stream = await sdk.CreateJsonMultiplexedStreamAsync(
+            new TableProperties(TestTableName), StreamAuth.Headers(new TestHeadersProvider()), 1,
+            new MultiplexedStreamOptions { AckCallback = callback });
+
+        try
+        {
+            await stream.IngestRecordAsync("{}").WaitAsync(TimeSpan.FromSeconds(10));
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var unackedTask = Task.Run(stream.GetUnackedRecords);
+            var nativeCloseStarted = await Task.Run(() =>
+                SpinWait.SpinUntil(stream.IsClosed, TimeSpan.FromSeconds(10)));
+            Assert.That(nativeCloseStarted, Is.True, "GetUnackedRecords did not start its native close");
+            releaseCallback.Set();
+
+            Assert.That(await unackedTask.WaitAsync(TimeSpan.FromSeconds(10)), Is.Empty);
+            var asyncClose = await callbackClose.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await asyncClose.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.That(stream.IsClosed(), Is.True);
+            Assert.That(await stream.GetUnackedRecordsAsync(), Is.Empty);
+        }
+        finally
+        {
+            releaseCallback.Set();
+            await stream.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
     [TestCase(false)]

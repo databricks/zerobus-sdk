@@ -17,8 +17,8 @@ internal sealed class StreamLifetime
     private int _inflightAsyncOperations;
     private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
     private readonly object _drainLock = new();
-    private Task? _pendingClose;
-    private List<Task>? _closeWaits;
+    private readonly object _closeLock = new();
+    private CloseAttempt? _attempt;
     private StreamMetricsRegistry.Entry? _metrics;
     private (string Table, string Kind)? _metricsTags;
     private readonly object _owner;
@@ -78,7 +78,7 @@ internal sealed class StreamLifetime
             if (_disposed != 0 || _ptr == IntPtr.Zero || Volatile.Read(ref _recreateClaimed) != 0
                 || isBusy?.Invoke() == true
                 // Skip a running or finished close. After a failed close, _isClosed decides.
-                || Volatile.Read(ref _pendingClose) is { IsFaulted: false } || _isClosed(_ptr)) return false;
+                || Volatile.Read(ref _attempt)?.Done is { IsFaulted: false } || _isClosed(_ptr)) return false;
             value = checked((long)select(getStats(_ptr)));
             return true;
         }
@@ -100,6 +100,112 @@ internal sealed class StreamLifetime
     /// with an already-canceled token. The checks under the locks remain authoritative.
     /// </summary>
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
+
+    private sealed class CloseAttempt
+    {
+        internal readonly TaskCompletionSource Completion;
+        internal CloseAttempt(TaskCompletionSource? completion = null) =>
+            Completion = completion ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task Done => Completion.Task;
+        internal readonly List<Task> Handoffs = [];
+        internal bool Admitted;
+        internal bool Reported;
+    }
+
+#if DEBUG
+    internal static Action? ClosePublishedForTest;
+    internal Func<Task> CloseObserverForTest()
+    {
+        var attempt = Volatile.Read(ref _attempt)!;
+        return () => ObserveCloseAsync(attempt, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            CancellationToken.None, reportEach: false);
+    }
+    internal int CloseHandoffCountForTest { get { lock (_closeLock) return _attempt?.Handoffs.Count ?? 0; } }
+    internal void SetPendingCloseForTest(TaskCompletionSource? completion)
+    {
+        lock (_closeLock)
+        {
+            if (completion is null) { _attempt = null; return; }
+            _attempt = new CloseAttempt(completion) { Admitted = true, Reported = true };
+        }
+    }
+#endif
+
+    // Publish the attempt and register the caller before starting its body.
+    private (CloseAttempt Attempt, bool Winner, bool Retry, bool PreviousAdmitted, TaskCompletionSource Handoff, bool ReportEach)
+        ElectClose()
+    {
+        lock (_closeLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, _owner);
+            var current = _attempt;
+            var retry = current is not null && current.Done.IsCompleted &&
+                (!current.Admitted || (current.Done.IsFaulted && current.Reported));
+            var winner = current is null || retry;
+            var previousAdmitted = current?.Admitted ?? false;
+            if (winner) Volatile.Write(ref _attempt, current = new CloseAttempt());
+            var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            current!.Handoffs.RemoveAll(static task => task.IsCompleted);
+            current.Handoffs.Add(handoff.Task);
+            var reportEach = _owner is not ZerobusMultiplexedStream && !current.Done.IsCompleted;
+            return (current, winner, retry, previousAdmitted, handoff, reportEach);
+        }
+    }
+
+    internal Task MuxCloseAsync(Func<Action, Task> startClose, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+        var election = ElectClose();
+        var wait = ObserveCloseAsync(election.Attempt, election.Handoff, cancellationToken, election.ReportEach);
+        if (election.Winner)
+        {
+#if DEBUG
+            ClosePublishedForTest?.Invoke();
+#endif
+            _ = RunMuxCloseAsync(election.Attempt, election.Retry, election.PreviousAdmitted, startClose);
+        }
+        return wait;
+    }
+
+    private async Task RunMuxCloseAsync(CloseAttempt attempt, bool retry, bool previousAdmitted, Func<Action, Task> startClose)
+    {
+        try
+        {
+            // Disposal waits for Done, so the pointer stays live through this probe.
+            if (retry && _isClosed(_ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
+            await startClose(() => attempt.Admitted = true).ConfigureAwait(false);
+            attempt.Completion.TrySetResult();
+        }
+        catch (Exception ex) { attempt.Completion.TrySetException(ex); }
+    }
+
+    private async Task ObserveCloseAsync(CloseAttempt attempt, TaskCompletionSource handoff, CancellationToken token, bool reportEach)
+    {
+        try
+        {
+            try { await WithCancellation(attempt.Done, token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch { /* Claim the failure under the close lock. */ }
+            var error = ClaimCloseError(attempt);
+            // A failure before admission (the native close never ran) goes to every caller
+            // and stays unclaimed, so Dispose still closes the stream.
+            if ((reportEach || !attempt.Admitted) && attempt.Done.IsFaulted)
+                error = attempt.Done.Exception!.InnerException;
+            if (error is not null) ExceptionDispatchInfo.Capture(error).Throw();
+        }
+        finally { handoff.TrySetResult(); }
+    }
+
+    private Exception? ClaimCloseError(CloseAttempt attempt)
+    {
+        lock (_closeLock)
+        {
+            if (!attempt.Admitted || !attempt.Done.IsFaulted || attempt.Reported) return null;
+            attempt.Reported = true;
+            return attempt.Done.Exception!.InnerException!;
+        }
+    }
 
     // Fails at once instead of waiting behind the recreate barrier; the check under
     // the lock still covers a claim made after this read.
@@ -192,120 +298,89 @@ internal sealed class StreamLifetime
 
     private Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
     {
-        TaskCompletionSource? completion = null;
-        IntPtr ptr = IntPtr.Zero;
-        Task pending;
-        Task wait;
+        IntPtr ptr;
+        (CloseAttempt Attempt, bool Winner, bool Retry, bool PreviousAdmitted, TaskCompletionSource Handoff, bool ReportEach) election;
         _lifetimeLock.EnterWriteLock();
         try
         {
             if (!synchronous && cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
             ptr = GetNativePointerForCall();
-            pending = _pendingClose!;
-            if (pending is { IsCompleted: true } && IsCloseObserved(pending))
-            {
-                // A close that failed before the native close ran left the stream open: try again.
-                if (!pending.IsFaulted || _isClosed(ptr))
-                    return Task.CompletedTask;
-                pending = null!;
-            }
-            if (pending is null)
-            {
-                // Each attempt carries its own observed flag, so a late waiter marks only the attempt it joined.
-                completion = new(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-                pending = completion.Task;
-                Volatile.Write(ref _pendingClose, pending);
-            }
-            if (synchronous && completion is not null)
-            {
-                wait = pending;
-            }
-            else
-            {
-                wait = ObserveCloseAsync(pending, cancellationToken);
-                _closeWaits ??= [];
-                _closeWaits.RemoveAll(static task => task.IsCompleted);
-                _closeWaits.Add(wait);
-            }
+            election = ElectClose();
         }
         catch (ZerobusException ex) when (!synchronous) { return Task.FromException(ex); }
         finally { _lifetimeLock.ExitWriteLock(); }
 
-        if (completion is not null)
+        var wait = ObserveCloseAsync(election.Attempt, election.Handoff, cancellationToken, election.ReportEach);
+        if (election.Winner)
         {
-            if (synchronous) RunClose(ptr, completion);
-            else _ = RunCloseAsync(ptr, completion);
+#if DEBUG
+            ClosePublishedForTest?.Invoke();
+#endif
+            if (synchronous) RunClose(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
+            else _ = RunCloseAsync(ptr, election.Attempt, election.Retry, election.PreviousAdmitted);
         }
         return wait;
     }
 
-    private void RunClose(IntPtr ptr, TaskCompletionSource completion)
+    private void RunClose(IntPtr ptr, CloseAttempt attempt, bool retry, bool previousAdmitted)
     {
         try
         {
+            if (retry && _isClosed(ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
             _asyncOperationsDrained.Wait();
             BeginAsyncOperation();
             try
             {
                 if (_closeAlreadyClosed || !_isClosed(ptr))
+                {
+                    attempt.Admitted = true;
                     _close(ptr);
+                }
             }
             finally { EndAsyncOperation(); }
             RemoveMetrics();
-            MarkCloseObserved(completion.Task);
-            completion.TrySetResult();
+            attempt.Completion.TrySetResult();
         }
-        catch (Exception ex)
-        {
-            MarkCloseObserved(completion.Task);
-            completion.TrySetException(ex);
-        }
+        catch (Exception ex) { attempt.Completion.TrySetException(ex); }
     }
 
-    private async Task RunCloseAsync(IntPtr ptr, TaskCompletionSource completion)
+    private async Task RunCloseAsync(IntPtr ptr, CloseAttempt attempt, bool retry, bool previousAdmitted)
     {
         try
         {
+            if (retry && _isClosed(ptr) && previousAdmitted) { attempt.Admitted = true; attempt.Completion.TrySetResult(); return; }
             await WaitForDrainAsync().ConfigureAwait(false);
             BeginAsyncOperation();
             try
             {
                 if (_closeAlreadyClosed || !_isClosed(ptr))
+                {
+                    attempt.Admitted = true;
                     await _closeAsync(ptr).ConfigureAwait(false);
+                }
             }
             finally { EndAsyncOperation(); }
             RemoveMetrics();
-            completion.TrySetResult();
+            attempt.Completion.TrySetResult();
         }
-        catch (Exception ex) { completion.TrySetException(ex); }
+        catch (Exception ex) { attempt.Completion.TrySetException(ex); }
     }
 
-    private async Task ObserveCloseAsync(Task pending, CancellationToken token)
+    internal async ValueTask DisposeAsync()
     {
-        var wait = WithCancellation(pending, token);
-        try { await wait.ConfigureAwait(false); }
-        finally
-        {
-            if (!wait.IsCanceled)
-                MarkCloseObserved(pending);
-        }
+        if (!BeginDispose(out var attempt, out var handoffs)) return;
+        await DisposeAsyncCore(attempt, handoffs).ConfigureAwait(false);
     }
-
-    private static void MarkCloseObserved(Task attempt) => Volatile.Write(ref ((StrongBox<int>)attempt.AsyncState!).Value, 1);
-
-    private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
 
     // A dispose is complete once the handle is freed, even if the close error is then
     // rethrown. Only a rejected close (see UndoRejectedDispose) leaves it incomplete.
     private void MarkDisposeCompleted() => Volatile.Write(ref _disposeCompleted, 1);
 
-    internal async ValueTask DisposeAsync()
+    private async ValueTask DisposeAsyncCore(CloseAttempt? attempt, Task[] handoffs)
     {
-        if (!BeginDispose()) return;
-
         IntPtr ptr = IntPtr.Zero;
         var shouldClose = false;
-        Exception? closeError = await UnobservedCloseErrorAsync().ConfigureAwait(false);
+        Exception? closeError = await UnobservedCloseErrorAsync(attempt, handoffs).ConfigureAwait(false);
         await WaitForDrainAsync().ConfigureAwait(false);
 
         using (WithWriteLock())
@@ -325,6 +400,11 @@ internal sealed class StreamLifetime
             try
             {
                 await _closeAsync(ptr).ConfigureAwait(false);
+            }
+            catch (ZerobusException ex) when (ex.ErrorCode == ZerobusErrorCode.BlockingInAckCallback)
+            {
+                UndoRejectedDispose(ptr);
+                throw;
             }
             catch (Exception ex)
             {
@@ -349,13 +429,13 @@ internal sealed class StreamLifetime
         // call that returns early cannot end a dispose that is still running.
         // A rejected dispose is undone, so it is not complete and the
         // finalizer stays armed.
-        if (BeginDispose()) DisposeCore(disposing);
+        if (BeginDispose(out var attempt, out var handoffs)) DisposeCore(disposing, attempt, handoffs);
         else if (disposing) GC.SuppressFinalize(_owner);
     }
 
-    private void DisposeCore(bool disposing)
+    private void DisposeCore(bool disposing, CloseAttempt? attempt, Task[] handoffs)
     {
-        Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
+        Exception? closeError = UnobservedCloseErrorAsync(attempt, handoffs).GetAwaiter().GetResult();
         IntPtr ptr;
         bool shouldClose;
         // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
@@ -411,25 +491,25 @@ internal sealed class StreamLifetime
     {
         var previous = Interlocked.CompareExchange(ref _ptr, ptr, IntPtr.Zero);
         Debug.Assert(previous == IntPtr.Zero, "A rejected dispose restores an empty handle slot.");
-        Volatile.Write(ref _disposed, 0);
+        lock (_closeLock) Volatile.Write(ref _disposed, 0);
     }
 
     // With closeAlreadyClosed (Arrow) and no close attempt, close even a closed stream, so a
     // background failure is reported.
     private bool NeedsClose(IntPtr ptr) =>
-        (_closeAlreadyClosed && Volatile.Read(ref _pendingClose) is null) || !_isClosed(ptr);
+        (_closeAlreadyClosed && !(_attempt?.Admitted ?? false)) || !_isClosed(ptr);
 
     internal T DetachForRecreate<T>(Func<T> createReplacement, bool throwIfDisposed = false)
     {
         // Native recreation retained the source and returned the replacement before this handoff.
         // If disposal already owns the source handle, the replacement still belongs to the caller.
         // The Arrow handoff still throws ObjectDisposedException here, as before.
-        if (!BeginDispose())
+        if (!BeginDispose(out var attempt, out _))
         {
             ObjectDisposedException.ThrowIf(throwIfDisposed, _owner);
             return createReplacement();
         }
-        var pending = Volatile.Read(ref _pendingClose);
+        var pending = attempt?.Done;
         if (pending is not null)
         {
             try { pending.GetAwaiter().GetResult(); } catch { }
@@ -511,7 +591,7 @@ internal sealed class StreamLifetime
 
     internal async Task<T> WithRecreateOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken token)
     {
-        var pending = Volatile.Read(ref _pendingClose);
+        var pending = Volatile.Read(ref _attempt)?.Done;
         if (pending is not null)
         {
             try { await pending.WaitAsync(token).ConfigureAwait(false); }
@@ -535,27 +615,25 @@ internal sealed class StreamLifetime
         GC.SuppressFinalize(_owner);
     }
 
-    private bool BeginDispose()
+    private bool BeginDispose(out CloseAttempt? attempt, out Task[] handoffs)
     {
         RemoveMetrics();
-        _lifetimeLock.EnterWriteLock();
-        try { return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0; }
-        finally { _lifetimeLock.ExitWriteLock(); }
+        lock (_closeLock)
+        {
+            attempt = _attempt;
+            handoffs = attempt?.Handoffs.ToArray() ?? [];
+            if (_disposed != 0) return false;
+            Volatile.Write(ref _disposed, 1);
+            return true;
+        }
     }
 
-    private async Task<Exception?> UnobservedCloseErrorAsync()
+    private async Task<Exception?> UnobservedCloseErrorAsync(CloseAttempt? attempt, Task[] handoffs)
     {
-        var pending = Volatile.Read(ref _pendingClose);
-        if (pending is null) return null;
-        Exception? error = null;
-        try { await pending.ConfigureAwait(false); }
-        catch (Exception ex) { error = ex; }
-        // Let the close waits registered before dispose update the observed flag first.
-        if (_closeWaits is not null)
-        {
-            try { await Task.WhenAll(_closeWaits).ConfigureAwait(false); } catch { }
-        }
-        return IsCloseObserved(pending) ? null : error;
+        if (attempt is null) return null;
+        try { await attempt.Done.ConfigureAwait(false); } catch { }
+        await Task.WhenAll(handoffs).ConfigureAwait(false);
+        return ClaimCloseError(attempt);
     }
 
     private async Task WaitForDrainAsync(CancellationToken token = default)
@@ -616,13 +694,13 @@ internal sealed class StreamLifetime
     internal bool IsClosedNonBlocking()
     {
         if (Volatile.Read(ref _disposed) != 0) return DisposedIsClosed();
-        var pending = Volatile.Read(ref _pendingClose);
+        var pending = Volatile.Read(ref _attempt)?.Done;
         if (pending is not null && !pending.IsCompleted) return true;
         if (!_lifetimeLock.TryEnterReadLock(0)) return true;
         try
         {
-            // BeginDispose sets _disposed under the write lock, so the flag cannot
-            // change while this read lock is held.
+            // Dispose takes the write lock before it frees the handle, so the
+            // pointer stays live while this read lock is held.
             if (Volatile.Read(ref _disposed) != 0) return DisposedIsClosed();
             var ptr = _ptr;
             ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, _owner);
@@ -667,7 +745,7 @@ internal sealed class StreamLifetime
             try { ptr = GetNativePointerForCall(allowRecreate); }
             catch (ZerobusException ex) { lease?.Dispose(); error = ex; return Task.FromException<T>(ex); }
             catch { lease?.Dispose(); throw; }
-            var pending = Volatile.Read(ref _pendingClose);
+            var pending = Volatile.Read(ref _attempt)?.Done;
             if (pending is not null && !pending.IsCompleted)
                 return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, lease: lease, allowRecreate: allowRecreate, countErrors: countErrors, trackOperation: trackOperation);
             // Checked under the lock, so a cancel during a close wait starts no native call.
@@ -702,7 +780,7 @@ internal sealed class StreamLifetime
             IntPtr ptr;
             try { ptr = GetNativePointerForCall(); }
             catch (ZerobusException ex) { error = ex; return Task.FromException(ex); }
-            var pending = Volatile.Read(ref _pendingClose);
+            var pending = Volatile.Read(ref _attempt)?.Done;
             if (pending is not null && !pending.IsCompleted)
                 return AfterCloseAsync(pending, call, cancellationToken, cancelResultWait: cancelResultWait, countErrors: countErrors);
             if (cancellationToken.IsCancellationRequested)
@@ -768,7 +846,7 @@ internal sealed class StreamLifetime
         while (true)
         {
             _lifetimeLock.EnterReadLock();
-            var pending = Volatile.Read(ref _pendingClose);
+            var pending = Volatile.Read(ref _attempt)?.Done;
             if (pending is null || pending.IsCompleted)
                 return new LockHandle(this, write: false);
             _lifetimeLock.ExitReadLock();

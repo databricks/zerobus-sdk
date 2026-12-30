@@ -530,6 +530,7 @@ public class NativeInteropTests
     }
 
     // A call deferred behind a pending close reads the records when it runs, so the marshal checks each record too.
+#if DEBUG
     [Test]
     public async Task IngestRecordsAsync_RecordSetNullDuringPendingClose_ThrowsWithIndex([Values("json", "proto", "avro")] string kind)
     {
@@ -539,8 +540,8 @@ public class NativeInteropTests
         var lifetime = typeof(ZerobusStream).GetField("_lifetime", flags)!.GetValue(inner)!;
 #pragma warning restore ZEROBUS0001
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
-        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(lifetime, pending.Task);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((StreamLifetime)lifetime).SetPendingCloseForTest(pending);
         string[] jsonRecords = ["{}", "{}"];
         byte[][] protoRecords = [[1], [2]];
         try
@@ -568,6 +569,7 @@ public class NativeInteropTests
             await inner.DisposeAsync();
         }
     }
+#endif
 
 #if DEBUG
     [Test]

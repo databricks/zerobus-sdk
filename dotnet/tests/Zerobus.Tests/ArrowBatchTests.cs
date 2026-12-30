@@ -659,14 +659,15 @@ public class ArrowBatchTests
         Assert.Throws<ArgumentNullException>(() => _ = stream.IngestBatchAsync(null!));
     }
 
+#if DEBUG
     [Test]
     public async Task IngestBatchAsync_PendingClose_CancelsAndReturnsTheBuffer()
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stream = new ZerobusArrowStream(new IntPtr(1));
         var ptr = typeof(StreamLifetime).GetField("_ptr", flags)!;
-        var pending = new TaskCompletionSource(new StrongBox<int>(), TaskCreationOptions.RunContinuationsAsynchronously);
-        typeof(StreamLifetime).GetField("_pendingClose", flags)!.SetValue(ArrowRecreateTests.Lifetime(stream), pending.Task);
+        var pending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ((StreamLifetime)ArrowRecreateTests.Lifetime(stream)).SetPendingCloseForTest(pending);
         var pool = new CountingPool();
         using var batch = TestBatch();
         using var cts = new CancellationTokenSource();
@@ -688,6 +689,8 @@ public class ArrowBatchTests
             await stream.DisposeAsync();
         }
     }
+
+#endif
 
     [Test]
     public void IngestBatchAsync_CanceledWhileSerializing_ReturnsTheBuffer()

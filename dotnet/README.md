@@ -77,12 +77,12 @@ when one stream limits throughput. This Beta API may change in a minor release.
 ```csharp
 // Change the JSON to match your table.
 var records = new[] { "{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}" };
-using var stream = await sdk.CreateJsonMultiplexedStreamAsync(
+await using var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     new TableProperties(tableName), StreamAuth.OAuth(clientId, clientSecret), 4);
 foreach (var record in records)
     stream.IngestRecord(record);
 await stream.FlushAsync();
-stream.Close();
+await stream.CloseAsync();
 ```
 
 See [`examples/JsonMultiplexed`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed) for a complete example. For
@@ -105,26 +105,27 @@ covered, and later ingests may also be covered. Prefer one flush after an ingest
 over waiting for each ID.
 
 The async forms are `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`,
-`IngestRecordAsync`, `IngestRecordsAsync`, `WaitForMessageIdAsync`, `FlushAsync` and
-`GetUnackedRecordsAsync`. Async ingests have no back-pressure, so cap the number
-outstanding; one that waits for lane capacity over 30 seconds fails. A task that fails
-before queueing its record is not in `GetUnackedRecordsAsync`, so keep that record for
-recovery. See [`examples/JsonMultiplexed`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed/Program.cs) for a bounded async ingest loop.
+`IngestRecordAsync`, `IngestRecordsAsync`, `WaitForMessageIdAsync`, `FlushAsync`, `CloseAsync`,
+`GetUnackedRecordsAsync` and `DisposeAsync`. Async ingests have no back-pressure, so cap the
+number outstanding; one that waits for lane capacity over 30 seconds fails. A task that
+fails before queueing its record is not in `GetUnackedRecordsAsync`, so keep that record
+for recovery. See [`examples/JsonMultiplexed`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonMultiplexed/Program.cs) for a bounded async ingest loop.
 
-Every mux async method takes an optional `CancellationToken`. Canceling stops the wait;
-the native call continues if it has started; an already canceled token prevents it.
-Later cancellation can leave an ingest queued or let an async create succeed after the
-caller stops waiting; a stream created after cancellation is closed and freed. A
-canceled ingest has an unknown outcome: it may still be queued, so do not resend it. Do
-not cancel an ingest if the record must not be lost. After `FlushAsync()` succeeds, each
-record it covers was acknowledged or its ingest failed.
-`Dispose()` waits for pending async stream calls, including native work after a caller
-cancels its wait. Each queued async ingest on a full sub-stream waits its turn and then
-up to 30 seconds for capacity, so `Dispose()` can wait up to 30 seconds for each queued
-ingest on that sub-stream. A pending flush takes up to
-`StreamConfigurationOptions.FlushTimeout` from its call, plus the rest of a running
-`Close` or `GetUnackedRecords`. A message-ID wait takes up to that timeout once it gets
-the stream. Close then runs its own flush with another timeout. `ZerobusSdk.Dispose()`
+Every mux async method except `DisposeAsync` takes an optional `CancellationToken`.
+Canceling stops the wait; the native call continues if it has started; an already
+canceled token prevents it. Later cancellation can leave an ingest queued, close the
+stream, or let an async create succeed after the caller stops waiting; a stream created
+after cancellation is closed and freed. A canceled ingest has an unknown outcome: it may
+still be queued, so do not resend it. Do not cancel an ingest if the record must not be
+lost. After `FlushAsync()` succeeds, each record it covers was acknowledged or its ingest
+failed.
+`Dispose()` and `DisposeAsync()` wait for pending async stream calls, including native
+work after a caller cancels its wait. Each queued async ingest on a full sub-stream waits
+its turn and then up to 30 seconds for capacity, so disposal can wait up to 30 seconds for
+each queued ingest on that sub-stream. A pending flush takes up to
+`StreamConfigurationOptions.FlushTimeout` from its call, plus the rest of a running close
+or `GetUnackedRecords`. A message-ID wait takes up to that timeout once it gets the
+stream. The close then runs its own flush with another timeout. `ZerobusSdk.Dispose()`
 and `DisposeAsync()` do not wait for a pending async create; the create continues and
 the last pending create releases the native SDK.
 
@@ -156,9 +157,9 @@ ordinary `IAckCallback` method, blocking multiplexed calls and sync stream
 creates or recreates fail at once with a non-retryable `ZerobusException`
 (`BlockingInAckCallback`), before they take any lock. The
 `IMultiplexedAckCallback` XML remarks list each rejected call. A rejected
-`Dispose` leaves the stream open, so dispose the stream later from another
-thread. Mux calls and sync creates from other SDK callbacks, such as a
-federated token supplier, are not checked, and they can deadlock.
+`Dispose` or `DisposeAsync` leaves the stream open, so dispose the stream later
+from another thread. Mux calls and sync creates from other SDK callbacks, such as
+a federated token supplier, are not checked, and they can deadlock.
 `IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
 `OnError` does not mean the record was lost: it may already be stored. After a
 sub-stream failure, `GetUnackedRecords()` returns those records; resend them
@@ -179,9 +180,10 @@ A failed sub-stream closes the mux for new ingests. To recover, stop new ingests
 for every ingest task, then call `GetUnackedRecords()`. It closes the mux and returns a
 snapshot of unacknowledged records. Replay that snapshot once on a new stream, plus only
 the records whose ingest call failed before queueing them. Records that reached the
-server before the failure can be written twice by the replay. `Close()` retains the handle for recovery;
-`Dispose()` closes and frees it; it logs a close error through `Trace`
-instead of throwing it, so call `Close()` first to check it. A separate `Flush`
+server before the failure can be written twice by the replay. `Close()` and
+`CloseAsync()` retain the handle for recovery. `Dispose()` and `DisposeAsync()` close
+and free it. They log a close error through `Trace` instead of throwing it, so call
+`Close()` or `CloseAsync()` first to check it. A separate `Flush`
 and `Close` can each wait for their full timeout.
 
 ### Protobuf from a Unity Catalog table
