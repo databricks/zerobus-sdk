@@ -34,7 +34,9 @@ public class SingleRecordExample {
 
         System.out.println("=== JSON Single Record Example ===\n");
 
-        try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl)) {
+        // The third argument names your application; the SDK appends it to the
+        // user-agent header ("zerobus-sdk-java/<version> my-app/1.0").
+        try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl, "my-app/1.0")) {
         ZerobusJsonStream stream = sdk.streamBuilder()
                 .table(tableName)
                 .oauth(clientId, clientSecret)

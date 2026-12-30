@@ -96,6 +96,10 @@
   type — `5` for `int`, `5n` for `long`; otherwise the wrapped form applies to every branch,
   though a logical branch isn't counted in that decision and can force an `ambiguous conversion`),
   in `examples/avro/README.md`. The pre-encoded datum contract was already documented there.
+- Documented the `applicationName` option of the `ZerobusSdk` constructor in a README section,
+  and `examples/json/single.ts` now sets it: the SDK appends it to the `user-agent` header, for
+  example `zerobus-sdk-ts/<version> my-app/1.0`. A test checks the header the server receives
+  ([#383](https://github.com/databricks/zerobus-sdk/issues/383)).
 
 ### Internal Changes
 
