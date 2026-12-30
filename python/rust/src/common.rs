@@ -307,7 +307,8 @@ impl TableProperties {
 /// Base class for logical ingest submission acknowledgment callbacks.
 ///
 /// A batch ingest is one logical submission and produces one callback, not one
-/// callback per record in the batch.
+/// callback per record in the batch. Do not call blocking synchronous SDK
+/// methods from a callback; hand the work to the thread that owns the stream.
 #[pyclass(subclass, skip_from_py_object)]
 #[derive(Clone)]
 pub struct AckCallback {
@@ -352,6 +353,7 @@ impl AckCallbackWrapper {
 impl RustAckCallback for AckCallbackWrapper {
     fn on_ack(&self, offset_id: OffsetId) {
         Python::attach(|py| {
+            let _scope = crate::runtime::CallbackScope::enter();
             if let Err(e) = self.py_callback.call_method1(py, "on_ack", (offset_id,)) {
                 eprintln!("Error invoking Python AckCallback.on_ack: {:?}", e);
             }
@@ -360,6 +362,7 @@ impl RustAckCallback for AckCallbackWrapper {
 
     fn on_error(&self, offset_id: OffsetId, error_message: &str) {
         Python::attach(|py| {
+            let _scope = crate::runtime::CallbackScope::enter();
             if let Err(e) =
                 self.py_callback
                     .call_method1(py, "on_error", (offset_id, error_message))

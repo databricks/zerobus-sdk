@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -855,6 +856,203 @@ func TestIngestRecordNowaitJSON(t *testing.T) {
 	}
 
 	t.Log("✓ IngestRecordNowait (JSON): record delivered to server")
+}
+
+// requireNULRejected checks that a JSON record with a NUL byte was rejected as
+// non-retryable. C.CString would have cut it at the NUL and sent the prefix.
+func requireNULRejected(t *testing.T, err error, want string) {
+	t.Helper()
+	zerr := asZerobusError(t, err)
+	if zerr.IsRetryable || !strings.Contains(zerr.Message, want) {
+		t.Errorf("got %q (retryable=%v), want a non-retryable error containing %q", zerr.Message, zerr.IsRetryable, want)
+	}
+}
+
+func TestIngestJSONWithNULIsRejected(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_json_nul", 0),
+		RecordAckResponse(0, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            false,
+		RecordType:          zerobus.RecordTypeJson,
+	}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	tests := []struct {
+		name   string
+		ingest func() error
+		want   string
+	}{
+		{"IngestRecordOffset, NUL in the middle", func() error {
+			_, err := stream.IngestRecordOffset("{\"id\":1}\x00{\"id\":2}")
+			return err
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecord, NUL at the start", func() error {
+			_, err := stream.IngestRecord("\x00{\"id\":1}")
+			return err
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecordNowait", func() error {
+			return stream.IngestRecordNowait("{\"id\":1}\x00")
+		}, "JSON record contains a NUL byte"},
+		{"IngestRecordsOffset, NUL in a later record", func() error {
+			_, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, "{\"id\":2}\x00garbage"})
+			return err
+		}, "JSON record 1 contains a NUL byte"},
+		{"IngestRecordsOffset, two bad records", func() error {
+			_, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, "\x00", "\x00"})
+			return err
+		}, "JSON record 1 contains a NUL byte"},
+		{"IngestRecordsNowait, NUL in the first record", func() error {
+			return stream.IngestRecordsNowait([]interface{}{"\x00", `{"id":2}`})
+		}, "JSON record 0 contains a NUL byte"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireNULRejected(t, tt.ingest(), tt.want)
+		})
+	}
+
+	// The rejected calls queued nothing, so the first valid batch gets offset 0.
+	// An escaped NUL (\u0000 in the JSON text) is valid and must pass.
+	offset, err := stream.IngestRecordsOffset([]interface{}{`{"id":1}`, `{"m":"\u0000"}`})
+	if err != nil || offset != 0 {
+		t.Fatalf("valid batch: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if writeCount := mockServer.GetWriteCount(); writeCount != 2 {
+		t.Errorf("Expected write count 2, got %d", writeCount)
+	}
+}
+
+// TestCreateWithNULIsRejected checks that a NUL byte in a create-time string
+// fails before any native call. C.CString would cut the string at the NUL, so the
+// stream could open for the prefix of the table name.
+func TestCreateWithNULIsRejected(t *testing.T) {
+	if _, err := zerobus.NewZerobusSdk("http://localhost:1\x00x", "https://mock-uc.com"); err != nil {
+		requireNULRejected(t, err, "endpoint must not contain a NUL byte")
+	} else {
+		t.Error("an endpoint with a NUL byte must be rejected")
+	}
+	if _, err := zerobus.NewZerobusSdk("http://localhost:1", "https://mock-uc.com\x00x"); err != nil {
+		requireNULRejected(t, err, "Unity Catalog URL must not contain a NUL byte")
+	} else {
+		t.Error("a Unity Catalog URL with a NUL byte must be rejected")
+	}
+
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	token, err := zerobus.NewFederatedToken(func() (string, error) { return "idp-token", nil })
+	if err != nil {
+		t.Fatalf("Failed to build federated token: %v", err)
+	}
+	options := zerobus.DefaultStreamConfigurationOptions()
+	options.RecordType = zerobus.RecordTypeJson
+	options.Recovery = false
+	nulTable := zerobus.TableProperties{TableName: testTableName + "\x00_other"}
+	table := zerobus.TableProperties{TableName: testTableName}
+	arrowOptions := zerobus.DefaultArrowStreamConfigurationOptions()
+	// Any non-empty schema: the NUL check runs before the schema is read.
+	schema := []byte{0}
+
+	tests := []struct {
+		name   string
+		create func() error
+		want   string
+	}{
+		{"CreateStream, table name", func() error {
+			_, err := sdk.CreateStream(nulTable, "id", "secret", options)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"CreateStream, client secret", func() error {
+			_, err := sdk.CreateStream(table, "id", "sec\x00ret", options)
+			return err
+		}, "client secret must not contain a NUL byte"},
+		{"CreateStreamWithHeadersProvider", func() error {
+			_, err := sdk.CreateStreamWithHeadersProvider(nulTable, &TestHeadersProvider{}, options)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"CreateStreamWithFederatedToken", func() error {
+			_, err := sdk.CreateStreamWithFederatedToken(nulTable, token, options)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"CreateArrowStream, client ID", func() error {
+			_, err := sdk.CreateArrowStream(testTableName, schema, "i\x00d", "secret", arrowOptions)
+			return err
+		}, "client ID must not contain a NUL byte"},
+		{"CreateArrowStreamWithHeadersProvider", func() error {
+			_, err := sdk.CreateArrowStreamWithHeadersProvider(nulTable.TableName, schema, &TestHeadersProvider{}, arrowOptions)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"CreateArrowStreamWithFederatedToken", func() error {
+			_, err := sdk.CreateArrowStreamWithFederatedToken(nulTable.TableName, schema, token, arrowOptions)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"CreatePersistentStream", func() error {
+			_, err := sdk.CreatePersistentStream(nulTable, "id", "secret", options)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"ResumePersistentStream, stream ID", func() error {
+			_, err := sdk.ResumePersistentStream(table, "stream\x00id", "id", "secret", options)
+			return err
+		}, "resume stream ID must not contain a NUL byte"},
+		{"ResumePersistentStreamWithHeadersProvider", func() error {
+			_, err := sdk.ResumePersistentStreamWithHeadersProvider(nulTable, "stream-id", &TestHeadersProvider{}, options)
+			return err
+		}, "table name must not contain a NUL byte"},
+		{"ResumePersistentStreamWithHeadersProvider, stream ID", func() error {
+			_, err := sdk.ResumePersistentStreamWithHeadersProvider(table, "stream\x00id", &TestHeadersProvider{}, options)
+			return err
+		}, "resume stream ID must not contain a NUL byte"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requireNULRejected(t, tt.create(), tt.want)
+		})
+	}
+
+	if n := mockServer.GetCreateCount(); n != 0 {
+		t.Errorf("a rejected create must not open a stream; got %d CreateStream calls", n)
+	}
+	if n := mockServer.GetPersistentOpenCount(); n != 0 {
+		t.Errorf("a rejected create must not open a stream; got %d persistent opens", n)
+	}
 }
 
 // TestIngestRecordNowaitInvalidPayload tests that IngestRecordNowait rejects invalid payload types.

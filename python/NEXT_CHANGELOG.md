@@ -23,6 +23,9 @@
   Migration: fix the record text before you ingest it, for example decode the source
   bytes with `errors="replace"` instead of `surrogateescape`, or pass a `dict` (sent
   with `json.dumps`).
+- Blocking SDK calls from an `AckCallback` now raise `NonRetriableException` with a
+  clear message instead of `PanicException`
+  ([#1241](https://github.com/databricks/zerobus-sdk/issues/1241)).
 
 ### Documentation
 

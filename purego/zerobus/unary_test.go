@@ -1221,6 +1221,45 @@ func TestUnaryClientProviderHeadersAndUserAgent(t *testing.T) {
 	}
 }
 
+type invalidBinaryProvider struct{ gets atomic.Int64 }
+
+func (p *invalidBinaryProvider) GetHeaders(context.Context, string) (map[string]string, error) {
+	p.gets.Add(1)
+	return map[string]string{"x-test-bin": "secret!"}, nil
+}
+
+func (*invalidBinaryProvider) Invalidate(context.Context, string) {}
+
+func TestInvalidBinaryProviderHeaderIsNotRetried(t *testing.T) {
+	for _, method := range []string{"stream", "unary"} {
+		t.Run(method, func(t *testing.T) {
+			srv := &unaryServer{}
+			sdk, _ := newUnarySDK(t, srv)
+			provider := &invalidBinaryProvider{}
+			var err error
+			if method == "stream" {
+				_, err = sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider,
+					zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(2),
+					zerobus.WithRecoveryBackoff(10*time.Millisecond))
+			} else {
+				client, createErr := sdk.NewUnaryClientWithProvider("main.sales.orders", provider,
+					zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryRetries(2), zerobus.WithUnaryRecoveryBackoff(10*time.Millisecond))
+				if createErr != nil {
+					t.Fatal(createErr)
+				}
+				_, err = client.IngestRecords(ctxT(t), recs(`{}`))
+			}
+			const want = `transport: open "main.sales.orders": header "x-test-bin" is not valid base64`
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "secret!") {
+				t.Fatalf("error = %v, want %q without the value", err, want)
+			}
+			if zerobus.Retryable(err) || provider.gets.Load() != 1 || srv.callCount() != 0 {
+				t.Fatalf("retryable = %v, provider calls = %d, server unary calls = %d; want false, 1, 0", zerobus.Retryable(err), provider.gets.Load(), srv.callCount())
+			}
+		})
+	}
+}
+
 func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
 	srv := &unaryServer{}
 	sdk, _ := newUnarySDK(t, srv)
