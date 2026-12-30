@@ -79,6 +79,10 @@
 
 ### Bug Fixes
 
+- `ArrowStream::ingest_batch()` now rejects IPC bytes that continue after the
+  end-of-stream marker, for example a second IPC stream joined to the first. Before,
+  it queued the first batch, returned an offset, and dropped the rest without an
+  error ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
 - A slow `HeadersProvider` no longer stalls other streams: the native library now runs
   it on a blocking thread, not on a shared runtime worker. A stream still runs one
   provider call at a time; a call that starts while an earlier one still runs waits for

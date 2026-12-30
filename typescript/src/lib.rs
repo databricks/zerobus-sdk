@@ -2506,7 +2506,8 @@ fn serialize_batch_to_ipc(batch: &RustRecordBatch) -> Result<Vec<u8>> {
 impl ZerobusArrowStream {
     /// Ingests a single Arrow IPC buffer into the stream.
     ///
-    /// The buffer should be an Arrow IPC stream format containing one or more RecordBatches.
+    /// Exactly one Arrow IPC stream with exactly one RecordBatch. An end-of-stream marker may
+    /// follow the batch, but no bytes may follow the marker.
     /// You can create this using `tableToIPC(table, 'stream')` from the apache-arrow package.
     ///
     /// # Arguments

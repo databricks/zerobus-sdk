@@ -462,6 +462,10 @@
 
 ### Bug Fixes
 
+- `ZerobusArrowStream.IngestIpcBatch()` and `IngestIpcBatchAsync()` now reject IPC bytes
+  that continue after the end-of-stream marker, for example a second IPC stream joined
+  to the first. Before, they queued the first batch, returned an offset, and dropped the
+  rest without an error ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
 - On an open JSON or protobuf stream with no close pending, sequential
   `IngestRecordAsync`, `IngestRecordsAsync` and `FlushAsync` calls now run in call
   order, so offsets follow call order. `FlushAsync` covers every earlier async

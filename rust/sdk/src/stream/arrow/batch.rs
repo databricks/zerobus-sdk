@@ -411,6 +411,32 @@ mod tests {
     }
 
     #[test]
+    fn materialize_ipc_accepts_one_stream_without_end_of_stream_marker() {
+        let mut bytes = one_batch_ipc_stream(3);
+        // The end-of-stream marker is the continuation token 0xFFFFFFFF and a zero length.
+        let marker = bytes.split_off(bytes.len() - 8);
+        assert_eq!(marker, [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+
+        let batch = materialize_ipc(&bytes).expect("one IPC stream without the marker");
+        assert_eq!(batch.num_rows(), 3);
+    }
+
+    #[test]
+    fn materialize_ipc_rejects_one_byte_after_end_of_stream_marker() {
+        let mut bytes = one_batch_ipc_stream(3);
+        bytes.push(0);
+
+        match materialize_ipc(&bytes) {
+            Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
+                message,
+                "IPC stream has 1 bytes of trailing data after its end-of-stream marker; \
+                 pass exactly one IPC stream with one RecordBatch"
+            ),
+            other => panic!("expected InvalidArgument for trailing data, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn recovery_slice_keeps_only_unacknowledged_suffix() {
         let batch = pending_batch(5, 10, 15);
         let suffix = batch

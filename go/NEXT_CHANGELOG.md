@@ -8,6 +8,10 @@
 
 ### Bug Fixes
 
+- `ZerobusArrowStream.IngestBatch()` now rejects IPC bytes that continue after the
+  end-of-stream marker, for example a second IPC stream joined to the first. Before,
+  it queued the first batch, returned an offset, and dropped the rest without an
+  error ([#1647](https://github.com/databricks/zerobus-sdk/issues/1647)).
 - The JSON ingest calls now reject a record that contains a NUL byte with a
   non-retryable `ZerobusError`. Before, the record was cut at the NUL, only the part
   before it was sent, and the call reported success. This applies to `string`
