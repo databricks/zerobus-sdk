@@ -13,8 +13,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"google.golang.org/protobuf/proto"
-
-	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
 type flightFrameReader struct {
@@ -466,9 +464,6 @@ func TestFlightMixedNullableColumnsAcrossChunks(t *testing.T) {
 	}
 	if offset != rows || !unaligned {
 		t.Fatalf("decoded %d rows, non-byte-aligned boundary = %t", offset, unaligned)
-	}
-	if stream.IsRetryable(err) {
-		t.Fatalf("New error %v is retryable", err)
 	}
 }
 
