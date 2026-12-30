@@ -27,15 +27,12 @@ const admissionSlopBytes = int64(64 * 1024)
 // overhead one custom metadata entry costs beyond its UTF-8 contents.
 const metadataEntryOverheadBytes = int64(32)
 
-// compressedBufferEntryBytes covers the framing a compressing writer adds to
-// each buffer entry: an 8-byte size prefix and padding to 8 bytes (up to 7).
-// The compressed output is not pre-sized, so it can grow to about twice its
-// length. Variadic buffers are entries too.
+// compressedBufferEntryBytes covers one buffer entry's compression framing: an
+// 8-byte size prefix and padding to 8 bytes. Unsized output can reach 2x length.
 const compressedBufferEntryBytes = int64(16)
 
-// uncompressedBufferEntryBytes covers the output framing of one buffer entry
-// the decoded body bound leaves out: padding to 8 bytes (up to 7) and its
-// 16-byte slot in the message metadata.
+// uncompressedBufferEntryBytes covers one entry's padding and 16-byte metadata
+// slot, which the decoded body bound leaves out.
 const uncompressedBufferEntryBytes = int64(24)
 
 // Compression selects the compression used when serializing Arrow IPC batches.
@@ -184,11 +181,7 @@ func (p *Protocol) EstimateIPCRetainedSize(data []byte) (int64, error) {
 		return 0, invalidIPC(err)
 	}
 	if p.compression != CompressionNone {
-		// Bounded by the input length, so the product cannot overflow.
-		inputBytes, err = addInt64Saturating(
-			inputBytes,
-			expansion.bufferEntries*compressedBufferEntryBytes,
-		)
+		inputBytes, err = addInt64Saturating(inputBytes, expansion.bufferEntries*compressedBufferEntryBytes)
 		if err != nil {
 			return 0, invalidIPC(err)
 		}
@@ -706,12 +699,8 @@ func (p *Protocol) serializeIPC(
 	// array, so a compressed output that was sized to the decoded bytes would be
 	// charged at its uncompressed size.
 	if p.compression == CompressionNone {
-		// The body holds the decoded buffers, and each entry adds padding and
-		// metadata on top. The wire input bounds the same bytes, so the larger of
-		// the two is the body estimate. Add two schema copies for IPC framing;
-		// admission slop covers allocator rounding.
-		// bufferEntries is bounded by the input length, so its product cannot
-		// overflow. The decoded sum comes from declared sizes, so it is checked.
+		// The body is the decoded buffers plus per-entry framing. The wire input
+		// bounds the same bytes, so the larger of the two sizes it.
 		bodyBytes, err := addInt64Saturating(
 			expansion.decodedBodyBytes,
 			expansion.bufferEntries*uncompressedBufferEntryBytes,

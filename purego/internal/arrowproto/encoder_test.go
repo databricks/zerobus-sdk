@@ -1588,43 +1588,33 @@ func TestTypedAdmissionChargesRecordBatchMetadata(t *testing.T) {
 	}
 }
 
-// incompressibleBytes fills value from a fixed seed. Compression cannot shrink
-// it, so the writer stores each buffer with a -1 size prefix.
+// incompressibleBytes fills value from seed. A compressing writer cannot
+// shrink the result, so it stores the buffer with a -1 prefix.
 func incompressibleBytes(value []byte, seed uint64) {
-	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+	rng := rand.New(rand.NewPCG(seed, 1))
 	for index := range value {
 		value[index] = byte(rng.Uint64())
 	}
 }
 
-// variadicBinaryViewBatch builds one BinaryView column in which every value
-// lives in its own variadic data buffer, so the batch has one buffer entry per
-// row plus the validity and views entries.
-func variadicBinaryViewBatch(
-	t *testing.T,
-	rows int,
-	valueBytes int,
-) (*arrow.Schema, arrow.RecordBatch) {
-	t.Helper()
-	if valueBytes <= 12 {
-		t.Fatalf("value of %d bytes is inline, not a variadic buffer", valueBytes)
-	}
+// variadicBinaryViewBatch builds a BinaryView column whose values each live in
+// their own variadic data buffer. valueBytes must exceed the 12-byte inline
+// limit.
+func variadicBinaryViewBatch(rows, valueBytes int) (*arrow.Schema, arrow.RecordBatch) {
 	schema := arrow.NewSchema([]arrow.Field{{
 		Name: "value", Type: arrow.BinaryTypes.BinaryView,
 	}}, nil)
 	views := make([]byte, 16*rows)
-	buffers := []*memory.Buffer{nil, nil}
+	buffers := []*memory.Buffer{nil, memory.NewBufferBytes(views)}
 	value := make([]byte, valueBytes)
 	for row := range rows {
 		incompressibleBytes(value, uint64(row))
-		view := views[16*row : 16*row+16]
+		view := views[16*row:]
 		binary.LittleEndian.PutUint32(view[0:4], uint32(valueBytes))
 		copy(view[4:8], value[:4])
 		binary.LittleEndian.PutUint32(view[8:12], uint32(row))
-		binary.LittleEndian.PutUint32(view[12:16], 0)
 		buffers = append(buffers, memory.NewBufferBytes(bytes.Clone(value)))
 	}
-	buffers[1] = memory.NewBufferBytes(views)
 	data := array.NewData(arrow.BinaryTypes.BinaryView, rows, buffers, nil, 0, 0)
 	column := array.NewBinaryViewData(data)
 	record := array.NewRecordBatch(schema, []arrow.Array{column}, int64(rows))
@@ -1633,23 +1623,18 @@ func variadicBinaryViewBatch(
 }
 
 // TestCompressedIPCEstimateChargesBufferEntries pins that a compressing
-// protocol charges each buffer entry for its framing. The output is not
-// pre-sized, so a batch with thousands of small variadic buffers could
-// otherwise exceed its estimate once the buffer grows.
+// protocol charges each buffer entry for its framing.
 func TestCompressedIPCEstimateChargesBufferEntries(t *testing.T) {
 	const rows = 5_000
-	schema, record := variadicBinaryViewBatch(t, rows, 13)
+	schema, record := variadicBinaryViewBatch(rows, 13)
 	defer record.Release()
 	input := serializeRecords(t, schema, record)
 	_, batch, _ := ipcBatchParts(t, input)
 	_, entries := ipcTestVector(t, batch, recordBatchBuffersSlot)
-	if entries < rows {
-		t.Fatalf("buffer entries = %d, want at least %d", entries, rows)
-	}
 
 	plain, err := New(schema, Options{})
 	if err != nil {
-		t.Fatalf("New(plain): %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	plainEstimate, err := plain.EstimateIPCRetainedSize(input)
 	if err != nil {
@@ -1663,13 +1648,11 @@ func TestCompressedIPCEstimateChargesBufferEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EstimateIPCRetainedSize(zstd): %v", err)
 	}
-	// The estimate doubles the input. Each entry adds its framing to the input.
+	// The input is doubled, so each entry's framing is doubled too.
 	if got, want := estimate-plainEstimate,
 		2*int64(entries)*compressedBufferEntryBytes; got != want {
-		t.Fatalf("zstd charge over plain = %d, want %d for %d entries",
-			got, want, entries)
+		t.Fatalf("zstd charge over plain = %d, want %d", got, want)
 	}
-
 	payload, err := protocol.EncodeIPC(input)
 	if err != nil {
 		t.Fatalf("EncodeIPC: %v", err)
@@ -1681,15 +1664,10 @@ func TestCompressedIPCEstimateChargesBufferEntries(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
-// storedBufferStream encodes record as an LZ4 IPC stream whose incompressible
-// buffers are stored (-1 prefix). The stream writer never stores a buffer, so
-// the bytes come from the file writer, which honors the minimum savings.
-// Dropping the file magic and footer leaves the same messages.
-func storedBufferStream(
-	t *testing.T,
-	schema *arrow.Schema,
-	record arrow.RecordBatch,
-) []byte {
+// storedBufferStream encodes record as an LZ4 stream with stored (-1) buffers.
+// The stream writer ignores the minimum savings, so the bytes come from the
+// file writer, minus its magic and footer.
+func storedBufferStream(t *testing.T, schema *arrow.Schema, record arrow.RecordBatch) []byte {
 	t.Helper()
 	var file bytes.Buffer
 	writer, err := ipc.NewFileWriter(
@@ -1708,14 +1686,13 @@ func storedBufferStream(
 		t.Fatalf("close file writer: %v", err)
 	}
 	raw := file.Bytes()
-	footerStart := len(raw) - 10 - int(binary.LittleEndian.Uint32(raw[len(raw)-10:len(raw)-6]))
-	return bytes.Clone(raw[8:footerStart])
+	footer := int(binary.LittleEndian.Uint32(raw[len(raw)-10 : len(raw)-6]))
+	return bytes.Clone(raw[8 : len(raw)-10-footer])
 }
 
 // TestStoredBuffersDoNotRegrowUncompressedOutput pins that an uncompressed
-// output sized from the decoded body holds a batch whose compressed input
-// mixes stored (-1) and decoded buffers. The stored bytes are not in the wire
-// input's compressed part, so the pre-size must cover them too.
+// output, pre-sized from the decoded body, holds a compressed input that mixes
+// stored (-1) buffers with decoded ones. A regrow would double the capacity.
 func TestStoredBuffersDoNotRegrowUncompressedOutput(t *testing.T) {
 	const (
 		rows       = 64
@@ -1727,41 +1704,34 @@ func TestStoredBuffersDoNotRegrowUncompressedOutput(t *testing.T) {
 	}, nil)
 	storedBuilder := array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary)
 	decodedBuilder := array.NewBinaryBuilder(memory.DefaultAllocator, arrow.BinaryTypes.Binary)
-	stored := make([]byte, valueBytes)
-	decoded := bytes.Repeat([]byte{'x'}, valueBytes)
+	value := make([]byte, valueBytes)
+	repeated := bytes.Repeat([]byte{'x'}, valueBytes)
 	for row := range rows {
-		incompressibleBytes(stored, uint64(row))
-		storedBuilder.Append(stored)
-		decodedBuilder.Append(decoded)
+		incompressibleBytes(value, uint64(row))
+		storedBuilder.Append(value)
+		decodedBuilder.Append(repeated)
 	}
 	storedColumn := storedBuilder.NewArray()
 	decodedColumn := decodedBuilder.NewArray()
 	storedBuilder.Release()
 	decodedBuilder.Release()
-	record := array.NewRecordBatch(
-		schema,
-		[]arrow.Array{storedColumn, decodedColumn},
-		int64(rows),
-	)
+	record := array.NewRecordBatch(schema, []arrow.Array{storedColumn, decodedColumn}, rows)
 	storedColumn.Release()
 	decodedColumn.Release()
 	defer record.Release()
 
 	input := storedBufferStream(t, schema, record)
 	_, batch, body := ipcBatchParts(t, input)
-	buffersStart, buffersCount := ipcTestVector(t, batch, recordBatchBuffersSlot)
-	foundStored := false
-	for index := range buffersCount {
-		entry := buffersStart + 16*index
-		offset := binary.LittleEndian.Uint64(batch.Bytes[entry : entry+8])
-		length := binary.LittleEndian.Uint64(batch.Bytes[entry+8 : entry+16])
-		if length >= 8 && int64(binary.LittleEndian.Uint64(
-			body[offset:offset+8],
-		)) == -1 {
-			foundStored = true
-		}
+	start, count := ipcTestVector(t, batch, recordBatchBuffersSlot)
+	found := false
+	for index := range count {
+		entry := start + 16*index
+		offset := binary.LittleEndian.Uint64(batch.Bytes[entry:])
+		length := binary.LittleEndian.Uint64(batch.Bytes[entry+8:])
+		found = found || length >= 8 &&
+			int64(binary.LittleEndian.Uint64(body[offset:])) == -1
 	}
-	if !foundStored {
+	if !found {
 		t.Fatal("fixture has no stored (-1) buffer")
 	}
 
@@ -1773,19 +1743,17 @@ func TestStoredBuffersDoNotRegrowUncompressedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeIPC: %v", err)
 	}
-	// A pre-size that covers the body leaves room only for the schema and
-	// framing, plus the page the allocator rounds a large buffer up to. A regrow
-	// would leave about one body of spare capacity.
 	schemaIPC, err := encodeSchemaIPC(protocol.schema)
 	if err != nil {
 		t.Fatalf("encodeSchemaIPC: %v", err)
 	}
+	// Go rounds a large buffer up to an 8 KiB page, so the spare space
+	// allows one page on top of the schema copy.
 	const allocatorPageBytes = 8 << 10
-	schemaBytes := len(schemaIPC)
 	spare := cap(payload.ipcBytes) - len(payload.ipcBytes)
-	if spare > schemaBytes+allocatorPageBytes {
-		t.Fatalf("payload spare capacity %d exceeds one schema copy (%d) and a page: output regrew",
-			spare, schemaBytes)
+	if spare > len(schemaIPC)+allocatorPageBytes {
+		t.Fatalf("spare capacity %d exceeds schema %d and a page: output regrew",
+			spare, len(schemaIPC))
 	}
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }

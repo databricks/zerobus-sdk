@@ -12,7 +12,6 @@ import (
 const (
 	ipcContinuationToken = uint32(0xffffffff)
 
-	// ipcSizePrefixBytes is the int64 size prefix each compressed buffer carries.
 	ipcSizePrefixBytes = int64(8)
 
 	ipcHeaderSchema          = byte(1)
@@ -55,36 +54,25 @@ func invalidIPC(err error) error {
 
 // ipcExpansion sizes the buffers an IPC stream declares.
 type ipcExpansion struct {
-	// extraBytes is the declared size the wire input does not already hold.
-	// Compressed buffers count their decoded size in full. Uncompressed buffers
-	// count only their declared bytes beyond the body, so an alias of one body
-	// range is charged once per entry.
+	// extraBytes is the declared size the wire input does not hold. Compressed
+	// buffers count in full; uncompressed ones count beyond the body.
 	extraBytes int64
-	// decodedBodyBytes bounds the body an uncompressed writer emits for the same
-	// buffers: the decoded size of each compressed buffer, the stored bytes of
-	// each stored buffer, and every uncompressed declared length.
+	// decodedBodyBytes bounds the body an uncompressed writer emits.
 	decodedBodyBytes int64
-	// bufferEntries counts buffer vector entries, variadic buffers included.
+	// bufferEntries counts buffer vector entries, variadic included.
 	bufferEntries int64
 }
 
 func (e *ipcExpansion) add(other ipcExpansion) error {
-	extra, err := addInt64Saturating(e.extraBytes, other.extraBytes)
-	if err != nil {
+	var err error
+	if e.extraBytes, err = addInt64Saturating(e.extraBytes, other.extraBytes); err != nil {
 		return err
 	}
-	decoded, err := addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes)
-	if err != nil {
+	if e.decodedBodyBytes, err = addInt64Saturating(e.decodedBodyBytes, other.decodedBodyBytes); err != nil {
 		return err
 	}
-	entries, err := addInt64Saturating(e.bufferEntries, other.bufferEntries)
-	if err != nil {
-		return err
-	}
-	e.extraBytes = extra
-	e.decodedBodyBytes = decoded
-	e.bufferEntries = entries
-	return nil
+	e.bufferEntries, err = addInt64Saturating(e.bufferEntries, other.bufferEntries)
+	return err
 }
 
 // preflightIPCExpansion reads IPC framing and buffer declarations without
@@ -527,11 +515,7 @@ func ipcBatchBufferBytes(recordBatch flatbuffers.Table, body []byte) (ipcExpansi
 	if err != nil {
 		return ipcExpansion{}, fmt.Errorf("arrow protocol: declared IPC buffer sizes overflow: %w", err)
 	}
-	return ipcExpansion{
-		extraBytes:       total,
-		decodedBodyBytes: decoded,
-		bufferEntries:    int64(buffersLength),
-	}, nil
+	return ipcExpansion{extraBytes: total, decodedBodyBytes: decoded, bufferEntries: int64(buffersLength)}, nil
 }
 
 func addDeclaredBufferBytes(sum *int64, value int64) error {
