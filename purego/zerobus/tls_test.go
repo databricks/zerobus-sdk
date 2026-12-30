@@ -427,11 +427,12 @@ func TestTLSHelpersRejectServerCertificateForIPEndpoint(t *testing.T) {
 	otherCA := newTestCA(t, "other-ca")
 	clientCert := ca.issue(t, "client", false)
 	for _, tc := range []struct {
-		name   string
-		server testCredential
+		name      string
+		server    testCredential
+		wantCause string
 	}{
-		{name: "certificate for another name", server: ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, []string{"other.example"}, nil)},
-		{name: "certificate from untrusted CA", server: otherCA.issue(t, "server", true)},
+		{name: "certificate for another name", server: ca.issueWithNames(t, "other", x509.ExtKeyUsageServerAuth, nil, []net.IP{net.ParseIP("127.0.0.2")}), wantCause: "certificate is valid for 127.0.0.2, not 127.0.0.1"},
+		{name: "certificate from untrusted CA", server: otherCA.issue(t, "server", true), wantCause: "certificate signed by unknown authority"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr, _, _, _ := startMTLSGRPC(t, tc.server, rootsFor(t, ca))
@@ -450,6 +451,9 @@ func TestTLSHelpersRejectServerCertificateForIPEndpoint(t *testing.T) {
 			if err == nil {
 				t.Fatal("stream opened to an IP endpoint with a server certificate that does not match it")
 			}
+			if !strings.Contains(err.Error(), tc.wantCause) {
+				t.Fatalf("IP endpoint error = %v, want cause %q", err, tc.wantCause)
+			}
 		})
 	}
 }
@@ -461,7 +465,9 @@ func TestTLSHelpersRejectServerCertificateForIPWorkspaceURL(t *testing.T) {
 	grpcServer := ca.issue(t, "server", true)
 	clientCert := ca.issue(t, "oauth-client", false)
 	grpcAddr, _, _, _ := startMTLSGRPC(t, grpcServer, rootsFor(t, ca))
+	var tokenHits atomic.Int32
 	httpServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tokenHits.Add(1)
 		_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
 	}))
 	httpServer.TLS = &tls.Config{
@@ -482,6 +488,9 @@ func TestTLSHelpersRejectServerCertificateForIPWorkspaceURL(t *testing.T) {
 	defer cancel()
 	stream, err := sdk.CreateStream(ctx, "catalog.schema.table", "client-id", "client-secret",
 		zerobus.WithJSON(), zerobus.WithWaitForReady(), zerobus.WithCreateRetries(0))
+	if got := tokenHits.Load(); got != 0 {
+		t.Fatalf("OAuth token handler hits = %d, want 0", got)
+	}
 	if err == nil {
 		_ = stream.Close()
 		t.Fatal("OAuth token request to an IP workspace URL accepted a certificate for another name")
@@ -701,6 +710,9 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	first := ca.issue(t, "first", false)
 	second := ca.issue(t, "second", false)
 	missingPath := filepath.Join(t.TempDir(), "missing.pem")
+	largePath := filepath.Join(t.TempDir(), "large.pem")
+	writeTLSFile(t, largePath, make([]byte, (1<<20)+1))
+	directoryPath := t.TempDir()
 	cases := []struct {
 		name string
 		opt  zerobus.Option
@@ -708,6 +720,8 @@ func TestNewRejectsInvalidTLSOptions(t *testing.T) {
 	}{
 		{name: "bad CA PEM", opt: zerobus.WithCACertificatePEM([]byte("not PEM")), want: "WithCACertificatePEM: invalid PEM certificate"},
 		{name: "missing CA file", opt: zerobus.WithCACertificateFile(missingPath), want: "WithCACertificateFile: cannot read file " + fmt.Sprintf("%q", missingPath)},
+		{name: "oversized CA file", opt: zerobus.WithCACertificateFile(largePath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", largePath) + " is larger than 1 MiB"},
+		{name: "CA path is a directory", opt: zerobus.WithCACertificateFile(directoryPath), want: "WithCACertificateFile: file " + fmt.Sprintf("%q", directoryPath) + " is not a regular file"},
 		{name: "mismatched client key", opt: zerobus.WithClientIdentityPEM(first.certPEM, second.keyPEM), want: "WithClientIdentityPEM: invalid client certificate or key: tls: private key does not match public key"},
 	}
 	for _, tc := range cases {

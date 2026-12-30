@@ -113,7 +113,11 @@ to `WithHTTPClient` keeps its own TLS settings; the SDK does not modify it.
 `WithTLSConfig` remains a gRPC-only override. If you use it with TLS helpers,
 the last call between `WithTLSConfig` and a helper wins. A later
 `WithTLSConfig` clears earlier helpers. A helper after `WithTLSConfig` replaces
-that config; later helper calls compose with it.
+that config. Each CA helper adds its certificates to the same CA pool. A later
+client-identity helper replaces the earlier identity.
+
+With TLS helpers, an OAuth or Unity Catalog request to an IP workspace URL
+through an HTTP proxy fails closed because the SDK cannot check the server name.
 
 ## Producer id
 
@@ -148,11 +152,11 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
     myProvider, zerobus.WithProto(descriptorProto))
 ```
 
-`NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
-A metadata key ending in `-bin` must carry standard base64 for its bytes, with
-or without padding, and no surrounding whitespace. The SDK decodes the value
-before sending; gRPC then encodes the bytes for the wire. Values for other
-metadata keys must use printable ASCII.
+`NewStaticHeadersProvider` returns fixed headers for tests or external
+credentials. A metadata key ending in `-bin` must carry standard base64 for its
+bytes, with or without padding, and no surrounding whitespace. The SDK decodes
+the value before sending; gRPC then encodes the bytes for the wire. Values for
+other metadata keys must use printable ASCII.
 
 ```go
 headers := zerobus.NewStaticHeadersProvider(map[string]string{

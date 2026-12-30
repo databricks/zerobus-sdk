@@ -61,8 +61,8 @@ func WithProducerID(id string) Option {
 // WithTLSConfig replaces the default system-root TLS configuration. It applies
 // to the gRPC connection only. If you use it with TLS helpers, the last call
 // between WithTLSConfig and a helper wins: WithTLSConfig clears earlier helpers,
-// and a helper after WithTLSConfig replaces this config. Later helper calls
-// compose with that helper.
+// and a helper after WithTLSConfig replaces this config. Later CA helpers add
+// to it; a later client-identity helper replaces the earlier identity.
 func WithTLSConfig(tc *tls.Config) Option {
 	return func(c *sdkConfig) {
 		c.tlsConfig = tc
