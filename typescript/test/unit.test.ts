@@ -40,7 +40,7 @@ import type { ZerobusSdkError } from '../wrapper';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
 // AvroEncoder lives in the internal avro.js module; require it directly for tests.
-const { AvroEncoder } = require('../avro');
+const { AvroEncoder, MAX_INGEST_PAYLOAD_BYTES } = require('../avro');
 
 const descriptor = require('protobufjs/ext/descriptor');
 
@@ -799,10 +799,16 @@ describe('Avro encoding', () => {
         assert.strictEqual(encodes, 10);
     });
 
-    it('encodes a whole batch within the stream payload limit', () => {
+    it('keeps encoding a batch that reaches the stream payload limit exactly', () => {
         const enc = new AvroEncoder(schema);
-        const encoded = enc.encodeBatch([{ id: 1n, name: 'a' }, Buffer.from([1, 2]), { id: 2n, name: 'b' }]);
-        assert.strictEqual(encoded.length, 3);
+        // The first record fills the limit; only the second goes over it. The native
+        // call then rejects the batch at the second record, so no record is dropped.
+        const encoded = enc.encodeBatch([
+            Buffer.alloc(MAX_INGEST_PAYLOAD_BYTES),
+            Buffer.alloc(1),
+            Buffer.alloc(1),
+        ]);
+        assert.strictEqual(encoded.length, 2);
     });
 
     it('passes a pre-encoded Buffer through unchanged', () => {
