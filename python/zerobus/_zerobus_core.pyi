@@ -1299,6 +1299,7 @@ class arrow:
             """Whether the stream is closed. Inside an ``AckCallback``, a close in progress
             counts as closed; elsewhere this waits for a running ``close()`` to return."""
             ...
+
         @property
         def table_name(self) -> str: ...
         def ingest_batch(self, ipc_bytes: bytes) -> int:
@@ -1328,6 +1329,7 @@ class arrow:
         def is_closed(self) -> bool:
             """Whether the stream is closed. Raises RuntimeError while a close in progress holds the stream lock."""
             ...
+
         @property
         def table_name(self) -> str: ...
         async def ingest_batch(self, ipc_bytes: bytes) -> int:
