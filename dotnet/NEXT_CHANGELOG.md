@@ -508,6 +508,9 @@
   starts, with a non-retryable `ZerobusException` (`InvalidState`) and the message
   "The stream must be closed before it can be recreated." A concurrent close can no
   longer race the replacement's snapshot of unacknowledged records.
+- `GetUnackedRecords()` and `GetUnackedRecordsAsync()` no longer read outside the
+  native record array when a stream holds more than about 89 million
+  unacknowledged records.
 
 ### Documentation
 
