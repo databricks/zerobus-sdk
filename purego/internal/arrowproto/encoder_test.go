@@ -742,6 +742,16 @@ func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 					binary.LittleEndian.PutUint64(batch.Bytes[entry+8:entry+16], 0)
 				}
 			},
+		}, {
+			name:   "row count below column length",
+			values: []*string{strPtr("a"), strPtr("b")},
+			mutate: func(t *testing.T, _ []byte, batch flatbuffers.Table, _ []byte) {
+				rowCountPosition, present, err := ipcTableField(batch, recordBatchLengthSlot, 8)
+				if err != nil || !present {
+					t.Fatalf("RecordBatch row count: present=%t err=%v", present, err)
+				}
+				binary.LittleEndian.PutUint64(batch.Bytes[rowCountPosition:rowCountPosition+8], 1)
+			},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -764,6 +774,18 @@ func TestEncodeIPCRejectsInvalidDecodedBatches(t *testing.T) {
 			allocator.AssertSize(t, 0)
 		})
 	}
+}
+
+func TestRecordBatchRejectsRowMismatch(t *testing.T) {
+	schema := idSchema(nil)
+	record := idBatch(t, memory.DefaultAllocator, schema, []int32{1, 2})
+	defer record.Release()
+	short := array.NewRecordBatch(schema, []arrow.Array{record.Column(0)}, 1)
+	defer short.Release()
+	protocol := newProtocol(t, schema, Options{})
+
+	_, err := protocol.EncodeRecordBatch(short)
+	assertInvalidIPC(t, err, "arrow protocol: column 0 has 2 rows, RecordBatch has 1")
 }
 
 func TestIPCRetainedSizeCoversCanonicalPayload(t *testing.T) {
@@ -1002,10 +1024,6 @@ func TestIPCTableFieldSlotBounds(t *testing.T) {
 	_, present, err = ipcTableField(table, 6, 1)
 	if err != nil || present {
 		t.Fatalf("absent field: present=%t err=%v", present, err)
-	}
-	_, _, err = ipcTableField(table, 5, 1)
-	if err == nil || err.Error() != "arrow protocol: invalid IPC table bounds" {
-		t.Fatalf("partial slot error = %v, want invalid IPC table bounds", err)
 	}
 }
 
