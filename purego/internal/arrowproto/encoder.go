@@ -229,6 +229,22 @@ func (p *Protocol) EstimateRecordBatchRetainedSize(
 	if err != nil {
 		return math.MaxInt64, nil
 	}
+	// Each buffer entry the writer emits carries framing the buffer sum leaves
+	// out: padding to eight bytes plus a 16-byte metadata slot. A compressed
+	// entry also stores an 8-byte size prefix. Compressed data can exceed the
+	// uncompressed length, which the doubled total already covers.
+	entries := recordBatchBufferEntries(batch)
+	perEntry := uncompressedBufferEntryBytes
+	if p.compression != CompressionNone {
+		perEntry += compressedBufferEntryBytes
+	}
+	if entries > math.MaxInt64/perEntry {
+		return math.MaxInt64, nil
+	}
+	inputBytes, err = addInt64Saturating(inputBytes, entries*perEntry)
+	if err != nil {
+		return math.MaxInt64, nil
+	}
 	return p.admissionEstimate(inputBytes), nil
 }
 
@@ -382,6 +398,67 @@ func totalRecordBufferSize(batch arrow.RecordBatch) int64 {
 		total = size
 	}
 	return total
+}
+
+// recordBatchBufferEntries counts the buffer entries the writer emits for a
+// batch: one per layout buffer of every array node, the variadic data buffers
+// a view column adds, and the entries of each dictionary message. A walk that
+// overflows saturates, which only makes the estimate larger.
+func recordBatchBufferEntries(batch arrow.RecordBatch) int64 {
+	var total int64
+	for _, column := range batch.Columns() {
+		size, err := addInt64Saturating(total, bufferEntryCount(column.Data()))
+		if err != nil {
+			return math.MaxInt64
+		}
+		total = size
+	}
+	return total
+}
+
+// bufferEntryCount walks one array node the way the writer does. Every node
+// declares its layout buffers in the message metadata, even the empty validity
+// slots; a view node adds one entry per variadic data buffer it carries. A
+// dictionary node writes only its indices into the record batch; the values
+// form a separate dictionary message with entries of their own.
+func bufferEntryCount(data arrow.ArrayData) int64 {
+	if absentArrayData(data) {
+		return 0
+	}
+	dataType := data.DataType()
+	var layout arrow.DataTypeLayout
+	switch dataType.ID() {
+	case arrow.NULL:
+		// The writer emits no buffers for a null array.
+		return 0
+	case arrow.RUN_END_ENCODED:
+		// The writer visits the run ends and the values as separate nodes.
+	case arrow.DICTIONARY:
+		// The indices are fixed-width integers: a validity slot and values.
+		dict := bufferEntryCount(data.Dictionary())
+		size, err := addInt64Saturating(2, dict)
+		if err != nil {
+			return math.MaxInt64
+		}
+		return size
+	case arrow.EXTENSION:
+		// The storage shares this node's buffers and children.
+		layout = dataType.(arrow.ExtensionType).StorageType().Layout()
+	default:
+		layout = dataType.Layout()
+	}
+	entries := int64(len(layout.Buffers))
+	if layout.VariadicSpec != nil {
+		entries += int64(max(len(data.Buffers())-2, 0))
+	}
+	for _, child := range data.Children() {
+		size, err := addInt64Saturating(entries, bufferEntryCount(child))
+		if err != nil {
+			return math.MaxInt64
+		}
+		entries = size
+	}
+	return entries
 }
 
 func arrayDataSize(

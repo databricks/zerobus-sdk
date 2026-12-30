@@ -1664,6 +1664,43 @@ func TestCompressedIPCEstimateChargesBufferEntries(t *testing.T) {
 	assertPayloadMatchesRecord(t, protocol, payload, record)
 }
 
+// TestRecordBatchEstimateChargesBufferEntries pins that the pre-encoding
+// estimate charges every buffer entry the writer emits: a binary_view column
+// with one variadic data buffer per row makes the per-entry padding and
+// metadata slots dominate the wire size.
+func TestRecordBatchEstimateChargesBufferEntries(t *testing.T) {
+	const rows = 20_000
+	schema, record := variadicBinaryViewBatch(rows, 13)
+	defer record.Release()
+
+	for name, options := range map[string]Options{
+		"plain": {},
+		"zstd":  {Compression: CompressionZstd},
+	} {
+		protocol, err := New(schema, options)
+		if err != nil {
+			t.Fatalf("New(%s): %v", name, err)
+		}
+		estimate, err := protocol.EstimateRecordBatchRetainedSize(record)
+		if err != nil {
+			t.Fatalf("EstimateRecordBatchRetainedSize(%s): %v", name, err)
+		}
+		payload, err := protocol.EncodeRecordBatch(record)
+		if err != nil {
+			t.Fatalf("EncodeRecordBatch(%s): %v", name, err)
+		}
+		if estimate < payload.RetainedSize() {
+			t.Fatalf(
+				"%s estimate %d under-reserves the %d-byte payload",
+				name,
+				estimate,
+				payload.RetainedSize(),
+			)
+		}
+		assertPayloadMatchesRecord(t, protocol, payload, record)
+	}
+}
+
 // storedBufferStream encodes record as an LZ4 stream with stored (-1) buffers.
 // The stream writer ignores the minimum savings, so the bytes come from the
 // file writer, minus its magic and footer.
