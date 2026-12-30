@@ -35,10 +35,13 @@ defer stream.Close()
 `New` validates the Zerobus endpoint shape and any non-empty workspace URL
 before it returns. Invalid values produce a non-retryable configuration error.
 The SDK accepts HTTPS URLs, bare hosts, `host:port` values, and `dns:///`
-targets.
-OAuth streams derive a workspace ID from the first DNS label of the Zerobus
-host. PAT and custom-header streams do not use that ID, so their endpoint host
-can be any valid host.
+targets. A non-empty workspace URL must use `https://`; `http://` is allowed
+only for loopback hosts. It must not include userinfo, a query, or a fragment.
+These rules also apply to PAT and custom-header SDKs. Pass an `https://`
+workspace URL, or an empty string for PAT and custom-header SDKs.
+OAuth streams and OAuth unary clients derive a workspace ID from the first DNS
+label of the Zerobus host. PAT and custom-header streams do not use that ID,
+so their endpoint host can be any valid host.
 
 ## Ingesting data
 
@@ -88,14 +91,19 @@ It checks `grpc_proxy`, `GRPC_PROXY`, `https_proxy`, `HTTPS_PROXY`, `http_proxy`
 then `HTTP_PROXY`. It checks bypass variables in this order:
 `no_grpc_proxy`, `NO_GRPC_PROXY`, `no_proxy`, then `NO_PROXY`. A `*` bypasses
 all hosts. Other entries match a host or its subdomains. CIDR and port entries do
-not match. Proxy URLs must use `http://` or `https://`; a value without a scheme
-uses `http://`. `New` rejects proxy URLs with other schemes. An HTTP client passed
-to `WithHTTPClient` keeps its own proxy settings. See the
+not match. `localhost` and loopback IPs always connect directly. Proxy URLs must
+use `http://` or `https://`; a value without a scheme uses `http://`. `New`
+rejects a selected proxy URL with another scheme for the Zerobus or workspace
+host. SDK-managed HTTP requests, including `GetToken`, fail with a non-retryable
+error for such a proxy. An HTTP client passed to `WithHTTPClient` keeps its own
+proxy settings. For HTTPS proxies, the TLS hop uses system root CAs;
+`WithTLSConfig` does not change that. See the
 [top-level proxy guide](../README.md#http-proxy-support).
 
 On an open stream, the SDK sends an HTTP/2 keepalive ping after 30 seconds
 without received traffic. It waits 10 seconds for a reply before it closes the
-connection.
+connection. On Linux, grpc-go also sets `TCP_USER_TIMEOUT` to 10 seconds, so data
+without an acknowledgment for that long closes the connection.
 
 ## Producer id
 

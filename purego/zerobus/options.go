@@ -69,8 +69,9 @@ func WithProtoDescriptorFetchTimeout(d time.Duration) Option {
 }
 
 // WithHTTPClient overrides the HTTP client used for OAuth and Unity Catalog
-// schema requests. It leaves the client's proxy settings unchanged. A nil client
-// is ignored.
+// schema requests. It leaves the client's proxy settings unchanged. The default
+// transport is copied from http.DefaultTransport once per process; use this option
+// to control it. A nil client is ignored.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *sdkConfig) {
 		if client != nil {
