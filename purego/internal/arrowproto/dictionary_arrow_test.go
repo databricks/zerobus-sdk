@@ -143,18 +143,15 @@ func TestDictionaryIPCNonNativeEndian(t *testing.T) {
 	defer foreignBatch.Release()
 	input := serializeRecords(t, foreign, foreignBatch)
 
-	// The writer does not swap buffers for a non-native schema. Swap the
-	// dictionary offsets and the record indices to make a foreign-endian IPC.
+	// The writer does not swap buffers for a non-native schema, so swap them.
 	flipBuffer := func(meta flatbuffers.Table, body []byte, index uint64) {
 		start, count, ok := ipcVector(meta, recordBatchBuffersSlot, 16)
 		if !ok || index >= count {
 			t.Fatal("missing IPC buffer")
 		}
-		entry := start + index*16
-		offset := binary.LittleEndian.Uint64(meta.Bytes[entry : entry+8])
-		length := binary.LittleEndian.Uint64(meta.Bytes[entry+8 : entry+16])
-		data := body[offset : offset+length]
-		for i := 0; i < len(data); i += 4 {
+		entry := meta.Bytes[start+index*16:]
+		offset, length := binary.LittleEndian.Uint64(entry[:8]), binary.LittleEndian.Uint64(entry[8:16])
+		for data, i := body[offset:offset+length], 0; i < len(data); i += 4 {
 			data[i], data[i+1], data[i+2], data[i+3] = data[i+3], data[i+2], data[i+1], data[i]
 		}
 	}
