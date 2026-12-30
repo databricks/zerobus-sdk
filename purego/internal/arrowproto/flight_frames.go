@@ -291,7 +291,8 @@ func (p *Protocol) findChunkRows(
 }
 
 // searchChunkRows scales measured prefixes, then halves an oversized prefix
-// until it finds a fit. A single oversized row is sent alone.
+// until it finds a fit. A single row over the target is sent alone; a single
+// row over search.hard fails with ErrPayloadTooLarge.
 func searchChunkRows(
 	remaining, estimated int64,
 	measure func(int64) (int, error),

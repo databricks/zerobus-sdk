@@ -2,6 +2,7 @@ package arrowproto
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"math/rand/v2"
 	"strings"
@@ -75,6 +76,15 @@ func TestFlightChunkSearchScalesWithBoundedProbes(t *testing.T) {
 	}, &chunkSearch{})
 	if err != nil || rows != 1 {
 		t.Fatalf("oversized single row: rows=%d error=%v, want one row without error", rows, err)
+	}
+
+	calls = 0
+	_, err = searchChunkRows(1_000, 1, func(int64) (int, error) {
+		calls++
+		return 200, nil
+	}, &chunkSearch{target: 1, hard: 129})
+	if !errors.Is(err, stream.ErrPayloadTooLarge) || calls != 1 {
+		t.Fatalf("oversized row: calls=%d err=%v, want ErrPayloadTooLarge after one probe", calls, err)
 	}
 
 	_, err = searchChunkRows(0, 1, func(int64) (int, error) {
