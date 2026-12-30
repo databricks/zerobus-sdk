@@ -86,8 +86,11 @@ func (s *coreFlightServer) doPut(rpc flight.FlightService_DoPutServer) error {
 		select {
 		case event := <-reads:
 			c.events <- event
-			if event.err != nil && !s.holdEOF {
+			if event.err != nil {
 				if errors.Is(event.err, io.EOF) {
+					if s.holdEOF {
+						continue
+					}
 					return nil
 				}
 				return event.err
