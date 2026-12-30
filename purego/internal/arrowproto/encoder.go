@@ -191,12 +191,7 @@ func (p *Protocol) EncodeRecordBatch(batch arrow.RecordBatch) (*Payload, error) 
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	payload, err := p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
-	if err != nil {
-		return nil, err
-	}
-	payload.replayBound = replayBound(payload)
-	return payload, nil
+	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
 }
 
 // EncodeIPC accepts an Arrow IPC stream with the exact protocol schema,
@@ -236,12 +231,7 @@ func (p *Protocol) EncodeIPC(data []byte) (*Payload, error) {
 	if err != nil {
 		return nil, invalidIPC(err)
 	}
-	payload, err := p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
-	if err != nil {
-		return nil, err
-	}
-	payload.replayBound = replayBound(payload)
-	return payload, nil
+	return p.payloadFromCanonicalIPC(serialized, uint64(batch.NumRows()), chunkRows, maxWireBytes)
 }
 
 // EstimateIPCRetainedSize reserves for the EncodeIPC contract: an Arrow IPC
@@ -397,12 +387,7 @@ func (p *Protocol) Slice(payload *Payload, acknowledgedPrefix uint64) (*Payload,
 	if err != nil {
 		return nil, err
 	}
-	suffixPayload, err := p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows, maxWireBytes)
-	if err != nil {
-		return nil, err
-	}
-	suffixPayload.replayBound = replayBound(suffixPayload)
-	return suffixPayload, nil
+	return p.payloadFromCanonicalIPC(serialized, uint64(suffix.NumRows()), chunkRows, maxWireBytes)
 }
 
 func (p *Protocol) payloadFromCanonicalIPC(
@@ -430,7 +415,9 @@ func (p *Protocol) payloadFromCanonicalIPC(
 	}
 	// data is the serializer's own buffer, which nothing else aliases, so the
 	// payload can adopt it without a second full copy.
-	return &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows, maxWireBytes: maxWireBytes}, nil
+	payload := &Payload{ipcBytes: data, rows: rows, chunkRows: chunkRows, maxWireBytes: maxWireBytes}
+	payload.replayBound = replayBound(payload)
+	return payload, nil
 }
 
 func (p *Protocol) validateBatch(batch arrow.RecordBatch) error {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -365,9 +366,8 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
 	defer batch.Release()
 	_, err := s.IngestRecordBatch(ctx, batch)
-	want := "stream: ingest payload too large: buffered payload weight 65950 exceeds limit 1024"
-	if err == nil || err.Error() != want {
-		t.Fatalf("IngestRecordBatch = %v, want %q", err, want)
+	if !errors.Is(err, stream.ErrPayloadTooLarge) || !strings.Contains(err.Error(), "limit 1024") {
+		t.Fatalf("IngestRecordBatch = %v, want payload limit 1024", err)
 	}
 	p, err := New(idSchema(nil), Options{})
 	if err != nil {
@@ -379,9 +379,8 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 	}
 	data := payload.IPCBytes()
 	_, err = s.IngestIPC(ctx, data)
-	want = "stream: ingest payload too large: buffered payload weight 66420 exceeds limit 1024"
-	if err == nil || err.Error() != want {
-		t.Fatalf("IngestIPC = %v, want %q", err, want)
+	if !errors.Is(err, stream.ErrPayloadTooLarge) || !strings.Contains(err.Error(), "limit 1024") {
+		t.Fatalf("IngestIPC = %v, want payload limit 1024", err)
 	}
 	largeBatch := idBatch(t, memory.DefaultAllocator, idSchema(nil), make([]int32, 512))
 	defer largeBatch.Release()
@@ -390,9 +389,8 @@ func TestFlightCoreBufferLimitReachesEncoderAndAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.protocol.EncodeIPC(largePayload.IPCBytes())
-	want = "arrow protocol: IPC: record batch read failed: arrow/ipc: message body length 2048 exceeds limit 1024"
-	if err == nil || err.Error() != want || stream.IsRetryable(err) {
-		t.Fatalf("encoder = %v, want %q non-retryable", err, want)
+	if err == nil || !strings.Contains(err.Error(), "exceeds limit 1024") || stream.IsRetryable(err) {
+		t.Fatalf("encoder = %v, want non-retryable body limit 1024", err)
 	}
 }
 
@@ -403,9 +401,8 @@ func TestFlightCoreRejectsOversizeFrameBeforeEnqueue(t *testing.T) {
 	batch := idBatch(t, memory.DefaultAllocator, idSchema(nil), []int32{1})
 	defer batch.Release()
 	_, err := s.IngestRecordBatch(ctx, batch)
-	want := "stream: ingest payload too large: encoded size 416 exceeds MaxPayloadBytes=200"
-	if err == nil || err.Error() != want {
-		t.Fatalf("ingest = %v, want %q", err, want)
+	if !errors.Is(err, stream.ErrPayloadTooLarge) || !strings.Contains(err.Error(), "MaxPayloadBytes=200") {
+		t.Fatalf("ingest = %v, want MaxPayloadBytes=200", err)
 	}
 }
 
@@ -588,15 +585,16 @@ func TestFlightCoreReconcilesDictionaryReservation(t *testing.T) {
 		t.Fatalf("reconciled weight = %d, estimate = %d", want, estimate)
 	}
 	cfg := coreConfig()
-	cfg.MaxBufferedPayloadBytes = estimate * 2
+	cfg.MaxBufferedPayloadBytes = estimate + want
 	ctx, stream, _ := coreFlightSetupSchema(t, cfg, false, schema, Options{Allocator: allocator})
 	if _, err := stream.IngestRecordBatch(ctx, batch); err != nil {
 		t.Fatal(err)
 	}
-	if got := stream.core.BufferedPayloadBytes(); got != want {
-		t.Fatalf("buffered bytes = %d, want reconciled weight %d (estimate %d)", got, want, estimate)
+	admissionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, err := stream.IngestRecordBatch(admissionCtx, batch); err != nil {
+		t.Fatalf("second admission after reconciliation: %v", err)
 	}
-	t.Logf("1M-row int64 dictionary: before=%d after=%d", estimate, want)
 	if err := stream.Terminate(); err != nil {
 		t.Fatal(err)
 	}

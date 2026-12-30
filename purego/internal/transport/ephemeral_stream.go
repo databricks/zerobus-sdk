@@ -161,7 +161,7 @@ func (c *Conn) openLifecycle(ctx context.Context, p StreamParams, start func(con
 
 // open starts the RPC on streamCtx and runs the handshake bounded by hctx.
 // teardown cancels streamCtx so the handshake can reap its recv goroutine on
-// cancel/timeout. It supplies the proto-specific hooks and annotates their errors.
+// cancel/timeout. It supplies the proto-specific hooks.
 func (c *Conn) open(hctx, streamCtx context.Context, teardown context.CancelFunc, p StreamParams) (*Stream, error) {
 	rpc, err := c.client.EphemeralStream(streamCtx)
 	if err != nil {
