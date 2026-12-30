@@ -16,6 +16,18 @@ func TestStaticHeadersProviderTrimsValues(t *testing.T) {
 	}
 }
 
+func TestStaticHeadersProviderPreservesBinaryValues(t *testing.T) {
+	want := string([]byte{0x00, 0xff, '\n', 0x80, ' '})
+	p := NewStaticHeadersProvider(map[string]string{"x-context-bin": want})
+	got, err := p.GetHeaders(context.Background(), "c.s.t")
+	if err != nil {
+		t.Fatalf("GetHeaders: %v", err)
+	}
+	if got["x-context-bin"] != want {
+		t.Fatalf("binary header = %v, want %v", []byte(got["x-context-bin"]), []byte(want))
+	}
+}
+
 func TestStaticHeadersProviderReturnsIndependentCopy(t *testing.T) {
 	p := NewStaticHeadersProvider(map[string]string{"authorization": "Bearer tok"})
 
