@@ -133,7 +133,7 @@ func defaultStreamConfig() streamConfig {
 	}
 }
 
-// WithJSON selects JSON record encoding.
+// WithJSON selects JSON record encoding. Arrow streams reject this option.
 func WithJSON() StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_JSON
@@ -143,7 +143,7 @@ func WithJSON() StreamOption {
 }
 
 // WithProto selects Protocol Buffer record encoding. descriptorProto must be a
-// serialized DescriptorProto.
+// serialized DescriptorProto. Arrow streams reject this option.
 func WithProto(descriptorProto []byte) StreamOption {
 	return func(c *streamConfig) {
 		c.recordType = zerobuspb.RecordType_PROTO
@@ -284,7 +284,8 @@ func WithFlushTimeout(d time.Duration) StreamOption {
 
 // WithMaxPayloadBytes caps the encoded size of a single proto/JSON ingest
 // request. For Arrow streams, it caps each Flight message and a batch is split
-// by rows to fit. A positive Arrow value must be at least 129 bytes. If one row
+// by rows to fit. A positive Arrow value must be at least 129 bytes
+// to account for Flight frame overhead. If one row
 // alone exceeds the limit, ingest returns a payload-too-large error. A
 // non-positive value keeps the default (10 MiB - 64 KiB).
 func WithMaxPayloadBytes(n int) StreamOption {
@@ -293,6 +294,7 @@ func WithMaxPayloadBytes(n int) StreamOption {
 
 // WithMaxBatchRecords caps the number of records accepted by one
 // IngestRecordsOffset call. A non-positive value keeps the default (100,000).
+// Arrow streams reject this option.
 func WithMaxBatchRecords(n int) StreamOption {
 	return func(c *streamConfig) {
 		c.cfg.MaxBatchRecords = n

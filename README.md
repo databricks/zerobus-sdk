@@ -126,7 +126,7 @@ JSON, Protocol Buffers, and Avro use one row-based stream API; Arrow Flight is a
 | Rust | Available | Beta | Available since 2.8.0 |
 | Python | Available | Beta | Available since 1.8.0 |
 | Go (cgo) | Available | In development | Available since 1.6.0 |
-| Pure Go | Available | In development | Beta since 0.3.0 |
+| Pure Go | Available | In development | Beta since 0.3.0 (`zerobus_arrow` tag) |
 | TypeScript | Available | Beta | Available since 1.3.0 |
 | Java | Available | Beta | Available since 1.6.0 |
 | C++ | Available | In development | Available since 0.3.0 |

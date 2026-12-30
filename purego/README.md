@@ -81,8 +81,9 @@ if err := stream.Flush(); err != nil {
 ```
 
 `IngestIPCOffset` accepts IPC bytes. Both methods return a logical batch offset.
-`WaitForOffset` waits for one offset. `Close` flushes and releases the stream;
-`Abort` stops without flushing. After terminal failure, close, or abort,
+`WaitForOffset` waits for one offset. `Close` flushes and releases the stream.
+`CloseContext` bounds the final flush wait and still closes the stream if the
+context ends. `Abort` stops without flushing. After terminal failure, close, or abort,
 `GetUnackedBatches` returns standalone IPC batches for replay. It keeps only the
 unacknowledged suffix of a partly acknowledged batch. Repeated calls return
 independent copies.
@@ -98,7 +99,9 @@ not supported. Some compressed dictionary inputs use a coarse admission
 estimate.
 
 Use the shared `StreamOption` values for limits, recovery, timeouts, callbacks,
-and wait-for-ready behavior. Use `WithArrowCompression` for IPC compression.
+and wait-for-ready behavior. Arrow creates reject `WithJSON`, `WithProto`, and
+`WithMaxBatchRecords`. Use `WithArrowCompression` for IPC compression. The
+supported choices are zstd, LZ4, and none; gRPC zstd is not supported.
 Custom authentication uses `CreateArrowStreamWithProvider`.
 
 See [the Arrow example](examples/arrow/batch/main.go).
@@ -421,8 +424,9 @@ if _, err := stream.IngestRecordOffset(rec); err != nil {
 
 Streams reconnect automatically on recoverable failures (default 4 retries).
 Disable with `WithRecovery(zerobus.RecoveryDisabled)`.
-After close or failure, use `GetUnackedRecords` on proto/JSON streams and
-`GetUnackedBatches` on Arrow streams to replay. For proto streams, records
+After close or failure, proto/JSON streams offer `GetUnackedBatches`, grouped by
+ingest call, or `GetUnackedRecords`. Arrow streams offer `GetUnackedBatches` as
+standalone IPC bytes. For proto streams, records
 queued through `IngestJSON*` are returned as converted protobuf bytes. Replay
 them through `IngestRecordOffset` / `IngestRecordsOffset`, not through the
 `IngestJSON*` methods.
