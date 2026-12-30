@@ -9,6 +9,9 @@ internal sealed class StreamLifetime
 {
     private IntPtr _ptr;
     private int _disposed;
+    // Set once a dispose has freed the handle. Until then, a disposed mux stream
+    // reports closed (see IsClosedNonBlocking).
+    private int _disposeCompleted;
     private int _recreateClaimed;
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
     private int _inflightAsyncOperations;
@@ -23,7 +26,8 @@ internal sealed class StreamLifetime
     private readonly Action<IntPtr> _close;
     private readonly Func<IntPtr, Task> _closeAsync;
     private readonly Action<IntPtr> _free;
-    // Close an already-closed Arrow stream to report a stored background failure.
+    // Close an already-closed Arrow or multiplexed stream to report a stored
+    // background failure.
     private readonly bool _closeAlreadyClosed;
 
     internal StreamLifetime(object owner, IntPtr ptr, Func<IntPtr, bool> isClosed,
@@ -37,6 +41,9 @@ internal sealed class StreamLifetime
         _free = free;
         _closeAlreadyClosed = closeAlreadyClosed;
     }
+
+    // Only before the owner is published. Used when allocation must precede native creation.
+    internal void Initialize(IntPtr ptr) => _ptr = ptr;
 
     internal (string Table, string Kind)? MetricsTags => _metricsTags;
 
@@ -288,6 +295,10 @@ internal sealed class StreamLifetime
 
     private static bool IsCloseObserved(Task attempt) => Volatile.Read(ref ((StrongBox<int>)attempt.AsyncState!).Value) != 0;
 
+    // A dispose is complete once the handle is freed, even if the close error is then
+    // rethrown. Only a rejected close (see UndoRejectedDispose) leaves it incomplete.
+    private void MarkDisposeCompleted() => Volatile.Write(ref _disposeCompleted, 1);
+
     internal async ValueTask DisposeAsync()
     {
         if (!BeginDispose()) return;
@@ -302,6 +313,7 @@ internal sealed class StreamLifetime
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
             if (ptr == IntPtr.Zero)
             {
+                MarkDisposeCompleted();
                 return;
             }
 
@@ -321,6 +333,7 @@ internal sealed class StreamLifetime
         }
 
         _free(ptr);
+        MarkDisposeCompleted();
         GC.SuppressFinalize(_owner);
 
         if (closeError is not null)
@@ -332,26 +345,31 @@ internal sealed class StreamLifetime
 
     internal void Dispose(bool disposing)
     {
-        DisposeCore(disposing);
-        if (disposing) GC.SuppressFinalize(_owner);
+        // Only the call that began the dispose marks it complete, so a second
+        // call that returns early cannot end a dispose that is still running.
+        // A rejected dispose is undone, so it is not complete and the
+        // finalizer stays armed.
+        if (BeginDispose()) DisposeCore(disposing);
+        else if (disposing) GC.SuppressFinalize(_owner);
     }
 
     private void DisposeCore(bool disposing)
     {
-        if (!BeginDispose()) return;
-
         Exception? closeError = UnobservedCloseErrorAsync().GetAwaiter().GetResult();
         IntPtr ptr;
         bool shouldClose;
         // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
         // calls this stream against the docs cannot deadlock with native free. When NeedsClose
         // is false (a closed gRPC stream, or an Arrow stream that a close already ran on), close
-        // is skipped and free can drop queued ack and error calls.
+        // is skipped and free can drop queued ack and error calls. The finalizer runs with
+        // disposing == false: it never calls close, so it frees with no caller to report to.
         using (WithWriteLock())
         {
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
             if (ptr == IntPtr.Zero)
             {
+                MarkDisposeCompleted();
+                if (disposing) GC.SuppressFinalize(_owner);
                 return;
             }
 
@@ -364,6 +382,11 @@ internal sealed class StreamLifetime
             {
                 _close(ptr);
             }
+            catch (ZerobusException ex) when (ex.ErrorCode == ZerobusErrorCode.BlockingInAckCallback)
+            {
+                UndoRejectedDispose(ptr);
+                throw;
+            }
             catch (Exception ex)
             {
                 closeError ??= ex;
@@ -371,12 +394,24 @@ internal sealed class StreamLifetime
         }
 
         _free(ptr);
+        MarkDisposeCompleted();
+        if (disposing) GC.SuppressFinalize(_owner);
 
         if (disposing && closeError is not null)
         {
             if (closeError is ZerobusException zerobusError) RecordError(zerobusError);
             ExceptionDispatchInfo.Capture(closeError).Throw();
         }
+    }
+
+    // The native close reported BlockingInAckCallback and did not close the stream.
+    // Put the handle back and undo the dispose state, so the stream stays open and
+    // no queued record is lost. While _disposed is 1 no other path writes _ptr.
+    private void UndoRejectedDispose(IntPtr ptr)
+    {
+        var previous = Interlocked.CompareExchange(ref _ptr, ptr, IntPtr.Zero);
+        Debug.Assert(previous == IntPtr.Zero, "A rejected dispose restores an empty handle slot.");
+        Volatile.Write(ref _disposed, 0);
     }
 
     // With closeAlreadyClosed (Arrow) and no close attempt, close even a closed stream, so a
@@ -570,6 +605,36 @@ internal sealed class StreamLifetime
         _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+    }
+
+    // Multiplexed streams only: reports closed at once while a close or dispose
+    // runs, instead of waiting for it (a close can wait up to the flush timeout,
+    // and a headers provider that polls IsClosed must not wait behind it).
+    // Ordinary streams keep the waiting behavior of WithReadLock.
+    // A dispose that has not finished reports closed and never reads the handle,
+    // because that dispose frees it. Once it finishes, IsClosed throws.
+    internal bool IsClosedNonBlocking()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return DisposedIsClosed();
+        var pending = Volatile.Read(ref _pendingClose);
+        if (pending is not null && !pending.IsCompleted) return true;
+        if (!_lifetimeLock.TryEnterReadLock(0)) return true;
+        try
+        {
+            // BeginDispose sets _disposed under the write lock, so the flag cannot
+            // change while this read lock is held.
+            if (Volatile.Read(ref _disposed) != 0) return DisposedIsClosed();
+            var ptr = _ptr;
+            ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, _owner);
+            return _isClosed(ptr);
+        }
+        finally { _lifetimeLock.ExitReadLock(); }
+    }
+
+    private bool DisposedIsClosed()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposeCompleted) != 0, _owner);
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

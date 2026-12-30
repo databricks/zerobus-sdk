@@ -1564,6 +1564,105 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
                 cancellationToken));
     }
 
+    /// <summary>Creates a multiplexed JSON stream (Beta).</summary>
+    /// <remarks>
+    /// Beta: this API may change in a minor release. Ingest calls go round-robin across
+    /// sub-streams. Records are ordered within a sub-stream, not across them.
+    /// Creation is all-or-nothing and can take up to one second longer than a single stream.
+    /// With headers authentication, one provider serves all lanes and its calls are serialized;
+    /// their time counts against each open timeout. Keep the provider fast and do not
+    /// call the authenticated stream from the provider.
+    /// </remarks>
+    /// <param name="tableProperties">The target table; a descriptor is not allowed.</param>
+    /// <param name="auth">Authentication for all sub-streams.</param>
+    /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
+    /// <param name="options">Optional settings. The inflight budget is shared across sub-streams.</param>
+    /// <returns>A JSON multiplexed stream.</returns>
+    /// <exception cref="ArgumentException">The table or options are invalid.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The stream count or an option is out of range.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed.</exception>
+    /// <exception cref="ZerobusException">
+    /// A sub-stream could not be opened, or the call ran from a mux headers provider
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// </exception>
+    public JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
+        TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
+    {
+        var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Json);
+        var inner = new ZerobusMultiplexedStream();
+        var stream = new JsonZerobusMultiplexedStream(inner);
+        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts);
+        return stream;
+    }
+
+    /// <summary>Creates a multiplexed Protocol Buffer stream (Beta).</summary>
+    /// <remarks>See <see cref="CreateJsonMultiplexedStream"/> for lifecycle and ordering.</remarks>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
+    /// <param name="auth">Authentication for all sub-streams.</param>
+    /// <param name="streamCount">Number of sub-streams, from 1 to 64.</param>
+    /// <param name="options">Optional settings. The inflight budget is shared across sub-streams.</param>
+    /// <returns>A protobuf multiplexed stream.</returns>
+    /// <exception cref="ArgumentException">The table or options are invalid.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The stream count or an option is out of range.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed.</exception>
+    /// <exception cref="ZerobusException">
+    /// A sub-stream could not be opened, or the call ran from a mux headers provider
+    /// (<see cref="ZerobusErrorCode.BlockingInAckCallback"/>).
+    /// </exception>
+    public ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
+        TableProperties tableProperties, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null)
+    {
+        var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Proto);
+        var inner = new ZerobusMultiplexedStream();
+        var stream = new ProtoZerobusMultiplexedStream(inner);
+        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts);
+        return stream;
+    }
+
+    private CStreamConfigurationOptions CheckMultiplexedCreate(
+        TableProperties table, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options, RecordType type)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        MultiplexedCallbackScope.ThrowIfInCallback();
+        ArgumentNullException.ThrowIfNull(table);
+        ArgumentNullException.ThrowIfNull(table.TableName, nameof(table));
+        // Unlike the ordinary creates, this one also rejects a table name that is
+        // only whitespace.
+        ArgumentException.ThrowIfNullOrWhiteSpace(table.TableName, nameof(table));
+        ArgumentNullException.ThrowIfNull(auth);
+        if (streamCount is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(streamCount), streamCount, "streamCount must be between 1 and 64");
+        var streamOptions = NormalizeStreamOptions(options?.Options, type);
+        ValidateStreamConfiguration(table, streamOptions);
+        if (streamOptions.AckCallback is not null)
+            throw new ArgumentException("AckCallback is only for ordinary streams.", nameof(options));
+        // One check for the shared budget: the managed value must cover every
+        // sub-stream before the native call, and the converted value again (it
+        // can also be the native default when the caller set none).
+        ValidateMuxMaxInflight(streamOptions.MaxInflightRequests, streamCount);
+        var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
+        ValidateMuxMaxInflight(nativeOpts.MaxInflightRequests, streamCount);
+        return nativeOpts;
+    }
+
+    private static void ValidateMuxMaxInflight(ulong? maxInflightRequests, int streamCount)
+    {
+        if (maxInflightRequests is { } value && value < (ulong)streamCount)
+            throw new ArgumentException("MaxInflightRequests must be at least streamCount.", "options");
+    }
+
+    private void CreateMultiplexedStreamCore(
+        ZerobusMultiplexedStream inner, TableProperties table, StreamAuth auth, int streamCount,
+        ref CStreamConfigurationOptions options)
+    {
+        using var lease = new CreateLease(this);
+        var ptr = NativeInterop.SdkCreateMultiplexedStream(lease.Pointer, table.TableName,
+            table.DescriptorProto.GetValueOrDefault().Span, auth, streamCount, ref options);
+        inner.Initialize(ptr);
+        GC.KeepAlive(this);
+        GC.KeepAlive(table);
+    }
+
     /// <summary>
     /// Creates an Arrow Flight stream that ingests Arrow IPC record batches.
     /// </summary>

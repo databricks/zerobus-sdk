@@ -285,6 +285,29 @@ public class StreamLifetimeTests
         Assert.That(frees, Is.EqualTo(1));
     }
 
+    // A failed close still frees the handle, so the dispose is complete: the error
+    // is thrown, and the closed-state query then throws ObjectDisposedException.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Dispose_CloseFailure_FreesAndCompletesTheDispose(bool async)
+    {
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => false,
+            _ => throw new ZerobusException("close failed", isRetryable: false),
+            _ => Task.FromException(new ZerobusException("close failed", isRetryable: false)),
+            _ => frees++, closeAlreadyClosed: false);
+
+        if (async)
+            Assert.ThrowsAsync<ZerobusException>(async () => await lifetime.DisposeAsync());
+        else
+            Assert.Throws<ZerobusException>(() => lifetime.Dispose(true));
+        Assert.That(frees, Is.EqualTo(1));
+        Assert.That(() => lifetime.IsClosedNonBlocking(), Throws.InstanceOf<ObjectDisposedException>());
+        await lifetime.DisposeAsync();
+        lifetime.Dispose(true);
+        Assert.That(frees, Is.EqualTo(1));
+    }
+
     private static ReaderWriterLockSlim LockOf(object stream) => (ReaderWriterLockSlim)typeof(StreamLifetime)
         .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(LifetimeOf(stream))!;
 
