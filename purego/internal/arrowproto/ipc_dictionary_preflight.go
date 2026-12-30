@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
+	"sync"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -13,6 +14,15 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
 )
+
+// Limit pre-admission scratch and scanning work for compressed offsets.
+// Larger dictionaries use the coarse bound instead.
+const maxDictionaryOffsetsBytes = 1 << 20
+
+var dictionaryOffsetsDecoder = sync.OnceValues(func() (*zstd.Decoder, error) {
+	return zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxMemory(maxDictionaryOffsetsBytes), zstd.WithDecodeAllCapLimit(true))
+})
 
 type ipcDictionaryType struct {
 	value arrow.DataType
@@ -206,7 +216,7 @@ func ipcCompressedBinaryDictionary(
 		return 0, 0, 0, false
 	}
 	expected := (count + 1) * width
-	if bodyLimit <= 0 || expected > bodyLimit || expected >= int64(math.MaxInt) {
+	if bodyLimit <= 0 || expected > bodyLimit || expected > maxDictionaryOffsetsBytes {
 		return 0, 0, 0, false
 	}
 	_, bufferCount, ok := ipcVector(batch, recordBatchBuffersSlot, 16)
@@ -235,18 +245,20 @@ func ipcCompressedBinaryDictionary(
 	}
 
 	var previous, largest int64
+	var order binary.ByteOrder = binary.NativeEndian
+	if typ.swap {
+		if binary.NativeEndian.Uint16([]byte{1, 0}) == 1 {
+			order = binary.BigEndian
+		} else {
+			order = binary.LittleEndian
+		}
+	}
 	readOffset := func(index int64) int64 {
 		start := int(index * width)
 		if large {
-			if typ.swap {
-				return int64(binary.BigEndian.Uint64(offsets[start : start+8]))
-			}
-			return int64(binary.LittleEndian.Uint64(offsets[start : start+8]))
+			return int64(order.Uint64(offsets[start : start+8]))
 		}
-		if typ.swap {
-			return int64(int32(binary.BigEndian.Uint32(offsets[start : start+4])))
-		}
-		return int64(int32(binary.LittleEndian.Uint32(offsets[start : start+4])))
+		return int64(int32(order.Uint32(offsets[start : start+4])))
 	}
 	previous = readOffset(0)
 	if previous < 0 {
@@ -260,7 +272,7 @@ func ipcCompressedBinaryDictionary(
 		largest = max(largest, current-previous)
 		previous = current
 	}
-	dataLength, ok := ipcDictionaryBufferDecodedSize(batch, body, 2, codec)
+	dataLength, ok := ipcDictionaryBufferDecodedSize(batch, body, 2)
 	if !ok || previous > dataLength {
 		return 0, 0, 0, false
 	}
@@ -282,13 +294,13 @@ func ipcBufferBytes(batch flatbuffers.Table, body []byte, index uint64) ([]byte,
 	return body[int(offset):int(offset+length)], true
 }
 
-func ipcDictionaryBufferDecodedSize(batch flatbuffers.Table, body []byte, index uint64, codec int8) (int64, bool) {
+func ipcDictionaryBufferDecodedSize(batch flatbuffers.Table, body []byte, index uint64) (int64, bool) {
 	buffer, ok := ipcBufferBytes(batch, body, index)
 	if !ok {
 		return 0, false
 	}
-	if codec < 0 {
-		return int64(len(buffer)), true
+	if len(buffer) == 0 {
+		return 0, true
 	}
 	if len(buffer) < 8 {
 		return 0, false
@@ -305,24 +317,24 @@ func ipcDictionaryBufferDecodedSize(batch flatbuffers.Table, body []byte, index 
 }
 
 func decompressDictionaryOffsets(codec int8, data []byte, size int, bodyLimit int64) ([]byte, bool) {
-	if size < 0 || int64(size) > bodyLimit || size == math.MaxInt {
+	if size < 0 || int64(size) > bodyLimit || size > maxDictionaryOffsetsBytes {
 		return nil, false
 	}
 	switch codec {
 	case 0:
-		decoded, err := io.ReadAll(io.LimitReader(lz4.NewReader(bytes.NewReader(data)), int64(size)+1))
-		return decoded, err == nil && len(decoded) == size
+		reader := lz4.NewReader(bytes.NewReader(data))
+		decoded := make([]byte, size)
+		if _, err := io.ReadFull(reader, decoded); err != nil {
+			return nil, false
+		}
+		var extra [1]byte
+		n, err := io.ReadFull(reader, extra[:])
+		return decoded, n == 0 && err == io.EOF
 	case 1:
-		decoder, err := zstd.NewReader(
-			nil,
-			zstd.WithDecoderConcurrency(1),
-			zstd.WithDecoderMaxMemory(uint64(bodyLimit)),
-			zstd.WithDecodeAllCapLimit(true),
-		)
+		decoder, err := dictionaryOffsetsDecoder()
 		if err != nil {
 			return nil, false
 		}
-		defer decoder.Close()
 		decoded, err := decoder.DecodeAll(data, make([]byte, 0, size))
 		return decoded, err == nil && len(decoded) == size
 	default:
