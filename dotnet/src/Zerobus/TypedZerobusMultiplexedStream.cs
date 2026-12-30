@@ -239,6 +239,7 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
         try
         {
             ArgumentNullException.ThrowIfNull(records);
+            records = (string[])records.Clone(); // Validate and encode one snapshot, so a caller change can't skip the NUL check.
             for (var i = 0; i < records.Length; i++)
             {
                 var record = records[i] ?? throw new ArgumentNullException(nameof(records), $"Batch record at index {i} is null.");
