@@ -12,7 +12,6 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	flatbuffers "github.com/google/flatbuffers/go"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -109,61 +108,75 @@ func canonicalIPCRecordBatchMessage(data []byte) (
 	}()
 
 	var sawSchema, sawRecordBatch bool
-	for offset := 0; offset < len(data); {
-		if len(data)-offset < 4 {
+	position := int64(0)
+	for position < int64(len(data)) {
+		first, next, takeErr := takeIPCBytes(data, position, 4)
+		if takeErr != nil {
 			return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC framing")
 		}
-		prefix := binary.LittleEndian.Uint32(data[offset:])
-		offset += 4
-		if prefix == 0 {
-			if offset != len(data) || !sawSchema || !sawRecordBatch {
+		position = next
+		metadataLength := binary.LittleEndian.Uint32(first)
+		if metadataLength == ipcContinuationToken {
+			lengthBytes, next, lengthErr := takeIPCBytes(data, position, 4)
+			if lengthErr != nil {
+				return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC metadata length")
+			}
+			position = next
+			metadataLength = binary.LittleEndian.Uint32(lengthBytes)
+		}
+		if metadataLength == 0 {
+			if position != int64(len(data)) || !sawSchema || !sawRecordBatch {
 				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC end marker")
 			}
 			return header, body, true, nil
 		}
-
-		metadataLength := prefix
-		if prefix == math.MaxUint32 {
-			if len(data)-offset < 4 {
-				return nil, nil, false, fmt.Errorf("arrow protocol: truncated canonical IPC metadata length")
-			}
-			metadataLength = binary.LittleEndian.Uint32(data[offset:])
-			offset += 4
-			if metadataLength == 0 {
-				if offset != len(data) || !sawSchema || !sawRecordBatch {
-					return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC end marker")
-				}
-				return header, body, true, nil
-			}
-		}
-		if metadataLength < 4 || uint64(metadataLength) > uint64(len(data)-offset) {
+		if metadataLength < 4 {
 			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC metadata length")
 		}
-		metadata := data[offset : offset+int(metadataLength)]
-		offset += int(metadataLength)
-		table := flatbuffers.Table{Bytes: metadata, Pos: flatbuffers.GetUOffsetT(metadata)}
-		typeOffset := flatbuffers.UOffsetT(table.Offset(6))
-		if typeOffset == 0 {
+		metadata, next, metadataErr := takeIPCBytes(data, position, int64(metadataLength))
+		if metadataErr != nil {
+			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC metadata length")
+		}
+		position = next
+
+		message, messageErr := ipcRootTable(metadata)
+		if messageErr != nil {
+			return nil, nil, false, messageErr
+		}
+		typePosition, hasType, fieldErr := ipcTableField(message, messageHeaderTypeSlot, 1)
+		if fieldErr != nil {
+			return nil, nil, false, fieldErr
+		}
+		if !hasType {
 			return nil, nil, false, fmt.Errorf("arrow protocol: canonical IPC message has no type")
 		}
-		messageType := ipc.MessageType(table.GetByte(typeOffset + table.Pos))
+		messageType := message.Bytes[typePosition]
 		bodyLength := int64(0)
-		if bodyOffset := flatbuffers.UOffsetT(table.Offset(10)); bodyOffset != 0 {
-			bodyLength = table.GetInt64(bodyOffset + table.Pos)
+		bodyPosition, hasBodyLength, fieldErr := ipcTableField(message, messageBodyLengthSlot, 8)
+		if fieldErr != nil {
+			return nil, nil, false, fieldErr
 		}
-		if bodyLength < 0 || bodyLength > int64(len(data)-offset) {
+		if hasBodyLength {
+			bodyLength = int64(binary.LittleEndian.Uint64(
+				message.Bytes[bodyPosition : bodyPosition+8],
+			))
+		}
+		if bodyLength < 0 {
 			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC body length")
 		}
-		messageBody := data[offset : offset+int(bodyLength)]
-		offset += int(bodyLength)
+		messageBody, next, bodyErr := takeIPCBytes(data, position, bodyLength)
+		if bodyErr != nil {
+			return nil, nil, false, fmt.Errorf("arrow protocol: invalid canonical IPC body length")
+		}
+		position = next
 
 		switch messageType {
-		case ipc.MessageSchema:
+		case ipcHeaderSchema:
 			if sawSchema || sawRecordBatch || bodyLength != 0 {
 				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC schema message")
 			}
 			sawSchema = true
-		case ipc.MessageRecordBatch:
+		case ipcHeaderRecordBatch:
 			if !sawSchema || sawRecordBatch {
 				return nil, nil, false, fmt.Errorf("arrow protocol: malformed canonical IPC record-batch sequence")
 			}
