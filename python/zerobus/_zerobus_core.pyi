@@ -47,7 +47,8 @@ class TableProperties:
                 - bytes: Serialized FileDescriptorProto
                 - Descriptor: Protobuf Descriptor object (e.g., MyMessage.DESCRIPTOR)
                 - None: For JSON mode (no descriptor needed)
-            avro_schema: Avro writer schema (JSON string); mutually exclusive with descriptor_proto
+            avro_schema: Avro writer schema (JSON string); mutually exclusive with descriptor_proto.
+                Raises ``ValueError`` if it contains a lone surrogate.
         """
         ...
 
@@ -445,7 +446,7 @@ class sync:
                 records: A list of records
 
             Raises:
-                ValueError: A value has a circular reference (from json.dumps)
+                ValueError: A value has a circular reference (from json.dumps), or a JSON str record contains a lone surrogate
                 TypeError: A value is not JSON-serializable, or the batch is a single
                     string, bytes-like value, or mapping, or is not iterable
                 NonRetriableException: A record is not exactly one JSON object, the
@@ -464,7 +465,7 @@ class sync:
                 record: JSON text or a JSON-serializable value
 
             Raises:
-                ValueError: The value has a circular reference (from json.dumps)
+                ValueError: The value has a circular reference (from json.dumps), or the JSON str record contains a lone surrogate
                 TypeError: The value is not JSON-serializable
                 NonRetriableException: The record is not exactly one JSON object, it
                     exceeds max_ingest_payload_bytes, or the server gives a terminal
@@ -847,7 +848,7 @@ class aio:
                 records: A list of records
 
             Raises:
-                ValueError: A value has a circular reference (from json.dumps)
+                ValueError: A value has a circular reference (from json.dumps), or a JSON str record contains a lone surrogate
                 TypeError: A value is not JSON-serializable, or the batch is a single
                     string, bytes-like value, or mapping, or is not iterable
                 NonRetriableException: A record is not exactly one JSON object, the
@@ -866,7 +867,7 @@ class aio:
                 record: JSON text or a JSON-serializable value
 
             Raises:
-                ValueError: The value has a circular reference (from json.dumps)
+                ValueError: The value has a circular reference (from json.dumps), or the JSON str record contains a lone surrogate
                 TypeError: The value is not JSON-serializable
                 NonRetriableException: The record is not exactly one JSON object, it
                     exceeds max_ingest_payload_bytes, or the server gives a terminal

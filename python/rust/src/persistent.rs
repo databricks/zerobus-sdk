@@ -15,7 +15,9 @@ use databricks_zerobus_ingest_sdk::{
 };
 
 use crate::auth::HeadersProviderWrapper;
-use crate::common::{AckCallback, AckCallbackWrapper, RecordFormat, TableProperties};
+use crate::common::{
+    lossy_opt_str, AckCallback, AckCallbackWrapper, RecordFormat, TableProperties,
+};
 
 /// Settings collected by the Python persistent stream builder.
 ///
@@ -69,10 +71,10 @@ impl PersistentStreamSettings {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        client_id: Option<String>,
-        client_secret: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] client_id: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] client_secret: Option<String>,
         headers_provider: Option<Py<PyAny>>,
-        personal_access_token: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] personal_access_token: Option<String>,
         recovery: Option<bool>,
         recovery_timeout_ms: Option<u64>,
         recovery_backoff_ms: Option<u64>,

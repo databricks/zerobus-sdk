@@ -10,6 +10,57 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
 };
 
+/// Reads a `str` argument. A lone surrogate (from a `surrogateescape` decode of an
+/// environment variable, for example) becomes U+FFFD, so the core or the server
+/// reports the bad value instead of the binding raising `UnicodeEncodeError`.
+pub(crate) fn lossy_str(obj: &Bound<'_, PyAny>) -> PyResult<String> {
+    let value = obj.cast::<PyString>()?;
+    if let Ok(s) = value.to_cow() {
+        return Ok(s.into_owned());
+    }
+
+    // PyO3's UTF-8 lossy conversion replaces each byte of a surrogate separately.
+    // Decode code points instead so each Python surrogate becomes one U+FFFD.
+    let encoded = obj.py().get_type::<PyString>().getattr("encode")?.call1((
+        value,
+        "utf-32-le",
+        "surrogatepass",
+    ))?;
+    let bytes = encoded.cast::<PyBytes>()?.as_bytes();
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&chunk| char::from_u32(u32::from_le_bytes(chunk)).unwrap_or('\u{fffd}'))
+        .collect())
+}
+
+pub(crate) fn lossy_opt_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if obj.is_none() {
+        Ok(None)
+    } else {
+        lossy_str(obj).map(Some)
+    }
+}
+
+/// Reads the Avro schema strictly. It defines record values, such as string
+/// defaults, so a lone surrogate would change the data instead of failing.
+fn avro_schema_str(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if obj.is_none() {
+        return Ok(None);
+    }
+    match obj.cast::<PyString>()?.to_cow() {
+        Ok(schema) => Ok(Some(schema.into_owned())),
+        Err(cause) => {
+            let err = PyValueError::new_err(
+                "avro_schema must be valid UTF-8: it contains a lone surrogate",
+            );
+            err.set_cause(obj.py(), Some(cause));
+            Err(err)
+        }
+    }
+}
+
 /// User-agent prefix emitted by this wrapper SDK. Combined with the wrapper
 /// crate version via `env!("CARGO_PKG_VERSION")` at the call site.
 pub(crate) const SDK_IDENTIFIER_PREFIX: &str = "zerobus-sdk-py";
@@ -86,9 +137,9 @@ impl TableProperties {
     #[new]
     #[pyo3(signature = (table_name, descriptor_proto=None, avro_schema=None))]
     fn new(
-        table_name: String,
+        #[pyo3(from_py_with = lossy_str)] table_name: String,
         descriptor_proto: Option<&Bound<'_, PyAny>>,
-        avro_schema: Option<String>,
+        #[pyo3(from_py_with = avro_schema_str)] avro_schema: Option<String>,
     ) -> PyResult<Self> {
         let rust_descriptor = if let Some(obj) = descriptor_proto {
             if obj.is_none() {
@@ -604,9 +655,19 @@ pub(crate) fn extract_record_payload(
     payload: &Bound<'_, PyAny>,
     format: RecordFormat,
 ) -> PyResult<EncodedRecord> {
+    extract_batch_record(payload, format, None)
+}
+
+/// Like `extract_record_payload`; `index` is the record's zero-based position in a
+/// batch, which the lone-surrogate error names.
+fn extract_batch_record(
+    payload: &Bound<'_, PyAny>,
+    format: RecordFormat,
+    index: Option<usize>,
+) -> PyResult<EncodedRecord> {
     match format {
         RecordFormat::Proto => Ok(EncodedRecord::Proto(extract_proto_bytes(payload)?)),
-        RecordFormat::Json => Ok(EncodedRecord::Json(extract_json_string(payload)?)),
+        RecordFormat::Json => Ok(EncodedRecord::Json(extract_json_string(payload, index)?)),
         RecordFormat::Avro => Ok(EncodedRecord::Avro(extract_avro_bytes(payload)?)),
     }
 }
@@ -628,14 +689,25 @@ fn extract_proto_bytes(payload: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
 }
 
 /// JSON: a JSON string, or any JSON-serializable object encoded via `json.dumps`.
-fn extract_json_string(payload: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(json_str) = payload.extract::<String>() {
-        Ok(json_str)
-    } else {
-        let py = payload.py();
-        let json_dumps = py.import("json")?.getattr("dumps")?;
-        json_dumps.call1((payload,))?.extract()
+///
+/// A `str` is read strictly: a lone surrogate raises `ValueError`, with the
+/// `UnicodeEncodeError` as its cause. Falling back to `json.dumps` would turn the
+/// record into one JSON string literal instead. In a batch, `index` is the record's
+/// zero-based position, and the message names it.
+fn extract_json_string(payload: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<String> {
+    if let Ok(s) = payload.cast::<PyString>() {
+        return s.to_cow().map(|s| s.into_owned()).map_err(|cause| {
+            const MESSAGE: &str = "JSON record must be valid UTF-8: it contains a lone surrogate";
+            let err = match index {
+                Some(index) => PyValueError::new_err(format!("record {index}: {MESSAGE}")),
+                None => PyValueError::new_err(MESSAGE),
+            };
+            err.set_cause(payload.py(), Some(cause));
+            err
+        });
     }
+    let json_dumps = payload.py().import("json")?.getattr("dumps")?;
+    json_dumps.call1((payload,))?.extract()
 }
 
 /// Avro: bytes pre-encoded by the Python layer (via fastavro against the schema).
@@ -676,8 +748,8 @@ pub(crate) fn extract_record_payloads(
 
     if let Ok(list) = payloads.cast::<PyList>() {
         out.reserve(list.len());
-        for item in list.iter() {
-            out.push(extract_record_payload(&item, format)?);
+        for (index, item) in list.iter().enumerate() {
+            out.push(extract_batch_record(&item, format, Some(index))?);
         }
     } else if is_single_record(payloads)? {
         // A single record iterates element-wise (str→chars, mapping→keys); reject it.
@@ -686,8 +758,8 @@ pub(crate) fn extract_record_payloads(
         ));
     } else {
         // Any other sequence/iterable of records; each item is coerced by format.
-        for item in payloads.try_iter()? {
-            out.push(extract_record_payload(&item?, format)?);
+        for (index, item) in payloads.try_iter()?.enumerate() {
+            out.push(extract_batch_record(&item?, format, Some(index))?);
         }
     }
 

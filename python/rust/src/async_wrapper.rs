@@ -3,7 +3,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
-use pyo3::types::PyString;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::RwLock;
@@ -18,7 +17,8 @@ use crate::arrow::{ArrowStreamConfigurationOptions, AsyncZerobusArrowStream};
 use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{
     apply_grpc_options, encoded_record_to_pybytes, extract_record_payload, extract_record_payloads,
-    map_error, RecordFormat, StreamConfigurationOptions, TableProperties, SDK_IDENTIFIER_PREFIX,
+    lossy_opt_str, lossy_str, map_error, RecordFormat, StreamConfigurationOptions, TableProperties,
+    SDK_IDENTIFIER_PREFIX,
 };
 use crate::persistent::{PersistentConfig, PersistentStreamSettings};
 use crate::unary::{build_unary_client_async, UnaryAuthArgs, UnaryClientOptions};
@@ -433,11 +433,11 @@ impl ZerobusSdk {
     #[new]
     #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, producer_id = None))]
     fn new(
-        host: String,
-        unity_catalog_url: String,
-        application_name: Option<String>,
+        #[pyo3(from_py_with = lossy_str)] host: String,
+        #[pyo3(from_py_with = lossy_str)] unity_catalog_url: String,
+        #[pyo3(from_py_with = lossy_opt_str)] application_name: Option<String>,
         connection_per_stream: bool,
-        producer_id: Option<Bound<'_, PyString>>,
+        #[pyo3(from_py_with = lossy_opt_str)] producer_id: Option<String>,
     ) -> PyResult<Self> {
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
@@ -452,11 +452,7 @@ impl ZerobusSdk {
             None => builder,
         };
         let builder = match producer_id {
-            Some(producer_id) => {
-                // A lone surrogate becomes U+FFFD, which build() rejects, so a bad
-                // id raises NonRetriableException instead of UnicodeEncodeError.
-                builder.producer_id(producer_id.to_string_lossy().into_owned())
-            }
+            Some(producer_id) => builder.producer_id(producer_id),
             None => builder,
         };
         let sdk = builder.build().map_err(map_error)?;
@@ -479,8 +475,8 @@ impl ZerobusSdk {
     fn create_stream<'py>(
         &self,
         py: Python<'py>,
-        client_id: String,
-        client_secret: String,
+        #[pyo3(from_py_with = lossy_str)] client_id: String,
+        #[pyo3(from_py_with = lossy_str)] client_secret: String,
         table_properties: &TableProperties,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -540,7 +536,7 @@ impl ZerobusSdk {
         &self,
         py: Python<'py>,
         table_properties: &TableProperties,
-        token: String,
+        #[pyo3(from_py_with = lossy_str)] token: String,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
@@ -578,7 +574,7 @@ impl ZerobusSdk {
         py: Python<'py>,
         table_properties: &TableProperties,
         idp_supplier: PyRef<'_, IdpSupplier>,
-        databricks_client_id: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] databricks_client_id: Option<String>,
         options: Option<StreamConfigurationOptions>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
@@ -623,14 +619,14 @@ impl ZerobusSdk {
     fn create_unary_client<'py>(
         &self,
         py: Python<'py>,
-        table_name: String,
+        #[pyo3(from_py_with = lossy_str)] table_name: String,
         options: Option<UnaryClientOptions>,
-        client_id: Option<String>,
-        client_secret: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] client_id: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] client_secret: Option<String>,
         headers_provider: Option<Py<PyAny>>,
-        personal_access_token: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] personal_access_token: Option<String>,
         idp_supplier: Option<Py<IdpSupplier>>,
-        databricks_client_id: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] databricks_client_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         build_unary_client_async(
             py,
@@ -655,7 +651,7 @@ impl ZerobusSdk {
         py: Python<'py>,
         table_properties: &TableProperties,
         settings: &PersistentStreamSettings,
-        resume_stream_id: Option<String>,
+        #[pyo3(from_py_with = lossy_opt_str)] resume_stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
         let config = PersistentConfig::resolve(py, settings, table_properties)?;
@@ -681,10 +677,10 @@ impl ZerobusSdk {
     fn create_arrow_stream<'py>(
         &self,
         py: Python<'py>,
-        table_name: String,
+        #[pyo3(from_py_with = lossy_str)] table_name: String,
         schema_ipc_bytes: Vec<u8>,
-        client_id: String,
-        client_secret: String,
+        #[pyo3(from_py_with = lossy_str)] client_id: String,
+        #[pyo3(from_py_with = lossy_str)] client_secret: String,
         options: Option<ArrowStreamConfigurationOptions>,
     ) -> PyResult<Bound<'py, PyAny>> {
         arrow::create_arrow_stream_async(
@@ -703,7 +699,7 @@ impl ZerobusSdk {
     fn create_arrow_stream_with_headers_provider<'py>(
         &self,
         py: Python<'py>,
-        table_name: String,
+        #[pyo3(from_py_with = lossy_str)] table_name: String,
         schema_ipc_bytes: Vec<u8>,
         headers_provider: Py<PyAny>,
         options: Option<ArrowStreamConfigurationOptions>,
