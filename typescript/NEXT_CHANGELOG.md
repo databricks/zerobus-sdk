@@ -50,6 +50,19 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `recreateStream()` and `recreateArrowStream()`
+  now allow one recreate per source stream
+  ([#1506](https://github.com/databricks/zerobus-sdk/issues/1506)). A second recreate
+  of the same stream rejects with `isRetryable: false`. A recreate that starts while
+  another runs waits for it, then rejects the same way if the first one succeeded.
+  Before, each recreate replayed the same unacknowledged
+  records again, so they were written twice. A recreate whose new stream fails to
+  open or to take the replay can be retried; a failed replay may already have
+  re-sent records, so a retry can write them twice.
+
+  Migration: recreate the stream that `recreateStream()` or `recreateArrowStream()`
+  returned instead of the original stream again.
+
 - Creating a stream or a unary client with a custom `headersProvider` no longer
   leaks memory for its header names on every create. Each distinct header name is
   now stored once for the life of the process
@@ -102,6 +115,12 @@
   ([#383](https://github.com/databricks/zerobus-sdk/issues/383)).
 
 ### Internal Changes
+
+- The native binding takes its Arrow crates from the Rust SDK's re-exports instead of
+  pinning `arrow-array`, `arrow-schema` and `arrow-ipc` itself, so it always builds against
+  the SDK's Arrow version. The SDK's `arrow-flight` feature still enables the IPC `lz4` and
+  `zstd` codecs. `parquet-variant` stays pinned to the SDK's Arrow major
+  ([#1654](https://github.com/databricks/zerobus-sdk/issues/1654)).
 
 ### Breaking Changes
 

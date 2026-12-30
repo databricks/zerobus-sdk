@@ -553,8 +553,8 @@ class sync:
             """Close the stream gracefully."""
             ...
 
-        def get_unacked_records(self) -> int:
-            """Get the number of unacknowledged records."""
+        def get_unacked_records(self) -> List[bytes]:
+            """Get the unacknowledged record payloads."""
             ...
 
     class PersistentStream:
@@ -810,11 +810,19 @@ class sync:
             """
             Recreate a closed stream with the same configuration.
 
+            After a successful recreate, recreate the returned stream, not this one
+            again. If opening the new stream or replaying the records fails, the old
+            stream can be retried, but the retry can write records twice.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 
@@ -938,8 +946,8 @@ class aio:
             """Close the stream gracefully."""
             ...
 
-        def get_unacked_records(self) -> int:
-            """Get the number of unacknowledged records."""
+        async def get_unacked_records(self) -> List[bytes]:
+            """Get the unacknowledged record payloads."""
             ...
 
     class PersistentStream:
@@ -1173,11 +1181,36 @@ class aio:
             """
             Recreate a closed stream with the same configuration.
 
+            After a successful recreate, recreate the returned stream, not this one
+            again. If opening the new stream or replaying the records fails, the old
+            stream can be retried, but the retry can write records twice.
+
+            To apply a timeout without cancelling the recreate, keep its task and shield it::
+
+                import asyncio
+
+                task = asyncio.ensure_future(sdk.recreate_stream(old_stream))
+                try:
+                    new_stream = await asyncio.wait_for(asyncio.shield(task), timeout=30)
+                except asyncio.TimeoutError:
+                    new_stream = await task
+
+            If the task is cancelled, the new stream can be lost after records were
+            queued on it. The old stream can then be used up. As a fallback, ingest
+            records from `await old_stream.get_unacked_records()` into a new stream.
+            This can write records twice because the lost stream may already have sent
+            them. For a JSON stream, decode each returned `bytes` record with
+            `.decode("utf-8")` before ingesting it.
+
             Args:
                 old_stream: The closed stream to recreate
 
             Returns:
                 A new ZerobusStream
+
+            Raises:
+                NonRetriableException: The stream was already recreated, or another
+                    recreate of it is running.
             """
             ...
 

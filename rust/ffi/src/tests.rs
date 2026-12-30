@@ -35,12 +35,13 @@ use crate::{
     CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CReconnectReason, CRecord,
     CRecordArray, CRecordType, CResult, CStreamAuth, CStreamConfigurationOptions, CStreamStat,
     CStreamStatCallback, CStreamStatKind, CZerobusToken, CallbackHeadersProvider, ZerobusError,
-    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
-    ZEROBUS_FEATURE_AVRO, ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
-    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
-    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN,
-    ZEROBUS_STRUCT_LOG_RECORD, ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY,
-    ZEROBUS_STRUCT_RESULT, ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_INVALID_STATE,
+    ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_AVRO, ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH,
+    ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
+    ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
+    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_LOG_RECORD,
+    ZEROBUS_STRUCT_RECORD, ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_STREAM_AUTH, ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS,
     ZEROBUS_STRUCT_STREAM_STAT, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
@@ -742,6 +743,66 @@ fn recreate_stream_uses_saved_create_retries() {
         1,
         "recreate must use the saved zero retry limit"
     );
+}
+
+#[test]
+fn recreate_stream_rejects_recreating_same_source_twice() {
+    let (server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+
+    let mut opts = default_stream_configuration_options();
+    opts.record_type = 2;
+    opts.recovery_backoff_ms = 0;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        Some(empty_headers),
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(result.success);
+    assert!(!stream.is_null());
+    assert!(crate::zerobus_stream_close(stream, &mut result));
+    assert!(result.success);
+
+    let recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(!recreated.is_null());
+    assert!(result.success);
+
+    let second_recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(second_recreated.is_null());
+    assert!(!result.success);
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_STATE);
+    assert!(!result.is_retryable);
+    assert!(!result.error_message.is_null());
+    let message = unsafe { CStr::from_ptr(result.error_message) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(message.contains("already recreated"), "{message}");
+    zerobus_free_error_message(result.error_message);
+
+    assert!(crate::zerobus_stream_close(recreated, &mut result));
+    assert!(result.success);
+    crate::zerobus_stream_free(recreated);
+    crate::zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    let creates = crate::common::RUNTIME
+        .block_on(server.get_create_requests())
+        .len();
+    assert_eq!(creates, 2, "the rejected recreate must not open a stream");
 }
 
 // Helper for c_str_to_string since it's private
@@ -9094,11 +9155,14 @@ fn arrow_recreate_with_copy_failure_sends_nothing() {
     assert_eq!(outcome.batches.0, outcome.batches.1, "no batch sent");
 }
 
-/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
-/// with `copy` in place of the real copy, then checks that free returns.
-fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
-    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc, StatsOwner};
-    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+/// Builds a C Data source with one unacknowledged batch. Batch 0 is acknowledged and
+/// batch 1 stays unacknowledged after the failed flush. The stream is marked as C Data,
+/// so a recreate must reject it or copy batch 1 first.
+fn c_data_source_with_unacked_batch() -> (
+    zerobus_test_support::flight::scripted::MockFlightServer,
+    *mut crate::CZerobusSdk,
+    *mut CArrowStream,
+) {
     use databricks_zerobus_ingest_sdk::internal::mark_arrow_stream_c_data_ingested;
     use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
 
@@ -9209,6 +9273,50 @@ fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopy
     // Mark the source as C Data so the copy step runs for its one unacknowledged batch.
     let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
     mark_arrow_stream_c_data_ingested(stream_ref);
+
+    (server, sdk, stream)
+}
+
+// A rejected recreate must leave the C Data source recreatable. The copy recreate
+// that follows succeeds, and only then does a further recreate fail.
+#[test]
+fn arrow_recreate_rejected_c_data_leaves_source_recreatable() {
+    let (_server, sdk, stream) = c_data_source_with_unacked_batch();
+
+    let mut result = unwritten_result();
+    assert!(zerobus_sdk_recreate_arrow_stream(sdk, stream, &mut result).is_null());
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, ZEROBUS_ERROR_INVALID_ARGUMENT)
+    );
+    zerobus_free_error_message(result.error_message);
+
+    let mut result = unwritten_result();
+    let copied = zerobus_sdk_recreate_arrow_stream_with_copy(sdk, stream, &mut result);
+    assert!(!copied.is_null(), "the copy recreate must open a stream");
+    assert!(result.success, "the copy recreate must succeed");
+
+    let mut result = unwritten_result();
+    assert!(zerobus_sdk_recreate_arrow_stream(sdk, stream, &mut result).is_null());
+    assert_eq!(
+        (result.success, result.is_retryable, result.error_code),
+        (false, false, ZEROBUS_ERROR_INVALID_STATE)
+    );
+    zerobus_free_error_message(result.error_message);
+
+    crate::zerobus_arrow_stream_free(copied);
+    crate::zerobus_arrow_stream_free(stream);
+    zerobus_sdk_free(sdk);
+}
+
+/// Runs an async copy recreate of a C Data source with one unacknowledged batch,
+/// with `copy` in place of the real copy, then checks that free returns.
+fn recreate_with_injected_copy(copy: crate::stream::CopyBatchFn) -> InjectedCopyOutcome {
+    use crate::arrow::{c_data_copy_pending, clone_arrow_stream_arc, StatsOwner};
+    use crate::stream::{clone_sdk_arc, schedule_arrow_recreate_with_copy_async};
+
+    let (server, sdk, stream) = c_data_source_with_unacked_batch();
+    let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
 
     let connections_before = server.connection_count();
     let batches_before = crate::common::RUNTIME.block_on(server.get_batch_count());

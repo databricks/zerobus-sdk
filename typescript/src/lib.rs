@@ -1781,6 +1781,12 @@ impl ZerobusSdk {
     /// - Failed to retrieve unacknowledged batches from the original stream
     /// - Authentication failures when creating the new stream
     /// - Network connectivity issues during re-ingestion
+    /// - The stream was already recreated (`isRetryable: false`). A recreate that
+    ///   starts while another runs waits for it first. Each stream can be recreated
+    ///   once, so its records are not replayed twice; recreate the returned stream
+    ///   instead. A recreate whose new stream fails to open or to take the replay can
+    ///   be retried; a failed replay may already have re-sent records, so a retry can
+    ///   write them twice.
     ///
     /// # Examples
     ///
@@ -2240,9 +2246,12 @@ fn base64_decode(input: &str) -> std::result::Result<Vec<u8>, String> {
 // =============================================================================
 
 #[cfg(feature = "arrow-flight")]
-use arrow_ipc::writer::StreamWriter;
+use databricks_zerobus_ingest_sdk::arrow_ipc::writer::StreamWriter;
+// The SDK's re-exports keep this binding on the SDK's Arrow version.
 #[cfg(feature = "arrow-flight")]
 use bytes::Bytes;
+#[cfg(feature = "arrow-flight")]
+use databricks_zerobus_ingest_sdk::{arrow_ipc, arrow_schema};
 #[cfg(feature = "arrow-flight")]
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowSchema as RustArrowSchema, DataType as RustDataType, Field as RustField,
@@ -2876,6 +2885,15 @@ impl ZerobusSdk {
     /// # Returns
     ///
     /// A Promise that resolves to a new ZerobusArrowStream with all unacknowledged batches re-ingested.
+    ///
+    /// # Errors
+    ///
+    /// Each stream can be recreated once, so its batches are not replayed twice. A second
+    /// recreate of the same stream rejects with `isRetryable: false`; recreate the
+    /// returned stream instead. A recreate that starts while another runs waits for it,
+    /// then rejects the same way if the first one succeeded. A recreate whose new stream
+    /// fails to open or to take the replay can be retried; a failed replay may already
+    /// have re-sent batches, so a retry can write them twice.
     #[napi]
     pub async fn recreate_arrow_stream(
         &self,
