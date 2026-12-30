@@ -317,7 +317,7 @@ fn finish_open(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
@@ -413,7 +413,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream(
@@ -476,7 +476,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
 /// is set it runs exactly once, on every path, including failure, which can be
 /// after this call returns. The caller must not free `user_data` itself.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(

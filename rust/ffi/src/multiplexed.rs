@@ -58,10 +58,10 @@ pub type MessageIdAsyncCallback = Option<
 /// it does not wait for async completion callbacks.
 ///
 /// Ack and auth (headers or IdP token) callbacks run on internal SDK threads.
-/// The blocking-call scope covers mux ack callbacks, the mux headers provider
-/// callback, and every async completion callback. It excludes ordinary ack
-/// callbacks, ordinary/Arrow/persistent headers-provider callbacks, and the C
-/// log callback. IdP, free, and Arrow C Data release callbacks do not set this
+/// The blocking-call scope covers ack callbacks (mux, ordinary and persistent
+/// streams), the mux headers provider callback, and every async completion
+/// callback. It excludes ordinary/Arrow/persistent headers-provider callbacks
+/// and the C log callback. IdP, free, and Arrow C Data release callbacks do not set this
 /// scope; if nested in a covered callback, they remain in that callback's scope.
 /// Synchronous stream creates and recreates, and blocking mux operations, fail
 /// with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in a covered callback. Use an
@@ -364,7 +364,6 @@ unsafe impl Sync for MultiplexedCallbackAckCallback {}
 impl AckCallback<MessageId> for MultiplexedCallbackAckCallback {
     fn on_ack(&self, message_id: MessageId) {
         if let Some(lane) = self.lanes.get(message_id.stream_index()) {
-            let _scope = FfiCallbackScope::enter();
             lane.on_ack(message_id.raw());
         } else {
             tracing::error!(
@@ -376,7 +375,6 @@ impl AckCallback<MessageId> for MultiplexedCallbackAckCallback {
 
     fn on_error(&self, message_id: MessageId, error_message: &str) {
         if let Some(lane) = self.lanes.get(message_id.stream_index()) {
-            let _scope = FfiCallbackScope::enter();
             lane.on_error(message_id.raw(), error_message);
         } else {
             tracing::error!(
@@ -518,7 +516,8 @@ async fn build_mux_from_parts(
 /// `recovery_timeout_ms` open deadline, and a hung call stops token refresh
 /// for the whole mux. With many sub-streams, a slow callback can make late
 /// ones time out and fail the whole create, so keep it fast. Auth callbacks
-/// must not call `zerobus_multiplexed_stream_*` functions.
+/// must not call blocking `zerobus_multiplexed_stream_*` functions, or any
+/// function on the mux they authenticate.
 ///
 /// The FFI owns `auth->user_data` when `auth` is non-NULL, its size is in
 /// range, and `auth->free_user_data` is set. It calls the hook once, including
@@ -558,7 +557,7 @@ async fn build_mux_from_parts(
 ///
 /// Returns NULL on error; see `result` for details. Free the handle with
 /// `zerobus_multiplexed_stream_free`.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
@@ -808,10 +807,12 @@ fn release_ack_gates(gates: &[Arc<AckGate>]) {
 /// It does not wait for async completion callbacks. An ack callback that starts
 /// after its gate closes is skipped. A free called from an ack callback returns
 /// before that callback ends, but it waits for ack callbacks running on other
-/// lanes, so that callback must not hold anything those callbacks need. The ack
-/// free hook runs once after the last ack callback returns. Free does not wait
-/// for a headers-provider or IdP token callback: one can still be running when
-/// free returns, and `free_user_data` runs after it returns. The completion
+/// lanes, so that callback must not hold anything those callbacks need. Two
+/// callbacks that free each other's mux can deadlock; hand such a free to a
+/// thread no callback waits on. The ack free hook runs once after the last ack
+/// callback returns. Free does not wait for a headers-provider or IdP token
+/// callback: one can still be running when free returns, and `free_user_data`
+/// runs after it returns. The completion
 /// callback of `zerobus_sdk_create_multiplexed_stream_async` may free the
 /// handle it gets.
 /// An async call that returned true keeps the mux alive and still calls back.
@@ -1178,7 +1179,7 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
 /// supported.
 ///
 /// Returns false with `result` set on failure; the mux is closed either way,
-/// except that a close called from a mux ack callback, the mux headers provider
+/// except that a close called from an ack callback, the mux headers provider
 /// callback, or an async completion callback fails at once with
 /// `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` and
 /// leaves the mux open.
@@ -2180,7 +2181,7 @@ mod multiplexed_tests {
                     false,
                     ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK,
                     "Synchronous stream creates and recreates, and blocking multiplexed \
-                     stream calls, cannot run inside a mux ack callback, the mux headers \
+                     stream calls, cannot run inside an ack callback, the mux headers \
                      provider callback, or an async completion callback"
                         .to_string()
                 )

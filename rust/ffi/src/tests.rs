@@ -6679,6 +6679,64 @@ fn test_callback_ack_bridge_null_callbacks_are_noops() {
     cb.on_error(2, "ignored");
 }
 
+/// Calls a sync create and a blocking mux close with NULL handles and records
+/// both error codes in the `Mutex<Vec<i32>>` behind `user_data`.
+extern "C" fn blocking_calls_from_ack(_offset: i64, user_data: *mut std::ffi::c_void) {
+    let codes = unsafe { &*(user_data as *const std::sync::Mutex<Vec<i32>>) };
+    let mut result = CResult::success();
+    let stream = crate::zerobus_sdk_create_stream(
+        ptr::null_mut(),
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        &mut result,
+    );
+    assert!(stream.is_null());
+    let create_code = result.error_code;
+    zerobus_free_error_message(result.error_message);
+    let mut result = CResult::success();
+    assert!(!crate::zerobus_multiplexed_stream_close(
+        ptr::null_mut(),
+        &mut result
+    ));
+    let close_code = result.error_code;
+    zerobus_free_error_message(result.error_message);
+    codes.lock().unwrap().extend([create_code, close_code]);
+}
+
+extern "C" fn blocking_calls_from_ack_error(
+    offset: i64,
+    _message: *const c_char,
+    user_data: *mut std::ffi::c_void,
+) {
+    blocking_calls_from_ack(offset, user_data);
+}
+
+/// Ordinary and persistent stream ack callbacks run in the blocking-call
+/// scope: a sync create or a blocking mux call made from them fails at once
+/// with ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, before any argument check.
+/// Outside the callback the same calls fail their NULL-pointer checks.
+#[test]
+fn test_callback_ack_bridge_rejects_blocking_calls() {
+    let codes = std::sync::Mutex::new(Vec::<i32>::new());
+    let cb = CallbackAckCallback::new(
+        Some(blocking_calls_from_ack),
+        Some(blocking_calls_from_ack_error),
+        &codes as *const _ as *mut std::ffi::c_void,
+    );
+    cb.on_ack(1);
+    cb.on_error(2, "boom");
+    let blocked = crate::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK;
+    assert_eq!(*codes.lock().unwrap(), vec![blocked; 4]);
+
+    blocking_calls_from_ack(0, &codes as *const _ as *mut std::ffi::c_void);
+    let invalid = crate::ZEROBUS_ERROR_INVALID_POINTER;
+    assert_eq!(codes.lock().unwrap()[4..], [invalid, invalid]);
+}
+
 extern "C" fn count_gate_ack(_offset: i64, user_data: *mut std::ffi::c_void) {
     let count = unsafe { &*(user_data as *const std::sync::atomic::AtomicUsize) };
     count.fetch_add(1, AtomicOrdering::SeqCst);

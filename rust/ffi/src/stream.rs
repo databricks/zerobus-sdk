@@ -487,7 +487,7 @@ pub(crate) fn encoded_records_to_c_array(
 
 /// Create a stream with OAuth authentication
 /// descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream(
@@ -687,7 +687,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// `options` and pass a null descriptor. See `CStreamAuth` for ownership.
 /// The SDK handle must be valid during this call; free must not race it.
 /// Non-null input pointers must be valid.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth(
@@ -887,7 +887,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
 /// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
 /// writable `CResult` whose `error_message` is NULL (for example
 /// `CResult r = { .struct_size = sizeof(CResult) };`).
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
@@ -1117,7 +1117,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
@@ -1382,7 +1382,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
@@ -1472,7 +1472,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
 /// not free the handle while this call is starting.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream(
@@ -3084,7 +3084,7 @@ unsafe fn read_arrow_create_inputs(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_arrow_stream_free`.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
@@ -3302,7 +3302,7 @@ pub(crate) fn schedule_arrow_recreate_with_copy_async(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
@@ -3457,7 +3457,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
 /// After success, recover from the new stream; recreating from the same source
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream_with_copy(

@@ -730,7 +730,7 @@ pub(crate) async fn build_arrow_stream_from_parts(
 ///
 /// `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema
 /// (write an empty IPC stream with just the schema message).
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream(
@@ -824,7 +824,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 /// create returns. The caller must never free `user_data` itself. A null hook
 /// gives no signal that the last callback has returned, so `user_data` and the
 /// callback must then stay valid for the life of the process.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
@@ -923,7 +923,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 /// `user_data` / `free_user_data`: once called the FFI owns `user_data` and
 /// invokes `free_user_data` exactly once on every path, possibly just after a
 /// failed create returns. The caller must never free `user_data` itself.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(

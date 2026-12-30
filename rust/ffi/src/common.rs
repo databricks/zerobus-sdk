@@ -102,8 +102,8 @@ pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
 /// Reserved for concurrent headers callbacks; unused, as a stream runs one callback at a time.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
-/// A synchronous stream create or recreate, or a blocking mux call, ran in a
-/// mux ack callback, the mux headers provider callback, or an async completion callback.
+/// A synchronous stream create or recreate, or a blocking mux call, ran in an
+/// ack callback, the mux headers provider callback, or an async completion callback.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
 /// An error kind with no code in this library.
 pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
@@ -505,7 +505,9 @@ pub struct CStreamConfigurationOptions {
     /// it completes. Because free can block while
     /// a callback runs, a callback must not wait for something the freeing
     /// thread holds (deadlock). A free called from inside the callback does
-    /// not wait for that callback.
+    /// not wait for that callback. Synchronous stream creates and recreates,
+    /// and blocking mux calls, fail with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK`
+    /// in these callbacks.
     /// error_message is valid only during the call (copy to keep). Callbacks must
     /// not unwind across the C boundary (panics are contained and logged).
     // Signatures are written inline rather than via the AckOn*Callback aliases
@@ -1113,7 +1115,7 @@ impl Drop for FfiCallbackScope {
 }
 
 pub(crate) const BLOCKING_IN_CALLBACK_MESSAGE: &str =
-    "Synchronous stream creates and recreates, and blocking multiplexed stream calls, cannot run inside a mux ack callback, the mux headers provider callback, or an async completion callback";
+    "Synchronous stream creates and recreates, and blocking multiplexed stream calls, cannot run inside an ack callback, the mux headers provider callback, or an async completion callback";
 
 pub(crate) fn blocking_call_in_ffi_callback(result: *mut CResult) -> bool {
     let inside = IN_FFI_CALLBACK.with(std::cell::Cell::get);
@@ -1836,6 +1838,7 @@ impl AckCallback for CallbackAckCallback {
     fn on_ack(&self, offset_id: OffsetId) {
         if let Some(cb) = self.on_ack {
             self.gate.run(|| {
+                let _scope = FfiCallbackScope::enter();
                 // Contain panics: unwinding across the FFI boundary is UB. Log
                 // rather than silently discard a panicking user callback.
                 if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
@@ -1854,6 +1857,7 @@ impl AckCallback for CallbackAckCallback {
             let c_message = CString::new(error_message)
                 .unwrap_or_else(|_| CString::new("error message contained NUL byte").unwrap());
             self.gate.run(|| {
+                let _scope = FfiCallbackScope::enter();
                 // Contain panics: unwinding across the FFI boundary is UB. Log
                 // rather than silently discard a panicking user callback.
                 let result = catch_unwind(AssertUnwindSafe(|| {

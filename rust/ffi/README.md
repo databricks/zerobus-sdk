@@ -953,8 +953,10 @@ is freed, no new acknowledgment callback can start, even if an async close still
 holds the stream. Keep `ack_user_data` alive until then. The final release waits
 for callbacks on other threads. If the final release happens inside an
 acknowledgment callback for any of the shared handles, keep `ack_user_data`
-alive until that callback returns. An acknowledgment callback may schedule
-async close. Return from the callback before waiting for close to complete,
+alive until that callback returns. Synchronous stream creates and recreates,
+and blocking mux calls, fail with non-retryable
+`ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` in an acknowledgment callback. An
+acknowledgment callback may schedule async close. Return from the callback before waiting for close to complete,
 regardless of the drain timeout. The FFI's Tokio runtime uses one worker
 thread per available CPU by default. With only one available CPU, blocking
 that thread in the callback can prevent the async close task from running
@@ -1205,10 +1207,11 @@ zerobus_multiplexed_stream_free(mux);
   blocking `zerobus_*` function.
   A free called from a callback returns before that callback ends, but it
   waits for ack callbacks running on other lanes, so that callback must not
-  hold anything those callbacks need. Do not block a callback on a thread that
-  waits for callbacks to drain. Free does not wait for a headers-provider or
-  IdP token callback: one can still be running when free returns, and
-  `free_user_data` runs after it returns.
+  hold anything those callbacks need. Two callbacks that free each other's mux
+  can deadlock; hand such a free to a thread no callback waits on. Do not
+  block a callback on a thread that waits for callbacks to drain. Free does not
+  wait for a headers-provider or IdP token callback: one can still be running
+  when free returns, and `free_user_data` runs after it returns.
 - `CStreamAuth` selects the authentication. Zero it with `memset` (padding
   too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
   that kind uses. The mux create accepts `CStreamAuthKind_HEADERS_PROVIDER`,
@@ -1232,12 +1235,11 @@ zerobus_multiplexed_stream_free(mux);
   stops token refresh for the whole mux. With many sub-streams, a slow callback
   can make late sub-streams time out and fail the whole create, so keep it
   fast. Auth callbacks must not call blocking `zerobus_multiplexed_stream_*`
-  functions; the `_async` functions and `zerobus_multiplexed_stream_is_closed`
-  do not block.
-- The blocking-call scope covers mux ack callbacks, the mux headers provider
-  callback, and every async completion callback. It excludes ordinary stream
-  ack callbacks, C log callbacks, and ordinary, Arrow, and persistent headers
-  provider callbacks. IdP, free, and Arrow C Data release callbacks do not set
+  functions, or any function on the mux they authenticate.
+- The blocking-call scope covers ack callbacks (mux, ordinary and persistent
+  streams), the mux headers provider callback, and every async completion
+  callback. It excludes C log callbacks and ordinary, Arrow, and persistent
+  headers provider callbacks. IdP, free, and Arrow C Data release callbacks do not set
   the scope; when nested in a covered callback, they remain in that callback's
   scope.
 - In a covered callback, synchronous stream creates and recreates, and these

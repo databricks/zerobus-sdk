@@ -44,7 +44,7 @@ async fn build_avro_stream(
 /// Avro datums; the schema is retained across recreation. The stream is always
 /// Avro; `options->record_type` is ignored. See `CStreamAuth` for callback
 /// ownership. The SDK must remain valid throughout this call.
-/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from a mux ack callback,
+/// Fails with `ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK` from an ack callback,
 /// the mux headers provider callback, or an async completion callback.
 ///
 /// Exported only when the library is built with the `avro` Cargo feature;
