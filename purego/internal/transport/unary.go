@@ -25,14 +25,28 @@ const UnaryKeepaliveInterval = 30 * time.Second
 // before it closes the connection.
 const UnaryKeepaliveTimeout = 10 * time.Second
 
-// WithUnaryKeepalive configures the keepalive used by connections that carry
-// unary InsertRecords calls: PINGs only while a call is in flight.
+// WithUnaryKeepalive configures PINGs on unary connections while a call is in
+// flight.
 func WithUnaryKeepalive() DialOption {
-	return WithGRPCDialOptions(grpc.WithKeepaliveParams(keepalive.ClientParameters{
+	return withDefaultKeepalive()
+}
+
+// WithStreamKeepalive configures PINGs while a stream is open. The interval and
+// timeout match the Rust SDK's 30-second and 10-second keepalive defaults.
+func WithStreamKeepalive() DialOption {
+	return withDefaultKeepalive()
+}
+
+func withDefaultKeepalive() DialOption {
+	return WithGRPCDialOptions(grpc.WithKeepaliveParams(defaultKeepaliveParams()))
+}
+
+func defaultKeepaliveParams() keepalive.ClientParameters {
+	return keepalive.ClientParameters{
 		Time:                UnaryKeepaliveInterval,
 		Timeout:             UnaryKeepaliveTimeout,
 		PermitWithoutStream: false,
-	}))
+	}
 }
 
 // InsertRecords sends one unary InsertRecords call for tableName with
