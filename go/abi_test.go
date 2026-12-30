@@ -32,8 +32,11 @@ func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
 	}
 }
 
-// headerFieldOffsets lists the field offsets of each mirrored struct in
-// rust/ffi/zerobus.h on 64-bit targets.
+// headerFieldOffsets lists the expected 64-bit field offsets of each mirrored
+// struct. The Rust test ffi_field_offsets_match_go_mirrors (rust/ffi/src/tests.rs)
+// pins the same numbers, so a native reorder fails Rust CI and a Go mirror
+// drift fails here. Change both tables together; a new mirrored field goes in
+// both and in the ffiMirrorFieldOffsets or ffiArrowMirrorFieldOffsets list.
 var headerFieldOffsets = map[string]map[string]uintptr{
 	"CResult": {
 		"struct_size": 0, "success": 8, "error_message": 16,
@@ -96,10 +99,10 @@ var headerFieldOffsets = map[string]map[string]uintptr{
 	"CArrowBatchArray": {"batches": 0, "lengths": 8, "count": 16},
 }
 
-// TestFfiFieldOffsetsMatchHeader compares the field offsets of each cgo
-// mirror in ffi.go and arrow_ffi.go with zerobus.h. The size test misses two
-// swapped fields of the same size; this test catches them.
-func TestFfiFieldOffsetsMatchHeader(t *testing.T) {
+// TestFfiFieldOffsetsMatchPinned compares the field offsets of each cgo
+// mirror in ffi.go and arrow_ffi.go with the offsets pinned in rust/ffi. The
+// size test misses two swapped fields of the same size; this test catches them.
+func TestFfiFieldOffsetsMatchPinned(t *testing.T) {
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("the expected offsets are for 64-bit targets")
 	}
@@ -122,7 +125,7 @@ func TestFfiFieldOffsetsMatchHeader(t *testing.T) {
 					continue
 				}
 				if len(fields) != len(want) {
-					t.Errorf("%s: mirror lists %d fields, zerobus.h has %d",
+					t.Errorf("%s: mirror lists %d fields, rust/ffi pins %d",
 						structName, len(fields), len(want))
 				}
 				for field, wantOffset := range want {
@@ -132,7 +135,7 @@ func TestFfiFieldOffsetsMatchHeader(t *testing.T) {
 						continue
 					}
 					if got != wantOffset {
-						t.Errorf("%s.%s: cgo mirror offset %d, zerobus.h offset %d",
+						t.Errorf("%s.%s: cgo mirror offset %d, expected offset (pinned in rust/ffi) %d",
 							structName, field, got, wantOffset)
 					}
 				}

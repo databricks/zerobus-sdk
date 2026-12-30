@@ -12319,3 +12319,101 @@ fn test_create_stream_with_avro_record_type_directs_to_the_avro_create() {
     );
     zerobus_sdk_free(sdk);
 }
+
+/// Pins the 64-bit field offset of every field that the Go SDK's cgo mirrors
+/// read or write. go/abi_test.go (headerFieldOffsets) holds the same numbers:
+/// a reorder here fails this test before Go writes the wrong fields. Update
+/// both tables together, and add a new mirrored field to both.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn ffi_field_offsets_match_go_mirrors() {
+    use std::mem::offset_of;
+    macro_rules! offsets {
+        ($ty:ty { $($field:ident: $offset:expr),* $(,)? }) => {
+            $(assert_eq!(
+                offset_of!($ty, $field),
+                $offset,
+                "{}.{}: offset changed; update go/abi_test.go and the Go mirrors too",
+                stringify!($ty),
+                stringify!($field),
+            );)*
+        };
+    }
+    offsets!(CResult {
+        struct_size: 0,
+        success: 8,
+        error_message: 16,
+        is_retryable: 24,
+        error_code: 28,
+        grpc_code: 32,
+    });
+    offsets!(CStreamConfigurationOptions {
+        struct_size: 0,
+        max_inflight_requests: 8,
+        recovery: 16,
+        recovery_timeout_ms: 24,
+        recovery_backoff_ms: 32,
+        recovery_retries: 40,
+        server_lack_of_ack_timeout_ms: 48,
+        flush_timeout_ms: 56,
+        record_type: 64,
+        stream_paused_max_wait_time_ms: 72,
+        has_stream_paused_max_wait_time_ms: 80,
+        callback_max_wait_time_ms: 88,
+        has_callback_max_wait_time_ms: 96,
+        ack_on_ack: 104,
+        ack_on_error: 112,
+        ack_user_data: 120,
+        has_max_ingest_payload_bytes: 128,
+        max_ingest_payload_bytes: 136,
+        has_offset_id_seed: 144,
+        offset_id_seed: 152,
+        has_create_retries: 160,
+        create_retries: 164,
+    });
+    offsets!(CRecord {
+        is_json: 0,
+        data: 8,
+        data_len: 16
+    });
+    offsets!(CRecordArray { records: 0, len: 8 });
+    offsets!(CHeader { key: 0, value: 8 });
+    offsets!(CHeaders {
+        struct_size: 0,
+        headers: 8,
+        count: 16,
+        error_message: 24
+    });
+    offsets!(CIdpToken {
+        struct_size: 0,
+        token: 8,
+        error_message: 16,
+        is_retryable: 24,
+        reserved0: 25,
+    });
+    offsets!(CArrowStreamConfigurationOptions {
+        struct_size: 0,
+        max_inflight_batches: 8,
+        recovery: 16,
+        recovery_timeout_ms: 24,
+        recovery_backoff_ms: 32,
+        recovery_retries: 40,
+        server_lack_of_ack_timeout_ms: 48,
+        flush_timeout_ms: 56,
+        connection_timeout_ms: 64,
+        ipc_compression: 72,
+        has_stream_paused_max_wait_time_ms: 76,
+        stream_paused_max_wait_time_ms: 80,
+        dictionary_handling: 88,
+        reserved0: 92,
+        has_create_retries: 96,
+        create_retries: 100,
+        stats_callback: 104,
+        stats_user_data: 112,
+    });
+    offsets!(CArrowBatchArray {
+        batches: 0,
+        lengths: 8,
+        count: 16
+    });
+}

@@ -478,8 +478,9 @@ func ffiMirrorStructSizes() map[int32]uintptr {
 
 // ffiMirrorFieldOffsets returns the field offsets of the C structs mirrored
 // in ffi.go's cgo preamble, keyed by struct name and then field name. The ABI
-// test compares them with zerobus.h, because a size check alone misses two
-// swapped fields of the same size.
+// test compares them with the expected offsets (pinned in rust/ffi), because a
+// size check alone misses two swapped fields of the same size. A new mirrored
+// field goes here and in headerFieldOffsets (abi_test.go).
 func ffiMirrorFieldOffsets() map[string]map[string]uintptr {
 	var result C.CResult
 	var opts C.CStreamConfigurationOptions
