@@ -100,18 +100,39 @@ one submission, but a loop followed by `Flush` gives better throughput.
 `MultiplexedStreamOptions.Options` supplies stream settings. Its
 `MaxInflightRequests` is the total budget; each sub-stream gets the integer
 quotient by stream count. The budget must be at least the stream count. Ordinary
-stream `AckCallback` is not supported. Mux async methods and mux callbacks are
-not available yet. JSON records containing NUL are rejected. Each open is
+stream `AckCallback` is not supported. Mux async methods are not available yet.
+JSON records containing NUL are rejected. Each open is
 staggered by up to one second; create fails if
 any sub-stream cannot open. A shared headers provider is called serially, and
 its time counts against each sub-stream open timeout. Keep it fast. Do not call
-the authenticated stream from its headers provider. While a multiplexed
-stream's headers provider runs, including after an `await` in it, every blocking
-multiplexed call from it fails at once with a non-retryable `ZerobusException`
-(`BlockingInAckCallback`): the sync creates, ingest, batch ingest,
-`WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and `Dispose`. A rejected `Dispose` leaves the stream open.
+the authenticated stream from its headers provider. A mux headers provider runs
+inside the callback, including after an `await` in it: its async continuations
+count as inside the callback too, so the blocking-call rule below covers them.
+
+To receive acknowledgments, set `MultiplexedStreamOptions.AckCallback` to an
+`IMultiplexedAckCallback`. Each callback gets one opaque ID for a record or a
+batch. Different sub-streams can call it at the same time, so it must be
+thread-safe. Keep callbacks short and send slow work to your own queue. Do not
+call SDK methods from a callback. From a mux headers provider or a mux ack
+callback, every blocking multiplexed call (the sync creates, ingest, batch
+ingest, `WaitForMessageId`, `Flush`, `Close`, `GetUnackedRecords` and
+`Dispose`) fails at once with a non-retryable `ZerobusException`
+(`BlockingInAckCallback`), before it takes any lock. A rejected `Dispose`
+leaves the stream open, so dispose the stream later from another thread.
+Calls from other SDK callbacks are not checked, and they can deadlock.
+`IsClosed()` is allowed from callbacks; it never waits for a lock or a close.
 The SDK does not check the ordinary `IAckCallback` methods or a federated token
 supplier, but the same calls block there and must not be made.
+Callback exceptions are logged and do not stop later
+callbacks. See [JsonMultiplexed](examples/JsonMultiplexed).
+
+`Options.CallbackMaxWaitTime` limits the callback wait at close (default 5
+seconds). If all SDK runtime threads are busy, the timer itself can be delayed.
+A running callback can outlive close. The `Dispose` call that frees the handle
+waits for running callbacks and can drop queued callbacks. A concurrent
+`Dispose` can return before that call finishes. Always dispose the stream,
+especially if the callback references it. Check flush and close errors as well
+as callback errors.
 
 A failed sub-stream closes the mux for new ingests. `GetUnackedRecords()` closes
 the mux and returns a snapshot of records not acknowledged. Repeated reads return
@@ -1252,7 +1273,7 @@ a default switch arm: new error codes may be added in any release.
 | `InvalidArgument` | An argument or setting is invalid, a headers provider or token supplier failed permanently, or the native library does not match this SDK. | No |
 | `InvalidSchema` | An Avro writer schema could not be parsed, or an Arrow schema does not match the table or uses an unsupported feature, such as dictionary columns. | No |
 | `InvalidState` | The call is not valid in the stream's current state, such as recreating an open stream. | No |
-| `BlockingInAckCallback` | A headers provider, token supplier or ack callback called `RecreateStream` synchronously, or a blocking multiplexed call (a sync create, ingest, wait, flush, close, `GetUnackedRecords` or `Dispose`) ran from a mux headers provider callback, where it would deadlock the stream. | No |
+| `BlockingInAckCallback` | A headers provider, token supplier, ack callback, mux ack callback or async completion callback called `RecreateStream` synchronously, or a blocking multiplexed call (a sync create, ingest, wait, flush, close, `GetUnackedRecords` or `Dispose`) ran from a mux headers provider or mux ack callback, where it would deadlock the stream. | No |
 | `InvalidPointer` | A native handle is invalid. | No |
 | `Panic` | The native library caught a panic. | No |
 | `Unknown` | A native kind this SDK version does not know. | Check `IsRetryable`. |

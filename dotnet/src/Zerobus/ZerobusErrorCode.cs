@@ -74,9 +74,10 @@ public enum ZerobusErrorCode
 
     /// <summary>
     /// A blocking SDK call was made from a native callback, such as a synchronous
-    /// <c>RecreateStream</c> from a headers provider, token supplier or ack callback, or a
-    /// blocking multiplexed stream call (a sync create, ingest, wait, flush, close,
-    /// <c>GetUnackedRecords</c> or <c>Dispose</c>) from a mux headers provider callback.
+    /// <c>RecreateStream</c> from a headers provider, token supplier, ack callback, mux ack
+    /// callback or async completion callback, or a blocking multiplexed stream call (a sync
+    /// create, ingest, wait, flush, close, <c>GetUnackedRecords</c> or <c>Dispose</c>) from
+    /// a mux headers provider or a mux ack callback.
     /// </summary>
     BlockingInAckCallback = 21,
 

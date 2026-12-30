@@ -8,10 +8,14 @@ namespace Databricks.Zerobus;
 /// <c>Options.MaxInflightRequests</c> is a budget for the whole stream: each
 /// sub-stream gets <c>MaxInflightRequests / streamCount</c>, so it must be at
 /// least the stream count. <c>Options.AckCallback</c> must stay null: it takes
-/// offsets of an ordinary stream, so a multiplexed create rejects it.
+/// offsets of an ordinary stream, so a multiplexed create rejects it. Set
+/// <see cref="AckCallback"/> for multiplexed acknowledgments instead.
 /// </remarks>
 public sealed record MultiplexedStreamOptions
 {
+    /// <summary>Beta: receives message IDs for acknowledged or failed submissions. <c>null</c> disables callbacks.</summary>
+    public IMultiplexedAckCallback? AckCallback { get; init; }
+
     /// <summary>The stream options for every sub-stream. <c>null</c> keeps the defaults.</summary>
     public StreamConfigurationOptions? Options { get; init; }
 }

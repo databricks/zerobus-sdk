@@ -1591,7 +1591,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Json);
         var inner = new ZerobusMultiplexedStream();
         var stream = new JsonZerobusMultiplexedStream(inner);
-        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts);
+        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts, options?.AckCallback);
         return stream;
     }
 
@@ -1615,7 +1615,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var nativeOpts = CheckMultiplexedCreate(tableProperties, auth, streamCount, options, RecordType.Proto);
         var inner = new ZerobusMultiplexedStream();
         var stream = new ProtoZerobusMultiplexedStream(inner);
-        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts);
+        CreateMultiplexedStreamCore(inner, tableProperties, auth, streamCount, ref nativeOpts, options?.AckCallback);
         return stream;
     }
 
@@ -1635,7 +1635,9 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
         var streamOptions = NormalizeStreamOptions(options?.Options, type);
         ValidateStreamConfiguration(table, streamOptions);
         if (streamOptions.AckCallback is not null)
-            throw new ArgumentException("AckCallback is only for ordinary streams.", nameof(options));
+            throw new ArgumentException(
+                "StreamConfigurationOptions.AckCallback is only for ordinary streams; " +
+                "use MultiplexedStreamOptions.AckCallback for a multiplexed stream.", nameof(options));
         // One check for the shared budget: the managed value must cover every
         // sub-stream before the native call, and the converted value again (it
         // can also be the native default when the caller set none).
@@ -1653,11 +1655,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     private void CreateMultiplexedStreamCore(
         ZerobusMultiplexedStream inner, TableProperties table, StreamAuth auth, int streamCount,
-        ref CStreamConfigurationOptions options)
+        ref CStreamConfigurationOptions options, IMultiplexedAckCallback? callback)
     {
         using var lease = new CreateLease(this);
         var ptr = NativeInterop.SdkCreateMultiplexedStream(lease.Pointer, table.TableName,
-            table.DescriptorProto.GetValueOrDefault().Span, auth, streamCount, ref options);
+            table.DescriptorProto.GetValueOrDefault().Span, auth, streamCount, ref options, callback);
         inner.Initialize(ptr);
         GC.KeepAlive(this);
         GC.KeepAlive(table);

@@ -189,7 +189,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 2, tooSmallInflight), Throws.ArgumentException);
 #endif
         Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 1,
-            new MultiplexedStreamOptions { Options = StreamConfigurationOptions.Default with { AckCallback = new Ack() } }), Throws.ArgumentException);
+            new MultiplexedStreamOptions { Options = StreamConfigurationOptions.Default with { AckCallback = new Ack() } }),
+            Throws.ArgumentException.With.Message.Contains("MultiplexedStreamOptions.AckCallback"));
         Assert.That(() => sdk.CreateJsonMultiplexedStream(table, Auth, 1,
             new MultiplexedStreamOptions { Options = StreamConfigurationOptions.Default with { FlushTimeout = TimeSpan.FromMilliseconds(-1) } }), Throws.InstanceOf<ArgumentOutOfRangeException>());
     }
