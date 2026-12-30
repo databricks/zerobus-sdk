@@ -427,10 +427,11 @@ public sealed class ArrowCDataBatchTests
         yield return Shape("NullChildUnderNullStruct", () => new StructArray(
             new StructType([new Field("a", Int32Type.Default, false)]), 2,
             [new Int32Array.Builder().Append(1).AppendNull().Build()], NativeBytes(0x01), nullCount: 1));
-        // Row 1 of the list is null, so its non-nullable items 2 and 3 may be null.
+        // Row 0 of the list is null, so its non-nullable items 0 and 1 may be null. Item 1 read as
+        // row 1 would be under a valid row.
         yield return Shape("NullItemsUnderNullFixedSizeList", () => new FixedSizeListArray(new ArrayData(
-            new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 2, 1, 0, [NativeBytes(0x01)],
-            [new Int32Array.Builder().Append(1).Append(2).AppendNull().AppendNull().Build().Data])));
+            new FixedSizeListType(new Field("item", Int32Type.Default, false), 2), 2, 1, 0, [NativeBytes(0x02)],
+            [new Int32Array.Builder().AppendNull().AppendNull().Append(1).Append(2).Build().Data])));
         yield return Shape("FixedSizeList", () =>
         {
             var builder = new FixedSizeListArray.Builder(Int32Type.Default, 2);
