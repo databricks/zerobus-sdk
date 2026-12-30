@@ -63,7 +63,7 @@ internal static class ArrowIpc
         }
     }
 
-    private static void ValidateBatchSchema(RecordBatch batch)
+    internal static void ValidateBatchSchema(RecordBatch batch)
     {
         var fields = batch.Schema.FieldsList;
         if (batch.ColumnCount != fields.Count)
@@ -185,21 +185,11 @@ internal static class ArrowIpc
     {
         if (ReferenceEquals(left, right)) return true;
         if (left.TypeId != right.TypeId) return false;
+        if (TryCompareScalarTypeParameters(left, right, out var equal)) return equal;
         return (left, right) switch
         {
-            (Decimal32Type a, Decimal32Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal64Type a, Decimal64Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal128Type a, Decimal128Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
-            (Decimal256Type a, Decimal256Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
             (TimestampType a, TimestampType b) => a.Unit == b.Unit &&
                 string.Equals(a.Timezone, b.Timezone, StringComparison.Ordinal),
-            (Time32Type a, Time32Type b) => a.Unit == b.Unit,
-            (Time64Type a, Time64Type b) => a.Unit == b.Unit,
-            (DurationType a, DurationType b) => a.Unit == b.Unit,
-            (Date32Type a, Date32Type b) => a.Unit == b.Unit,
-            (Date64Type a, Date64Type b) => a.Unit == b.Unit,
-            (IntervalType a, IntervalType b) => a.Unit == b.Unit,
-            (FixedSizeBinaryType a, FixedSizeBinaryType b) => a.ByteWidth == b.ByteWidth,
             (FixedSizeListType a, FixedSizeListType b) => a.ListSize == b.ListSize &&
                 ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
             (ListType a, ListType b) => ArrowTypesEqual(a.ValueDataType, b.ValueDataType),
@@ -215,6 +205,29 @@ internal static class ArrowIpc
                 ArrowTypesEqual(a.IndexType, b.IndexType) && ArrowTypesEqual(a.ValueType, b.ValueType),
             _ => true,
         };
+    }
+
+    // Compares the type parameters that ArrowTypesEqual and ArrowStreamSchema share. Returns false
+    // for any other type, which each caller compares in its own switch. Both types have the same TypeId.
+    internal static bool TryCompareScalarTypeParameters(IArrowType left, IArrowType right, out bool equal)
+    {
+        bool? result = (left, right) switch
+        {
+            (Decimal32Type a, Decimal32Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal64Type a, Decimal64Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal128Type a, Decimal128Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Decimal256Type a, Decimal256Type b) => a.Precision == b.Precision && a.Scale == b.Scale,
+            (Time32Type a, Time32Type b) => a.Unit == b.Unit,
+            (Time64Type a, Time64Type b) => a.Unit == b.Unit,
+            (DurationType a, DurationType b) => a.Unit == b.Unit,
+            (Date32Type a, Date32Type b) => a.Unit == b.Unit,
+            (Date64Type a, Date64Type b) => a.Unit == b.Unit,
+            (IntervalType a, IntervalType b) => a.Unit == b.Unit,
+            (FixedSizeBinaryType a, FixedSizeBinaryType b) => a.ByteWidth == b.ByteWidth,
+            _ => null,
+        };
+        equal = result ?? false;
+        return result.HasValue;
     }
 
     private static bool FieldsMatch(IReadOnlyList<Field> left, IReadOnlyList<Field> right)
