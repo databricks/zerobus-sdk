@@ -58,12 +58,8 @@ func (s *FlightCore) IngestRecordBatch(ctx context.Context, batch arrow.RecordBa
 	if err != nil {
 		return -1, err
 	}
-	return s.core.EnqueuePayloadBuilder(ctx, estimate, func() (*Payload, uint64, int64, error) {
-		payload, err := s.protocol.EncodeRecordBatch(batch)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		return payload, payload.UnitCount(), payload.retainedSizeWithReplayBound(), nil
+	return s.enqueue(ctx, estimate, func() (*Payload, error) {
+		return s.protocol.EncodeRecordBatch(batch)
 	})
 }
 
@@ -74,8 +70,18 @@ func (s *FlightCore) IngestIPC(ctx context.Context, data []byte) (int64, error) 
 	if err != nil {
 		return -1, err
 	}
+	return s.enqueue(ctx, estimate, func() (*Payload, error) {
+		return s.protocol.EncodeIPC(data)
+	})
+}
+
+func (s *FlightCore) enqueue(
+	ctx context.Context,
+	estimate int64,
+	build func() (*Payload, error),
+) (int64, error) {
 	return s.core.EnqueuePayloadBuilder(ctx, estimate, func() (*Payload, uint64, int64, error) {
-		payload, err := s.protocol.EncodeIPC(data)
+		payload, err := build()
 		if err != nil {
 			return nil, 0, 0, err
 		}
