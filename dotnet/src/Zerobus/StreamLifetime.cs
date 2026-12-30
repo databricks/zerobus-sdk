@@ -464,7 +464,16 @@ internal sealed class StreamLifetime
 
     private void DisposeCore(bool disposing, CloseAttempt? attempt, Task[] handoffs)
     {
-        Exception? closeError = UnobservedCloseErrorAsync(attempt, handoffs).GetAwaiter().GetResult();
+        // This call owns the dispose, so an interrupt must not skip the free (the handle would
+        // leak). Wait through it, then re-arm it for the caller's next blocking call.
+        var interrupted = false;
+        try { DisposeOwned(disposing, attempt, handoffs, ref interrupted); }
+        finally { if (interrupted) Thread.CurrentThread.Interrupt(); }
+    }
+
+    private void DisposeOwned(bool disposing, CloseAttempt? attempt, Task[] handoffs, ref bool interrupted)
+    {
+        Exception? closeError = WaitThroughInterrupts(UnobservedCloseErrorAsync(attempt, handoffs), ref interrupted);
         IntPtr ptr;
         bool shouldClose;
         // Close and free outside the write lock, as DisposeAsync does, so an ack callback that
@@ -472,7 +481,7 @@ internal sealed class StreamLifetime
         // is false (a closed gRPC stream, or an Arrow stream that a close already ran on), close
         // is skipped and free can drop queued ack and error calls. The finalizer runs with
         // disposing == false: it never calls close, so it frees with no caller to report to.
-        using (WithWriteLock())
+        using (WithWriteLockThroughInterrupts(ref interrupted))
         {
             ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
             if (ptr == IntPtr.Zero)
@@ -896,6 +905,32 @@ internal sealed class StreamLifetime
         _lifetimeLock.EnterWriteLock();
         _asyncOperationsDrained.Wait();
         return new LockHandle(this, write: true);
+    }
+
+    // WithWriteLock for a dispose that owns the handle: an interrupt neither skips the lock nor
+    // leaves it held. The caller re-arms the interrupt after the free.
+    private LockHandle WithWriteLockThroughInterrupts(ref bool interrupted)
+    {
+        while (true)
+        {
+            try { _lifetimeLock.EnterWriteLock(); break; }
+            catch (ThreadInterruptedException) { interrupted = true; }
+        }
+        while (true)
+        {
+            try { _asyncOperationsDrained.Wait(); break; }
+            catch (ThreadInterruptedException) { interrupted = true; }
+        }
+        return new LockHandle(this, write: true);
+    }
+
+    private static T WaitThroughInterrupts<T>(Task<T> task, ref bool interrupted)
+    {
+        while (true)
+        {
+            try { return task.GetAwaiter().GetResult(); }
+            catch (ThreadInterruptedException) { interrupted = true; }
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

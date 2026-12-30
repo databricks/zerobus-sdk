@@ -415,6 +415,53 @@ public class StreamLifetimeTests
         Assert.That(frees, Is.EqualTo(1));
     }
 
+    // Once Dispose owns the dispose, an interrupt while it waits (for a running close, or for
+    // an in-flight async call) must not skip the free. The interrupt is re-armed after it.
+    [Test]
+    public void Dispose_InterruptedWhileWaiting_FreesAndRearms([Values] bool waitForClose)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = false;
+        var frees = 0;
+        var lifetime = new StreamLifetime(new object(), FakeHandle, _ => Volatile.Read(ref closed),
+            _ => { entered.TrySetResult(); release.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult(); Volatile.Write(ref closed, true); },
+            _ => Task.CompletedTask, _ => Interlocked.Increment(ref frees), closeAlreadyClosed: false);
+        Task pending;
+        if (waitForClose)
+        {
+            pending = Task.Run(lifetime.Close);
+            Assert.That(entered.Task.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        }
+        else
+            pending = lifetime.RunCancelableAsync(_ => release.Task, CancellationToken.None);
+        try
+        {
+            Exception? disposeError = null;
+            var pendingInterrupt = false;
+            var dispose = new Thread(() =>
+            {
+                try { lifetime.Dispose(true); }
+                catch (Exception e) { disposeError = e; }
+                // Dispose re-arms the interrupt, so the next blocking call throws it.
+                try { Thread.Sleep(TimeSpan.FromSeconds(30)); } catch (ThreadInterruptedException) { pendingInterrupt = true; }
+            });
+            dispose.Start();
+            Assert.That(SpinWait.SpinUntil(
+                () => dispose.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(5)), Is.True);
+            dispose.Interrupt();
+            release.TrySetResult();
+
+            Assert.That(dispose.Join(TimeSpan.FromSeconds(60)), Is.True);
+            Assert.That(disposeError, Is.Null);
+            Assert.That(pendingInterrupt, Is.True, "The interrupt was lost");
+            Assert.That(frees, Is.EqualTo(1));
+            Assert.That(pending.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        }
+        finally { release.TrySetResult(); }
+    }
+
     private static ReaderWriterLockSlim LockOf(object stream) => (ReaderWriterLockSlim)typeof(StreamLifetime)
         .GetField("_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(LifetimeOf(stream))!;
 

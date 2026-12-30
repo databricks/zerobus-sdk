@@ -518,6 +518,10 @@
 - `GetUnackedRecords()` and `GetUnackedRecordsAsync()` no longer read outside the
   native record array when a stream holds more than about 89 million
   unacknowledged records.
+- `Dispose()` on a stream no longer leaks the native stream when the thread is
+  interrupted while it waits for a running close or in-flight async calls.
+  `Dispose()` now finishes the close and free, then keeps the interrupt pending
+  for the thread's next blocking call.
 
 ### Documentation
 
