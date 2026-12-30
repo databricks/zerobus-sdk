@@ -60,6 +60,8 @@ try
 
     // Flush all pending records.
     stream.Flush();
+    // Close before `using` disposes the stream, which would only log a close failure.
+    stream.Close();
     Console.WriteLine("All protobuf records flushed and acknowledged!");
 }
 finally
