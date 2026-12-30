@@ -1238,8 +1238,9 @@ The future-based API is still available for backward compatibility but will be r
 
 ```java
 // DEPRECATED - use ingestRecordOffset() instead.
-// Each ingestRecord() returns immediately; keep the last future and join once after
-// the loop to confirm durability (joining after every record limits throughput).
+// Each ingestRecord() waits for queue space but not for the ack; keep the last future
+// and join once after the loop to confirm durability (joining after every record
+// limits throughput).
 try {
     CompletableFuture<Void> lastFuture = null;
     for (int i = 0; i < 1000; i++) {
@@ -1248,7 +1249,7 @@ try {
             .setTemp(20 + i % 15)
             .build();
 
-        lastFuture = stream.ingestRecord(record);  // Deprecated; non-blocking
+        lastFuture = stream.ingestRecord(record);  // Deprecated; waits for queue space, not for the ack
     }
     if (lastFuture != null) {
         lastFuture.join();  // wait once, after the loop
@@ -1995,7 +1996,7 @@ Legacy stream with class-level generics and Future-based API. Use `ZerobusProtoS
 ```java
 CompletableFuture<Void> ingestRecord(RecordType record) throws ZerobusException
 ```
-Ingests a record and returns a Future that completes on acknowledgment.
+Ingests a record and returns a Future that completes on acknowledgment. It waits for queue space before it returns, but not for the acknowledgment.
 
 **Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`
 
